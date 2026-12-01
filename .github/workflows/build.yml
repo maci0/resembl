@@ -58,7 +58,7 @@ jobs:
       - name: Export the locked runtime versions as install constraints
         # uv pip reads requirements syntax, not uv.lock itself.
         run: |
-          uv export --locked --no-dev --no-emit-project --no-hashes \
+          uv export --frozen --no-dev --no-emit-project --no-hashes \
             --format requirements-txt > "$RUNNER_TEMP/constraints.txt"
 
       - name: Install the wheel and run the entry point

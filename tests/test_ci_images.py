@@ -205,7 +205,7 @@ class CiImagePinTests(unittest.TestCase):
         """
         text = (_ROOT / ".github" / "workflows" / "sbom.yml").read_text(encoding="utf-8")
         self.assertNotIn("python3 -c", text, "sbom.yml uses bare python3")
-        self.assertIn("uv run --locked python", text, "sbom.yml validation step")
+        self.assertIn("uv run --frozen python", text, "sbom.yml validation step")
 
     def test_uv_installer_is_https_only_and_retried(self) -> None:
         """The uv installer fetch refuses non-HTTPS and retries transient failures.
@@ -293,6 +293,28 @@ class CiImagePinTests(unittest.TestCase):
         ).stdout.splitlines()
         self.assertIn("bash .github/actions/uv-sync/uv_sync.sh --locked --extra dev", commands)
         self.assertFalse([line for line in commands if line.startswith("uv sync")], commands)
+
+    def test_no_uv_call_resolves_outside_the_retrying_sync(self) -> None:
+        """Only uv_sync.sh resolves; every other uv call reads uv.lock as it is.
+
+        `uv run --locked` and `uv export --locked` re-check the lock against the
+        release-URL atheris wheel on every call, and one such check read GitHub's
+        501 page (Code Coverage run 46577099815, `make coverage`). A Makefile
+        recipe or workflow line that runs `uv run` or `uv export` without
+        `--frozen`, or `uv sync` or `uv lock` itself, is a download no retry
+        covers. `uv build` and `uv pip install` fetch from PyPI, not from a
+        release URL, and are not matched here.
+        """
+        resolving = re.compile(r"\buv\s+(run|export|sync|lock)\b(?!\s+--frozen\b)")
+        for path in [_ROOT / "Makefile", *_WORKFLOWS]:
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if line.lstrip().startswith("#"):
+                    continue
+                with self.subTest(file=path.name, line=number):
+                    self.assertIsNone(resolving.search(line), line.strip())
+        makefile = (_ROOT / "Makefile").read_text(encoding="utf-8")
+        self.assertIn("UV_SYNC := bash .github/actions/uv-sync/uv_sync.sh\n", makefile)
+        self.assertIn("UV_RUN := uv run --frozen\n", makefile)
 
     def test_every_uv_sync_retries_through_the_shared_action(self) -> None:
         """Every workflow sync runs uv_sync.sh through the uv-sync action.

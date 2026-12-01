@@ -26,16 +26,22 @@ ifneq ($(PIPEFAIL),)
 .SHELLFLAGS := -eu -o pipefail -c
 endif
 
-# Every uv invocation runs with --locked, so no target can resolve the
-# environment against anything but uv.lock.  Plain `uv run` re-resolves and
-# rewrites uv.lock in the working tree when pyproject.toml has drifted, which
-# would let a local gate pass against a lockfile CI never sees; --locked fails
-# instead, and `uv lock` (or `make install`) is the deliberate way to move the
-# lockfile forward.
+# No target resolves the environment against anything but uv.lock.  The one
+# uv call that resolves is `sync`: uv_sync.sh runs `uv sync --locked`, which
+# fails when pyproject.toml has drifted from uv.lock instead of rewriting it,
+# and retries a failed download (the release-URL atheris wheel is sometimes
+# read as GitHub's 501 error page).  Every other target runs `uv run
+# --frozen` ($(UV_RUN)), which installs from uv.lock without resolving and,
+# once `make install` (or a CI sync) has built the environment, touches no
+# network: `uv run --locked` re-checked the lock against the atheris URLs on
+# every call.  `install`, `check` and the release targets depend on `sync`;
+# `uv lock` is the deliberate way to move the lockfile forward.
+UV_SYNC := bash .github/actions/uv-sync/uv_sync.sh
+UV_RUN := uv run --frozen
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install format lint types hygiene test test-one bench coverage db-test service-check service-fuzz fuzz check dist dist-verify sbom backup backup-drill backup-restore-drill
+.PHONY: help sync install format lint types hygiene test test-one bench coverage db-test service-check service-fuzz fuzz check dist dist-verify sbom backup backup-drill backup-restore-drill
 
 PYTEST_ARGS ?=
 
@@ -77,25 +83,27 @@ help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
-install:  ## Create .venv from uv.lock and install the git hooks
+sync:  ## Sync .venv to uv.lock (fails on lock drift; retries a failed download)
 	@if ! command -v uv >/dev/null 2>&1; then \
-		echo "make install needs uv 0.12.13 or newer (see pyproject.toml [tool.uv] required-version)."; \
+		echo "make $(or $(MAKECMDGOALS),sync) needs uv 0.12.13 or newer (see pyproject.toml [tool.uv] required-version)."; \
 		echo "Install uv from https://docs.astral.sh/uv/getting-started/installation/ and re-run 'make install'."; \
 		exit 1; \
 	fi
-	bash .github/actions/uv-sync/uv_sync.sh --locked --extra dev
-	uv run --locked pre-commit install
+	$(UV_SYNC) --locked --extra dev
+
+install: sync  ## Create .venv from uv.lock and install the git hooks
+	$(UV_RUN) pre-commit install
 
 format:  ## Apply the auto-fixes black and ruff can make
-	uv run --locked black .
-	uv run --locked ruff check --fix .
+	$(UV_RUN) black .
+	$(UV_RUN) ruff check --fix .
 
 lint:  ## Run ruff and pylint
-	uv run --locked ruff check .
-	uv run --locked pylint resembl/ tests/ fuzzers/ benchmarks/
+	$(UV_RUN) ruff check .
+	$(UV_RUN) pylint resembl/ tests/ fuzzers/ benchmarks/
 
 types:  ## Run mypy over resembl/, tests/, fuzzers/ and benchmarks/
-	uv run --locked mypy
+	$(UV_RUN) mypy
 
 # The text files the pre-commit hygiene hooks rewrite.  The pathspecs mirror
 # what the hooks see (files git tracks or would add), which is why they are
@@ -138,7 +146,7 @@ hygiene:  ## Check the file hygiene the pre-commit hooks enforce (trailing white
 	fi
 
 test:  ## Run the test suite (pass args through: make test PYTEST_ARGS="-k cache")
-	uv run --locked pytest -q $(PYTEST_ARGS)
+	$(UV_RUN) pytest -q $(PYTEST_ARGS)
 
 # One-file-or-one-test shortcut: `make test-one TEST=tests/test_cli.py` or
 # `make test-one TEST=tests/test_cli.py::TestCLIConfig::test_config_unset`.
@@ -153,14 +161,14 @@ test-one:  ## Run one test file or one test (make test-one TEST=tests/test_cli.p
 		echo "for the full suite or PYTEST_ARGS for arbitrary selection."; \
 		exit 1; \
 	fi
-	uv run --locked pytest -q $(TEST) $(PYTEST_ARGS)
+	$(UV_RUN) pytest -q $(TEST) $(PYTEST_ARGS)
 
 # The microbenchmarks in tests/test_bench.py run disabled by default
 # (pyproject.toml addopts --benchmark-disable), so a plain `make test`
 # never measures them.  This target enables them explicitly; it is not
 # part of `check` so the default gate stays fast.
 bench:  ## Run the microbenchmarks in tests/test_bench.py
-	uv run --locked pytest -q tests/test_bench.py --benchmark-enable $(PYTEST_ARGS)
+	$(UV_RUN) pytest -q tests/test_bench.py --benchmark-enable $(PYTEST_ARGS)
 
 # The command the Code Coverage workflow runs, so the number a contributor
 # reads locally and the one Codecov stores come from the same invocation.
@@ -171,7 +179,7 @@ bench:  ## Run the microbenchmarks in tests/test_bench.py
 # not passed through.
 coverage:  ## Run the suite under coverage (terminal report plus build/coverage.xml)
 	@mkdir -p build
-	uv run --locked pytest --cov=resembl --cov-report=term-missing --cov-report=xml:build/coverage.xml
+	$(UV_RUN) pytest --cov=resembl --cov-report=term-missing --cov-report=xml:build/coverage.xml
 
 db-test:  ## Run only the PostgreSQL and MySQL integration tests (needs both URLs set)
 	@if [ -z "$${RESEMBL_TEST_PG_URL:-}" ] || [ -z "$${RESEMBL_TEST_MYSQL_URL:-}" ]; then \
@@ -181,7 +189,7 @@ db-test:  ## Run only the PostgreSQL and MySQL integration tests (needs both URL
 		echo "  RESEMBL_TEST_MYSQL_URL=mysql+pymysql://user:pass@host/db make db-test"; \
 		exit 1; \
 	fi
-	uv run --locked pytest -q $(DB_TESTS) $(PYTEST_ARGS)
+	$(UV_RUN) pytest -q $(DB_TESTS) $(PYTEST_ARGS)
 
 # Scheduled operator backup (docs/restore.md).  BACKUP_DIR must name a
 # directory on different storage from the live database: a backup that
@@ -200,7 +208,7 @@ backup:  ## Take a verified backup into BACKUP_DIR (cron entry point, docs/resto
 		echo "  make backup BACKUP_DIR=/mnt/backups/resembl"; \
 		exit 1; \
 	fi
-	uv run --locked python -m resembl backup "$(BACKUP_DIR)" --keep "$(BACKUP_KEEP)" --force
+	$(UV_RUN) python -m resembl backup "$(BACKUP_DIR)" --keep "$(BACKUP_KEEP)" --force
 
 # Restore drill (docs/restore.md): copies the newest verified backup to a
 # scratch directory, proves it opens and verifies there, and records the
@@ -211,13 +219,13 @@ backup-drill:  ## Prove the newest backup restores (docs/restore.md)
 		echo "make backup-drill needs BACKUP_DIR=<off-host-dir> (docs/restore.md)."; \
 		exit 1; \
 	fi
-	@uv run --locked python -c "import sys, os; sys.exit(0 if __import__('pathlib').Path(sys.argv[1]).is_dir() else 1)" "$(BACKUP_DIR)" || (echo "backup-drill: BACKUP_DIR is not a directory: $(BACKUP_DIR)"; exit 1); \
+	@$(UV_RUN) python -c "import sys, os; sys.exit(0 if __import__('pathlib').Path(sys.argv[1]).is_dir() else 1)" "$(BACKUP_DIR)" || (echo "backup-drill: BACKUP_DIR is not a directory: $(BACKUP_DIR)"; exit 1); \
 	set -e; \
 	found=0; \
 	for candidate in "$(BACKUP_DIR)"/assembly-*.db; do [ -e "$$candidate" ] && found=1 && break; done; \
 	if [ "$$found" -eq 0 ]; then echo "backup-drill: no assembly-*.db in $(BACKUP_DIR)"; exit 1; fi; \
 	candidates_file=$$(mktemp); \
-	uv run --locked python -c "import sys, os; from resembl.core import _db_backup_candidates; d=sys.argv[1]; names=[n for n in os.listdir(d) if n.startswith('assembly-') and n.endswith('.db')]; c=_db_backup_candidates(d, names); sys.stdout.buffer.write((chr(10).join(os.path.join(d, n) for n in reversed(c)) + chr(10)).encode())" "$(BACKUP_DIR)" > "$$candidates_file"; \
+	$(UV_RUN) python -c "import sys, os; from resembl.core import _db_backup_candidates; d=sys.argv[1]; names=[n for n in os.listdir(d) if n.startswith('assembly-') and n.endswith('.db')]; c=_db_backup_candidates(d, names); sys.stdout.buffer.write((chr(10).join(os.path.join(d, n) for n in reversed(c)) + chr(10)).encode())" "$(BACKUP_DIR)" > "$$candidates_file"; \
 	while IFS= read -r candidate; do \
 		[ -n "$$candidate" ] || continue; \
 		scratch=$$(mktemp -d); \
@@ -225,7 +233,7 @@ backup-drill:  ## Prove the newest backup restores (docs/restore.md)
 		cp "$$candidate" "$$scratch/$$basename_candidate"; \
 		stem=$$(basename "$$candidate" .db); \
 		for sidecar in .json .config.toml .runtime-manifest.json; do src="$${candidate%.*}$$sidecar"; if [ -e "$$src" ]; then cp "$$src" "$$scratch/$$stem$$sidecar"; fi; done; \
-		if uv run --locked python -m resembl verify-backup "$$scratch/$$basename_candidate"; then \
+		if $(UV_RUN) python -m resembl verify-backup "$$scratch/$$basename_candidate"; then \
 			printf '%s\t%s\t%s\n' "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$(basename "$$candidate")" "verify-backup ok (drill)" >> "$(BACKUP_DIR)/.restore-drill.log"; \
 			echo "backup-drill: $$candidate restored and verified in $$scratch"; \
 			rm -rf "$$scratch"; rm -f "$$candidates_file"; exit 0; \
@@ -249,8 +257,8 @@ backup-restore-drill:  ## Prove the full restore path on a throwaway database (d
 	newest=$$(ls -t "$(BACKUP_DIR)"/assembly-*.db 2>/dev/null | head -n 1); \
 	if [ -z "$$newest" ]; then echo "backup-restore-drill: no assembly-*.db in $(BACKUP_DIR)"; exit 1; fi; \
 	scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
-	RESEMBL_DATABASE_URL="sqlite:///$$scratch/live.db" uv run --locked python -m resembl restore "$$newest" --dest "$$scratch/live.db" --force; \
-	RESEMBL_DATABASE_URL="sqlite:///$$scratch/live.db" uv run --locked python -m resembl verify; \
+	RESEMBL_DATABASE_URL="sqlite:///$$scratch/live.db" $(UV_RUN) python -m resembl restore "$$newest" --dest "$$scratch/live.db" --force; \
+	RESEMBL_DATABASE_URL="sqlite:///$$scratch/live.db" $(UV_RUN) python -m resembl verify; \
 	printf '%s\t%s\t%s\n' "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$(basename "$$newest")" "restore ok (restore-drill)" >> "$(BACKUP_DIR)/.restore-drill.log"; \
 	echo "backup-restore-drill: $$newest restored to a throwaway live path and verified"
 
@@ -302,20 +310,21 @@ FUZZERS = $(notdir $(wildcard fuzzers/fuzz_*.py))
 FUZZER ?=
 
 fuzz:  ## Fuzz every entry point for FUZZ_SECONDS, or one via FUZZER=<name> (installs the fuzz extra)
+	UV_PROJECT_ENVIRONMENT=.venv-fuzz $(UV_SYNC) --python 3.15.2 --locked --extra fuzz
 	@for f in $(if $(FUZZER),$(FUZZER),$(FUZZERS)); do \
 		echo "== fuzzers/$$f for $(FUZZ_SECONDS)s"; \
-		UV_PROJECT_ENVIRONMENT=.venv-fuzz uv run --python 3.15.2 --locked --extra fuzz ./fuzzers/$$f -max_total_time=$(FUZZ_SECONDS) || exit $$?; \
+		UV_PROJECT_ENVIRONMENT=.venv-fuzz $(UV_RUN) --python 3.15.2 --extra fuzz ./fuzzers/$$f -max_total_time=$(FUZZ_SECONDS) || exit $$?; \
 	done
 
 # The order mirrors .github/workflows/tests.yml and pylint.yml: the file
 # hygiene the commit gate enforces, then the static checks (cheap, fixable),
 # then the suite.
-check:  ## Run every check CI runs, plus the commit-gate file checks
+check: sync  ## Run every check CI runs, plus the commit-gate file checks
 	$(MAKE) hygiene
 	$(MAKE) types
-	uv run --locked ruff check .
-	uv run --locked black --check .
-	uv run --locked pylint resembl/ tests/ fuzzers/ benchmarks/
+	$(UV_RUN) ruff check .
+	$(UV_RUN) black --check .
+	$(UV_RUN) pylint resembl/ tests/ fuzzers/ benchmarks/
 	$(MAKE) test
 	@if [ -z "$${RESEMBL_TEST_PG_URL:-}" ] || [ -z "$${RESEMBL_TEST_MYSQL_URL:-}" ]; then \
 		echo "note: the PostgreSQL and MySQL integration tests were skipped (unset"; \
@@ -338,7 +347,7 @@ check:  ## Run every check CI runs, plus the commit-gate file checks
 # gitignored build output, and uv build rewrites them.  The sdist is unpacked
 # under `.scratch/` rather than `mktemp -d`'s default, which is a tmpfs on
 # Linux: the normalization of a full source tree then costs page cache, not RAM.
-dist:  ## Build the sdist and wheel into dist/ reproducibly
+dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 	@tar --sort=name --help >/dev/null 2>&1 || { \
 		echo "make dist needs GNU tar (--sort=name); on macOS install gnu-tar"; exit 1; }
 	rm -rf dist
@@ -359,7 +368,7 @@ dist:  ## Build the sdist and wheel into dist/ reproducibly
 	done
 	@set -e; for whl in dist/*.whl; do \
 		tmp=$${whl}.tmp; \
-		uv run --locked python -c "import sys, zipfile; src, dst = sys.argv[1], sys.argv[2]; zi = zipfile.ZipFile(src); zo = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=9); [exec('ni = zipfile.ZipInfo(i.filename, i.date_time)\nni.compress_type = i.compress_type\nni.create_system = i.create_system\nni.create_version = i.create_version\nni.extract_version = i.extract_version\nni.internal_attr = i.internal_attr\nni.external_attr = (0o100644 << 16)\nni.flag_bits = 0\nzo.writestr(ni, zi.read(i.filename))') for i in sorted(zi.infolist(), key=lambda i: i.filename)]; zo.close(); zi.close()" "$$whl" "$$tmp"; \
+		$(UV_RUN) python -c "import sys, zipfile; src, dst = sys.argv[1], sys.argv[2]; zi = zipfile.ZipFile(src); zo = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=9); [exec('ni = zipfile.ZipInfo(i.filename, i.date_time)\nni.compress_type = i.compress_type\nni.create_system = i.create_system\nni.create_version = i.create_version\nni.extract_version = i.extract_version\nni.internal_attr = i.internal_attr\nni.external_attr = (0o100644 << 16)\nni.flag_bits = 0\nzo.writestr(ni, zi.read(i.filename))') for i in sorted(zi.infolist(), key=lambda i: i.filename)]; zo.close(); zi.close()" "$$whl" "$$tmp"; \
 		mv "$$tmp" "$$whl"; \
 	done
 
@@ -409,9 +418,9 @@ dist-verify:  ## Build dist/ twice and fail unless the two builds are byte-ident
 # makes the inventory reproducible like the sdist/wheel: same commit, same
 # bytes, so a maintainer can diff two releases' SBOMs for a real dependency
 # change instead of a fresh UUID on every run.
-sbom:  ## Write build/sbom.cdx.json, the CycloneDX 1.5 inventory of the runtime dependencies
+sbom: sync  ## Write build/sbom.cdx.json, the CycloneDX 1.5 inventory of the runtime dependencies
 	@mkdir -p build
-	uv export --locked --preview-features sbom-export --format cyclonedx1.5 \
+	uv export --frozen --preview-features sbom-export --format cyclonedx1.5 \
 		--no-dev --quiet --output-file build/sbom.cdx.json
-	@SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" uv run --locked python -c "import json, uuid, hashlib; from datetime import datetime, timezone; p='build/sbom.cdx.json'; d=json.load(open(p)); e=int(__import__('os').environ.get('SOURCE_DATE_EPOCH','0')); d['metadata']['timestamp']=datetime.fromtimestamp(e, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'); d['serialNumber']='urn:uuid:'+str(uuid.UUID(hex=hashlib.sha256(open('uv.lock','rb').read()).hexdigest()[:32])); json.dump(d, open(p,'w'), indent=2); open(p,'a').write('\n')"
+	@SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" $(UV_RUN) python -c "import json, uuid, hashlib; from datetime import datetime, timezone; p='build/sbom.cdx.json'; d=json.load(open(p)); e=int(__import__('os').environ.get('SOURCE_DATE_EPOCH','0')); d['metadata']['timestamp']=datetime.fromtimestamp(e, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'); d['serialNumber']='urn:uuid:'+str(uuid.UUID(hex=hashlib.sha256(open('uv.lock','rb').read()).hexdigest()[:32])); json.dump(d, open(p,'w'), indent=2); open(p,'a').write('\n')"
 	@echo "wrote build/sbom.cdx.json"

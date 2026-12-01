@@ -131,7 +131,7 @@ class MakefileShellTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         text = (root / "Makefile").read_text(encoding="utf-8")
         self.assertNotIn("python3 -c", text, "Makefile dist uses bare python3")
-        self.assertIn("uv run --locked python", text, "Makefile dist not using uv python")
+        self.assertIn("$(UV_RUN) python", text, "Makefile dist not using uv python")
 
     def test_backup_names_missing_backup_dir(self) -> None:
         """Without BACKUP_DIR, backup fails loud instead of backing up nowhere."""
@@ -168,7 +168,7 @@ class MakefileShellTests(unittest.TestCase):
             add = [
                 "uv",
                 "run",
-                "--locked",
+                "--frozen",
                 "python",
                 "-m",
                 "resembl",
@@ -180,7 +180,7 @@ class MakefileShellTests(unittest.TestCase):
             bak = [
                 "uv",
                 "run",
-                "--locked",
+                "--frozen",
                 "python",
                 "-m",
                 "resembl",

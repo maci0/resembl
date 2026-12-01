@@ -14,6 +14,12 @@ project follows [Semantic Versioning](https://semver.org/).
   the bytes uv reads start with that page ("unexpected header (actual: 0x783f3c0a)", the test (3.15.2) job of run
   46561539824) and the sync failed without a retry. The fuzz job's sync goes through it too. The lock's hashes
   still refuse a wrong artifact on every attempt.
+- The retried sync is the only uv call that resolves. Make targets and CI steps run `uv run --frozen` (the
+  Makefile's `$(UV_RUN)`) and `uv export --frozen`, which read uv.lock as it is and touch no network once the
+  environment is synced; `uv run --locked` re-checked the lock against the atheris URLs on every call, and one
+  such check failed `make coverage` in the Code Coverage workflow (run 46577099815) after the retried sync had
+  passed. The lock-drift check moves to the new `make sync` (`uv_sync.sh --locked --extra dev`), which `install`,
+  `check`, `dist` and `sbom` run first; `make fuzz` syncs its own environment through the script.
 
 ## [5.4.2] - 2026-12-01
 
