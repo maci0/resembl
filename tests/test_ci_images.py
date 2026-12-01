@@ -22,6 +22,61 @@ _WORKFLOWS = sorted((_ROOT / ".github" / "workflows").glob("*.yml"))
 _PINNED = re.compile(r"image:\s*\S+@sha256:[0-9a-f]{64}\s*$", re.MULTILINE)
 _UNPINNED = re.compile(r"image:\s*\S+\s*$", re.MULTILINE)
 
+#: The files that name the Go version, by path relative to the repository root.
+_GO_VERSION_FILES = (
+    "service/go.mod",
+    "service/Dockerfile",
+    "Makefile",
+    "CONTRIBUTING.md",
+    "service/README.md",
+    ".github/workflows/service.yml",
+)
+#: A Go build image, ``golang:<minor>-alpine`` or ``golang:<minor>.<patch>-alpine``.
+_GO_IMAGE_RE = re.compile(r"golang:(\d+\.\d+)(?:\.(\d+))?-alpine")
+
+
+def _go_version_texts() -> dict[str, str]:
+    """The contents of ``_GO_VERSION_FILES`` in this checkout."""
+    return {path: (_ROOT / path).read_text(encoding="utf-8") for path in _GO_VERSION_FILES}
+
+
+def go_version_disagreements(texts: dict[str, str]) -> list[str]:
+    """Each place in *texts* (``_GO_VERSION_FILES`` contents) naming another Go than the rest.
+
+    go.mod gives the minor; service.yml must pin an exact patch of it, because
+    go-version-file names only the minor and setup-go would resolve the latest
+    patch at run time. A Dockerfile image naming a patch must name that same
+    patch, so the CI binary and the image binary are built by one Go.
+    """
+    module_version = re.search(r"^go (\d+\.\d+)$", texts["service/go.mod"], re.MULTILINE)
+    if module_version is None:
+        return ["no go directive in service/go.mod"]
+    version = module_version.group(1)
+    problems: list[str] = []
+    workflow = texts[".github/workflows/service.yml"]
+    if "go-version-file: service" in workflow:
+        problems.append("service.yml resolves Go from go.mod's minor")
+    pinned_match = re.search(r"go-version:\s*'(\d+\.\d+\.\d+)'", workflow)
+    pinned = pinned_match.group(1) if pinned_match else None
+    if pinned is None:
+        problems.append("service.yml does not pin an exact Go patch")
+    elif not pinned.startswith(version + "."):
+        problems.append(f"service.yml Go {pinned} does not match go.mod {version}")
+    images = _GO_IMAGE_RE.findall(texts["service/Dockerfile"])
+    if not images:
+        problems.append(f"Dockerfile names no golang:{version}-alpine image")
+    for minor, patch in images:
+        if minor != version:
+            problems.append(f"Dockerfile Go {minor} does not match go.mod {version}")
+        elif patch and pinned is not None and f"{minor}.{patch}" != pinned:
+            problems.append(f"Dockerfile Go {minor}.{patch} does not match service.yml {pinned}")
+    problems.extend(
+        f"{relative} does not name Go {version}"
+        for relative in ("Makefile", "CONTRIBUTING.md", "service/README.md")
+        if f"Go {version}" not in texts[relative]
+    )
+    return problems
+
 
 class CiImagePinTests(unittest.TestCase):
     def test_service_images_are_digest_pinned(self) -> None:
@@ -211,29 +266,25 @@ class CiImagePinTests(unittest.TestCase):
                 self.assertIn(needed, root)
 
     def test_go_version_agrees_everywhere(self) -> None:
-        """go.mod, Dockerfile, Makefile and docs name the same Go version."""
-        mod = (_ROOT / "service" / "go.mod").read_text(encoding="utf-8")
-        module_version = re.search(r"^go (\d+\.\d+)$", mod, re.MULTILINE)
-        self.assertIsNotNone(module_version, "no go directive in service/go.mod")
-        assert module_version is not None
-        version = module_version.group(1)
-        dockerfile = (_ROOT / "service" / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn(f"golang:{version}-alpine", dockerfile)
-        for relative in ("Makefile", "CONTRIBUTING.md", "service/README.md"):
-            text = (_ROOT / relative).read_text(encoding="utf-8")
-            self.assertIn(f"Go {version}", text, f"{relative} does not name Go {version}")
-        # The patch must agree too: go-version-file names only the minor,
-        # so setup-go would resolve the latest patch at run time and the
-        # CI binary would differ from the digest-pinned image binary.
-        workflow = (_ROOT / ".github" / "workflows" / "service.yml").read_text(encoding="utf-8")
-        self.assertNotIn("go-version-file: service", workflow)
-        pinned = re.search(r"go-version:\s*'(\d+\.\d+\.\d+)'", workflow)
-        self.assertIsNotNone(pinned, "service.yml does not pin an exact Go patch")
-        assert pinned is not None
-        self.assertTrue(
-            pinned.group(1).startswith(version + "."),
-            f"service.yml Go {pinned.group(1)} does not match go.mod {version}",
-        )
+        """go.mod, Dockerfile, Makefile, docs and service.yml name one Go version."""
+        self.assertEqual(go_version_disagreements(_go_version_texts()), [])
+
+    def test_a_dockerfile_go_patch_must_be_the_one_service_yml_pins(self) -> None:
+        """Another patch or another minor in the Dockerfile image is a disagreement."""
+        texts = _go_version_texts()
+        dockerfile = texts["service/Dockerfile"]
+        image = _GO_IMAGE_RE.search(dockerfile)
+        assert image is not None
+        minor, patch = image.group(1), image.group(2)
+        major, minor_number = minor.split(".")
+        for label, replacement in (
+            ("other patch", f"golang:{minor}.{int(patch or 0) + 1}-alpine"),
+            ("other minor", f"golang:{major}.{int(minor_number) + 1}-alpine"),
+        ):
+            with self.subTest(label):
+                changed = dict(texts)
+                changed["service/Dockerfile"] = dockerfile.replace(image.group(0), replacement)
+                self.assertNotEqual(go_version_disagreements(changed), [])
 
     def test_every_workflow_declares_top_level_permissions(self) -> None:
         """Every workflow declares a top-level `permissions:` block.
