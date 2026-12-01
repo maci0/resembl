@@ -22,6 +22,10 @@ _WORKFLOWS = sorted((_ROOT / ".github" / "workflows").glob("*.yml"))
 _PINNED = re.compile(r"image:\s*\S+@sha256:[0-9a-f]{64}\s*$", re.MULTILINE)
 _UNPINNED = re.compile(r"image:\s*\S+\s*$", re.MULTILINE)
 
+#: The uv release CI installs and its installer's SHA-256 as astral-sh/uv publishes it
+#: (``gh release view <version> -R astral-sh/uv --json assets``, asset uv-installer.sh).
+_UV_INSTALLER = ("0.13.10", "51781aafe6950cc659f79873e1bdca55fbb9da6e0ef650bf98093a0f0aaaf453")
+
 #: The files that name the Go version, by path relative to the repository root.
 _GO_VERSION_FILES = (
     "service/go.mod",
@@ -204,6 +208,22 @@ class CiImagePinTests(unittest.TestCase):
         )
         self.assertIn("--proto '=https'", text, "uv installer curl protocol")
         self.assertIn("--retry", text, "uv installer curl retry")
+
+    def test_uv_installer_hash_is_the_published_one_for_its_version(self) -> None:
+        """UV_VERSION and UV_INSTALLER_SHA256 are a pair: bumping one alone breaks every job.
+
+        5.4.1 moved UV_VERSION from 0.13.6 to 0.13.10 and kept 0.13.6's installer
+        hash, so the checksum step failed in every job from then on and no test
+        ran in CI.  The recorded hash is the publisher's: the ``digest`` of the
+        ``uv-installer.sh`` asset of astral-sh/uv's GitHub release of that version.
+        """
+        text = (_ROOT / ".github" / "actions" / "setup-uv" / "action.yml").read_text(
+            encoding="utf-8"
+        )
+        version = re.search(r'UV_VERSION: "([^"]+)"', text)
+        digest = re.search(r'UV_INSTALLER_SHA256: "([0-9a-f]{64})"', text)
+        assert version is not None and digest is not None
+        self.assertEqual((version.group(1), digest.group(1)), _UV_INSTALLER)
 
     def test_os_classifiers_match_ci_portability_matrix(self) -> None:
         """pyproject.toml OS classifiers name exactly the CI-tested platforms.
