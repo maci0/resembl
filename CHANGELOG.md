@@ -1,14 +1,20 @@
 # Changelog
 
-## 5.4.1 - 2026-11-28
-
-- Refresh the Python dependency graph, CI action pins, and Go service build image.
-
 All notable user-visible changes to resembl are recorded here.  The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+### Fixed
+
+- The 5.4.1 notes sit under a bracketed `## [5.4.1]` heading below `[Unreleased]` with their compare link, and
+  SECURITY.md names 5.4.1 as the current release. The section was above the preamble and unbracketed, so the
+  release tests found no section for the manifest's version.
+
+## [5.4.1] - 2026-11-28
+
+- Refresh the Python dependency graph, CI action pins, and Go service build image.
 
 ## [5.4.0] - 2026-11-15
 
@@ -1428,7 +1434,8 @@ entry covers the changes a 0.x consumer needs to know about, not the full
 Initial release: content-addressed snippet store, database-backed LSH index,
 and the `resembl find` matching pipeline.
 
-[Unreleased]: https://github.com/maci0/resembl/compare/v5.4.0...HEAD
+[Unreleased]: https://github.com/maci0/resembl/compare/v5.4.1...HEAD
+[5.4.1]: https://github.com/maci0/resembl/compare/v5.4.0...v5.4.1
 [5.4.0]: https://github.com/maci0/resembl/compare/v5.3.0...v5.4.0
 [5.3.0]: https://github.com/maci0/resembl/compare/v5.2.0...v5.3.0
 [5.2.0]: https://github.com/maci0/resembl/compare/v5.1.0...v5.2.0
