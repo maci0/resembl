@@ -13,12 +13,17 @@ matrix is covered by the `runs-on:` check through its `${{ matrix.os }}`
 indirection: the matrix values are the labels, so they are checked too.
 """
 
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
 _WORKFLOWS = sorted((_ROOT / ".github" / "workflows").glob("*.yml"))
+_UV_SYNC_SCRIPT = _ROOT / ".github" / "actions" / "uv-sync" / "uv_sync.sh"
 _PINNED = re.compile(r"image:\s*\S+@sha256:[0-9a-f]{64}\s*$", re.MULTILINE)
 _UNPINNED = re.compile(r"image:\s*\S+\s*$", re.MULTILINE)
 
@@ -225,26 +230,83 @@ class CiImagePinTests(unittest.TestCase):
         assert version is not None and digest is not None
         self.assertEqual((version.group(1), digest.group(1)), _UV_INSTALLER)
 
-    def test_every_uv_sync_retries_through_the_shared_action(self) -> None:
-        """A sync retries a failed download a bounded number of times, through one action.
+    def _run_sync_script(self, failures: int) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        """uv_sync.sh under a fake ``uv`` failing *failures* times and a ``sleep`` that logs."""
+        with tempfile.TemporaryDirectory() as scratch:
+            bindir = Path(scratch)
+            calls, count = bindir / "calls", bindir / "count"
+            count.write_text("0", encoding="utf-8")
+            for name, body in (
+                (
+                    "uv",
+                    (
+                        f'echo "uv $*" >> "{calls}"\n'
+                        f'n=$(( $(cat "{count}") + 1 )); echo "$n" > "{count}"\n'
+                        f'[ "$n" -gt {failures} ]\n'
+                    ),
+                ),
+                ("sleep", f'echo "sleep $*" >> "{calls}"\n'),
+            ):
+                fake = bindir / name
+                fake.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+                fake.chmod(0o755)
+            result = subprocess.run(
+                ["bash", str(_UV_SYNC_SCRIPT), "--locked", "--extra", "dev"],
+                env={**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"},
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            return result, calls.read_text(encoding="utf-8").splitlines()
 
-        GitHub's release storage now and then answers the pinned atheris wheel with
-        a success status and an XML body, which uv cannot tell from a real failure.
-        The lock's hashes refuse wrong bytes, so a retry is safe.
+    def test_a_failed_uv_sync_is_retried_after_a_growing_pause(self) -> None:
+        result, calls = self._run_sync_script(failures=2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sync = "uv sync --locked --extra dev"
+        self.assertEqual(calls, [sync, "sleep 5", sync, "sleep 10", sync])
+
+    def test_a_uv_sync_failing_every_attempt_fails(self) -> None:
+        result, calls = self._run_sync_script(failures=3)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("uv sync failed after 3 attempts", result.stderr)
+        self.assertEqual(sum(line.startswith("uv sync") for line in calls), 3)
+
+    @unittest.skipIf(shutil.which("make") is None, "make not on PATH")
+    def test_make_install_syncs_through_the_retrying_script(self) -> None:
+        """`make install`, run by people and landing scripts, meets the failed download CI meets."""
+        commands = subprocess.run(
+            ["make", "-n", "install"],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout.splitlines()
+        self.assertIn("bash .github/actions/uv-sync/uv_sync.sh --locked --extra dev", commands)
+        self.assertFalse([line for line in commands if line.startswith("uv sync")], commands)
+
+    def test_every_uv_sync_retries_through_the_shared_action(self) -> None:
+        """Every workflow sync runs uv_sync.sh through the uv-sync action.
+
+        uv reads the release-URL atheris wheel's METADATA with a suffix range request,
+        which GitHub's release storage answers 501 with an XHTML page; now and then the
+        bytes uv then reads start with that page and the sync fails without a retry of
+        its own. The lock's hashes refuse wrong bytes, so a retry is safe.
         """
-        action = (_ROOT / ".github" / "actions" / "uv-sync" / "action.yml").read_text(
-            encoding="utf-8"
-        )
+        script = _UV_SYNC_SCRIPT.read_text(encoding="utf-8")
         for needed in (
             "MAX_ATTEMPTS=3",
             "RETRY_BASE_DELAY_SECONDS=5",
             "for ((attempt = 1; attempt <= MAX_ATTEMPTS; attempt++))",
             "sleep $((attempt * RETRY_BASE_DELAY_SECONDS))",
-            'uv sync "${sync_args[@]}"',
-            "UV_SYNC_ARGS: ${{ inputs.args }}",
+            'uv sync "$@"',
         ):
             with self.subTest(needed=needed):
-                self.assertIn(needed, action)
+                self.assertIn(needed, script)
+        action = (_UV_SYNC_SCRIPT.parent / "action.yml").read_text(encoding="utf-8")
+        self.assertIn("UV_SYNC_ARGS: ${{ inputs.args }}", action)
+        self.assertIn('bash "${GITHUB_ACTION_PATH}/uv_sync.sh" "${sync_args[@]}"', action)
         syncing = 0
         for path in _WORKFLOWS:
             text = path.read_text(encoding="utf-8")

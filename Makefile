@@ -83,7 +83,7 @@ install:  ## Create .venv from uv.lock and install the git hooks
 		echo "Install uv from https://docs.astral.sh/uv/getting-started/installation/ and re-run 'make install'."; \
 		exit 1; \
 	fi
-	uv sync --locked --extra dev
+	bash .github/actions/uv-sync/uv_sync.sh --locked --extra dev
 	uv run --locked pre-commit install
 
 format:  ## Apply the auto-fixes black and ruff can make

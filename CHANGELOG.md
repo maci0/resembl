@@ -6,6 +6,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Every CI `uv sync` and `make install` retry a failed sync twice, after 5 s and then 10 s
+  (`.github/actions/uv-sync/uv_sync.sh`). uv reads the release-URL atheris wheel's metadata with a suffix range
+  request, which GitHub's release storage answers `501 Unsupported client range` with an XHTML page; now and then
+  the bytes uv reads start with that page ("unexpected header (actual: 0x783f3c0a)", the test (3.15.2) job of run
+  46561539824) and the sync failed without a retry. The fuzz job's sync goes through it too. The lock's hashes
+  still refuse a wrong artifact on every attempt.
+
 ## [5.4.2] - 2026-12-01
 
 ### Fixed
