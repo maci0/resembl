@@ -6,8 +6,18 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [5.4.2] - 2026-12-01
+
 ### Fixed
 
+- CI installs uv 0.13.10 with the installer hash astral publishes for it. 5.4.1 moved the pinned uv from 0.13.6
+  to 0.13.10 and kept 0.13.6's installer hash, so from 2026-11-28 every Python CI job (Test Suite, Pylint, Build,
+  SBOM, Code Coverage) failed at installing uv and no test ran in CI. The 5.4.1 wheel and sdist were built
+  outside CI; this release's are built and attested by the `Build` workflow. A test holds the uv version and its
+  installer hash to one recorded pair.
+- The Go version check accepts the service build image pinned by patch and digest
+  (`golang:1.27.4-alpine@sha256:...`), and requires that patch to be the one `service.yml` pins. It looked for
+  `golang:1.27-alpine` and failed on main from 5.4.1.
 - The 5.4.1 notes sit under a bracketed `## [5.4.1]` heading below `[Unreleased]` with their compare link, and
   SECURITY.md names 5.4.1 as the current release. The section was above the preamble and unbracketed, so the
   release tests found no section for the manifest's version.
@@ -1434,7 +1444,8 @@ entry covers the changes a 0.x consumer needs to know about, not the full
 Initial release: content-addressed snippet store, database-backed LSH index,
 and the `resembl find` matching pipeline.
 
-[Unreleased]: https://github.com/maci0/resembl/compare/v5.4.1...HEAD
+[Unreleased]: https://github.com/maci0/resembl/compare/v5.4.2...HEAD
+[5.4.2]: https://github.com/maci0/resembl/compare/v5.4.1...v5.4.2
 [5.4.1]: https://github.com/maci0/resembl/compare/v5.4.0...v5.4.1
 [5.4.0]: https://github.com/maci0/resembl/compare/v5.3.0...v5.4.0
 [5.3.0]: https://github.com/maci0/resembl/compare/v5.2.0...v5.3.0
