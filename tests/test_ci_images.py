@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,6 +25,11 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[1]
 _WORKFLOWS = sorted((_ROOT / ".github" / "workflows").glob("*.yml"))
 _UV_SYNC_SCRIPT = _ROOT / ".github" / "actions" / "uv-sync" / "uv_sync.sh"
+# The stub-driven tests start the script with POSIX-shell stubs for `uv` and `sleep` found through
+# PATH. On the Windows runner the stubs never ran (run 46573257000: the call log was never
+# written), so those tests skip there; the portability job's "Install dependencies" step runs
+# this script through Git Bash (the uv-sync action) on Windows and covers it.
+_STUBS_UNSUPPORTED = sys.platform == "win32"
 _PINNED = re.compile(r"image:\s*\S+@sha256:[0-9a-f]{64}\s*$", re.MULTILINE)
 _UNPINNED = re.compile(r"image:\s*\S+\s*$", re.MULTILINE)
 
@@ -260,12 +266,14 @@ class CiImagePinTests(unittest.TestCase):
             )
             return result, calls.read_text(encoding="utf-8").splitlines()
 
+    @unittest.skipIf(_STUBS_UNSUPPORTED, "POSIX-shell stubs; the Windows sync step covers it")
     def test_a_failed_uv_sync_is_retried_after_a_growing_pause(self) -> None:
         result, calls = self._run_sync_script(failures=2)
         self.assertEqual(result.returncode, 0, result.stderr)
         sync = "uv sync --locked --extra dev"
         self.assertEqual(calls, [sync, "sleep 5", sync, "sleep 10", sync])
 
+    @unittest.skipIf(_STUBS_UNSUPPORTED, "POSIX-shell stubs; the Windows sync step covers it")
     def test_a_uv_sync_failing_every_attempt_fails(self) -> None:
         result, calls = self._run_sync_script(failures=3)
         self.assertEqual(result.returncode, 1)
