@@ -48,7 +48,9 @@ jobs:
     - name: Install dependencies
       # Installs exactly the committed uv.lock (hash-verified, reproducible)
       # and fails if the lock has drifted from pyproject.toml.
-      run: uv sync --locked --extra dev
+      uses: ./.github/actions/uv-sync
+      with:
+        args: --locked --extra dev
     - name: Analysing the code with pylint
       # Same target set as the pre-commit hook, so CI and the local hook
       # gate the same files.

@@ -77,8 +77,9 @@ jobs:
     - name: Install dependencies
       # Installs exactly the committed uv.lock (hash-verified, reproducible)
       # and fails if the lock has drifted from pyproject.toml.
-      run: uv sync --locked --extra dev
-
+      uses: ./.github/actions/uv-sync
+      with:
+        args: --locked --extra dev
     - name: Run tests and generate coverage report
       # The `make coverage` target, not a second copy of its command, so the
       # report Codecov stores and the one a contributor reads locally are the

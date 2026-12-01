@@ -225,6 +225,34 @@ class CiImagePinTests(unittest.TestCase):
         assert version is not None and digest is not None
         self.assertEqual((version.group(1), digest.group(1)), _UV_INSTALLER)
 
+    def test_every_uv_sync_retries_through_the_shared_action(self) -> None:
+        """A sync retries a failed download a bounded number of times, through one action.
+
+        GitHub's release storage now and then answers the pinned atheris wheel with
+        a success status and an XML body, which uv cannot tell from a real failure.
+        The lock's hashes refuse wrong bytes, so a retry is safe.
+        """
+        action = (_ROOT / ".github" / "actions" / "uv-sync" / "action.yml").read_text(
+            encoding="utf-8"
+        )
+        for needed in (
+            "MAX_ATTEMPTS=3",
+            "RETRY_BASE_DELAY_SECONDS=5",
+            "for ((attempt = 1; attempt <= MAX_ATTEMPTS; attempt++))",
+            "sleep $((attempt * RETRY_BASE_DELAY_SECONDS))",
+            'uv sync "${sync_args[@]}"',
+            "UV_SYNC_ARGS: ${{ inputs.args }}",
+        ):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, action)
+        syncing = 0
+        for path in _WORKFLOWS:
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(workflow=path.name):
+                self.assertNotRegex(text, r"(?m)^\s*run: uv sync\b", "sync without retries")
+            syncing += text.count("uses: ./.github/actions/uv-sync")
+        self.assertGreater(syncing, 0)
+
     def test_os_classifiers_match_ci_portability_matrix(self) -> None:
         """pyproject.toml OS classifiers name exactly the CI-tested platforms.
 
