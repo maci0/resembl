@@ -142,7 +142,7 @@ the server's configured default", exactly like an omitted field):
 | `query` | string | required, and not blank. A blank one fingerprints to an empty token set and would answer `200` with an empty `matches`, which reads as "no matches" rather than as a bad request |
 | `top_n` | integer | `1` to `1000`, else `400`. A non-positive one would answer `200` with an empty `matches`, which reads as "no matches" rather than as a bad request. A fractional value is rejected, not truncated. The default is the server's config, capped at `1000` (a config above it is reported once at startup, since a cap above the endpoint's own bound would refuse every request that omitted the field) |
 | `threshold` | number | `0.0` to `1.0`, and high enough to leave at least 2 LSH bands for `num_permutations`. Must match the server's configured `lsh_threshold` (compared with a `1e-6` tolerance, since MySQL and DuckDB store it single-precision) |
-| `normalize` | boolean | default `true` |
+| `normalize` | boolean | default `true`. `false` still retrieves candidates from the normalized index, then keeps and ranks each by the Jaccard of raw-token fingerprints (its stored code is fingerprinted again), dropping those below `threshold` |
 | `ngram_size` | integer | at least `1`, whole. Must equal the server's configured `ngram_size` |
 | `num_permutations` | integer | `2` to `resembl.scoring.MAX_NUM_PERM`, whole. Must equal the server's configured `num_permutations` |
 | `jaccard_weight` | number | `0.0` to `1.0` |

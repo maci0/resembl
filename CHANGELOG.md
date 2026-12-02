@@ -21,6 +21,14 @@ project follows [Semantic Versioning](https://semver.org/).
   passed. The lock-drift check moves to the new `make sync` (`uv_sync.sh --locked --extra dev`), which `install`,
   `check`, `dist` and `sbom` run first; `make fuzz` syncs its own environment through the script.
 
+### Fixed
+
+- `find --no-normalization`, and `POST /find` / `/find-batch` with `"normalize": false`, answered no matches even
+  for the exact text of a stored snippet: the query was fingerprinted from raw tokens and probed into an index of
+  normalized fingerprints, so the two shared no shingle. Candidates now come from the normalized index, and each is
+  kept only when the Jaccard of raw-token fingerprints (its stored code fingerprinted again) reaches the threshold;
+  that Jaccard ranks it. A renamed register or changed immediate still drops out (D-engines10-003).
+
 ## [5.4.2] - 2026-12-01
 
 ### Fixed

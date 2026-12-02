@@ -624,6 +624,25 @@ class TestCLIFormatFlag(BaseCLITest):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["matches"], [])
 
+    def test_find_no_normalization_finds_the_exact_text(self):
+        """--no-normalization still finds a stored snippet's exact text.
+
+        The index holds normalized fingerprints only, so a raw-token query
+        fingerprint probed into it shares no shingle with anything stored.
+        """
+        routine = "PUSH EBP\nMOV EBP, ESP\nMOV EAX, DWORD PTR [EBP+8]\nADD EAX, 4\nPOP EBP\nRET"
+        with Session(self.engine) as session:
+            snippet_add(session, "routine", routine)
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "routine.asm")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(routine)
+            result = self.run_command(f"--format json find --no-normalization --file '{path}'")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        matches = json.loads(result.stdout)["matches"]
+        self.assertEqual(matches[0]["names"], ["routine"])
+        self.assertEqual(matches[0]["score"], 100.0)
+
     def test_find_reports_lazy_index_build(self):
         """Table-mode find announces the one-time LSH index build."""
         result = self.run_command("find --query 'MOV EAX, 1'")

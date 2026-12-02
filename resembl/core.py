@@ -806,6 +806,19 @@ def _snippet_minhashes_by_checksums(session: Session, checksums: list[str]) -> d
     return result
 
 
+def _snippet_codes_by_checksums(session: Session, checksums: list[str]) -> dict[str, str]:
+    """Fetch only ``(checksum, code)`` pairs for many checksums."""
+    result: dict[str, str] = {}
+    for chunk in _checksum_chunks(list(checksums)):
+        for row in session.exec(
+            select(Snippet.checksum, Snippet.code).where(
+                Snippet.checksum.in_(chunk)  # type: ignore[attr-defined]
+            )
+        ).all():
+            result[row[0]] = row[1]
+    return result
+
+
 #: Column order every snippet insert below shares, from the parameterized
 #: statement to the SQLite driver-level tuple to the DuckDB literal list.
 _SNIPPET_COLUMNS = ("checksum", "names", "code", "minhash", "tags", "collection")
@@ -1263,8 +1276,10 @@ def snippet_find_matches(
             "the database is idle"
         )
 
+    # The index holds normalized fingerprints only, so retrieval always uses
+    # the normalized query; ``normalize=False`` re-scores the candidates below.
     query_minhash = code_create_minhash(
-        query_string, normalize, ngram_size=ngram_size, num_perm=num_permutations
+        query_string, True, ngram_size=ngram_size, num_perm=num_permutations
     )
     query_minhash_bytes = minhash_pack(query_minhash)
     candidate_keys = lsh.query(query_minhash_bytes)
@@ -1290,9 +1305,14 @@ def snippet_find_matches(
     # dominates the table, and most candidates are pruned before they are
     # ever Levenshtein-scored, so loading full rows for all of them would
     # move megabytes of text through the ORM per query.
-    keys, jaccards = _find_candidate_jaccards(
-        session, candidate_keys, query_minhash_bytes, num_permutations
-    )
+    if normalize:
+        keys, jaccards = _find_candidate_jaccards(
+            session, candidate_keys, query_minhash_bytes, num_permutations
+        )
+    else:
+        keys, jaccards = _find_candidate_raw_jaccards(
+            session, candidate_keys, query_string, threshold, ngram_size, num_permutations
+        )
     if not keys:
         return 0, []
 
@@ -1393,6 +1413,55 @@ def _find_candidate_jaccards(
             continue
         keys.extend(chunk_keys)
         jaccards.extend(minhash_jaccard_batch(query_packed, blobs))
+    return keys, jaccards
+
+
+#: Candidates re-fingerprinted per round trip on a find with normalization
+#: off.  Each one loads its ``code`` column, so the chunk bounds the text held
+#: at once rather than the round-trip count.
+_FIND_RAW_CANDIDATE_CHUNK = 256
+
+
+def _find_candidate_raw_jaccards(
+    session: Session,
+    candidate_keys: Sequence[str],
+    query_string: str,
+    threshold: float,
+    ngram_size: int,
+    num_permutations: int,
+) -> tuple[list[str], list[float]]:
+    """Raw-token Jaccard of the query against each candidate's stored code.
+
+    The candidates come from the normalized index; each is fingerprinted
+    again from raw tokens and kept only when its Jaccard against the raw
+    query reaches *threshold*, so a renamed register or changed immediate no
+    longer matches.  Returns ``(keys, jaccards)`` in *candidate_keys* order,
+    like :func:`_find_candidate_jaccards`.
+    """
+    query_packed = minhash_pack(
+        code_create_minhash(query_string, False, ngram_size=ngram_size, num_perm=num_permutations)
+    )
+    keys: list[str] = []
+    jaccards: list[float] = []
+    for start in range(0, len(candidate_keys), _FIND_RAW_CANDIDATE_CHUNK):
+        chunk = list(candidate_keys[start : start + _FIND_RAW_CANDIDATE_CHUNK])
+        codes = _snippet_codes_by_checksums(session, chunk)
+        chunk_keys = [k for k in chunk if k in codes]  # rows deleted concurrently drop out
+        blobs = [
+            minhash_pack(m)
+            for m in code_create_minhash_batch(
+                [codes[k] for k in chunk_keys],
+                normalize=False,
+                ngram_size=ngram_size,
+                num_perm=num_permutations,
+            )
+        ]
+        for key, jaccard in zip(
+            chunk_keys, minhash_jaccard_batch(query_packed, blobs), strict=True
+        ):
+            if jaccard >= threshold:
+                keys.append(key)
+                jaccards.append(jaccard)
     return keys, jaccards
 
 

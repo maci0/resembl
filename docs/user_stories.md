@@ -51,7 +51,7 @@ Last reviewed: 2026-11-08.
 
 **Acceptance Criteria:**
 - `resembl find --query "..."` returns a list of the most similar snippets.
-- Normalization folds every register token to `REG` and every token the lexer classifies as a number to `IMM` before hashing, so a snippet still matches after register renaming or an immediate value changes; `--no-normalization` skips the folding.
+- Normalization folds every register token to `REG` and every token the lexer classifies as a number to `IMM` before hashing, so a snippet still matches after register renaming or an immediate value changes; `--no-normalization` keeps registers and immediates: candidates still come from the normalized index, and each is kept only when its raw-token Jaccard with the query reaches the threshold, which also ranks it.
 - The user can specify the number of results with `--top-n`.
 - The user can provide the query from a file with `--file` (`-` reads stdin).
 - With neither `--query` nor `--file`, `find` reads the query from stdin when stdin is not a terminal, so `resembl find < snippet.asm` works.
