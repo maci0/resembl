@@ -23,6 +23,12 @@ from resembl.config import ResemblConfig
 from resembl.core import snippet_add_batch, snippet_find_matches, snippet_prepare
 from tests import process_stop, serve_stop_flags
 
+#: Distinct ``call f<i>`` lines in the band-keys memory test.
+_DISTINCT_CALLS = 20_000
+
+#: Peak traced bytes that test allows: measured 25.7 MB (180.5 MB before passes).
+_BAND_KEYS_PEAK_CEILING = 64 * 1024 * 1024
+
 
 def _post_json(port: int, path: str, payload: dict, timeout: int = 10) -> dict:
     """POST *payload* as JSON to the server on *port* and decode the reply."""
@@ -2658,6 +2664,23 @@ class TestScoreEndpoints(_ServeTestCase):
                 status, reply = _post_json_status(port, "/band-keys", body)
                 self.assertEqual(status, 400)
                 self.assertIn(field, reply["error"])
+
+    def test_band_keys_memory_does_not_scale_with_permutations_times_shingles(self):
+        """One listing of many distinct names stays within a bounded peak.
+
+        Each weighted shingle used to cost a ``num_perm``-wide uint64 row,
+        1 KiB at 128 permutations, plus same-size temporaries, all at once.
+        """
+        import tracemalloc
+
+        port = self._start_server()
+        listing = "\n".join(f"call f{i}" for i in range(_DISTINCT_CALLS))
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        reply = _post_json(port, "/band-keys", {"texts": [listing], "bands": 16, "rows": 8})
+        _current, peak = tracemalloc.get_traced_memory()
+        self.assertEqual(len(reply["keys"][0]), 16)
+        self.assertLess(peak, _BAND_KEYS_PEAK_CEILING)
 
     def test_score_and_band_keys_are_post_only_and_counted(self):
         port = self._start_server()

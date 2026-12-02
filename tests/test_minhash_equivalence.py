@@ -80,6 +80,16 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
                     theirs.update_batch(batch)
                 np.testing.assert_array_equal(ours.digest(), theirs.digest())
 
+    def test_batch_spanning_several_passes_matches_datasketch(self):
+        from datasketch import MinHash as DSMinHash
+
+        items = [f"tok{i}".encode() for i in range(10_000)]
+        ours = MinHash(num_perm=128)
+        theirs = DSMinHash(num_perm=128, scheme=LEGACY_SCHEME)
+        ours.update_batch(iter(items))
+        theirs.update_batch(items)
+        np.testing.assert_array_equal(ours.digest(), theirs.digest())
+
     def test_update_and_update_batch_agree(self):
         single = MinHash(num_perm=64)
         batched = MinHash(num_perm=64)

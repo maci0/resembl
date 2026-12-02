@@ -28,6 +28,13 @@ project follows [Semantic Versioning](https://semver.org/).
   normalized fingerprints, so the two shared no shingle. Candidates now come from the normalized index, and each is
   kept only when the Jaccard of raw-token fingerprints (its stored code fingerprinted again) reaches the threshold;
   that Jaccard ranks it. A renamed register or changed immediate still drops out (D-engines10-003).
+- Fingerprinting a long listing no longer allocates memory in proportion to its shingle count times the permutation
+  count. `MinHash.update_batch` built one `(shingles x num_permutations)` uint64 array plus same-size temporaries,
+  1 KiB per weighted shingle at 128 permutations, so one `/band-keys`, `/score` or `/find` listing under the 8 MiB
+  body cap could exhaust the shared server: a stateless server under a 1 GiB address-space limit answered 500 to a
+  100,000-line listing of distinct names. It now folds 4096 shingles per pass, with the same fingerprint (the
+  minimum is associative), and answers 200 to a 500,000-line listing at 421 MB peak resident memory under that
+  limit. (D-engines10-001)
 
 ## [5.4.2] - 2026-12-01
 

@@ -35,6 +35,7 @@ Jaccard values and banding parameters against datasketch's ``legacy`` scheme
 from __future__ import annotations
 
 import hashlib
+import itertools
 import math
 import struct
 from collections.abc import Iterable
@@ -44,6 +45,10 @@ import numpy as np
 _MERSENNE_PRIME = np.uint64((1 << 61) - 1)
 _MAX_HASH = np.uint64((1 << 32) - 1)
 _HASH_RANGE = 1 << 32
+
+#: Elements :meth:`MinHash.update_batch` folds per pass: 4 MiB of uint64 per
+#: temporary at 128 permutations, wide enough that numpy still runs long rows.
+_BATCH_PASS = 4096
 
 
 def sha1_hash32(data: bytes) -> int:
@@ -130,15 +135,18 @@ class MinHash:
         self.hashvalues = np.minimum(phv, self.hashvalues)
 
     def update_batch(self, values: Iterable[bytes]) -> None:
-        """Fold many elements at once; identical result to repeated :meth:`update`."""
-        hv_list = [sha1_hash32(value) for value in values]
-        if not hv_list:
-            return
-        a, b = self.permutations
-        hv = np.array(hv_list, dtype=np.uint64, ndmin=2).T
-        phv = (hv * a + b) % _MERSENNE_PRIME
-        phv = np.bitwise_and(phv, _MAX_HASH)
-        self.hashvalues = np.minimum(self.hashvalues, phv.min(axis=0))
+        """Fold many elements at once; identical result to repeated :meth:`update`.
+
+        Folds :data:`_BATCH_PASS` elements per pass.  The minimum is
+        associative, so the result does not change, and peak memory is one
+        pass's ``(elements, num_perm)`` uint64 array whatever the element count.
+        """
+        for chunk in itertools.batched(values, _BATCH_PASS, strict=False):
+            a, b = self.permutations
+            hv = np.array([sha1_hash32(value) for value in chunk], dtype=np.uint64, ndmin=2).T
+            phv = (hv * a + b) % _MERSENNE_PRIME
+            phv = np.bitwise_and(phv, _MAX_HASH)
+            self.hashvalues = np.minimum(self.hashvalues, phv.min(axis=0))
 
     def digest(self) -> np.ndarray:
         """Return a copy of the internal hash values."""

@@ -243,6 +243,13 @@ characters.
 
 The `/find` fingerprint parameters apply as on `/score`.
 
+Fingerprinting a listing folds its weighted shingles 4096 at a time
+(`resembl.minhash._BATCH_PASS`), so beyond the listing's own text and shingle
+set the working memory is one pass's `4096 x num_permutations` uint64 arrays
+(4 MiB each at 128 permutations), whatever the listing length. `/score` and `/find` fingerprint the same way. One 500,000-line
+listing of distinct `call f<i>` instructions (6.4 MB) peaks the stateless
+server at 421 MB resident.
+
 ```json
 {"keys": [["0a1b…", "93c4…"], ["0a1b…", "77e0…"]],
  "scheme": {"id": "e4bd8fdd0017dea8499109ae47eacda3", "version": 3, "hash": "sha1-le32", "seed": 1,
