@@ -3844,9 +3844,12 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
             # (a legacy database written before referential integrity was
             # enforced).  The destination's foreign key would reject the
             # insert, so materialize the collection row first — exactly as
-            # the collections pass above does for rows it can see.
-            if source_snippet.collection:
-                coll_name = name_normalize(source_snippet.collection)
+            # the collections pass above does for rows it can see.  The row
+            # names the collection as created, normalized, or the foreign key
+            # rejects a source spelling written before names were normalized.
+            coll_name = source_snippet.collection
+            if coll_name:
+                coll_name = name_normalize(coll_name)
                 if coll_name not in local_collections:
                     new_col = Collection(
                         name=coll_name,
@@ -3890,7 +3893,7 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
                     "code": source_snippet.code,
                     "minhash": packed,
                     "tags": source_snippet.tags,
-                    "collection": source_snippet.collection,
+                    "collection": coll_name,
                 }
             )
             added += 1

@@ -344,6 +344,33 @@ class TestCLIMerge(BaseCLITest):
         finally:
             os.unlink(source_path)
 
+    def test_merge_new_snippet_lands_in_the_normalized_collection(self):
+        """A source collection spelled NFD and padded merges under its NFC name."""
+        from sqlalchemy import text
+        from sqlmodel import SQLModel, create_engine
+
+        from resembl.models import Snippet
+
+        spelled = "café "
+        source_path = self._create_source_db()
+        src_engine = create_engine(f"sqlite:///{source_path}")
+        SQLModel.metadata.create_all(src_engine)
+        with src_engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO collection (name, description, created_at) VALUES (:n, '', :t)"),
+                {"n": spelled, "t": "2026-01-01T00:00:00+00:00"},
+            )
+            connection.execute(text("UPDATE snippet SET collection = :n"), {"n": spelled})
+        src_engine.dispose()
+        try:
+            result = self.run_command(f"--format json merge --force --no-backup {source_path}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["added"], 1)
+            with Session(self.engine) as session:
+                self.assertEqual(Snippet.get_by_name(session, "source_func").collection, "café")
+        finally:
+            os.unlink(source_path)
+
     def test_merge_nonexistent_file(self):
         """Merging a nonexistent file should fail."""
         # Built from the platform temp dir so the path is nonexistent

@@ -35,6 +35,11 @@ project follows [Semantic Versioning](https://semver.org/).
   100,000-line listing of distinct names. It now folds 4096 shingles per pass, with the same fingerprint (the
   minimum is associative), and answers 200 to a 500,000-line listing at 421 MB peak resident memory under that
   limit. (D-engines10-001)
+- `resembl merge` of a source whose collection name is not in Normalization Form C or carries padding (a database
+  written before names were normalized) adds its snippets under the normalized collection. The collection row was
+  created under the normalized name and the snippet row kept the source's spelling, so the destination's foreign key
+  refused the insert, and the merge answered "merge collided with a concurrent writer" with no other writer and
+  kept the 5,000-row chunks it had already committed. (D-engines10-501)
 
 ## [5.4.2] - 2026-12-01
 
