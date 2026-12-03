@@ -75,6 +75,8 @@ func TestCustodyDefiniteCompletionReleases(t *testing.T) {
 	}
 }
 
+// 400 and 413 are fully received validation rejections; 409 is /find-pinned's
+// index identity mismatch, answered before any query runs.
 func TestCustodyValidationRejectionReleasesOnlyKnownStatuses(t *testing.T) {
 	for _, status := range []int{400, 413, 401, 409, 422, 500, 503} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
@@ -113,7 +115,7 @@ func TestCustodyValidationRejectionReleasesOnlyKnownStatuses(t *testing.T) {
 				t.Fatalf("status = %d, want %d", w.Code, want)
 			}
 			release, err := custody.Claim()
-			if status == 400 || status == 413 {
+			if status == 400 || status == 409 || status == 413 {
 				if err != nil {
 					t.Fatalf("validation rejection retained capacity: %v", err)
 				}
