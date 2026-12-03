@@ -369,9 +369,9 @@ and the reply is always `200`:
 
 Counters for the served request path, in the Prometheus text exposition
 format (`Content-Type: text/plain; version=0.0.4`). The only label is the
-request path, and a path outside `/find`, `/find-batch`, `/score`,
-`/band-keys`, `/scheme`, `/health` and `/metrics` is folded into `other`, so a crafted
-path cannot grow the series count.
+request path, and a path outside `/find`, `/find-batch`, `/find-pinned`, `/score`,
+`/band-keys`, `/scheme`, `/health`, `/metrics` and `/runtime-generation` is folded into
+`other`, so a crafted path cannot grow the series count.
 
 | Metric | Type | Meaning |
 | ------ | ---- | ------- |
@@ -395,14 +395,15 @@ Every error is `{"error": "<message>"}` with a `4xx` or `5xx` status:
 | Status | When |
 | ------ | ---- |
 | `400` | Duplicate `Content-Length` or any `Transfer-Encoding` (with a closed connection), an unparseable body, a body nested deeper than the JSON decoder's recursion limit, a missing, wrongly typed or blank required field, a parameter outside its documented range, or a `threshold` / `ngram_size` / `num_permutations` other than the ones the server's index was built for. Parameter errors name the field. |
-| `403` | A loopback bind and a `Host` header that does not name it. |
+| `401` | A server started with `RESEMBL_SERVE_TOKEN`: a request other than `GET /health` without `Authorization: Bearer <token>`, or with another token. |
+| `403` | A loopback bind and a `Host` header that does not name it; or a non-loopback bind without a token and `/score`, `/band-keys`, `/scheme` or `/metrics`. |
 | `404` | Unknown path. |
 | `405` | A known path addressed with the wrong verb, with an `Allow` header naming the verb the path serves. `HEAD` suppresses the error body; `OPTIONS` includes the JSON error envelope. |
 | `413` | A request body larger than 8 MiB (the same status the Go service answers for the same cap). |
 | `415` | An explicit `Content-Type` other than `application/json`. |
 | `500` | An unexpected server-side failure. The message is generic; the details are in the server log. |
 | `409` | `/find-pinned` only: the index digest does not match. |
-| `503` | `/health`: the served database did not answer its probe. `/find-pinned`: see its table. |
+| `503` | `/health`: the served database did not answer its probe. `/find`, `/find-batch`: `index missing; restart or reindex`. `/find-pinned`: see its table. |
 | `501` | A `--stateless` server: `/find`, `/find-batch`, `/find-pinned` and `GET /runtime-generation`. The message names the mode. |
 
 ## Other response headers
