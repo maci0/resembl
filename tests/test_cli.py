@@ -249,10 +249,25 @@ class TestCLICommands(BaseCLITest):
             self.assertIsNotNone(snippet)
 
     def test_reindex_command(self):
-        """`reindex` should run when confirmation is provided."""
+        """`reindex` rewrites every fingerprint at the configured permutation count."""
+        from resembl.core import snippet_prepare
+        from resembl.lsh import fingerprint_perm_get
+        from resembl.scoring import minhash_num_perm
+
+        with Session(self.engine) as session:
+            snippet = Snippet.get_by_name(session, "test_snippet")
+            prepared = snippet_prepare("test_snippet", snippet.code, 3, 64)
+            assert prepared is not None
+            snippet.minhash = prepared[3]
+            session.add(snippet)
+            session.commit()
         result = self.run_command("reindex --force")
         self.assertEqual(result.returncode, 0)
         self.assertIn("Re-indexing Complete", result.stdout)
+        with Session(self.engine) as session:
+            self.assertEqual(fingerprint_perm_get(session), 128)
+            blob = Snippet.get_by_name(session, "test_snippet").minhash
+            self.assertEqual(minhash_num_perm(blob), 128)
 
     def test_delete_by_checksum_with_confirmation(self):
         """Removing a snippet by checksum after confirmation should update the database."""

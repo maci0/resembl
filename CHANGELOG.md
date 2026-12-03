@@ -39,6 +39,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Two suite tests check output, not only the exit code: the thin-client test reads the top match the server returned, and `test_reindex_command` stores a 64-permutation fingerprint and asserts `reindex --force` rewrote it, and the stamp, at 128. (D-engines10-519)
 - The suite's pooled-connection cache test renames the top match from another connection and asserts the answer shows the new name. It asserted only that a fresh dict came back, which a cache hit also returns, so it could not fail. (D-engines10-518)
 - The suite's file-replace cache test asserts the documented contract: a database renamed over the served file (as `db_restore` publishes) is served from the result cache until `serve` restarts. It claimed a removed file fingerprint caught the replace, and passed only because its in-place copy happened to change the SQLite change counter. (D-engines10-517)
 - `resembl merge` stores a new snippet's names as `add` does (NFC, surrounding whitespace removed, JSON-encoded) instead of copying the source's `names` text. A source spelling names as raw UTF-8, padded, or with a needless escape left names that `Snippet.get_by_name` could not find. (D-engines10-530)

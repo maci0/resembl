@@ -4,6 +4,7 @@
 # pylint: disable=consider-using-with  # a test keeps a temp file, a temp
 # directory or a child process open for the whole test body on purpose
 
+import contextlib
 import io
 import json
 import os
@@ -632,8 +633,11 @@ class TestServerMode(_ServeTestCase):
         from resembl.find_client import _main
 
         self._start_server()
-        rc = _main(["--query", "push ebx; mov eax, 5; pop ebx; ret", "--json"])
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            rc = _main(["--query", "push ebx; mov eax, 5; pop ebx; ret", "--json"])
         self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(stdout.getvalue())["matches"][0]["names"], ["f5"])
 
     def test_load_config_parses_toml(self):
         """find_client reads lsh_threshold/ngram_size from config.toml."""
