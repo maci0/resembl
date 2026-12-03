@@ -188,7 +188,8 @@ Global options go before the subcommand: `resembl --format json find ...`.
     documented in [http_api.md](http_api.md).
 
 **reindex** [--jobs N] [--force]
-:   Recalculate MinHash fingerprints for all snippets.
+:   Recalculate MinHash fingerprints for all snippets, at the configured
+    `ngram_size` and `num_permutations`.
     Accepts `--jobs N` (short form `-j N`) to run the CPU-bound
     recomputation in parallel (default: one worker per CPU core).
     After a fingerprint-format change, the first `find` reindexes

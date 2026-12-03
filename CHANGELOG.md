@@ -48,6 +48,9 @@ project follows [Semantic Versioning](https://semver.org/).
   same key when there is one, and otherwise under today's checksum, joining any row of the same code the merge already
   holds. A row matching neither is skipped, with a warning and in `skipped`. A source written before 3.0.0's NFC
   checksums keeps its non-ASCII rows out until it is re-imported, as that release required. (D-engines10-502)
+- `resembl reindex` fingerprints at the configured `num_permutations`. It always used 128 and stamped 128, so on a
+  database configured otherwise the next `find` (or a running `serve`'s next find) saw the stamp differ and rebuilt
+  every fingerprint again, and `verify`'s advice to run `reindex --force` cost two full rebuilds. (D-engines10-504)
 
 ## [5.4.2] - 2026-12-01
 

@@ -168,6 +168,22 @@ class TestCLICommands(BaseCLITest):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("threshold", result.stderr)
 
+    def test_reindex_uses_the_configured_num_permutations(self):
+        """``reindex`` fingerprints at the config's count, so the next find keeps it."""
+        from resembl.lsh import fingerprint_perm_get
+        from resembl.models import Snippet
+        from resembl.scoring import minhash_num_perm
+
+        with tempfile.TemporaryDirectory() as cfgdir:
+            with open(os.path.join(cfgdir, "config.toml"), "w", encoding="utf-8") as f:
+                f.write("num_permutations = 64\n")
+            result = self.run_command("reindex --force", extra_env={"RESEMBL_CONFIG_DIR": cfgdir})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with Session(self.engine) as session:
+            self.assertEqual(fingerprint_perm_get(session), 64)
+            blob = Snippet.get_by_name(session, "test_snippet").minhash
+            self.assertEqual(minhash_num_perm(blob), 64)
+
     def test_find_rejects_invalid_config_num_permutations(self):
         """An out-of-range num_permutations from config never reaches the find.
 

@@ -2068,6 +2068,7 @@ def reindex(
         state.session,
         ngram_size=state.config.ngram_size,
         jobs=jobs,
+        num_perm=state.config.num_permutations,
         progress=(
             _build_progress_printer() if state.format == "table" and not state.quiet else None
         ),
