@@ -354,7 +354,6 @@ def test_one_input(data):
             415,
             501,
             503,
-            500,
         ), f"undocumented status {status} for {method} {path!r}"
         # /metrics is a pre-rendered Prometheus string, not JSON;
         # every other answer is the JSON envelope, and an HTML page
