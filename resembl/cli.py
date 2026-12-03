@@ -1486,11 +1486,13 @@ def add(
     Examples:
       resembl add "memcpy" "mov ecx, ebx"
       resembl add "memcpy" "mov ecx, ebx; add eax, 1"
+
+    On one line ';' separates statements, as in ``find --query``.
     """
     snippet = snippet_add(
         state.session,
         name,
-        code,
+        _query_inline_statements(code),
         ngram_size=state.config.ngram_size,
         num_perm=state.config.num_permutations,
     )

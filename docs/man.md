@@ -75,7 +75,10 @@ Global options go before the subcommand: `resembl --format json find ...`.
 ### Snippet Management
 
 **add** *NAME* *CODE*
-:   Add a new snippet to the database.
+:   Add a new snippet to the database.  A single-line *CODE* uses `;` as a
+    statement separator, as `find --query` does (`add memcpy "mov ecx, ebx; add eax, 1"`
+    stores two instructions); multi-line code keeps NASM semantics, where `;`
+    starts a comment.
 
 **rm** *CHECKSUM* [--force] [--no-backup] [--backup-dir *DIR*]
 :   Delete a snippet by its checksum (or a unique prefix). The verified pre-delete backup is taken first; pass `--no-backup` to skip it.

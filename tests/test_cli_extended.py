@@ -772,6 +772,21 @@ class TestCLIFormatFlag(BaseCLITest):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["matches"], [])
 
+    def test_add_inline_semicolons_separate_statements_as_find_does(self):
+        """``add "a; b"`` stores both statements, and ``find --query "a; b"`` finds it."""
+        plain = self.run_command('--format json add plain "mov ecx, ebx"')
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        both = self.run_command('--format json add memcpy "mov ecx, ebx; add eax, 1"')
+        self.assertEqual(both.returncode, 0, both.stderr)
+        self.assertNotEqual(
+            json.loads(plain.stdout)["checksum"], json.loads(both.stdout)["checksum"]
+        )
+        self.assertEqual(json.loads(both.stdout)["names"], ["memcpy"])
+        found = self.run_command("--format json find --query 'mov ecx, ebx; add eax, 1'")
+        self.assertEqual(found.returncode, 0, found.stderr)
+        top = json.loads(found.stdout)["matches"][0]
+        self.assertEqual((top["names"], top["score"]), (["memcpy"], 100.0))
+
     def test_find_no_normalization_finds_the_exact_text(self):
         """--no-normalization still finds a stored snippet's exact text.
 

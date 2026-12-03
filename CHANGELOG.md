@@ -51,6 +51,11 @@ project follows [Semantic Versioning](https://semver.org/).
 - `resembl reindex` fingerprints at the configured `num_permutations`. It always used 128 and stamped 128, so on a
   database configured otherwise the next `find` (or a running `serve`'s next find) saw the stamp differ and rebuilt
   every fingerprint again, and `verify`'s advice to run `reindex --force` cost two full rebuilds. (D-engines10-504)
+- `resembl add NAME "a; b"` stores both statements: on one line `;` separates statements, as it already did for
+  `find --query`. It started a NASM comment, so `add memcpy "mov ecx, ebx; add eax, 1"`, `add`'s own help example,
+  stored only `mov ecx, ebx` and became an alias of any snippet holding that instruction, and `find --query` with the
+  same string could not find it. A one-line `add` with a trailing `; comment` now stores the comment text as a second
+  line; put such code in a file or on several lines. (D-engines10-503)
 
 ## [5.4.2] - 2026-12-01
 
