@@ -1459,6 +1459,16 @@ class _FindHandler(BaseHTTPRequestHandler):
     # Whether this request is counted on the server's in-flight count.
     _in_flight: bool = False
 
+    def end_headers(self) -> None:
+        """Close the connection with this answer while the server drains.
+
+        A pooled client then opens a new connection for its next call instead
+        of reusing one the stopping server is about to drop.
+        """
+        if getattr(self.server, "draining", False) and not self.close_connection:
+            self.send_header("Connection", "close")  # also sets close_connection
+        super().end_headers()
+
     def version_string(self) -> str:
         """Return a generic server banner with no interpreter version.
 
@@ -2275,6 +2285,8 @@ class _FindServer(
         )
         self._in_flight = 0
         self._in_flight_changed = threading.Condition()
+        #: Set by :meth:`drain`; every answer from then on closes its connection.
+        self.draining = False
 
     def request_started(self) -> None:
         """Count one request whose request line has been read."""
@@ -2292,9 +2304,11 @@ class _FindServer(
 
         Call after ``serve_forever`` has returned and before ``server_close``,
         which disposes the engine the requests read.  An idle keep-alive
-        connection is not in flight and is not waited for.  Returns whether
+        connection is not in flight and is not waited for; a request it sends
+        meanwhile is answered with ``Connection: close``.  Returns whether
         every request finished.
         """
+        self.draining = True  # before the close: a refused connect means draining
         self.socket.close()
         with self._in_flight_changed:
             return self._in_flight_changed.wait_for(lambda: self._in_flight == 0, timeout)

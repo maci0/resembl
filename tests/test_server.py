@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -3020,6 +3021,53 @@ class TestStatelessServe(unittest.TestCase):
                 return response.status, dict(response.headers), response.read()
         except urllib.error.HTTPError as exc:
             return exc.code, dict(exc.headers), exc.read()
+
+    def test_a_keep_alive_answer_during_the_drain_closes_its_connection(self):
+        """A pooled client must not reuse a connection the draining server is about to drop."""
+        import http.client
+        import socket
+
+        server = self._cli_serve(token=None)
+        port, _ = self._listening_port(server)
+        small = json.dumps({"source": "ret", "candidates": ["ret"]})
+        headers = {"Content-Type": "application/json"}
+        pooled = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        self.addCleanup(pooled.close)
+        pooled.request("POST", "/score", body=small, headers=headers)
+        first = pooled.getresponse()
+        first.read()
+        self.assertIsNone(first.getheader("Connection"))
+        # Keep the drain open: a request whose headers the server has read.
+        listing = "".join(f"mov eax, {i}\n" for i in range(_DRAIN_LINES))
+        body = json.dumps({"source": listing, "candidates": [listing]}).encode("utf-8")
+        held = socket.create_connection(("127.0.0.1", port), timeout=60)
+        self.addCleanup(held.close)
+        held.sendall(
+            (
+                f"POST /score HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+                "Expect: 100-continue\r\n\r\n"
+            ).encode("ascii")
+        )
+        interim = b""
+        while not interim.endswith(b"\r\n\r\n"):
+            interim += held.recv(1)
+        process_stop(server)
+        # The draining flag is set before the listening socket closes.
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            except OSError:
+                break
+        else:
+            self.fail("the server kept accepting after SIGTERM")
+        pooled.request("POST", "/score", body=small, headers=headers)
+        during = pooled.getresponse()
+        during.read()
+        self.assertEqual((during.status, during.getheader("Connection")), (200, "close"))
+        held.sendall(body)
+        self.assertEqual(server.wait(timeout=60), 0)
 
     def test_cli_serve_answers_a_request_in_flight_when_stopped(self):
         """SIGTERM drains: a request already read is answered before the process exits.
