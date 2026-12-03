@@ -403,9 +403,9 @@ large.
 
 The global callback options apply to every command: `--quiet/-q`,
 `--verbose/-v`, `--no-color`, `--format`, `--tz`, and an eager `--version`
-(`resembl/cli.py:781`). `--force` suppresses a confirmation prompt on `add`,
-`export`, `export-yara`, `import`, `rm`, and `reindex`
-(`resembl/cli.py:898`); `import -j` and `reindex -j` set the worker count
+(`resembl/cli.py:781`). `--force` suppresses a confirmation prompt on
+`export`, `export-yara`, `import`, `rm`, `reindex`, `clean`, `backup`,
+`restore`, `merge` and `collection delete`; `import -j` and `reindex -j` set the worker count
 directly (`resembl/cli.py:1044`, `resembl/cli.py:1406`).
 
 `resembl-find` (`resembl/find_client.py:84`, `resembl/find_client.py:187`) is
@@ -422,7 +422,7 @@ path (`resembl/find_client.py:101`) and POSTs it to the loopback server.
 | `RESEMBL_ENGINE_URL` (Lambda only) | `service/cmd/resembl-lambda/main.go:17` | Trusted verbatim once surrounding whitespace is trimmed, and a blank value counts as unset (`6963a53`, `strings.TrimSpace`); selects the loopback engine the adapter dials. `NewLocalEngine` refuses a non-loopback host. |
 | `RESEMBL_CONFIG_DIR` | `resembl/paths.py:97` | Trusted verbatim; selects the config file. |
 | `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` | `resembl/paths.py:100`, `resembl/paths.py:84` | Trusted when the override above is unset. |
-| `RESEMBL_SEED` | `resembl/diagnostics.py:35`, `resembl/diagnostics.py:61` | Trusted verbatim; seeds the one generator every MinHash sample in a run draws from, so it changes the fingerprints that run produces. Parsed as decimal: an unparseable value fails fast (`ValueError` in `sample_rng`, `resembl/diagnostics.py`, `9aeab2b` base-10 `int`; in `_retry_sleep`, `resembl/clock.py`, `ed0705b`; and at startup in the Go `New`/`newRequestID`, `service/service.go`, `9aeab2b` base-10 `ParseInt`), so hex/octal spellings are rejected, not silently reinterpreted. |
+| `RESEMBL_SEED` | `resembl/diagnostics.py:35`, `resembl/diagnostics.py:61` | Trusted verbatim; seeds the one generator every sampled value in a run draws from: the rows `stats` samples and the request ids `serve` issues. MinHash fingerprints use the constant `MINHASH_SEED` (`resembl/scoring.py`) and do not depend on it. Parsed as decimal: an unparseable value fails fast (`ValueError` in `sample_rng`, `resembl/diagnostics.py`, `9aeab2b` base-10 `int`; in `_retry_sleep`, `resembl/clock.py`, `ed0705b`; and at startup in the Go `New`/`newRequestID`, `service/service.go`, `9aeab2b` base-10 `ParseInt`), so hex/octal spellings are rejected, not silently reinterpreted. |
 | `RESEMBL_NOW` | `resembl/clock.py:31`, `resembl/clock.py:80` | Trusted verbatim; replaces the created-at clock for every row and for backup filenames/manifests. An unparseable value fails fast on every read path (`timestamp_now`/`monotonic_now`/`_retry_sleep` in `resembl/clock.py`, `ed0705b`); the Go service validates it at startup in `New` via `isISO8601Instant` (`service/service.go`, `ed0705b`) and `parse_instant` treats ISO `-00:00` as not-an-instant (`9d6f2f0`). A value without an offset is UTC, never host local zone (`5d2aaa3`, `timestamp_now` in `resembl/clock.py`). |
 | `RESEMBL_SERVE_ALLOW_UNAUTHENTICATED` | `resembl/paths.py` (`SERVE_ALLOW_UNAUTHENTICATED_ENV_VAR` / `serve_allow_unauthenticated_get`, `5303616`), `resembl/cli.py:941` | Trusted verbatim; any non-blank value except `0`/`false`/`no`/`off` (case-insensitive) authorizes a non-loopback `serve --host` bind without `--allow-unauthenticated` (an OR with the flag, never a veto). A hostile or stray environment therefore opens the R1 exposure without the operator's explicit flag. |
 | `RESEMBL_SERVE_TOKEN` | `resembl/paths.py` (`SERVE_TOKEN_ENV_VAR` / `serve_token_get`), `serve_token_check` in `resembl/server.py` | Secret; read from the environment only, never argv. Blank counts as unset. Must be 32-256 characters of `A-Za-z0-9-._~+/` with optional trailing `=`, else `serve` fails startup with a message that omits the value; refused without `--stateless`. When set, `serve --stateless` requires it as a bearer on every path but `/health`. |
@@ -474,12 +474,13 @@ without changing what the operator can see (`resembl/diagnostics.py:61`,
 `resembl/clock.py:80`); both now fail fast when unparseable (`ed0705b`).
 
 **B4, application to database.** The ORM parameterizes every query, so
-untrusted text is not concatenated into SQL. Three places build a `LIKE`
-pattern from caller input: the checksum-prefix resolver escapes the wildcard
-characters (`resembl/cli.py:726`), the model's JSON-name containment lookup
-escapes them (`resembl/models.py:180`), while the name search does not
-(`resembl/core.py:1612`). The result set is capped by `limit`, so the
-unescaped wildcards widen the match set rather than the returned page. The engine pool pings pooled connections on checkout and bounds checkout wait (`pool_pre_ping=True`, `pool_timeout=30` except on SQLite in-memory, `7ff2128`, `create_db_engine` in `resembl/database.py`), so a server-side-closed connection is discarded instead of failing the first statement, and an exhausted pool times out instead of blocking indefinitely.
+untrusted text is not concatenated into SQL. Two places build a `LIKE`
+pattern from caller input, and both escape the wildcard characters: the
+checksum-prefix resolver (`_resolve_checksum` in `resembl/cli.py`) and the
+model's JSON-name containment lookup (`Snippet.get_by_name` in
+`resembl/models.py`). The name search builds no `LIKE`: it decodes each
+row's names and compares them in Python (`snippet_search_by_name` in
+`resembl/core.py`). The engine pool pings pooled connections on checkout and bounds checkout wait (`pool_pre_ping=True`, `pool_timeout=30` except on SQLite in-memory, `7ff2128`, `create_db_engine` in `resembl/database.py`), so a server-side-closed connection is discarded instead of failing the first statement, and an exhausted pool times out instead of blocking indefinitely.
 
 **B5, cache directory to process.** The port file is read as an integer and used to open an HTTP connection (`resembl/find_client.py:121`, `resembl/cli.py:429`). Its contents are authenticated by nothing. The file names a port only: both clients dial `127.0.0.1` (`resembl/find_client.py:152`, `resembl/cli.py:436`), so a forged port reaches a listener the forger must already be running on the loopback interface. The standalone client narrows this by refusing a port outside 1-65535 before dialing (`6406aee`, `_main` in `resembl/find_client.py`), so a forged port that cannot be bound at all is rejected; the in-process `find` client guards the narrower ephemeral range 1024-65535 (`cdabd39`, `_server_request` in `resembl/cli.py`), so a forged port naming a privileged service is rejected there; a forged port inside the admitted range still reaches an attacker listener on both.
 
@@ -692,10 +693,10 @@ controls where the port file is read from and can therefore redirect
 `RESEMBL_CONFIG_DIR` does the same for thresholds and permutation counts,
 which changes match results silently rather than failing.
 
-*Tampering.* `RESEMBL_SEED` (`resembl/diagnostics.py:61`) changes the generator
-every MinHash sample in the process draws from, and so the fingerprints that
-process produces, and `RESEMBL_NOW` (`resembl/clock.py:80`) changes every
-recorded creation time. Neither is a path, so neither is visible in the
+*Tampering.* `RESEMBL_SEED` (`resembl/diagnostics.py:61`) changes which rows
+`stats` samples and the request ids `serve` issues (fingerprints use the
+constant `MINHASH_SEED`, not this seed), and `RESEMBL_NOW`
+(`resembl/clock.py:80`) changes every recorded creation time. Neither is a path, so neither is visible in the
 resolved-path listing a reader would check, and neither reports itself in the
 output.
 
@@ -804,7 +805,7 @@ workflow does not re-run either.
 | Backup published as a single-file restore point | A backup that verifies only with its `-wal` beside it but restores empty alone | `db_backup` in `resembl/core.py` (`3d77755`) runs `PRAGMA journal_mode=DELETE` and `wal_checkpoint(TRUNCATE)` on the published copy |
 | MinHash pack-time range rejection | A 1-perm or over-cap fingerprint packed into a blob its own reader rejects as implausible, leaving producer and consumer disagreeing about what is storable | `minhash_pack` in `resembl/scoring.py` (`1f210e7`) raises `ValueError` outside 2..4096; `MinHash.__init__` in `resembl/minhash.py` (`9aeab2b`) rejects `num_perm >= 2**32` and out-of-range `hashvalues` |
 | Request correlation id | A Go-service request and the engine's handling of it cannot be joined in the operator log | `service/service.go` (`26e95cf`) mints it and `LocalEngine` (`service/http_engine.go`) forwards it as `X-Request-Id`; the Python server adopts a bounded printable caller-supplied id and echoes it (`_correlation_id` in `resembl/server.py`) |
-| `RESEMBL_SEED` parsed as decimal | A hex/octal spelling silently changing the sampled fingerprints | `sample_rng` in `resembl/diagnostics.py` (`9aeab2b`, base-10 `int`) and `New`/`newRequestID` in `service/service.go` (base-10 `ParseInt`) |
+| `RESEMBL_SEED` parsed as decimal | A hex/octal spelling silently changing the sampled rows and request ids | `sample_rng` in `resembl/diagnostics.py` (`9aeab2b`, base-10 `int`) and `New`/`newRequestID` in `service/service.go` (base-10 `ParseInt`) |
 | Unparseable `RESEMBL_NOW`/`RESEMBL_SEED` fails fast | A typo silently pinning the clock on read/retry paths, or silently falling back to OS randomness | `resembl/clock.py` `_retry_sleep` (`ed0705b`) raises `ValueError` like `timestamp_now`/`monotonic_now`; `service/service.go` `New` validates both at startup (`ed0705b`, `isISO8601Instant`); `parse_instant` treats `-00:00` as not-an-instant (`9d6f2f0`); both parse `RESEMBL_SEED` as base-10 only (`9aeab2b`), so `0x…`/`0o…` spellings are rejected |
 | Warm-server refusal logged before fallback | A server that only ever answered with `200 {"error": ...}` failing silently in the operator log | `resembl/cli.py` `_server_request` (`1f06887`) logs the envelope at WARNING before returning `None` for the in-process fallback |
 | Go service drains on shutdown | A SIGTERM/SIGINT mid-request orphaning custody slots and engine calls | `service/cmd/resembl-service/main.go` (`1f06887`) `signal.NotifyContext` + `http.Server.Shutdown` with a 30s bound; `ListenAndServe` returns `http.ErrServerClosed` on drain |
@@ -848,9 +849,9 @@ workflow does not re-run either.
 | Docker build context exclusions | `.dockerignore` (root; `service/.dockerignore` mirrors it; `18d825b` adds `benchmarks/`, `*.db-wal`/`-shm`, `*.sqlite3-wal`/`-shm` nested forms) | Local databases, benchmark data, and build output shipped in the service image context (`docker build -f service/Dockerfile .` uses the repository root as context, so Docker reads the root file) |
 | YARA string escaping | `resembl/core.py:989` | A snippet name breaking out of a generated rule string |
 | Config value coercion and range check | `resembl/config.py:157`, `resembl/config.py:74` | A hand-edited config putting a raw TOML type or an out-of-range value into a numeric field |
-| `LIKE` metacharacter escaping | `resembl/cli.py:726`, `resembl/models.py:180` | A checksum prefix like `%` resolving to an arbitrary snippet |
+| `LIKE` metacharacter escaping | `_resolve_checksum` in `resembl/cli.py`, `Snippet.get_by_name` in `resembl/models.py` | A checksum prefix like `%` resolving to an arbitrary snippet |
 | Password masking | `resembl/paths.py:63` | Credentials in a printed URL |
-| Config file lock | `resembl/config.py:235` (`_config_file_lock`, `8e078ed` bounded 5s wait, `TimeoutError` on timeout) | Lost updates between concurrent CLI processes; unbounded wait now fails closed instead of hanging a save |
+| Config file lock | `_config_file_lock` in `resembl/config.py` (`8e078ed` bounded wait, 30 s, `TimeoutError` on timeout) | Lost updates between concurrent CLI processes; unbounded wait now fails closed instead of hanging a save |
 | Dependency CVE floor | `pyproject.toml:34` | The Pygments ReDoS advisory |
 | CI static analysis and dependency review | `.github/workflows/codeql.yml:29` (`language: [ 'python', 'go' ]`), `.github/workflows/dependency-review.yml:50` (`fail-on-severity: moderate`) | Python and Go SAST and dependency review of `main` and of pull requests; the Go tree in `service/` also gets `gofmt`/`go vet`/`go test -race` plus both binary builds via `.github/workflows/service.yml` (`make service-check`, `6921c20`). None of the SAST or dependency review runs on a release tag (R11) |
 | Release SBOM | `.github/workflows/sbom.yml:9` | An inventory of the runtime graph attached to the build, on `main` and on `v*` tags |
@@ -906,9 +907,9 @@ check on any of them.
 
 The config file carries every match parameter. One unvalidated directory
 override (R5) changes what the tool reports, with no signal in the output
-that a non-default configuration is in force, and `RESEMBL_SEED` and
-`RESEMBL_NOW` reach the same result by a route that never touches a path at
-all.
+that a non-default configuration is in force. `RESEMBL_SEED` (the rows
+`stats` samples) and `RESEMBL_NOW` (creation times) change other output by a
+route that never touches a path at all; neither changes match results.
 
 The result cache (`resembl/server.py:618`) is the only thing standing between
 a repeated expensive query and repeated full work. Its SQLite-only version
@@ -982,7 +983,6 @@ port file is read as if the first user had written it.
 `resembl` invocation changes `lsh_threshold`, `ngram_size`, and
 `num_permutations`. The tool does not report that it is running under a
 non-default configuration, so match results change with no visible signal.
-`RESEMBL_SEED` reaches the same place without touching a directory at all.
 
 **Poisoned merge.** A source database with plausible rows and unusable
 fingerprints has them recomputed from its own code
