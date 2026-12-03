@@ -9,6 +9,7 @@ import urllib.request
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, SQLModel, create_engine
 
 import resembl.models  # noqa: F401
@@ -33,7 +34,6 @@ def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monke
             expected = index_digest(session.connection())
         entered = threading.Event()
         release = threading.Event()
-        written = threading.Event()
         result = []
 
         def fake_find(_session, _query, _request):
@@ -62,20 +62,22 @@ def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monke
             client.start()
             assert entered.wait(5)
 
+            # No busy wait: a write the fence blocks fails at once instead of
+            # waiting out a window that a loaded host could also exceed.
+            writer = create_engine(f"sqlite:///{db}", connect_args={"timeout": 0})
+
             def write():
-                with engine.begin() as conn:
+                with writer.begin() as conn:
                     conn.exec_driver_sql(
                         "INSERT INTO app_meta (key,value) VALUES ('test-write','1')"
                     )
-                written.set()
 
-            writer = threading.Thread(target=write)
-            writer.start()
-            assert not written.wait(0.2)
+            with pytest.raises(OperationalError, match="database is locked"):
+                write()
             release.set()
             client.join(5)
-            writer.join(5)
-            assert written.is_set()
+            write()
+            writer.dispose()
             assert result[0]["index_sha256"] == expected
         request = urllib.request.Request(
             f"http://127.0.0.1:{httpd.server_address[1]}/find-pinned",

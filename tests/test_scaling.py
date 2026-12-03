@@ -23,7 +23,6 @@ import random
 import struct
 import tempfile
 import threading
-import time
 import unittest
 from unittest.mock import patch
 
@@ -64,6 +63,7 @@ from resembl.models import (
     minhash_pack,
     minhash_unpack,
 )
+from tests.lock_probe import ReachedLock
 
 ENGINE = create_engine("sqlite:///:memory:")
 
@@ -1162,20 +1162,25 @@ class TestIndexBuild(BaseScalingTest):
                     with lock:
                         drawn.extend(local)
 
-                # A slow construction is what makes the race observable: an
-                # unsynchronized first use lets every thread that arrives
-                # before the first one publishes build its own generator.
+                # The generator is built only once every thread has reached
+                # the sampling lock, so an unsynchronized first use would let
+                # each of them build its own.
                 real_random = random.Random
                 built: list[int] = []
                 build_lock = threading.Lock()
+                probe = ReachedLock(diagnostics._SAMPLE_LOCK, threads=threads)
 
-                def slow_random(seed: int) -> random.Random:
+                def gated_random(seed: int) -> random.Random:
                     with build_lock:
                         built.append(seed)
-                    time.sleep(0.02)
+                    if not probe.all_reached.wait(timeout=30):
+                        raise AssertionError("not every thread reached the sampling lock")
                     return real_random(seed)
 
-                with patch.object(diagnostics.random, "Random", slow_random):
+                with (
+                    patch.object(diagnostics.random, "Random", gated_random),
+                    patch.object(diagnostics, "_SAMPLE_LOCK", probe),
+                ):
                     workers = [threading.Thread(target=draw) for _ in range(threads)]
                     for worker in workers:
                         worker.start()

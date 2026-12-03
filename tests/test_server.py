@@ -2481,24 +2481,27 @@ class TestServerMode(_ServeTestCase):
         the lock, construction happens exactly once while every caller still
         receives identical fingerprints (same seeded permutations).
         """
-        import time as time_mod
         from unittest.mock import patch as mock_patch
 
         import resembl.minhash as minhash_mod
+        import resembl.scoring as scoring_mod
         from resembl.scoring import _MINHASH_TEMPLATES, minhash_new
+        from tests.lock_probe import ReachedLock
 
         num_perm = 97  # unused elsewhere in the suite
         _MINHASH_TEMPLATES.pop(num_perm, None)
         self.addCleanup(_MINHASH_TEMPLATES.pop, num_perm, None)
 
         constructions: list[int] = []
+        probe = ReachedLock(scoring_mod._MINHASH_TEMPLATES_LOCK, threads=8)
 
         class CountingMinHash(minhash_mod.MinHash):
             def __init__(self, *args, **kwargs):
                 constructions.append(1)
-                # Widen the race window so an unlocked check-then-insert is
-                # caught deterministically by the count assertion below.
-                time_mod.sleep(0.05)
+                # Construct only once every caller has missed the cache and
+                # reached the lock, so all eight race for the one template.
+                if not probe.all_reached.wait(timeout=30):
+                    raise AssertionError("not every caller reached the template lock")
                 super().__init__(*args, **kwargs)
 
         barrier = threading.Barrier(8)
@@ -2514,7 +2517,10 @@ class TestServerMode(_ServeTestCase):
             except Exception as exc:
                 errors.append(exc)
 
-        with mock_patch.object(minhash_mod, "MinHash", CountingMinHash):
+        with (
+            mock_patch.object(minhash_mod, "MinHash", CountingMinHash),
+            mock_patch.object(scoring_mod, "_MINHASH_TEMPLATES_LOCK", probe),
+        ):
             threads = [threading.Thread(target=worker) for _ in range(8)]
             for thread in threads:
                 thread.start()

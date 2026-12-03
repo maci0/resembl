@@ -8,11 +8,13 @@ import shutil
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from rapidfuzz import fuzz
 from sqlalchemy.pool import QueuePool
 from sqlmodel import Session, SQLModel, create_engine, select, text
 
+from resembl import lsh as lsh_module
 from resembl.core import (
     code_create_minhash,
     code_tokenize,
@@ -43,6 +45,7 @@ from resembl.models import (
     minhash_jaccard_batch,
     minhash_pack,
 )
+from tests.lock_probe import ReachedLock
 
 # Use an in-memory SQLite database for testing
 DATABASE_URL = "sqlite:///:memory:"
@@ -412,14 +415,16 @@ class TestDBCoreFunctions(_IsolatedDBTest):
             finally:
                 cleaned.set()
 
+        key = os.path.realpath(os.path.join(tmp_dir, "clean.db"))
         with index_build_lock(session):
-            worker = threading.Thread(target=run_clean, daemon=True)
-            worker.start()
-            # A clean that ignored the lock would finish while the rebuild
-            # still held it; the join with a timeout is what turns that into a
-            # failed assertion instead of a hang.
-            worker.join(timeout=2)
-            self.assertFalse(cleaned.is_set())
+            probe = ReachedLock(lsh_module._BUILD_LOCKS[key])
+            with patch.dict(lsh_module._BUILD_LOCKS, {key: probe}):
+                worker = threading.Thread(target=run_clean, daemon=True)
+                worker.start()
+                # The clean has reached the lock this thread holds, so it
+                # cannot have passed it; one that skipped the lock never arrives.
+                self.assertTrue(probe.reached.wait(timeout=30))
+                self.assertFalse(cleaned.is_set())
         self.assertTrue(cleaned.wait(timeout=30))
         worker.join(timeout=30)
         self.assertEqual(errors, [])
@@ -459,15 +464,20 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                             candidates, _matches = snippet_find_matches(session, "MOV EAX, 1\nRET")
                             self.assertGreater(candidates, 0)
                             session.rollback()
+                            key = os.path.realpath(os.path.join(directory, "shared.db"))
                             with index_build_lock(session):
-                                worker = threading.Thread(
-                                    target=run_clean,
-                                    args=(cleaner, started, results, errors, cleaned),
-                                    daemon=True,
-                                )
-                                worker.start()
-                                self.assertTrue(started.wait(timeout=5))
-                                finished_while_locked = cleaned.wait(timeout=2)
+                                probe = ReachedLock(lsh_module._BUILD_LOCKS[key])
+                                with patch.dict(lsh_module._BUILD_LOCKS, {key: probe}):
+                                    worker = threading.Thread(
+                                        target=run_clean,
+                                        args=(cleaner, started, results, errors, cleaned),
+                                        daemon=True,
+                                    )
+                                    worker.start()
+                                    # Reached under the other engine's path spelling,
+                                    # so it is the same fence and still held here.
+                                    self.assertTrue(probe.reached.wait(timeout=30))
+                                    finished_while_locked = cleaned.is_set()
                             worker.join(timeout=30)
                             self.assertFalse(worker.is_alive())
                             self.assertEqual(errors, [])
