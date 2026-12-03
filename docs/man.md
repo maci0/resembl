@@ -217,7 +217,7 @@ Global options go before the subcommand: `resembl --format json find ...`.
     database. Legacy pickle cache files are removed by the next index
     write, not by `clean`. The verified pre-delete backup is taken first; pass `--no-backup` to skip it.
 
-**backup** *DIR* [**--keep** *N*] [**--force**]
+**backup** *DIR* [**--keep** *N*] [**--force**] [**--allow-shared-volume**]
 :   Write a consistent, restorable copy of the default SQLite database
     into *DIR*, pruned to the newest *N* backups (default 7).  Also copies
     the live `config.toml` verbatim to `<backup-stem>.config.toml` beside the
@@ -235,7 +235,8 @@ Global options go before the subcommand: `resembl --format json find ...`.
     Exits 1 when the backup file is complete but its manifest could not
     be written, the published copy fails verification, or the backup
     directory shares a volume with the live database (`shared_volume:
-    true` in JSON output; `--force` accepts the risk); such a backup
+    true` in JSON output, with or without `--force`, which only skips the
+    prompt; `--allow-shared-volume` accepts the risk); such a backup
     is unverified, not safe.  RPO is the time
     since the last verified backup;
     RTO is the time to copy the file back to `assembly.db` and run

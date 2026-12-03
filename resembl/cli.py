@@ -2476,8 +2476,17 @@ def backup(
     ),
     keep: int = typer.Option(7, "--keep", help="Newest backups to retain; older ones are removed."),
     force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
+    allow_shared_volume: bool = typer.Option(
+        False,
+        "--allow-shared-volume",
+        help="Exit 0 when the backup directory shares a volume with the live database.",
+    ),
 ) -> None:
-    """Write a consistent, restorable copy of the database."""
+    """Write a consistent, restorable copy of the database.
+
+    Exits 1 when the backup directory is on the live database's volume (instance
+    loss takes both), with or without ``--force``, unless ``--allow-shared-volume``.
+    """
     _confirm(f"Write a backup of the database to '{directory}'?", force)
     try:
         result = db_backup(state.session, directory, keep=keep)
@@ -2509,12 +2518,13 @@ def backup(
         err_console.print(
             "[red]Error:[/red] Backup directory is on the same volume as the live "
             "database; instance loss takes both. Point the backup at different "
-            "storage (docs/restore.md) or re-run with --force to accept the risk."
-            if not force
+            "storage (docs/restore.md) or re-run with --allow-shared-volume to accept "
+            "the risk."
+            if not allow_shared_volume
             else "[yellow]Warning:[/yellow] Backup directory shares a volume with the "
             "live database; instance loss takes both."
         )
-        if not force:
+        if not allow_shared_volume:
             raise typer.Exit(code=1)
 
 

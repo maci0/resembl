@@ -541,6 +541,24 @@ class TestCLIMerge(BaseCLITest):
             os.unlink(source_path)
 
 
+class TestCLIBackupSharedVolume(BaseCLITest):
+    """A backup beside the live database fails unless the operator accepts the risk by name."""
+
+    def test_force_alone_keeps_a_shared_volume_an_error(self):
+        directory = os.path.join(os.path.dirname(self.db_name), "backups")
+        result = self.run_command(f"backup {directory} --force")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        message = " ".join(result.stderr.split())
+        self.assertIn("same volume", message)
+        self.assertIn("--allow-shared-volume", message)
+
+    def test_allow_shared_volume_accepts_it(self):
+        directory = os.path.join(os.path.dirname(self.db_name), "backups")
+        result = self.run_command(f"backup {directory} --force --allow-shared-volume")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("shares a volume", " ".join(result.stderr.split()))
+
+
 class TestCLIVersion(BaseCLITest):
     """Integration tests for the version command."""
 

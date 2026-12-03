@@ -19,6 +19,11 @@ project follows [Semantic Versioning](https://semver.org/).
   thread while other requests read it, so the documented read-only `POST` endpoints wrote. Restart the server or run
   `resembl reindex`. `snippet_find_matches` takes `build_missing=False` for this and raises
   `resembl.core.IndexMissingError` (an `IndexBuildError`). (D-engines10-516)
+- **Breaking:** `resembl backup` exits 1 when the backup directory shares a volume with the live database even with
+  `--force`, which now only skips the confirmation prompt; the new `--allow-shared-volume` accepts that risk. Every
+  unattended run needs `--force`, so `make backup` and a cron-wrapped `resembl backup DIR --force` could never fail
+  for a mis-mounted directory (the mount absent, the path on the root volume): the backups were green and did not
+  survive instance loss. A co-located backup taken on purpose adds `--allow-shared-volume`. (D-engines10-524)
 - Every CI `uv sync` and `make install` retry a failed sync twice, after 5 s and then 10 s
   (`.github/actions/uv-sync/uv_sync.sh`). uv reads the release-URL atheris wheel's metadata with a suffix range
   request, which GitHub's release storage answers `501 Unsupported client range` with an XHTML page; now and then

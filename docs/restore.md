@@ -31,7 +31,7 @@ the repo. Schedule the operator backup explicitly: `make backup
 BACKUP_DIR=<off-host-dir>` (or cron-wrap `resembl backup <off-host-dir>
 --force`) and keep that directory on different storage from
 `assembly.db` (see Failure-domain notes below). The make target fails
-loudly when `BACKUP_DIR` is unset, when the backup exits non-zero, or
+loudly when `BACKUP_DIR` is unset or shares the live database's volume, when the backup exits non-zero, or
 when the published copy fails verification, so a cron job that never
 ran is visible instead of a silent gap in the restore points.
 
@@ -205,4 +205,8 @@ host) for the backup to protect against anything beyond a deleted file.
 database's filesystem device (`st_dev`), so a co-located backup is a
 visible, accepted risk rather than a silent downgrade; a backup that
 stays on the same device must be paired with an off-host copy to cover
-instance loss.
+instance loss. `resembl backup` exits 1 for such a directory even with
+`--force`, which only skips the confirmation prompt, so `make backup`
+fails the cron job when `BACKUP_DIR` lands on the live volume (an absent
+mount, for example). A co-located backup taken on purpose passes
+`--allow-shared-volume`.

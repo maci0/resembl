@@ -196,7 +196,8 @@ db-test:  ## Run only the PostgreSQL and MySQL integration tests (needs both URL
 # shares the failure domain protects only against a deleted file, not
 # instance loss.  The target fails the cron job loudly — a missing
 # BACKUP_DIR, a non-zero backup exit, or an unverified copy — instead of
-# leaving a silent gap in the restore points.  `resembl backup` already
+# leaving a silent gap in the restore points; a BACKUP_DIR on the live
+# database's volume fails too (`--force` only skips the prompt).  `resembl backup` already
 # verifies the published copy and exits 1 when it cannot be trusted.
 BACKUP_DIR ?=
 BACKUP_KEEP ?= 7

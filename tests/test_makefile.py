@@ -187,6 +187,8 @@ class MakefileShellTests(unittest.TestCase):
                 "backup",
                 str(backup_dir),
                 "--force",
+                # The scratch directory shares the scratch database's volume on purpose.
+                "--allow-shared-volume",
             ]
             subprocess.run(bak, cwd=root, env=env, capture_output=True, text=True, check=True)
             good = min(backup_dir.glob("assembly-*.db"))
