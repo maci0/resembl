@@ -1338,7 +1338,14 @@ class _FindHandler(BaseHTTPRequestHandler):
         return self.request_id
 
     def parse_request(self) -> bool:
-        """Parse headers, refusing ambiguous or unsupported framing before dispatch."""
+        """Parse headers, refusing ambiguous or unsupported framing before dispatch.
+
+        The request counts as in flight from here (its request line is read)
+        until :meth:`handle_one_request` returns, so a drain waits for it.
+        """
+        if not self._in_flight:
+            self._in_flight = True
+            self.server.request_started()  # type: ignore[attr-defined]
         if not super().parse_request():
             return False
         # HTTP/0.9 supplies an empty mapping, with no framing fields to inspect.
@@ -1374,15 +1381,20 @@ class _FindHandler(BaseHTTPRequestHandler):
         self.path = ""
         self._request_start = monotonic_now()
         self._body_read = False
-        super().handle_one_request()
-        if not self._body_read and not self.close_connection:
-            # Handlers that answer before ``_read_body`` (host, route,
-            # content-type and verb refusals) leave body bytes on the
-            # stream; the next request would parse them as a request
-            # line.  Drain them here, keeping the connection reusable, or
-            # close it when the declared length cannot be trusted.
-            if not self._drain_body():
-                self.close_connection = True
+        self._in_flight = False
+        try:
+            super().handle_one_request()
+            if not self._body_read and not self.close_connection:
+                # Handlers that answer before ``_read_body`` (host, route,
+                # content-type and verb refusals) leave body bytes on the
+                # stream; the next request would parse them as a request
+                # line.  Drain them here, keeping the connection reusable, or
+                # close it when the declared length cannot be trusted.
+                if not self._drain_body():
+                    self.close_connection = True
+        finally:
+            if self._in_flight:
+                self.server.request_finished()  # type: ignore[attr-defined]
 
     def _drain_body(self) -> bool:
         """Read and discard an unread request body; False if none remains.
@@ -1422,6 +1434,8 @@ class _FindHandler(BaseHTTPRequestHandler):
     # decide whether the request body still needs draining.
     _body_read: bool = False
     _body_too_large: bool = False
+    # Whether this request is counted on the server's in-flight count.
+    _in_flight: bool = False
 
     def version_string(self) -> str:
         """Return a generic server banner with no interpreter version.
@@ -2229,6 +2243,31 @@ class _FindServer(
         self._handler_slots: threading.BoundedSemaphore = threading.BoundedSemaphore(
             _MAX_HANDLER_THREADS
         )
+        self._in_flight = 0
+        self._in_flight_changed = threading.Condition()
+
+    def request_started(self) -> None:
+        """Count one request whose request line has been read."""
+        with self._in_flight_changed:
+            self._in_flight += 1
+
+    def request_finished(self) -> None:
+        """Uncount a request counted by :meth:`request_started`."""
+        with self._in_flight_changed:
+            self._in_flight -= 1
+            self._in_flight_changed.notify_all()
+
+    def drain(self, timeout: float) -> bool:
+        """Stop accepting, then wait up to *timeout* s for requests in flight to answer.
+
+        Call after ``serve_forever`` has returned and before ``server_close``,
+        which disposes the engine the requests read.  An idle keep-alive
+        connection is not in flight and is not waited for.  Returns whether
+        every request finished.
+        """
+        self.socket.close()
+        with self._in_flight_changed:
+            return self._in_flight_changed.wait_for(lambda: self._in_flight == 0, timeout)
 
     #: ``Host`` values this generation answers to; empty means unrestricted
     #: (a non-loopback bind — see :func:`_loopback_allowed_hosts`).
@@ -2432,7 +2471,7 @@ def serve_token_check(token: str | None, *, stateless: bool) -> None:
         )
 
 
-def _stateless_serve(host: str, port: int, token: str | None) -> ThreadingHTTPServer:
+def _stateless_serve(host: str, port: int, token: str | None) -> _FindServer:
     """Bind a server that holds no database; see :func:`serve`."""
     find_defaults = _find_defaults_load()
     httpd = _FindServer((host, port), _FindHandler)
@@ -2452,7 +2491,7 @@ def _stateless_serve(host: str, port: int, token: str | None) -> ThreadingHTTPSe
 
 def serve(
     db_url: str | None, host: str = "127.0.0.1", port: int = 0, *, token: str | None = None
-) -> ThreadingHTTPServer:
+) -> _FindServer:
     """Start the find server for *db_url* and return the bound HTTP server.
 
     The fingerprint migration (if any) and the LSH index build run once at

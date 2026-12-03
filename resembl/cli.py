@@ -875,6 +875,11 @@ def _render_find_payload(payload: dict) -> None:
         _echo("[yellow]No matches found after ranking.[/yellow]")
 
 
+#: Seconds ``serve`` waits on SIGTERM or Ctrl-C for requests in flight to answer,
+#: the Go service's shutdown bound (``service/cmd/resembl-service/main.go``).
+SERVE_DRAIN_SECONDS = 30
+
+
 @app.command()
 def serve(
     host: str = typer.Option(
@@ -1035,7 +1040,14 @@ def serve(
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        pass
+        try:
+            if not httpd.drain(SERVE_DRAIN_SECONDS):
+                err_console.print(
+                    f"[yellow]Warning:[/yellow] requests still running after "
+                    f"{SERVE_DRAIN_SECONDS}s were cut off at shutdown."
+                )
+        except KeyboardInterrupt:
+            pass  # a second stop signal ends the drain
     finally:
         httpd.server_close()
 

@@ -157,7 +157,9 @@ Global options go before the subcommand: `resembl --format json find ...`.
     is written to the cache directory and removed on exit.  A client that
     times out keeps the port file; only a refused connection (no server
     listening) removes it.  Stop with
-    Ctrl+C.  For repeated queries, the thin client
+    Ctrl+C or SIGTERM: the server stops accepting and answers the requests
+    already in flight, waiting up to 30 s, before it exits; a second signal
+    exits at once.  For repeated queries, the thin client
     `resembl-find --query "…"` (or `python -m resembl.find_client`) is the
     fastest path.  It takes `--query`, `--file`, `--top-n`, `--threshold`,
     `--no-normalization`, `-o` / `--output` and `--json`, and

@@ -60,6 +60,11 @@ project follows [Semantic Versioning](https://semver.org/).
   scratch database. They set only `DATABASE_URL`, which an exported `RESEMBL_DATABASE_URL` outranks, so on such a
   machine the benchmark imported its generated functions into the user's own corpus (and `benchmark_scale.py` also
   served and reindexed it), then deleted only its own empty file. (D-engines10-521)
+- `resembl serve` (and `serve --stateless`) drains on SIGTERM or Ctrl-C: it stops accepting and answers the requests
+  already in flight, for up to 30 s (`resembl.cli.SERVE_DRAIN_SECONDS`, the Go service's bound), before it disposes
+  the engine and exits; a second signal exits at once. It exited at once, so every rolling restart of the engine cut
+  off the similarity calls in flight with no answer. `resembl.server.serve` is annotated with the server class it
+  returns. (D-engines10-505)
 
 ## [5.4.2] - 2026-12-01
 

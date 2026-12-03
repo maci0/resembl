@@ -26,6 +26,10 @@ from tests import process_stop, serve_stop_flags
 #: Distinct ``call f<i>`` lines in the band-keys memory test.
 _DISTINCT_CALLS = 20_000
 
+#: Lines per listing in the serve drain test: enough text-ratio work that the
+#: stopped process would exit before answering if it did not drain.
+_DRAIN_LINES = 6_000
+
 #: Peak traced bytes that test allows: measured 25.7 MB (180.5 MB before passes).
 _BAND_KEYS_PEAK_CEILING = 64 * 1024 * 1024
 
@@ -2969,6 +2973,52 @@ class TestStatelessServe(unittest.TestCase):
                 return response.status, dict(response.headers), response.read()
         except urllib.error.HTTPError as exc:
             return exc.code, dict(exc.headers), exc.read()
+
+    def test_cli_serve_answers_a_request_in_flight_when_stopped(self):
+        """SIGTERM drains: a request already read is answered before the process exits.
+
+        ``Expect: 100-continue`` makes the server confirm it has read the
+        request line and headers, so the stop provably lands mid-request.
+        """
+        import socket
+
+        server = self._cli_serve(token=None)
+        port, _ = self._listening_port(server)
+        listing = "".join(f"mov eax, {i}\n" for i in range(_DRAIN_LINES))
+        body = json.dumps(
+            {"source": listing, "candidates": [listing.replace("eax", "ecx")]}
+        ).encode("utf-8")
+        head = (
+            f"POST /score HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+            "Expect: 100-continue\r\n\r\n"
+        ).encode("ascii")
+        with socket.create_connection(("127.0.0.1", port), timeout=60) as sock:
+            sock.sendall(head)
+            interim = b""
+            while not interim.endswith(b"\r\n\r\n"):
+                interim += sock.recv(1)
+            self.assertIn(b" 100 ", interim.split(b"\r\n", 1)[0])
+            process_stop(server)
+            sock.sendall(body)
+            reply = b""
+            while chunk := sock.recv(65536):
+                reply += chunk
+                head_end = reply.find(b"\r\n\r\n")
+                if head_end < 0:
+                    continue
+                length = int(
+                    next(
+                        line.split(b":", 1)[1]
+                        for line in reply[:head_end].split(b"\r\n")
+                        if line.lower().startswith(b"content-length:")
+                    )
+                )
+                if len(reply) >= head_end + 4 + length:
+                    break
+        self.assertTrue(reply.startswith(b"HTTP/1.1 200 "), reply[:200])
+        self.assertEqual(len(json.loads(reply[reply.find(b"\r\n\r\n") + 4 :])["scores"]), 1)
+        self.assertEqual(server.wait(timeout=60), 0)
 
     def test_cli_serve_stateless_with_token_answers_on_a_non_loopback_bind(self):
         """A token replaces the opt-in and opens the computed endpoints off loopback.

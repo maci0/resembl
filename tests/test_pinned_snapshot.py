@@ -242,7 +242,7 @@ def test_seeded_server_ids_replay_byte_for_byte(tmp_path, monkeypatch):
                 SQLModel.metadata.create_all(engine)
                 httpd = server.serve(f"sqlite:///{db}", port=0)
                 try:
-                    gen = httpd.runtime_generation  # type: ignore[attr-defined]
+                    gen = httpd.runtime_generation
                     first_id = server._seeded_uuid_hex()[:12]
                     return gen, first_id
                 finally:

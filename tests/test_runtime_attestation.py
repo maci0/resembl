@@ -8,7 +8,6 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
 from unittest.mock import patch
 
 import pytest
@@ -49,10 +48,7 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("RESEMBL_CACHE_DIR", str(tmp_path / "cache"))
     engine = create_engine(f"sqlite:///{database}")
     SQLModel.metadata.create_all(engine)
-    httpd = cast(
-        server._FindServer,  # pylint: disable=protected-access
-        server.serve(f"sqlite:///{database}", port=0),
-    )
+    httpd = server.serve(f"sqlite:///{database}", port=0)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
