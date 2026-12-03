@@ -21,8 +21,11 @@ rely on, not just the absence of a crash:
   cannot lose a name;
 * reading the same row twice yields the same answer, so a flaky read
   cannot flip a lookup between hit and miss;
-* the search probe and the name lookup agree: a name the reader
-  accepts is found by the lookup the operator types.
+* the search probe and the name lookup agree: in a row spelled the way
+  resembl writes names (``json.dumps`` of NFC, stripped names), each name
+  the reader accepts is found by ``get_by_name`` and by the name search.
+  Other spellings are only read: the lookup's ``LIKE`` probe reproduces
+  the writer's spelling, so it cannot find them.
 
 Inputs are generated structure-aware: realistic JSON string lists
 drawn from the committed corpus shapes (realistic alias names,
@@ -47,7 +50,7 @@ with atheris.instrument_imports():
 
     from resembl.core import snippet_search_by_name
     from resembl.database import create_db_engine
-    from resembl.models import Snippet
+    from resembl.models import Snippet, name_normalize
 
 #: Realistic alias spellings worth spending runs on.
 _INTERESTING_NAMES = (
@@ -143,7 +146,7 @@ def test_one_input(data):
     """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     stored = _build_document(fdp)
-    _check_snippet_names(stored)
+    names = _check_snippet_names(stored)
 
     # The database readers share the same stored value; a temp-dir
     # database keeps them off the operator's real database.
@@ -173,6 +176,14 @@ def test_one_input(data):
             assert (
                 snippet_search_by_name(session, probe, limit=5) == hits
             ), "name search is not a fixed point"
+            if stored == json.dumps(names) and all(n == name_normalize(n) for n in names):
+                for name in names:
+                    found = Snippet.get_by_name(session, name)
+                    assert found is not None, f"get_by_name missed stored name {name!r}"
+                    hits = snippet_search_by_name(session, name, limit=5)
+                    assert [s.checksum for s in hits] == [
+                        "fuzz-checksum"
+                    ], f"name search missed stored name {name!r}"
         engine.dispose()
 
 
