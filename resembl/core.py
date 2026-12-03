@@ -468,6 +468,10 @@ class IndexBuildError(RuntimeError):
     """
 
 
+class IndexMissingError(IndexBuildError):
+    """Raised by a find told not to build when the index is missing or stale."""
+
+
 class _MergeRetryError(Exception):
     """Internal signal: a chunk collided on the snippet primary key.
 
@@ -1226,6 +1230,7 @@ def snippet_find_matches(
     num_permutations: int = NUM_PERMUTATIONS,
     jaccard_weight: float = 0.4,
     progress: Callable[[int, int], None] | None = None,
+    build_missing: bool = True,
 ) -> tuple[int, list[tuple[Snippet, float]]]:
     """Find and rank matches for a query string.
 
@@ -1236,7 +1241,9 @@ def snippet_find_matches(
 
     Raises :class:`IndexBuildError` when the fingerprint migration or the
     index build fails, so callers can tell "no matches" from "the search
-    could not be answered at all".
+    could not be answered at all".  With ``build_missing=False`` (``serve``,
+    whose requests must not write) a missing index or stale fingerprints
+    raise :class:`IndexMissingError` instead of being rebuilt.
 
     ``progress`` is forwarded to the lazy index build and to a one-time
     automatic reindex (see below) when either is triggered.
@@ -1252,6 +1259,8 @@ def snippet_find_matches(
     # older algorithm, recompute them once so queries never silently mix
     # fingerprint formats.
     if fingerprints_need_reindex(session, ngram_size, num_permutations):
+        if not build_missing:
+            raise IndexMissingError("the stored fingerprints need a reindex")
         num_snippets = session.exec(
             select(func.count(Snippet.checksum))  # type: ignore[arg-type]
         ).one()
@@ -1271,6 +1280,8 @@ def snippet_find_matches(
 
     lsh = lsh_cache_load(session, threshold, num_permutations)
     if not lsh:
+        if not build_missing:
+            raise IndexMissingError("the LSH index is missing")
         lsh = lsh_index_build(session, threshold, num_permutations, progress=progress)
         if lsh:
             lsh_cache_save(session, threshold, num_permutations)

@@ -13,6 +13,12 @@ project follows [Semantic Versioning](https://semver.org/).
   quadratic in length and the only bound was the 8 MiB body: two 80,000-line listings took 15.6 s of CPU in one
   handler thread, which went on after the caller gave up. A caller with longer listings splits or truncates them
   before scoring. (D-engines10-002)
+- **Breaking:** `resembl serve`'s `/find` and `/find-batch` answer `503` `{"error": "index missing; restart or
+  reindex"}` when another process dropped the index (`resembl clean`) or left the fingerprints stale (`merge`,
+  `reindex` at other settings), where they rebuilt the shared index or reindexed every fingerprint inside the request
+  thread while other requests read it, so the documented read-only `POST` endpoints wrote. Restart the server or run
+  `resembl reindex`. `snippet_find_matches` takes `build_missing=False` for this and raises
+  `resembl.core.IndexMissingError` (an `IndexBuildError`). (D-engines10-516)
 - Every CI `uv sync` and `make install` retry a failed sync twice, after 5 s and then 10 s
   (`.github/actions/uv-sync/uv_sync.sh`). uv reads the release-URL atheris wheel's metadata with a suffix range
   request, which GitHub's release storage answers `501 Unsupported client range` with an XHTML page; now and then

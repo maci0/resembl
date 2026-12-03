@@ -171,6 +171,25 @@ class TestServerMode(_ServeTestCase):
 
     snippet_count = 100
 
+    def test_find_answers_503_and_writes_nothing_when_the_index_is_dropped(self):
+        """POST stays read-only: a dropped index is not rebuilt inside a request."""
+        from resembl.core import db_clean
+        from resembl.lsh import lsh_meta_get
+
+        port = self._start_server()
+        db_clean(self._session)  # what `resembl clean` does from another process
+        self.assertIsNone(lsh_meta_get(self._session))
+        for path, body in (
+            ("/find", {"query": "push ebx\nmov eax, 3\npop ebx\nret"}),
+            ("/find-batch", {"queries": ["push ebx\nret"]}),
+        ):
+            with self.subTest(path=path):
+                status, reply = _post_json_status(port, path, body)
+                self.assertEqual(status, 503)
+                self.assertEqual(reply["error"], "index missing; restart or reindex")
+        self._session.expire_all()
+        self.assertIsNone(lsh_meta_get(self._session))
+
     def test_startup_skips_current_index_rebuild(self):
         """serve does not rebuild an already-current index on restart.
 
@@ -1846,6 +1865,7 @@ class TestServerMode(_ServeTestCase):
         from resembl.server import _find_one
 
         query = "push ebx\nmov eax, 5\npop ebx\nret"
+        snippet_find_matches(self._session, "push ebx\nret")  # the index serve builds at startup
         omitted = _find_one(self._session, {"query": query}, query)
         nulled = _find_one(
             self._session,
@@ -1961,6 +1981,7 @@ class TestServerMode(_ServeTestCase):
         )
 
         _RESULT_CACHE.clear()
+        snippet_find_matches(self._session, "push ebx\nret")  # the index serve builds at startup
         self.addCleanup(_RESULT_CACHE.clear)
 
         def find(query: str) -> dict:
@@ -2018,6 +2039,7 @@ class TestServerMode(_ServeTestCase):
         from resembl.server import _INFLIGHT, _RESULT_CACHE, _find_one
 
         _RESULT_CACHE.clear()
+        snippet_find_matches(self._session, "push ebx\nret")  # the index serve builds at startup
         self.addCleanup(_RESULT_CACHE.clear)
         _INFLIGHT.clear()
         self.addCleanup(_INFLIGHT.clear)
@@ -2100,6 +2122,7 @@ class TestServerMode(_ServeTestCase):
         from resembl.server import _RESULT_CACHE, _db_version, _find_one
 
         _RESULT_CACHE.clear()
+        snippet_find_matches(self._session, "push ebx\nret")  # the index serve builds at startup
         self.addCleanup(_RESULT_CACHE.clear)
         query = "push ebx\nmov eax, 5\npop ebx\nret"
         _db_version(self._session)  # warm the probe
@@ -2221,6 +2244,8 @@ class TestServerMode(_ServeTestCase):
                 for i in range(5)
             ]
             snippet_add_batch(other_session, [x for x in items if x])
+            # A restored copy carries its index tables; a request never builds one.
+            snippet_find_matches(other_session, query, top_n=5)
         other_engine.dispose()
         shutil.copyfile(other, self._db)
         for suffix in ("-wal", "-shm"):
@@ -3444,6 +3469,7 @@ class TestResultCacheCoherence(unittest.TestCase):
                 for i in range(20)
             ],
         )
+        snippet_find_matches(self._session, "push ebx\nret")  # the index serve builds at startup
 
     def _write_from_another_process(self, code: str) -> None:
         """Commit a snippet on a connection the serving engine does not own."""

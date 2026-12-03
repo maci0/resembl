@@ -158,6 +158,12 @@ requests read it. Restart the server with the wanted settings (they come
 from the same `config.toml` the CLI and the thin client read, so a matching
 client needs no changes).
 
+When another process drops the index (`resembl clean`) or leaves the
+fingerprints needing a reindex (`merge`, `reindex` at other settings), `/find`
+and `/find-batch` answer `503` with
+`{"error": "index missing; restart or reindex"}` instead of rebuilding it
+inside the request; restart the server, or run `resembl reindex`.
+
 Unknown fields are ignored. `Content-Type` must be `application/json` when
 present, and the body must be a JSON object no larger than 8 MiB.
 On every route, `Content-Length` may occur only once and `Transfer-Encoding`

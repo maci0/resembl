@@ -119,6 +119,9 @@ With `normalize=False` the candidates still come from the normalized index; each
 candidate's stored code is fingerprinted again from raw tokens, in chunks of 256,
 and kept only when that Jaccard reaches `threshold`, so this path reads the code
 of every candidate.
+A missing index or stale fingerprints are rebuilt on the call; with
+`build_missing=False` (what `serve` passes) they raise `IndexMissingError`, an
+`IndexBuildError`, instead.
 
 ### `snippet_compare(session, checksum1: str, checksum2: str) → dict | None`
 Compare two snippets. Returns Jaccard similarity, Levenshtein score, hybrid score, CFG similarity, and shared normalized token count, or `None` when either checksum is not in the database.

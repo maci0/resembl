@@ -45,6 +45,7 @@ from .clock import monotonic_now
 from .config import ResemblConfig
 from .core import (
     IndexBuildError,
+    IndexMissingError,
     db_reindex,
     snippet_find_matches,
     snippet_matches_payload,
@@ -640,8 +641,16 @@ def _find_one(
         return payload
 
 
+#: The ``503`` body of a find whose index another process dropped, or whose
+#: fingerprints it left stale: a request never rebuilds (POST is read-only).
+_INDEX_MISSING = "index missing; restart or reindex"
+
+
 def _find_uncached(session: Session, query: str, request: _FindRequest) -> dict:
-    """Run one find and serialize it, bypassing the result cache."""
+    """Run one find and serialize it, bypassing the result cache.
+
+    Raises :class:`IndexMissingError` instead of rebuilding a missing index.
+    """
     num_candidates, matches = snippet_find_matches(
         session,
         query,
@@ -651,6 +660,7 @@ def _find_uncached(session: Session, query: str, request: _FindRequest) -> dict:
         ngram_size=request.ngram_size,
         num_permutations=request.num_permutations,
         jaccard_weight=request.jaccard_weight,
+        build_missing=False,
     )
     return snippet_matches_payload(num_candidates, matches)
 
@@ -1889,6 +1899,9 @@ class _FindHandler(BaseHTTPRequestHandler):
             # Parameter validation: the caller's request, not the server.
             self._respond(400, {"error": str(exc)})
             return
+        except IndexMissingError:
+            self._respond(503, {"error": _INDEX_MISSING})
+            return
         except Exception:  # pragma: no cover - defensive
             # A long-lived serve process prints nothing per request (see
             # ``log_message``): without this record, 500s are completely
@@ -2092,6 +2105,8 @@ class _FindHandler(BaseHTTPRequestHandler):
                         # a server fault: answered per query so the rest of
                         # the batch still completes.
                         results.append({"query": query, "error": str(exc)})
+                    except IndexMissingError:
+                        raise  # every query would fail alike: the whole batch is 503
                     except Exception as exc:  # isolate per-query failures
                         # Exception type + truncated message only: the query
                         # text is client-controlled, keep it out of logs.
@@ -2108,6 +2123,9 @@ class _FindHandler(BaseHTTPRequestHandler):
                         results.append(
                             {"query": query, "error": "internal error while processing this query"}
                         )
+        except IndexMissingError:
+            self._respond(503, {"error": _INDEX_MISSING})
+            return
         except Exception:
             # Malformed container or session/pool failure — answer 500 rather
             # than dropping the connection with a handler-thread traceback.
