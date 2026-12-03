@@ -111,8 +111,11 @@ resembl normalizes registers from multiple architectures:
 - **MIPS:** `$t0`, `$ra`, `$f1` → `REG`
 - **RISC-V:** `a0`, `s1`, `t3`, `fa7` → `REG`
 
-This means a function compiled for ARM and x86 with the same structure will
-have high similarity scores.
+This means two builds for one architecture that differ only in register
+allocation score as similar. It does not make an ARM and an x86 build of the
+same function similar: their mnemonics and operands differ (ARM `#`
+immediates are dropped, and `fp` is not a register token on the ARM path), so
+a two-argument add written for each scores a hybrid 31.9 in `compare`.
 
 ## Using as a Python Library
 

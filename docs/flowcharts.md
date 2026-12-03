@@ -55,8 +55,14 @@ graph LR
         A -->|no server / fallback| B{Normalize Query & Generate MinHash}
     end
 
+    subgraph "Fingerprint Check"
+        B --> R{Stored fingerprint stamps match ngram_size / num_permutations?}
+        R -- No --> RX[Reindex every stored fingerprint and stamp, written to the DB]
+        RX --> C
+    end
+
     subgraph "LSH Index"
-        B --> C{Load DB-backed LSH Index}
+        R -- Yes --> C{Load DB-backed LSH Index}
         C -- Missing / params changed --> D{Build LSH Index from Stored MinHash Fingerprints}
         D --> F[LSH Index Ready]
         C -- Ready --> F
@@ -74,8 +80,13 @@ graph LR
 ```
 
 The index lives in ordinary database tables (`lsh_bucket`) on any supported
-backend (SQLite, PostgreSQL, MySQL/MariaDB, DuckDB), so lookups stay flat
-regardless of database size.  Candidate scoring is vectorized (one SIMD
+backend (SQLite, PostgreSQL, MySQL/MariaDB, DuckDB).  A lookup reads only the
+buckets the query's bands select, not every fingerprint, but it is not
+constant-time: crowded buckets raise the candidate count and the scoring work
+(README, "Properties behind these measurements").  An in-process `find`
+writes to the database twice over: the reindex above when the fingerprint
+stamps disagree with the configuration, and the index build when it is
+missing or was built at other parameters.  Candidate scoring is vectorized (one SIMD
 numpy pass over all candidate fingerprints) with an early exit that skips
 the Levenshtein call for candidates that cannot beat the current top-N.
 

@@ -437,7 +437,6 @@ host's `TZ` moved under me.
 - `resembl find --query "MOV EAX, EBX"` returns that snippet among the results.
 - Each result includes a similarity score.
 
-Status colors follow the shared Relumea Brand palette: LIBRARY is mulberry
-origin attribution; SIZE_MISMATCH uses the failure color; LIVE indicates active
-processing and is excluded from verification-result legends. CLI role colors
-come from Brand's portable palette, with no-color and machine output preserved.
+Color carries two roles (`resembl/theme.py`): table titles and panel borders
+wear the brand green, and errors, warnings and the `find` score tiers use the
+shared Relumea role palette. No-color modes and machine output stay plain.

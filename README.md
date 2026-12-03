@@ -59,7 +59,7 @@ Run the CLI through uv or invoke `resembl` directly after activating the virtual
 uv run --locked resembl add my_memcpy "MOV EAX, EBX"
 
 # Or, after activating the virtual environment, you can call it directly
-resembl find --query "MOV EAX"
+resembl find --query "MOV EAX, EBX"
 
 # Bulk-import a large directory in parallel (default: adaptive, one worker
 # per ~100 files, capped at the CPU count; small directories stay single-
