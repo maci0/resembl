@@ -121,7 +121,8 @@ Global options go before the subcommand: `resembl --format json find ...`.
 
 **compare** *CHECKSUM1* *CHECKSUM2*
 :   Compare two snippets side-by-side (similarity metrics and a code
-    diff).  Accepts checksum prefixes.
+    diff).  Accepts checksum prefixes.  The hybrid score uses the configured
+    `jaccard_weight`, as `find` does.
 
 ### Bulk Operations
 

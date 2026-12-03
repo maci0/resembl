@@ -2365,7 +2365,14 @@ def compare(
         raise typer.Exit(code=1)
 
     try:
-        comparison = snippet_compare(state.session, resolved1, resolved2)
+        comparison = snippet_compare(
+            state.session,
+            resolved1,
+            resolved2,
+            ngram_size=state.config.ngram_size,
+            num_permutations=state.config.num_permutations,
+            jaccard_weight=state.config.jaccard_weight,
+        )
     except ValueError as e:
         # e.g. a corrupt fingerprint (disk rot) — report cleanly, no traceback.
         err_console.print(f"[red]Error:[/red] {_display(str(e))}")

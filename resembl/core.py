@@ -1885,8 +1885,20 @@ def snippet_get(session: Session, checksum: str) -> Snippet | None:
     return Snippet.get_by_checksum(session, checksum)
 
 
-def snippet_compare(session: Session, checksum1: str, checksum2: str) -> dict | None:
-    """Compare two snippets and return similarity metrics."""
+def snippet_compare(
+    session: Session,
+    checksum1: str,
+    checksum2: str,
+    *,
+    ngram_size: int = 3,
+    num_permutations: int = NUM_PERMUTATIONS,
+    jaccard_weight: float = 0.4,
+) -> dict | None:
+    """Compare two snippets and return similarity metrics.
+
+    Takes the settings :func:`snippet_find_matches` ranks with, so ``compare``
+    and ``find`` give one pair the same hybrid score.
+    """
     from rapidfuzz import fuzz
 
     snippet1 = snippet_get(session, checksum1)
@@ -1907,14 +1919,16 @@ def snippet_compare(session: Session, checksum1: str, checksum2: str) -> dict | 
         try:
             return snippet.get_minhash_obj()
         except ValueError:
-            return code_create_minhash(snippet.code)
+            return code_create_minhash(
+                snippet.code, ngram_size=ngram_size, num_perm=num_permutations
+            )
 
     m1 = _minhash_or_recomputed(snippet1)
     m2 = _minhash_or_recomputed(snippet2)
     jaccard_similarity = m1.jaccard(m2)
 
     levenshtein_score = fuzz.ratio(snippet1.code, snippet2.code)
-    hybrid = score_hybrid(jaccard_similarity, levenshtein_score)
+    hybrid = score_hybrid(jaccard_similarity, levenshtein_score, jaccard_weight)
 
     tokens1 = set(code_tokenize(snippet1.code, normalize=True))
     tokens2 = set(code_tokenize(snippet2.code, normalize=True))

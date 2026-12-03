@@ -218,6 +218,26 @@ class TestCLICommands(BaseCLITest):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("No snippet found matching", result.stderr)
 
+    def test_compare_hybrid_score_uses_the_configured_jaccard_weight(self):
+        """``compare`` and ``find`` give one pair the same hybrid score."""
+        query = "MOV EAX, 1\nADD EAX, 2\nRET"
+        with Session(self.engine) as session:
+            snippet_add(session, "first", "MOV EAX, 1\nADD EAX, 2\nRET")
+            snippet_add(session, "second", "MOV EAX, 1\nADD EAX, 2\nPUSH EBX\nRET")
+            first = Snippet.get_by_name(session, "first").checksum
+            second = Snippet.get_by_name(session, "second").checksum
+        with tempfile.TemporaryDirectory() as cfgdir:
+            with open(os.path.join(cfgdir, "config.toml"), "w", encoding="utf-8") as f:
+                f.write("jaccard_weight = 0.8\n")
+            env = {"RESEMBL_CONFIG_DIR": cfgdir}
+            found = self.run_command(f"--format json find --query '{query}'", extra_env=env)
+            compared = self.run_command(f"--format json compare {first} {second}", extra_env=env)
+        self.assertEqual(found.returncode, 0, found.stderr)
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        scores = {m["checksum"]: m["score"] for m in json.loads(found.stdout)["matches"]}
+        hybrid = json.loads(compared.stdout)["comparison"]["hybrid_score"]
+        self.assertAlmostEqual(hybrid, scores[second], places=6)
+
     def test_add_command(self):
         """Test the add command."""
         result = self.run_command("add new_snippet 'MOV EBX, 2'")

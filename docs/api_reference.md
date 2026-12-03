@@ -123,8 +123,8 @@ A missing index or stale fingerprints are rebuilt on the call; with
 `build_missing=False` (what `serve` passes) they raise `IndexMissingError`, an
 `IndexBuildError`, instead.
 
-### `snippet_compare(session, checksum1: str, checksum2: str) → dict | None`
-Compare two snippets. Returns Jaccard similarity, Levenshtein score, hybrid score, CFG similarity, and shared normalized token count, or `None` when either checksum is not in the database.
+### `snippet_compare(session, checksum1: str, checksum2: str, *, ngram_size: int = 3, num_permutations: int = NUM_PERMUTATIONS, jaccard_weight: float = 0.4) → dict | None`
+Compare two snippets. Returns Jaccard similarity, Levenshtein score, hybrid score, CFG similarity, and shared normalized token count, or `None` when either checksum is not in the database. The keyword settings are the ones `snippet_find_matches` ranks with: the hybrid score uses `jaccard_weight`, and a fingerprint recomputed from code (a corrupt stored one) uses `ngram_size` and `num_permutations`.
 
 ### `shingle_weight(shingle: str) → int`
 Return the insertion weight for a shingle: 3 (rare instruction), 1 (all common), or 2 (default).
