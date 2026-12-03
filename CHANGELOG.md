@@ -39,6 +39,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `resembl merge` stores a new snippet's names as `add` does (NFC, surrounding whitespace removed, JSON-encoded) instead of copying the source's `names` text. A source spelling names as raw UTF-8, padded, or with a needless escape left names that `Snippet.get_by_name` could not find. (D-engines10-530)
 - `fuzzers/fuzz_snippet_names.py` asserts what its docstring promised: in a row spelled the way resembl writes names, `Snippet.get_by_name` and `snippet_search_by_name` find each accepted name. It checked only types and repeatability with a random probe. (D-engines10-514)
 - `fuzzers/fuzz_pinned_snapshot.py` stores a fuzzed `Inf` as `lsh_meta.threshold` and asserts `index_digest` refuses it with `ValueError`, and writes the other fuzzed scalars to `app_meta`. Its guard (`isinstance(..., object)`) was always false, so neither insert ran. (D-engines10-513)
 - `fuzzers/fuzz_http_handler.py` reports a `500` as an undocumented status, as its docstring says; it accepted one, so a request that made a handler raise passed the fuzzer. (D-engines10-511)

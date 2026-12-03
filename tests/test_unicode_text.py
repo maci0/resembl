@@ -278,6 +278,31 @@ class TestNameNormalization(BaseDBTest):
         stored = self.session.exec(select(Snippet.names)).all()
         self.assertEqual(json.loads(stored[0]), ["unused", _NFC_NAME])
 
+    def test_merged_new_snippet_names_are_found_by_lookup(self):
+        """A source row's names are written as resembl writes them, not copied verbatim.
+
+        ``get_by_name`` probes the stored JSON spelling, so a name stored as raw
+        UTF-8, padded, or with a needless escape was found by search only.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_path = os.path.join(tmpdir, "source.db")
+            source_engine = create_engine(f"sqlite:///{source_path}")
+            SQLModel.metadata.create_all(source_engine)
+            with Session(source_engine) as source_session:
+                source_snippet = snippet_add(source_session, "seed", "MOV EBX, 2")
+                source_snippet.names = '["café", "  pad", "\\u0041bc", "café"]'
+                source_session.add(source_snippet)
+                source_session.commit()
+            source_engine.dispose()
+
+            result = db_merge(self.session, source_path)
+
+        self.assertEqual(result["added"], 1)
+        for name in ("café", "pad", "Abc"):
+            self.assertIsNotNone(Snippet.get_by_name(self.session, name), name)
+        stored = self.session.exec(select(Snippet.names)).one()
+        self.assertEqual(stored, json.dumps(["café", "pad", "Abc"]))
+
 
 class TestYaraStringEscape(unittest.TestCase):
     """A control character must not shorten the pattern it sits in."""

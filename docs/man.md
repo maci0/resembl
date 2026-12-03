@@ -270,7 +270,8 @@ Global options go before the subcommand: `resembl --format json find ...`.
     `duckdb:///file.db`).  The verified pre-merge backup is taken first
     (SQLite only); pass `--no-backup` to skip it. On a terminal it asks
     for confirmation unless `--force` is given; off a terminal it
-    requires `--force`.
+    requires `--force`.  A new snippet's names are stored as `add` stores
+    them (NFC, surrounding whitespace removed).
 
 ### Naming & Tags
 

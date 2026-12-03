@@ -777,9 +777,9 @@ def _string_list_or_none(raw: str | None) -> list[str] | None:
 def _source_lists_or_none(source_snippet: Snippet) -> tuple[list[str], list[str]] | None:
     """Return a merge source's ``(names, tags)``, or ``None`` if either is corrupt.
 
-    Both columns are copied verbatim into the destination, so unreadable
-    metadata is rejected (with the same warning the merge paths emit) before
-    it poisons the destination.
+    Both columns are written into the destination (tags verbatim, names
+    re-encoded), so unreadable metadata is rejected (with the same warning
+    the merge paths emit) before it poisons the destination.
     """
     names = _string_list_or_none(source_snippet.names)
     tags = _string_list_or_none(source_snippet.tags)
@@ -3752,7 +3752,8 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
     any backend with its driver installed can be a source.
 
     Deduplicates by checksum:
-    - New snippets (unique checksum) are inserted.
+    - New snippets (unique checksum) are inserted, their names stored as
+      ``snippet_add`` stores them (NFC, stripped, JSON-encoded).
     - Existing snippets gain any new names and tags from the source.
     - Collections from the source are created if they don't exist.
     - Source rows with corrupt names/tags metadata (not a JSON array) are
@@ -3881,7 +3882,8 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
 
         def record_new(source_snippet: Snippet) -> None:
             nonlocal added, skipped
-            if _source_lists_or_none(source_snippet) is None:
+            lists = _source_lists_or_none(source_snippet)
+            if lists is None:
                 skipped += 1
                 return
             # A source row may name a collection the source has no row for
@@ -3933,7 +3935,9 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
             new_rows.append(
                 {
                     "checksum": source_snippet.checksum,
-                    "names": source_snippet.names,
+                    # Re-encoded as every writer does: get_by_name probes
+                    # that spelling, so a verbatim copy could be unfindable.
+                    "names": json.dumps(_merge_names([], lists[0])),
                     "code": source_snippet.code,
                     "minhash": packed,
                     "tags": source_snippet.tags,
