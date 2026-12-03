@@ -40,6 +40,14 @@ project follows [Semantic Versioning](https://semver.org/).
   created under the normalized name and the snippet row kept the source's spelling, so the destination's foreign key
   refused the insert, and the merge answered "merge collided with a concurrent writer" with no other writer and
   kept the 5,000-row chunks it had already committed. (D-engines10-501)
+- `resembl merge` checks each source row's checksum against its code. The checksum was copied as the primary key
+  unchecked, so a source could store any code under the checksum of other code; a later `resembl add` of that other
+  code then became an alias of the planted row, and `find`, `show` and `export` answered the planted code under the
+  user's name. A row keyed by the checksum its code has today merges as before. A row keyed by the checksum its code
+  had before 4.0.0 collapsed whitespace (4.0.0 kept such rows unmigrated) merges into the destination's row under that
+  same key when there is one, and otherwise under today's checksum, joining any row of the same code the merge already
+  holds. A row matching neither is skipped, with a warning and in `skipped`. A source written before 3.0.0's NFC
+  checksums keeps its non-ASCII rows out until it is re-imported, as that release required. (D-engines10-502)
 
 ## [5.4.2] - 2026-12-01
 

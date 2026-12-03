@@ -93,6 +93,7 @@ from .scoring import (
     minhash_pack,
     normalize_unicode,
     score_hybrid,
+    string_checksum_pre_4,
 )
 
 # Re-exported for external backward compatibility only; not used in this
@@ -823,6 +824,13 @@ def _snippet_codes_by_checksums(session: Session, checksums: list[str]) -> dict[
 #: statement to the SQLite driver-level tuple to the DuckDB literal list.
 _SNIPPET_COLUMNS = ("checksum", "names", "code", "minhash", "tags", "collection")
 _SNIPPET_COLUMN_LIST = ", ".join(_SNIPPET_COLUMNS)
+
+
+def _snippet_rekeyed(snippet: Snippet, checksum: str) -> Snippet:
+    """A transient copy of *snippet* under *checksum*; *snippet*'s session never sees it."""
+    columns = {column: getattr(snippet, column) for column in _SNIPPET_COLUMNS}
+    return Snippet(**{**columns, "checksum": checksum})
+
 
 #: Parameterized template for one snippet row (the executemany path).
 _SNIPPET_INSERT_SQL = (
@@ -3724,6 +3732,10 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
     - Collections from the source are created if they don't exist.
     - Source rows with corrupt names/tags metadata (not a JSON array) are
       skipped with a warning, like rows with unusable fingerprints.
+    - A source row keyed by the checksum its code had before 4.0.0 merges
+      into a destination row under that key, else under today's checksum;
+      a row whose checksum matches neither form of its code is skipped with
+      a warning: the checksum is the key every later add dedups on.
 
     Returns a dict with counts of added, updated, and skipped snippets.
     """
@@ -3804,7 +3816,13 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
         # time.  The chunk's returned rows ARE the merge rows, so there is
         # no second fetch, and the chunked INs replace both the preload and
         # the per-overlap ``session.get`` (the N+1 fixed earlier).
-        merge_chunk: list[Snippet] = []
+        # Each source row with the checksum its code has today.
+        merge_chunk: list[tuple[Snippet, str]] = []
+        # Keys of rows added this merge and not yet flushed.  A row re-keyed
+        # from its pre-4.0.0 checksum can meet another row of the same source
+        # on its current key, which must merge into that row, not insert twice.
+        pending_keys: set[str] = set()
+        rekeyed = 0
 
         # New rows are flushed to the database in chunks so a mostly-new
         # merge stays flat in memory regardless of source size.
@@ -3833,6 +3851,7 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
             if index_threshold is not None:
                 lsh_pickle_cache_remove(index_threshold)
             new_rows.clear()
+            pending_keys.clear()
             added_minhashes.clear()
 
         def record_new(source_snippet: Snippet) -> None:
@@ -3898,20 +3917,37 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
             )
             added += 1
             added_minhashes.append((source_snippet.checksum, packed))
+            pending_keys.add(source_snippet.checksum)
             if len(new_rows) >= merge_flush_size:
                 flush_new_rows()
 
         def flush_merge_chunk() -> None:
-            nonlocal updated, skipped
+            nonlocal updated, skipped, rekeyed
             if not merge_chunk:
                 return
-            local_rows = _snippets_by_checksums(session, [s.checksum for s in merge_chunk])
-            for source_snippet in merge_chunk:
+            local_rows = _snippets_by_checksums(
+                session, sorted({k for s, key in merge_chunk for k in (s.checksum, key)})
+            )
+            # Keys this chunk added: a flush mid-chunk takes them out of
+            # pending_keys, and local_rows was read before they existed.
+            added_here: set[str] = set()
+            for source_snippet, key in merge_chunk:
+                # A pre-4.0.0 key the destination also holds merges into
+                # that row; otherwise the row is merged under its current key.
                 existing = local_rows.get(source_snippet.checksum)
+                if existing is None:
+                    existing = local_rows.get(key)
+                if existing is None and (key in pending_keys or key in added_here):
+                    flush_new_rows()
+                    existing = session.get(Snippet, key)
                 if existing is None:
                     # Not in the local database (or vanished concurrently) —
                     # treat as new, matching the old fallback.
+                    if source_snippet.checksum != key:
+                        rekeyed += 1
+                        source_snippet = _snippet_rekeyed(source_snippet, key)
                     record_new(source_snippet)
+                    added_here.add(key)
                     continue
                 src_lists = _source_lists_or_none(source_snippet)
                 if src_lists is None:
@@ -3974,10 +4010,26 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
 
         # Import snippets (streaming, so memory stays bounded for big sources)
         for source_snippet in Snippet.stream_all(source_session):
-            merge_chunk.append(source_snippet)
+            # The checksum is the key every later add dedups on, so a row
+            # keyed by another code's checksum would capture that code.  The
+            # key 4.0.0 left on older rows is valid and is moved to today's.
+            lexed = snippet_lex(source_snippet.code or "")
+            if lexed is None or (
+                source_snippet.checksum != lexed[0]
+                and source_snippet.checksum != string_checksum_pre_4(source_snippet.code)
+            ):
+                logger.warning(
+                    "Skipping source snippet %s: the checksum is not its code's.",
+                    source_snippet.checksum,
+                )
+                skipped += 1
+                continue
+            merge_chunk.append((source_snippet, lexed[0]))
             if len(merge_chunk) >= _CHECKSUM_CHUNK_SIZE:
                 flush_merge_chunk()
         flush_merge_chunk()
+        if rekeyed:
+            logger.info("Merged %d source snippets under their post-4.0.0 checksums.", rekeyed)
 
         # Persist any remaining new rows.  ``record_new`` flushes in chunks
         # (see below) so a mostly-new merge never accumulates the whole new

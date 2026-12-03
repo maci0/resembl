@@ -19,6 +19,11 @@ from resembl.core import collection_create, snippet_add, string_checksum
 from tests import process_stop, serve_stop_flags
 from tests.test_cli import BaseCLITest
 
+#: Checksums the code at ``975156c^`` (after 3.12.0, the last before 4.0.0 collapsed
+#: whitespace) gives the two merge-test listings, computed by that code itself.
+_PRE_4_CHECKSUM_PUSH_ESI = "043d4ca40fb93e7d50ebc5441080f736ef8145f655beda9435a8d96e5464828e"
+_PRE_4_CHECKSUM_MOV_EAX_2 = "c9727a64f06ca54e0599941dae6a96d73fd397ff133b6dce94bf578874e946a7"
+
 
 class TestCLIFindBatch(BaseCLITest):
     """find-batch processes many queries in one invocation."""
@@ -368,6 +373,122 @@ class TestCLIMerge(BaseCLITest):
             self.assertEqual(json.loads(result.stdout)["added"], 1)
             with Session(self.engine) as session:
                 self.assertEqual(Snippet.get_by_name(session, "source_func").collection, "café")
+        finally:
+            os.unlink(source_path)
+
+    def test_merge_skips_a_row_whose_checksum_is_not_its_code(self):
+        """A source row keyed by another code's checksum cannot capture that code."""
+        from sqlalchemy import text
+        from sqlmodel import create_engine
+
+        from resembl.core import snippet_lex
+        from resembl.models import Snippet
+
+        lexed = snippet_lex("mov ecx, 7\nret")
+        assert lexed is not None
+        planted_key = lexed[0]
+        source_path = self._create_source_db()
+        src_engine = create_engine(f"sqlite:///{source_path}")
+        with src_engine.begin() as connection:
+            connection.execute(text("UPDATE snippet SET checksum = :c"), {"c": planted_key})
+        src_engine.dispose()
+        try:
+            result = self.run_command(f"--format json merge --force --no-backup {source_path}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            reply = json.loads(result.stdout)
+            self.assertEqual((reply["added"], reply["skipped"]), (0, 1))
+            with Session(self.engine) as session:
+                self.assertIsNone(session.get(Snippet, planted_key))
+        finally:
+            os.unlink(source_path)
+
+    def _legacy_source_db(self, rows: list[tuple[str, str, str]]) -> str:
+        """A source DB holding ``(name, code, checksum)`` rows under the given keys."""
+        from sqlalchemy import text
+        from sqlmodel import SQLModel, create_engine
+
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        src_engine = create_engine(f"sqlite:///{tmp.name}")
+        SQLModel.metadata.create_all(src_engine)
+        for name, code, checksum in rows:
+            with Session(src_engine) as session:
+                added = snippet_add(session, name, code)
+                assert added is not None
+                current = added.checksum
+            with src_engine.begin() as connection:
+                connection.execute(
+                    text("UPDATE snippet SET checksum = :new WHERE checksum = :old"),
+                    {"new": checksum, "old": current},
+                )
+        src_engine.dispose()
+        return tmp.name
+
+    def test_merge_moves_a_pre_4_row_to_its_current_checksum(self):
+        """A row stored before 4.0.0 under the old whitespace rule merges, re-keyed."""
+        from resembl.core import snippet_lex
+        from resembl.models import Snippet
+
+        code = "push    esi\nmov     esi, dword [esp+0CH]\npop     esi\nret\n"
+        lexed = snippet_lex(code)
+        assert lexed is not None
+        source_path = self._legacy_source_db([("legacy_routine", code, _PRE_4_CHECKSUM_PUSH_ESI)])
+        try:
+            result = self.run_command(f"--format json merge --force --no-backup {source_path}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            reply = json.loads(result.stdout)
+            self.assertEqual((reply["added"], reply["skipped"]), (1, 0))
+            with Session(self.engine) as session:
+                self.assertIsNone(session.get(Snippet, _PRE_4_CHECKSUM_PUSH_ESI))
+                self.assertEqual(session.get(Snippet, lexed[0]).name_list, ["legacy_routine"])
+        finally:
+            os.unlink(source_path)
+
+    def test_merge_keeps_a_pre_4_key_the_destination_also_holds(self):
+        """A pre-4.0.0 row merges into the destination's row under the same old key."""
+        from sqlalchemy import text
+
+        from resembl.models import Snippet
+
+        code = "push    esi\nmov     esi, dword [esp+0CH]\npop     esi\nret\n"
+        with Session(self.engine) as session:
+            current = snippet_add(session, "local_routine", code).checksum
+        with self.engine.begin() as connection:
+            connection.execute(
+                text("UPDATE snippet SET checksum = :new WHERE checksum = :old"),
+                {"new": _PRE_4_CHECKSUM_PUSH_ESI, "old": current},
+            )
+        source_path = self._legacy_source_db([("legacy_routine", code, _PRE_4_CHECKSUM_PUSH_ESI)])
+        try:
+            result = self.run_command(f"--format json merge --force --no-backup {source_path}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["added"], 0)
+            with Session(self.engine) as session:
+                merged = session.get(Snippet, _PRE_4_CHECKSUM_PUSH_ESI)
+                self.assertEqual(merged.name_list, ["local_routine", "legacy_routine"])
+                self.assertIsNone(session.get(Snippet, current))
+        finally:
+            os.unlink(source_path)
+
+    def test_merge_joins_a_pre_4_row_and_its_reimport(self):
+        """A legacy row and its post-4.0.0 re-import in one source become one snippet."""
+        from resembl.core import snippet_lex
+        from resembl.models import Snippet
+
+        spaced, plain = "mov  eax,  2 ; set\nret", "mov eax, 2\nret"
+        lexed = snippet_lex(plain)
+        assert lexed is not None
+        self.assertEqual(snippet_lex(spaced)[0], lexed[0])
+        source_path = self._legacy_source_db(
+            [("old_name", spaced, _PRE_4_CHECKSUM_MOV_EAX_2), ("new_name", plain, lexed[0])]
+        )
+        try:
+            result = self.run_command(f"--format json merge --force --no-backup {source_path}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["added"], 1)
+            with Session(self.engine) as session:
+                names = session.get(Snippet, lexed[0]).name_list
+            self.assertEqual(sorted(names), ["new_name", "old_name"])
         finally:
             os.unlink(source_path)
 

@@ -45,6 +45,7 @@ from resembl.core import (
     snippet_delete,
     snippet_find_matches,
     snippet_get,
+    snippet_lex,
     snippet_prepare,
 )
 from resembl.diagnostics import (
@@ -1677,6 +1678,9 @@ class TestFingerprintVersion(BaseScalingTest):
 
         code = "mov eax, 1; ret"
         code_create_minhash(code)
+        lexed = snippet_lex(code)
+        assert lexed is not None
+        checksum = lexed[0]
         src = tempfile.mktemp(suffix=".db")
         source_engine = create_engine(f"sqlite:///{src}")
         try:
@@ -1684,7 +1688,7 @@ class TestFingerprintVersion(BaseScalingTest):
             with _Session(source_engine) as source_session:
                 source_session.add(
                     Snippet(
-                        checksum="hostile1",
+                        checksum=checksum,
                         names=json.dumps(["hostile_fn"]),
                         code=code,
                         minhash=pickle.dumps(_Canary()),  # hostile blob
@@ -1694,7 +1698,7 @@ class TestFingerprintVersion(BaseScalingTest):
             result = db_merge(self.session, src)
             self.assertNotIn("error", result)
             self.assertEqual(result["added"], 1)
-            stored = snippet_get(self.session, "hostile1")
+            stored = snippet_get(self.session, checksum)
             self.assertIsNotNone(stored)
             # The stored fingerprint was recomputed into the packed format.
             self.assertTrue(stored.minhash.startswith(b"RMLH"))

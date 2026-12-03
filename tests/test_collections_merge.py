@@ -22,6 +22,7 @@ from resembl.core import (
     db_merge,
     snippet_add,
     snippet_get,
+    snippet_lex,
     snippet_search_by_name,
     snippet_tag_add,
     snippet_tag_remove,
@@ -864,14 +865,17 @@ class TestDBMergeFailure(unittest.TestCase):
         SQLModel.metadata.drop_all(self.engine)
 
     def _raw_row(self, i: int) -> dict:
-        """Build one raw source row dict (no lexing — cheap at 5000+ rows)."""
+        """Build one raw source row dict: its code's checksum, an empty fingerprint."""
         from resembl.minhash import MinHash
         from resembl.scoring import minhash_pack
 
+        code = f"MOV EAX, {i}"
+        lexed = snippet_lex(code)
+        assert lexed is not None
         return {
-            "checksum": f"{i:064x}",
+            "checksum": lexed[0],
             "names": json.dumps([f"snippet_{i}"]),
-            "code": f"MOV EAX, {i}",
+            "code": code,
             "minhash": minhash_pack(MinHash(num_perm=128)),
         }
 
@@ -953,9 +957,10 @@ class TestDBMergeFailure(unittest.TestCase):
 
         # A local row sharing the corrupt-names checksum exercises the
         # existing-row branch of the merge as well as the new-row one.
+        shared_key = bad_names["checksum"]
         self.session.add(
             Snippet(
-                checksum=f"{2:064x}",
+                checksum=shared_key,
                 names=json.dumps(["local_2"]),
                 code="MOV EAX, 999",
                 minhash=self._raw_row(2)["minhash"],
@@ -974,7 +979,7 @@ class TestDBMergeFailure(unittest.TestCase):
                     select(Snippet.checksum, Snippet.names)
                 ).all()
             }
-            self.assertIn("local_2", stored[f"{2:064x}"])
+            self.assertIn("local_2", stored[shared_key])
         finally:
             os.unlink(source_path)
 

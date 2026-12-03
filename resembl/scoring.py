@@ -571,6 +571,24 @@ def string_checksum(code_snippet: str) -> str:
     return hashlib.sha256(normalized_string.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
+def string_checksum_pre_4(code_snippet: str) -> str:
+    """The checksum resembl took before 4.0.0 collapsed whitespace in it.
+
+    Every non-comment, non-text token, whitespace included as written, joined
+    by one space.  Rows stored before 4.0.0 keep this key (4.0.0 migrated
+    none), so a merge recognises it and re-keys the row.
+    """
+    parts: list[str] = []
+    for ttype, value in get_lexer().get_tokens(normalize_unicode(code_snippet)):
+        flags = _type_flags.get(ttype)
+        if flags is None:
+            flags = _token_type_flags(ttype)
+        if not flags & (_TT_COMMENT | _TT_TEXT):
+            parts.append(value)
+    normalized = " ".join(parts).strip()
+    return hashlib.sha256(normalized.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
 def _lexed_pass(
     tokens: Iterable[tuple[object, str]],
     normalize: bool,
