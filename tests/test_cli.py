@@ -369,7 +369,12 @@ class TestCLIConfig(BaseCLITest):
             # the first on POSIX and the second on Windows: with only HOME the
             # child wrote into the runner's real home, so this test read a file
             # that did not exist and left a config behind for later tests.
-            env = {"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": ""}
+            env = {
+                "HOME": home,
+                "USERPROFILE": home,
+                "XDG_CONFIG_HOME": "",
+                "RESEMBL_CONFIG_DIR": "",
+            }
             self.run_command("config set lsh_threshold 0.7", extra_env=env)
             self.run_command("config set top_n 10", extra_env=env)
 
@@ -418,7 +423,12 @@ class TestCLIConfig(BaseCLITest):
             # the first on POSIX and the second on Windows: with only HOME the
             # child wrote into the runner's real home, so this test read a file
             # that did not exist and left a config behind for later tests.
-            env = {"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": ""}
+            env = {
+                "HOME": home,
+                "USERPROFILE": home,
+                "XDG_CONFIG_HOME": "",
+                "RESEMBL_CONFIG_DIR": "",
+            }
             self.run_command("config set lsh_threshold 0.6", extra_env=env)
             list_result = self.run_command("config list", extra_env=env)
             self.assertIn("0.6", list_result.stdout)
@@ -502,7 +512,12 @@ class TestCLIConfig(BaseCLITest):
             # the first on POSIX and the second on Windows: with only HOME the
             # child wrote into the runner's real home, so this test read a file
             # that did not exist and left a config behind for later tests.
-            env = {"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": ""}
+            env = {
+                "HOME": home,
+                "USERPROFILE": home,
+                "XDG_CONFIG_HOME": "",
+                "RESEMBL_CONFIG_DIR": "",
+            }
             self.run_command("config set top_n 15", extra_env=env)
             result = self.run_command("config get top_n", extra_env=env)
             self.assertEqual(result.returncode, 0)
@@ -517,7 +532,12 @@ class TestCLIConfig(BaseCLITest):
             # the first on POSIX and the second on Windows: with only HOME the
             # child wrote into the runner's real home, so this test read a file
             # that did not exist and left a config behind for later tests.
-            env = {"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": ""}
+            env = {
+                "HOME": home,
+                "USERPROFILE": home,
+                "XDG_CONFIG_HOME": "",
+                "RESEMBL_CONFIG_DIR": "",
+            }
             result = self.run_command("config get top_n", extra_env=env)
             self.assertEqual(result.returncode, 0)
             self.assertIn("5", result.stdout)  # Default value
@@ -531,7 +551,12 @@ class TestCLIConfig(BaseCLITest):
             # the first on POSIX and the second on Windows: with only HOME the
             # child wrote into the runner's real home, so this test read a file
             # that did not exist and left a config behind for later tests.
-            env = {"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": ""}
+            env = {
+                "HOME": home,
+                "USERPROFILE": home,
+                "XDG_CONFIG_HOME": "",
+                "RESEMBL_CONFIG_DIR": "",
+            }
             self.run_command("config set top_n 20", extra_env=env)
             result = self.run_command("config unset top_n", extra_env=env)
             self.assertEqual(result.returncode, 0)

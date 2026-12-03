@@ -39,6 +39,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The test suite no longer reads or writes the developer's own database, config or cache. It isolated itself with the unprefixed `DATABASE_URL`, which an exported `RESEMBL_DATABASE_URL` outranks, and an exported `RESEMBL_CONFIG_DIR` was used as is, so `make test` or `make check` added, merged, reindexed and deleted snippets in the user's database and wrote `config set` values into the user's config (one such value then failed three tests). `tests/conftest.py` removes both database variables and points `RESEMBL_CONFIG_DIR` and `RESEMBL_CACHE_DIR` at a per-session temporary directory before any test runs. (D-engines10-527)
 - `find --no-normalization`, and `POST /find` / `/find-batch` with `"normalize": false`, answered no matches even
   for the exact text of a stored snippet: the query was fingerprinted from raw tokens and probed into an index of
   normalized fingerprints, so the two shared no shingle. Candidates now come from the normalized index, and each is

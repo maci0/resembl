@@ -95,6 +95,11 @@ field, a written file). Re-doing the logic inside the test, feeding it a
 finished result, or asserting only exit code 0 is not a test. Do not delete a
 test to make a suite pass; change it so it still asserts the behavior.
 
+`tests/conftest.py` removes `RESEMBL_DATABASE_URL` and `DATABASE_URL` and points
+`RESEMBL_CONFIG_DIR` and `RESEMBL_CACHE_DIR` at a per-session temporary
+directory, so the suite never touches a developer's own database or config. A
+test sets the database it uses; a CLI child inherits that environment.
+
 Fuzzers live in `fuzzers/`; `make fuzz` runs each for `FUZZ_SECONDS` (60 by
 default), uses an isolated `.venv-fuzz` on Python 3.15.2, and asks uv for the
 `fuzz` extra itself. The qualified wheel is Atheris 3.1.0+relumea.2 for
