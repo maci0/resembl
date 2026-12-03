@@ -1609,6 +1609,40 @@ def _yara_string_escape(text: str) -> str:
     return "".join(parts)
 
 
+def _yara_rule(snippet: Snippet) -> str:
+    """Return the YARA rule :func:`snippet_export_yara` writes for *snippet*."""
+    primary_name = _snippet_primary_name(snippet)
+    rule_name = _RULE_NAME_INVALID_CHARS.sub("_", primary_name)
+    # A name may be empty (e.g. added with an empty alias) — index
+    # would crash; prefix instead, as for names starting with a digit.
+    # ASCII-only: a YARA identifier must start with an ASCII
+    # letter or underscore, and ``rule_name`` is already
+    # ASCII-only after the substitution above — a non-ASCII
+    # first letter arrives here as "_" in any case, so the
+    # isalpha that follows only ever reads ASCII anyway. Keep
+    # the ASCII gate explicit so a future substitution that
+    # stops collapsing non-ASCII cannot admit one through.
+    first = rule_name[:1]
+    if not rule_name or (not ("a" <= first <= "z" or "A" <= first <= "Z") and first != "_"):
+        rule_name = "r_" + rule_name
+    rule_name = f"resembl_{rule_name}_{snippet.checksum[:8]}"
+
+    name_escaped = _yara_string_escape(primary_name)
+    code_escaped = _yara_string_escape(snippet.code)
+
+    return f"""rule {rule_name} {{
+    meta:
+        description = "Resembl exported snippet: {name_escaped}"
+        checksum = "{snippet.checksum}"
+    strings:
+        $asm = "{code_escaped}" nocase ascii wide
+    condition:
+        $asm
+}}
+
+"""
+
+
 def snippet_export_yara(session: Session, output_file: str) -> dict:
     """Export snippets as YARA string matching rules."""
     import tempfile
@@ -1629,39 +1663,7 @@ def snippet_export_yara(session: Session, output_file: str) -> dict:
         # generated rule file must be byte-identical on every platform.
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             for snippet in Snippet.stream_all(session):
-                primary_name = _snippet_primary_name(snippet)
-                rule_name = _RULE_NAME_INVALID_CHARS.sub("_", primary_name)
-                # A name may be empty (e.g. added with an empty alias) — index
-                # would crash; prefix instead, as for names starting with a digit.
-                # ASCII-only: a YARA identifier must start with an ASCII
-                # letter or underscore, and ``rule_name`` is already
-                # ASCII-only after the substitution above — a non-ASCII
-                # first letter arrives here as "_" in any case, so the
-                # isalpha that follows only ever reads ASCII anyway. Keep
-                # the ASCII gate explicit so a future substitution that
-                # stops collapsing non-ASCII cannot admit one through.
-                first = rule_name[:1]
-                if not rule_name or (
-                    not ("a" <= first <= "z" or "A" <= first <= "Z") and first != "_"
-                ):
-                    rule_name = "r_" + rule_name
-                rule_name = f"resembl_{rule_name}_{snippet.checksum[:8]}"
-
-                name_escaped = _yara_string_escape(primary_name)
-                code_escaped = _yara_string_escape(snippet.code)
-
-                yara_rule = f"""rule {rule_name} {{
-    meta:
-        description = "Resembl exported snippet: {name_escaped}"
-        checksum = "{snippet.checksum}"
-    strings:
-        $asm = "{code_escaped}" nocase ascii wide
-    condition:
-        $asm
-}}
-
-"""
-                f.write(yara_rule)
+                f.write(_yara_rule(snippet))
                 num_exported += 1
             f.flush()
             os.fsync(f.fileno())

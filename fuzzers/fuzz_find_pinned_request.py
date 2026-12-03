@@ -14,49 +14,47 @@ handler's own guards, so a guard that escapes its documented answer
 query) turns one crafted body into a 500, a hung writer fence, or a
 pinned query answered for an index that was never verified.
 
-The harness drives the same checks the handler runs, in the same
-order, using the same helpers (``_query_field_error``,
-``_parse_find_request``), and asserts the invariants the handler
-relies on, not just the absence of a crash:
+The harness calls the real ``_FindHandler._handle_find_pinned`` on a
+socketless handler that records its answers.  The configured manifest
+path is fuzzer-chosen, and ``verify_runtime``, the first step past the
+gates, is replaced by a recorder that stops the request there, so no
+database is opened.  It asserts on what the handler answered, not just
+the absence of a crash:
 
-* the identity gate answers *either* a refusal (``artifact`` not a
-  string, ``generation`` not the server's, or no manifest configured)
-  *or* a well-formed 64-char lowercase-hex ``index_sha256`` — an
-  uppercase, short, or non-hex digest never passes the gate, so a
-  pinned query can never be answered against a digest the snapshot
-  could not have produced;
-* past the gate, the query passes ``_query_field_error`` and the
-  tunables pass ``_parse_find_request`` (``BadRequestError`` only);
-  any second exception type escaping is a bug the fuzzer can see,
-  because the handler catches exactly ``BadRequestError`` as the
-  400 and everything else as a 503;
-* a body that passes every gate is a fixed point: re-running the
-  gates on the same body reaches the same verdict, so a flaky parse
-  cannot flip a pinned query between refused and answered.
+* exactly one answer per request;
+* ``artifact_sha256`` not a string, ``generation`` not the server's,
+  or no manifest configured answers ``503`` ``runtime identity
+  unavailable`` and checks no runtime;
+* an ``index_sha256`` that is not 64 lowercase hex digits, or a query
+  ``_query_field_error`` rejects, answers ``400`` and checks no
+  runtime, so a pinned query can never take the writer fence for a
+  digest the snapshot could not have produced;
+* a body that passes every gate checks the runtime once, against the
+  configured manifest and the caller's artifact;
+* the same body twice gets the same answer.
 
 Inputs are generated structure-aware: identity fields drawn from
 edge scalars, real and near-miss digests (right length but uppercase,
 non-hex, or one char short), a matching generation or a near-miss
 one, queries that are blank, non-string, or realistic assembly, and
 the find tunables from the edge set the ``/find`` harness uses.
-Listing sizes stay small: the endpoint fingerprints every entry, so
-a huge body would spend the run on one request.  Seeds come from the
-documented pinned-query shape, not from captured traffic.
+Seeds come from the documented pinned-query shape, not from captured
+traffic.
 """
 
 import json
+import re
 import sys
 from typing import Any
+from unittest.mock import patch
 
 import atheris
 
 with atheris.instrument_imports():
+    from resembl import runtime_attestation
+    from resembl import server as server_mod
     from resembl.config import ResemblConfig
-    from resembl.server import (
-        BadRequestError,
-        _parse_find_request,
-        _query_field_error,
-    )
+    from resembl.server import BadRequestError, _FindHandler, _FindServer, _query_field_error
 
 #: Values that are legal JSON but hostile to ``int()``/``float()``, plus
 #: the range edges each parameter is checked against.
@@ -165,32 +163,64 @@ def _build_body(fdp: atheris.FuzzedDataProvider) -> dict[str, Any]:
     return body
 
 
-def _gate(body: dict[str, Any], manifest_configured: bool) -> str:
-    """Run the handler's pre-database gates; return "pass" or a status.
+#: Every answer the handler gave, and every runtime check it reached.
+_ANSWERS: list[tuple[int, Any]] = []
+_VERIFIED: list[tuple[str, str]] = []
+#: The manifest path ``runtime_manifest_path_get`` returns for this run.
+_MANIFEST: list[str | None] = [None]
+#: The answer the runtime-check stub produces; no gate answers it.
+_STOPPED = "stopped at the runtime check"
 
-    Mirrors ``_handle_find_pinned``'s order: identity, then digest
-    shape, then query, then tunables.  The manifest path is taken as
-    configured-or-not by the caller so both branches are exercised
-    without an environment variable.
+
+class _StoppedAtRuntimeCheckError(BadRequestError):
+    """Raised where the handler leaves its gates for the database.
+
+    A ``BadRequestError`` so the handler answers it as a quiet 400 carrying
+    :data:`_STOPPED`, not a logged 503 on every run.
     """
-    artifact = body.get("artifact_sha256")
-    generation = body.get("generation")
-    if not isinstance(artifact, str) or not manifest_configured or generation != _GENERATION:
-        return "503"
-    expected = body.get("index_sha256")
-    if (
-        not isinstance(expected, str)
-        or len(expected) != 64
-        or any(c not in "0123456789abcdef" for c in expected)
-    ):
-        return "400"
-    if _query_field_error(body.get("query")) is not None:
-        return "400"
-    try:
-        _parse_find_request(body, ResemblConfig())
-    except BadRequestError:
-        return "400"
-    return "pass"
+
+
+def _verified(manifest_path: str, expected: str) -> None:
+    """Stand in for the runtime check: record it, then stop before the database."""
+    _VERIFIED.append((manifest_path, expected))
+    raise _StoppedAtRuntimeCheckError(_STOPPED)
+
+
+class _RecordingHandler(_FindHandler):
+    """The real handler without a socket: answers are recorded, not sent."""
+
+    def __init__(self) -> None:  # pylint: disable=super-init-not-called  # no request to read
+        self.server = _SERVER
+        self.path = "/find-pinned"
+        self.request_id = "fuzz"
+
+    def _respond(  # pylint: disable=unused-argument  # only the answer is recorded
+        self,
+        status: int,
+        payload: dict[str, Any] | str,
+        extra_headers: dict[str, str] | None = None,
+        *,
+        send_body: bool = True,
+        content_type: str = "application/json",
+    ) -> None:
+        _ANSWERS.append((status, payload))
+
+
+# Bound once, never served: the handler reads its generation from it.
+_SERVER = _FindServer(("127.0.0.1", 0), _FindHandler)
+_SERVER.engine = None
+_SERVER.runtime_generation = _GENERATION
+_SERVER.find_defaults = ResemblConfig()
+patch.object(server_mod, "runtime_manifest_path_get", lambda: _MANIFEST[0]).start()
+patch.object(runtime_attestation, "verify_runtime", _verified).start()
+
+
+def _answer(body: dict[str, Any]) -> tuple[list[tuple[int, Any]], list[tuple[str, str]]]:
+    """Run ``_handle_find_pinned`` on *body*; return its answers and runtime checks."""
+    _ANSWERS.clear()
+    _VERIFIED.clear()
+    _RecordingHandler()._handle_find_pinned(body)  # pylint: disable=protected-access
+    return list(_ANSWERS), list(_VERIFIED)
 
 
 def test_one_input(data):
@@ -204,60 +234,35 @@ def test_one_input(data):
     except ValueError:
         return
     assert isinstance(body, dict)
+    _MANIFEST[0] = "manifest.json" if fdp.ConsumeBool() else None
 
-    manifest_configured = fdp.ConsumeBool()
-    verdict = _gate(body, manifest_configured)
+    answers, verified = _answer(body)
+    assert len(answers) == 1, f"answered {len(answers)} times"
+    status = answers[0][0]
+    # The answer is a function of the body alone.
+    assert _answer(body) == (answers, verified), "answer is not deterministic"
 
-    # The gate's verdict must be a function of the body alone: the
-    # same body twice reaches the same verdict, so a flaky parse
-    # cannot flip a pinned query between refused and answered.
-    assert _gate(body, manifest_configured) == verdict, "gate is not deterministic"
-
-    if verdict == "pass":
-        # Past the gate the handler holds a writer fence and runs the
-        # query: every field it will read must hold its documented
-        # shape, or the fence is taken for a request that was never
-        # well-formed.
-        assert isinstance(body["artifact_sha256"], str)
-        expected = body["index_sha256"]
-        assert isinstance(expected, str) and len(expected) == 64
-        assert all(c in "0123456789abcdef" for c in expected), "non-hex digest passed"
-        assert _query_field_error(body["query"]) is None
-        # A well-formed digest never collides with a case variant
-        # the snapshot could not have produced: an uppercase copy
-        # of an accepted digest is a different string, so it must
-        # not be the same index identity.  Compare through the
-        # gate's digest check: the uppercase form either fails the
-        # lowercase-hex check outright or, when it happens to be all
-        # digits, is a different digest string that cannot match a
-        # computed ``index_digest``.
-        upper_expected = expected.upper()
-        assert (
-            upper_expected not in "0123456789abcdef" or upper_expected != expected
-        ), "uppercase digest is an identical digest string"
-        assert upper_expected != expected or all(c in "0123456789abcdef" for c in upper_expected)
-    elif verdict == "400" and manifest_configured and body.get("generation") == _GENERATION:
-        # A 400 past the identity gate is about the digest or the
-        # query/tunables, never about identity: at least one of those
-        # fields must be malformed, or the gate refused a good body.
-        digest_ok = (
-            isinstance(body.get("index_sha256"), str)
-            and len(body["index_sha256"]) == 64
-            and all(c in "0123456789abcdef" for c in body["index_sha256"])
-        )
-        if digest_ok:
-            assert _query_field_error(body.get("query")) is not None or _tunables_bad(
-                body
-            ), "gate refused a well-formed body"
-
-
-def _tunables_bad(body: dict[str, Any]) -> bool:
-    """Return whether the find tunables in *body* fail validation."""
-    try:
-        _parse_find_request(body, ResemblConfig())
-    except BadRequestError:
-        return True
-    return False
+    artifact = body.get("artifact_sha256")
+    if (
+        not isinstance(artifact, str)
+        or _MANIFEST[0] is None
+        or body.get("generation") != (_GENERATION)
+    ):
+        assert answers == [(503, {"error": "runtime identity unavailable"})], answers
+        assert not verified
+        return
+    expected = body.get("index_sha256")
+    if not isinstance(expected, str) or re.fullmatch("[0-9a-f]{64}", expected) is None:
+        # Only a digest the snapshot could produce reaches the fence.
+        assert status == 400 and not verified, f"digest {expected!r} answered {status}"
+        return
+    if _query_field_error(body.get("query")) is not None:
+        assert status == 400 and not verified, f"query answered {status}"
+        return
+    # Every gate passed: the runtime is checked against the caller's
+    # artifact, where the stub stops the request.
+    assert verified == [("manifest.json", artifact)], verified
+    assert answers == [(400, {"error": _STOPPED})], answers
 
 
 def main():

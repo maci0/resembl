@@ -14,30 +14,26 @@ query rule as the handlers apply them, so a container that escapes
 its guard turns one crafted body into a 500, a per-character find
 storm, or a batch answered as if every entry had searched.
 
-The harness drives the same checks the handlers run, in the same
-order, and asserts the invariants the handlers rely on, not just the
-absence of a crash:
+The harness calls the real ``_FindHandler._handle_find_batch`` on a
+socketless handler that records its answers; only ``_find_one``, the
+database find, is replaced, by a recorder of the entries that reach
+it.  It asserts on what the handler answered, not just the absence of
+a crash:
 
-* the batch container answers *either* a list of at most
-  ``MAX_BATCH_QUERIES`` entries *or* a refusal — a bare string, a
-  scalar, and an over-long listing never reach the per-query loop,
-  so one request cannot become unbounded work;
-* every entry the batch accepts is either a usable query
-  (``_query_field_error`` is ``None``) or carries its own error on
-  its own entry — a non-string or blank entry never reaches
-  ``_find_one``, and a rejection never aborts the rest of the batch;
-* the tunables pass ``_parse_find_request`` (``BadRequestError``
-  only) before any entry runs, so a parameter error is answered
-  once for the whole batch;
-* an accepted batch is a fixed point: the same body twice reaches
-  the same container verdict, so a flaky parse cannot flip a batch
-  between refused and searched.
+* exactly one answer per request;
+* a missing or non-list ``queries`` and an over-long listing answer
+  ``400`` with no entry searched, so one request cannot become
+  unbounded work;
+* tunables ``_parse_find_request`` refuses answer ``400`` once for the
+  whole batch, before any entry is searched;
+* otherwise ``200`` with one result per entry, in order: an entry
+  ``_query_field_error`` rejects carries that error on its own result
+  and is never searched, and every other entry is searched;
+* the same body twice gets the same answer.
 
 Inputs are generated structure-aware: ``queries`` as a proper
-listing, a bare string, a scalar, an over-long listing (capped in
-the harness — the endpoint fingerprints every entry, so the fuzzer
-keeps listings small and covers the over-long shape with a
-stubbed length), and listings with hostile entries (non-strings,
+listing, a bare string, a scalar, an over-long listing (refused
+before any find), and listings with hostile entries (non-strings,
 blanks, deeply nested values); the tunables from the edge set the
 ``/find`` harness uses.  Seeds come from the documented batch
 shape, not from captured traffic.
@@ -46,14 +42,20 @@ shape, not from captured traffic.
 import json
 import sys
 from typing import Any
+from unittest.mock import patch
 
 import atheris
+from sqlalchemy import create_engine
+from sqlmodel import Session
 
 with atheris.instrument_imports():
+    from resembl import server as server_mod
     from resembl.config import ResemblConfig
     from resembl.server import (
         MAX_BATCH_QUERIES,
         BadRequestError,
+        _FindHandler,
+        _FindServer,
         _parse_find_request,
         _query_field_error,
     )
@@ -155,18 +157,53 @@ def _build_body(fdp: atheris.FuzzedDataProvider) -> dict[str, Any]:
     return body
 
 
-def _container_verdict(body: dict[str, Any]) -> str:
-    """Run the handler's container checks; return "ok" or a status."""
-    queries = body.get("queries")
-    if not isinstance(queries, list):
-        return "400-list"
-    if len(queries) > MAX_BATCH_QUERIES:
-        return "400-cap"
-    try:
-        _parse_find_request(body, ResemblConfig())
-    except BadRequestError:
-        return "400-params"
-    return "ok"
+#: Every answer the handler gave, and every entry that reached the find.
+_ANSWERS: list[tuple[int, Any]] = []
+_SEARCHED: list[Any] = []
+
+
+def _searched(
+    _session: Session, _body: dict, query: str, _params: ResemblConfig | None = None
+) -> dict:
+    """Stand in for the database find: record the entry that reached it."""
+    _SEARCHED.append(query)
+    return {"lsh_candidates": 0, "matches": []}
+
+
+class _RecordingHandler(_FindHandler):
+    """The real handler without a socket: answers are recorded, not sent."""
+
+    def __init__(self) -> None:  # pylint: disable=super-init-not-called  # no request to read
+        self.server = _SERVER
+        self.path = "/find-batch"
+        self.request_id = "fuzz"
+
+    def _respond(  # pylint: disable=unused-argument  # only the answer is recorded
+        self,
+        status: int,
+        payload: dict[str, Any] | str,
+        extra_headers: dict[str, str] | None = None,
+        *,
+        send_body: bool = True,
+        content_type: str = "application/json",
+    ) -> None:
+        _ANSWERS.append((status, payload))
+
+
+# Bound once, never served: the handler reads its engine and defaults from it.
+_SERVER = _FindServer(("127.0.0.1", 0), _FindHandler)
+_SERVER.engine = create_engine("sqlite://")
+_SERVER.find_defaults = ResemblConfig()
+# The one database step; every check before it is the shipped handler's.
+patch.object(server_mod, "_find_one", _searched).start()
+
+
+def _answer(body: dict[str, Any]) -> tuple[list[tuple[int, Any]], list[Any]]:
+    """Run ``_handle_find_batch`` on *body*; return its answers and the searched entries."""
+    _ANSWERS.clear()
+    _SEARCHED.clear()
+    _RecordingHandler()._handle_find_batch(body)  # pylint: disable=protected-access
+    return list(_ANSWERS), list(_SEARCHED)
 
 
 def test_one_input(data):
@@ -181,37 +218,34 @@ def test_one_input(data):
         return
     assert isinstance(body, dict)
 
-    verdict = _container_verdict(body)
-    # The container verdict is a function of the body alone: the
-    # same body twice reaches the same verdict.
-    assert _container_verdict(body) == verdict, "container verdict is not deterministic"
+    answers, searched = _answer(body)
+    assert len(answers) == 1, f"answered {len(answers)} times"
+    status, payload = answers[0]
+    # The answer is a function of the body alone.
+    assert _answer(body) == (answers, searched), "answer is not deterministic"
 
-    if verdict == "ok":
-        queries = body["queries"]
-        assert isinstance(queries, list)
-        assert len(queries) <= MAX_BATCH_QUERIES
-        # Every entry the per-query loop would run is either usable
-        # or carries its own error: a rejected entry never reaches
-        # the lexer, and the loop continues past it.
-        rejected = [entry for entry in queries if _query_field_error(entry) is not None]
-        assert all(
-            not isinstance(entry, str) or not entry.strip() for entry in rejected
-        ), "a usable query was rejected"
-        # The single-query rule agrees with the per-entry rule: the
-        # same entry is usable on /find exactly when it is usable
-        # in a batch.
-        for entry in queries[:2]:
-            assert (_query_field_error(entry) is None) == (_query_field_error(entry) is None)
-    elif verdict == "400-list":
-        assert not isinstance(body.get("queries"), list), "non-list passed the container"
-    elif verdict == "400-cap":
-        assert isinstance(body["queries"], list)
-        assert len(body["queries"]) > MAX_BATCH_QUERIES
-    elif verdict == "400-params":
-        # A parameter refusal names the request, not any one entry:
-        # the container (list, cap) itself was well-formed.
-        queries = body.get("queries")
-        assert isinstance(queries, list) and len(queries) <= MAX_BATCH_QUERIES
+    queries = body.get("queries")
+    if not isinstance(queries, list) or len(queries) > MAX_BATCH_QUERIES:
+        # A bare value never iterates and an over-long listing is refused
+        # whole: no entry is searched.
+        assert status == 400 and not searched, f"container answered {status}"
+        return
+    try:
+        _parse_find_request(body, ResemblConfig())
+    except BadRequestError:
+        # A parameter error is answered once for the batch, before any find.
+        assert status == 400 and not searched, f"bad parameters answered {status}"
+        return
+    assert status == 200, f"a well-formed batch answered {status}: {payload!r}"
+    assert isinstance(payload, dict)
+    results = payload["results"]
+    assert len(results) == len(queries), "a result is missing or extra"
+    for entry, result in zip(queries, results, strict=True):
+        assert result["query"] is entry
+        # A rejected entry carries its own error; the rest still run.
+        reason = _query_field_error(entry)
+        assert result.get("error") == reason, f"entry {entry!r} answered {result!r}"
+    assert searched == [entry for entry in queries if _query_field_error(entry) is None]
 
 
 def main():

@@ -39,6 +39,7 @@ dots/spaces, ``..``, path separators, Windows device names), and truncated
 or junk bytes.  Nothing is copied from production traffic.
 """
 
+import json
 import re
 import sys
 
@@ -49,8 +50,10 @@ with atheris.instrument_imports():
         _EXPORT_STEM_MAX_BYTES,
         _WINDOWS_RESERVED_STEMS,
         _export_safe_filename,
+        _yara_rule,
         _yara_string_escape,
     )
+    from resembl.models import Snippet
 
 #: Characters the YARA string literal treats specially, plus the shapes a
 #: filename sanitizer has to survive.
@@ -98,7 +101,17 @@ _INTERESTING = (
 
 #: One YARA escape sequence as the lexer reads it.
 _ESCAPE_RE = re.compile(r'\\(?:x[0-9a-f]{2}|[\\"nrt])')
-_RULE_NAME_INVALID_CHARS = re.compile(r"[^a-zA-Z0-9_]")
+#: One rule as ``_yara_rule`` writes it; a literal is escapes and anything
+#: but a quote or a backslash, so an escaped quote cannot end it early.
+_LITERAL = r'(?:[^"\\]|\\.)*'
+_RULE_RE = re.compile(
+    rf"rule (?P<name>\S+) \{{\n"
+    rf'    meta:\n        description = "Resembl exported snippet: (?P<description>{_LITERAL})"\n'
+    rf'        checksum = "0{{64}}"\n'
+    rf'    strings:\n        \$asm = "(?P<code>{_LITERAL})" nocase ascii wide\n'
+    rf"    condition:\n        \$asm\n\}}\n\n"
+)
+_CHECKSUM = "0" * 64
 
 
 def _build_text(fdp: atheris.FuzzedDataProvider) -> str:
@@ -155,6 +168,15 @@ def _yara_unescape(escaped: str) -> bytes:
     return bytes(out)
 
 
+def _matched_bytes(text: str) -> bytes:
+    """The bytes a rule for *text* must match.
+
+    A lone surrogate has no UTF-8 form and becomes ``?`` by design;
+    everything else must survive.
+    """
+    return b"".join(b"?" if 0xD800 <= ord(ch) <= 0xDFFF else ch.encode("utf-8") for ch in text)
+
+
 def _check_escape(text: str) -> None:
     """Assert the escaped form is a well-formed YARA string body."""
     escaped = _yara_string_escape(text)
@@ -175,14 +197,11 @@ def _check_escape(text: str) -> None:
         match = _ESCAPE_RE.match(escaped, position)
         assert match is not None, f"malformed escape at {position}: {escaped!r}"
         position = match.end()
-    # Round-trip: the rule must match the bytes the snippet holds.  A
-    # lone surrogate has no UTF-8 form and becomes ``?`` by design, so
-    # drop it from the expected bytes; everything else must survive.
-    expected = b"".join(b"?" if 0xD800 <= ord(ch) <= 0xDFFF else ch.encode("utf-8") for ch in text)
+    # Round-trip: the rule must match the bytes the snippet holds.
     # ``\\xNN`` for a code point above U+00FF emits its UTF-8 bytes, so
     # the round-trip is exact for every representable input.
-    assert (
-        _yara_unescape(escaped) == expected
+    assert _yara_unescape(escaped) == _matched_bytes(
+        text
     ), f"YARA round-trip mismatch for {text!r}: got {_yara_unescape(escaped)!r}"
     # Escaped output is printable ASCII plus escapes, so re-escaping it
     # must only double the backslashes it already carries — never
@@ -216,14 +235,20 @@ def test_one_input(data):
     text = _build_text(fdp)
     _check_escape(text)
     _check_filename(text)
-    # The name path the YARA exporter actually uses: the rule identifier
-    # derived from the same untrusted name must stay a valid identifier.
-    rule_name = _RULE_NAME_INVALID_CHARS.sub("_", text)
-    if not rule_name or (not rule_name[0].isalpha() and rule_name[0] != "_"):
-        rule_name = "r_" + rule_name
+    # The rule the exporter writes for a snippet named and holding *text*:
+    # its identifier stays an identifier and both literals decode to the
+    # bytes the snippet holds, so the name cannot add rule syntax.
+    snippet = Snippet(checksum=_CHECKSUM, names=json.dumps([text]), code=text, minhash=b"")
+    rule = _yara_rule(snippet)
+    match = _RULE_RE.fullmatch(rule)
+    assert match is not None, f"exported rule has an unexpected shape: {rule!r}"
     assert re.fullmatch(
-        r"[A-Za-z_][A-Za-z0-9_]*", rule_name
-    ), f"rule name is not an identifier: {rule_name!r}"
+        r"[A-Za-z_][A-Za-z0-9_]*", match["name"]
+    ), f"rule name is not an identifier: {match['name']!r}"
+    # The stored name is what JSON decoding made of *text* (it pairs
+    # surrogates), so the description is held to that.
+    assert _yara_unescape(match["description"]) == _matched_bytes(snippet.name_list[0])
+    assert _yara_unescape(match["code"]) == _matched_bytes(text)
 
 
 def main():
