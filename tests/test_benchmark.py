@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from benchmarks.benchmark import REPO_ROOT
@@ -41,18 +42,23 @@ class TestBenchmarkScript(unittest.TestCase):
         self.assertFalse(os.path.exists(self.db_name))
         self.assertFalse(os.path.exists(DATA_DIR))
 
-        # Run the benchmark script
-        env = os.environ.copy()
-        env["PYTHONPATH"] = REPO_ROOT
-        result = subprocess.run(
-            [sys.executable, BENCHMARK_SCRIPT],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-            env=env,
-            cwd=REPO_ROOT,
-        )
+        # Run the benchmark script, with the user's own database exported the
+        # way docs/http_api.md tells users to: the run must not touch it.
+        with tempfile.TemporaryDirectory() as decoy_dir:
+            decoy = os.path.join(decoy_dir, "user.db")
+            env = os.environ.copy()
+            env["PYTHONPATH"] = REPO_ROOT
+            env["RESEMBL_DATABASE_URL"] = f"sqlite:///{decoy}"
+            result = subprocess.run(
+                [sys.executable, BENCHMARK_SCRIPT],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+                env=env,
+                cwd=REPO_ROOT,
+            )
+            decoy_written = os.path.exists(decoy)
 
         # Check that the script executed successfully
         self.assertEqual(
@@ -65,6 +71,43 @@ class TestBenchmarkScript(unittest.TestCase):
         # Assert that the script cleaned up after itself
         self.assertFalse(os.path.exists(self.db_name), "Benchmark database was not cleaned up.")
         self.assertFalse(os.path.exists(DATA_DIR), "Generated data directory was not cleaned up.")
+        self.assertFalse(decoy_written, "The run wrote to RESEMBL_DATABASE_URL.")
+
+
+class TestBenchmarkScaleScript(unittest.TestCase):
+    """``benchmarks/benchmark_scale.py`` at a few files."""
+
+    def test_scale_run_leaves_the_exported_database_alone(self):
+        with tempfile.TemporaryDirectory() as work:
+            decoy = os.path.join(work, "user.db")
+            env = {
+                **os.environ,
+                "PYTHONPATH": REPO_ROOT,
+                "RESEMBL_DATABASE_URL": f"sqlite:///{decoy}",
+                "RESEMBL_CACHE_DIR": os.path.join(work, "cache"),
+            }
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(REPO_ROOT, "benchmarks", "benchmark_scale.py"),
+                    "--num-files",
+                    "5",
+                    "--data-dir",
+                    os.path.join(work, "data"),
+                    "--db",
+                    os.path.join(work, "scale.db"),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+                env=env,
+                cwd=REPO_ROOT,
+                timeout=300,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Done.", result.stdout)
+            self.assertFalse(os.path.exists(decoy), "The run wrote to RESEMBL_DATABASE_URL.")
 
 
 if __name__ == "__main__":

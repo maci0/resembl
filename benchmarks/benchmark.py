@@ -15,6 +15,7 @@ import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from benchmarks.generate_data import generate_files
+from resembl.paths import DB_URL_ENV_VARS
 
 # --- Benchmark Configuration ---
 NUM_FILES = 1000
@@ -63,7 +64,8 @@ def run_command(command, extra_env=None):
 def main():
     """Main function to run the benchmarks."""
     db_url = f"sqlite:///{DB_NAME}"
-    extra_env = {"DATABASE_URL": db_url}
+    # Every variable resembl reads: an exported RESEMBL_DATABASE_URL outranks DATABASE_URL.
+    extra_env = dict.fromkeys(DB_URL_ENV_VARS, db_url)
 
     # --- 1. Generate test data ---
     print(f"Generating {NUM_FILES} assembly files for the benchmark...")

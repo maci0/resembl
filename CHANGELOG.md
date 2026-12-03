@@ -56,6 +56,10 @@ project follows [Semantic Versioning](https://semver.org/).
   stored only `mov ecx, ebx` and became an alias of any snippet holding that instruction, and `find --query` with the
   same string could not find it. A one-line `add` with a trailing `; comment` now stores the comment text as a second
   line; put such code in a file or on several lines. (D-engines10-503)
+- `benchmarks/benchmark.py` and `benchmarks/benchmark_scale.py` point every database variable resembl reads at their
+  scratch database. They set only `DATABASE_URL`, which an exported `RESEMBL_DATABASE_URL` outranks, so on such a
+  machine the benchmark imported its generated functions into the user's own corpus (and `benchmark_scale.py` also
+  served and reindexed it), then deleted only its own empty file. (D-engines10-521)
 
 ## [5.4.2] - 2026-12-01
 

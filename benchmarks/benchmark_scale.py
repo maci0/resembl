@@ -39,6 +39,7 @@ import time
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from benchmarks.generate_data import generate_files
+from resembl.paths import DB_URL_ENV_VARS
 
 DEFAULT_NUM_FILES = 5000
 DEFAULT_DATA_DIR = "scale_data"
@@ -102,7 +103,8 @@ def main() -> None:
     num_files = args.num_files
     is_sqlite = args.db_url is None
     db_url = args.db_url or f"sqlite:///{args.db}"
-    env = {"DATABASE_URL": db_url}
+    # Every variable resembl reads: an exported RESEMBL_DATABASE_URL outranks DATABASE_URL.
+    env = dict.fromkeys(DB_URL_ENV_VARS, db_url)
 
     if is_sqlite and os.path.exists(args.db):
         os.remove(args.db)
