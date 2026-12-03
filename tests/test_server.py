@@ -3566,10 +3566,23 @@ class TestResultCacheCoherence(unittest.TestCase):
 
         # A second write, observed by the first connection only.  The other
         # connection still reports the counter value the payload was cached
-        # under, and would hand back that same stale object.
-        self._write_from_another_process("push edx\nmov eax, 251\npop edx\nret")
+        # under, and would hand back a copy of that stale payload.  The write
+        # renames the top match, so a fresh answer differs from the cached one.
+        import sqlite3
+
+        top = cached["matches"][0]["checksum"]
+        raw = sqlite3.connect(self._db)
+        try:
+            raw.execute("UPDATE snippet SET names = '[\"renamed\"]' WHERE checksum = ?", (top,))
+            raw.commit()
+        finally:
+            raw.close()
         after = _find_one(second, body, query)
-        self.assertIsNot(after, cached, "a write from another connection must invalidate the entry")
+        self.assertEqual(
+            {m["checksum"]: m["names"] for m in after["matches"]}[top],
+            ["renamed"],
+            "a write from another connection must invalidate the entry",
+        )
 
     def test_db_cache_id_distinguishes_passwords(self):
         """Two databases differing only by password never share cache entries.
