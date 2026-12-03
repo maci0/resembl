@@ -2686,6 +2686,28 @@ class TestScoreEndpoints(_ServeTestCase):
         self.assertEqual(len(reply["keys"][0]), 16)
         self.assertLess(peak, _BAND_KEYS_PEAK_CEILING)
 
+    def test_score_refuses_a_text_over_its_byte_bound(self):
+        """``/score`` bounds each text by UTF-8 bytes: its ratio is quadratic in length."""
+        from resembl.server import MAX_SCORE_TEXT_BYTES
+
+        port = self._start_server()
+        over = "a" * (MAX_SCORE_TEXT_BYTES + 1)
+        wide = "é" * (MAX_SCORE_TEXT_BYTES // 2 + 1)  # fewer characters than the bound
+        for body, field in (
+            ({"source": over, "candidates": ["ret"]}, "source"),
+            ({"source": wide, "candidates": ["ret"]}, "source"),
+            ({"source": "ret", "candidates": ["ret", over]}, "candidates[1]"),
+        ):
+            with self.subTest(field=field, length=len(body["source"])):
+                status, reply = _post_json_status(port, "/score", body)
+                self.assertEqual(status, 400)
+                self.assertIn(field, reply["error"])
+                self.assertIn(str(MAX_SCORE_TEXT_BYTES), reply["error"])
+        at_bound = _post_json(
+            port, "/score", {"source": "a" * MAX_SCORE_TEXT_BYTES, "candidates": ["a"]}
+        )
+        self.assertEqual(len(at_bound["scores"]), 1)
+
     def test_score_and_band_keys_are_post_only_and_counted(self):
         port = self._start_server()
         for path in ("/score", "/band-keys"):

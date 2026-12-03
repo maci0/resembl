@@ -8,6 +8,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Breaking:** `POST /score` refuses a `source` or a candidate longer than 1 MiB as UTF-8
+  (`resembl.server.MAX_SCORE_TEXT_BYTES`) with `400` naming it (`source`, `candidates[i]`). The text ratio is
+  quadratic in length and the only bound was the 8 MiB body: two 80,000-line listings took 15.6 s of CPU in one
+  handler thread, which went on after the caller gave up. A caller with longer listings splits or truncates them
+  before scoring. (D-engines10-002)
 - Every CI `uv sync` and `make install` retry a failed sync twice, after 5 s and then 10 s
   (`.github/actions/uv-sync/uv_sync.sh`). uv reads the release-URL atheris wheel's metadata with a suffix range
   request, which GitHub's release storage answers `501 Unsupported client range` with an XHTML page; now and then

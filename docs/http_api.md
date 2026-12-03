@@ -208,8 +208,13 @@ request, not from the database, so a caller can rank its own corpus.
 
 | Field | Type | Constraint |
 | ----- | ---- | ---------- |
-| `source` | string | required, not blank |
-| `candidates` | list of string | required, at most 1000 entries |
+| `source` | string | required, not blank, at most 1 MiB (1,048,576 bytes) as UTF-8 |
+| `candidates` | list of string | required, at most 1000 entries, each at most 1 MiB as UTF-8 |
+
+A text over the bound (`resembl.server.MAX_SCORE_TEXT_BYTES`) answers `400`
+naming it (`source`, or `candidates[i]` by request position). The text ratio is
+quadratic in length, so the bound is per text, not only the 8 MiB body: two
+80,000-line listings took 15.6 s of CPU in one handler thread.
 | `jaccard_floor` | number | `0.0` to `1.0`, default `0.0` |
 
 The `/find` parameters `normalize`, `ngram_size`, `num_permutations` and

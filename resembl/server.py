@@ -764,6 +764,12 @@ _MAX_BODY_BYTES = 8 * 1024 * 1024
 #: outside this module cannot honor a private constant.
 MAX_BATCH_QUERIES = 1000
 
+#: Largest ``/score`` ``source`` or candidate, in UTF-8 bytes.  The text ratio
+#: is quadratic in length (two 80,000-line listings took 15.6 s of CPU in one
+#: handler thread, which goes on after the caller gives up), so the bound is
+#: on each text, not only on the body.  Public for callers that split input.
+MAX_SCORE_TEXT_BYTES = 1024 * 1024
+
 #: Largest ``top_n`` one request may ask for.  Every other find parameter is
 #: range-checked, and without this one ``POST /find`` answers the whole corpus:
 #: ``top_n`` is the only parameter that grows the response itself (one row per
@@ -994,6 +1000,12 @@ def _score_payload(body: dict, params: ResemblConfig) -> dict:
     if _has_lone_surrogate(source):
         raise BadRequestError("source input is not valid UTF-8")
     candidates = _texts_field(body, "candidates")
+    for field, text in (
+        ("source", source),
+        *((f"candidates[{i}]", c) for i, c in enumerate(candidates)),
+    ):
+        if len(text.encode("utf-8")) > MAX_SCORE_TEXT_BYTES:
+            raise BadRequestError(f"{field} must be at most {MAX_SCORE_TEXT_BYTES} UTF-8 bytes")
     floor = body.get("jaccard_floor")
     if floor is None:
         floor = 0.0
