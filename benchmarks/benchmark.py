@@ -8,9 +8,9 @@ This script measures the performance of two key operations:
 
 import os
 import random
-import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -25,8 +25,6 @@ NUM_FILES = 1000
 # subprocess, and a relative path makes the run depend on where the caller
 # happened to be, failing with an import error rather than saying so.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(REPO_ROOT, "data")
-DB_NAME = os.path.join(REPO_ROOT, "benchmark.db")
 
 
 def run_command(command, extra_env=None):
@@ -63,34 +61,31 @@ def run_command(command, extra_env=None):
 
 def main():
     """Main function to run the benchmarks."""
-    db_url = f"sqlite:///{DB_NAME}"
-    # Every variable resembl reads: an exported RESEMBL_DATABASE_URL outranks DATABASE_URL.
-    extra_env = dict.fromkeys(DB_URL_ENV_VARS, db_url)
+    # A fresh directory holds the generated files and the database, so a run
+    # never replaces or deletes anything that was there before it.
+    with tempfile.TemporaryDirectory(prefix="resembl-benchmark-") as work:
+        data_dir = os.path.join(work, "data")
+        db_url = f"sqlite:///{os.path.join(work, 'benchmark.db')}"
+        # Every variable resembl reads: an exported RESEMBL_DATABASE_URL outranks DATABASE_URL.
+        extra_env = dict.fromkeys(DB_URL_ENV_VARS, db_url)
 
-    # --- 1. Generate test data ---
-    print(f"Generating {NUM_FILES} assembly files for the benchmark...")
-    generate_files(data_dir=DATA_DIR, num_files=NUM_FILES)
-    print("Generation complete.")
+        # --- 1. Generate test data ---
+        print(f"Generating {NUM_FILES} assembly files for the benchmark in {work}...")
+        generate_files(data_dir=data_dir, num_files=NUM_FILES)
+        print("Generation complete.")
 
-    # --- 2. Benchmark `import` command ---
-    print(f"\n--- Benchmarking 'import' on {NUM_FILES} files ---")
-    import_time = run_command(["import", "--force", DATA_DIR], extra_env=extra_env)
-    print(f"Import took: {import_time:.4f} seconds")
+        # --- 2. Benchmark `import` command ---
+        print(f"\n--- Benchmarking 'import' on {NUM_FILES} files ---")
+        import_time = run_command(["import", "--force", data_dir], extra_env=extra_env)
+        print(f"Import took: {import_time:.4f} seconds")
 
-    # --- 3. Benchmark `find` command ---
-    print("\n--- Benchmarking 'find' on a single query ---")
-    random_file = random.choice(os.listdir(DATA_DIR))
-    query_file_path = os.path.join(DATA_DIR, random_file)
+        # --- 3. Benchmark `find` command ---
+        print("\n--- Benchmarking 'find' on a single query ---")
+        query_file_path = os.path.join(data_dir, random.choice(os.listdir(data_dir)))
+        find_time = run_command(["find", "--file", query_file_path], extra_env=extra_env)
+        print(f"Find took: {find_time:.4f} seconds")
 
-    find_time = run_command(["find", "--file", query_file_path], extra_env=extra_env)
-    print(f"Find took: {find_time:.4f} seconds")
-
-    # --- 4. Clean up ---
-    print("\nCleaning up generated files and database...")
-    if os.path.exists(DB_NAME):
-        os.remove(DB_NAME)
-    if os.path.exists(DATA_DIR):
-        shutil.rmtree(DATA_DIR)
+        print("\nCleaning up generated files and database...")
     print("Cleanup complete.")
 
 

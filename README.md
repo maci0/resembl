@@ -283,14 +283,14 @@ resembl/
 
 A simple benchmarking script is included to measure the performance of the `import` and `find` commands.
 
-Run from the repository root in a disposable checkout. The script writes to `data/` and `benchmark.db`, then deletes both, including any pre-existing contents:
+The script works in a new temporary directory, which it removes when done; nothing in the checkout is written or deleted:
 
 ```bash
 uv run --locked python benchmarks/benchmark.py
 ```
 
 The script will:
-1.  Generate 1,000 new assembly files in a `data/` directory.
+1.  Generate 1,000 new assembly files in its temporary directory.
 2.  Measure the time it takes to import all of these files.
 3.  Measure the time it takes to run a `find` query against the newly created database.
 4.  Clean up the generated files and the benchmark database.
@@ -308,6 +308,9 @@ MinHash footprint:
 ```bash
 uv run --locked python benchmarks/benchmark_scale.py --num-files 5000
 ```
+
+`--data-dir` (default `scale_data`) and `--db` (default `scale_benchmark.db`) must name new paths: an existing one
+is refused rather than replaced, and the run removes both when it ends unless `--keep` is given.
 
 ### Performance at Scale
 

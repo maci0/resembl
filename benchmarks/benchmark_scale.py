@@ -16,8 +16,10 @@ Usage::
 
 Optional flags:
 
-    --data-dir DIR   Directory for generated files (default: ``scale_data``)
-    --db PATH        SQLite database file (default: ``scale_benchmark.db``)
+    --data-dir DIR   New directory for generated files (default: ``scale_data``);
+                     an existing one is refused, never replaced
+    --db PATH        New SQLite database file (default: ``scale_benchmark.db``);
+                     an existing one is refused
     --db-url URL     Full DATABASE_URL override (DuckDB, PostgreSQL, ...);
                      SQLite-only metrics are skipped for non-SQLite backends
     --jobs N         Worker processes for import (default: CPU count)
@@ -106,10 +108,11 @@ def main() -> None:
     # Every variable resembl reads: an exported RESEMBL_DATABASE_URL outranks DATABASE_URL.
     env = dict.fromkeys(DB_URL_ENV_VARS, db_url)
 
-    if is_sqlite and os.path.exists(args.db):
-        os.remove(args.db)
-    if os.path.exists(args.data_dir):
-        shutil.rmtree(args.data_dir)
+    # The run deletes what it creates when it ends, so it must not adopt
+    # something that was already there.
+    for path, option in ((args.data_dir, "--data-dir"), (args.db if is_sqlite else None, "--db")):
+        if path is not None and os.path.exists(path):
+            parser.error(f"{option} {path} already exists; name a new path or remove it first")
 
     print(f"Generating {num_files} assembly files...")
     generate_files(data_dir=args.data_dir, num_files=num_files, seed=args.seed)
