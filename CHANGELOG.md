@@ -39,6 +39,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The suite's file-replace cache test asserts the documented contract: a database renamed over the served file (as `db_restore` publishes) is served from the result cache until `serve` restarts. It claimed a removed file fingerprint caught the replace, and passed only because its in-place copy happened to change the SQLite change counter. (D-engines10-517)
 - `resembl merge` stores a new snippet's names as `add` does (NFC, surrounding whitespace removed, JSON-encoded) instead of copying the source's `names` text. A source spelling names as raw UTF-8, padded, or with a needless escape left names that `Snippet.get_by_name` could not find. (D-engines10-530)
 - `fuzzers/fuzz_snippet_names.py` asserts what its docstring promised: in a row spelled the way resembl writes names, `Snippet.get_by_name` and `snippet_search_by_name` find each accepted name. It checked only types and repeatability with a random probe. (D-engines10-514)
 - `fuzzers/fuzz_pinned_snapshot.py` stores a fuzzed `Inf` as `lsh_meta.threshold` and asserts `index_digest` refuses it with `ValueError`, and writes the other fuzzed scalars to `app_meta`. Its guard (`isinstance(..., object)`) was always false, so neither insert ran. (D-engines10-513)

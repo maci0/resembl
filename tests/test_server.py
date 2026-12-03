@@ -2210,17 +2210,15 @@ class TestServerMode(_ServeTestCase):
         self.assertGreater(after["lsh_candidates"], first["lsh_candidates"])
         self.assertNotEqual(after["lsh_candidates"], first["lsh_candidates"])
 
-    def test_result_cache_invalidates_on_db_file_replace(self):
-        """A replaced database file invalidates the cache despite equal data_version.
+    def test_a_database_renamed_over_the_served_file_needs_a_restart(self):
+        """The result cache guards commits, not a file replaced under the server.
 
-        A restore or backup copy puts a different file under the served
-        path: the new file's ``PRAGMA data_version`` restarts from the same
-        small counter, so the version guard alone would serve the previous
-        corpus's cached finds forever.  The file fingerprint in the guard
-        token is what catches the replace.
+        ``_db_version`` documents the contract: the guard is ``PRAGMA
+        data_version`` on a probe connection, and a database file replaced
+        underneath a running server needs that server restarted.
+        ``db_restore`` publishes with ``os.replace``; the probe keeps the old
+        file open, so the cached find of the previous corpus is still served.
         """
-        import shutil
-
         from resembl.server import _RESULT_CACHE, _find_one
 
         _RESULT_CACHE.clear()
@@ -2233,8 +2231,8 @@ class TestServerMode(_ServeTestCase):
         self.assertGreater(first["lsh_candidates"], 0)
         self.assertEqual(len(_RESULT_CACHE), 1)
 
-        # Build a different database and copy its file over the served path,
-        # the way a restore would leave the directory.
+        # Build a different database and rename it over the served path, the
+        # way db_restore publishes a backup.
         other = tempfile.mktemp(suffix=".db")
         other_engine = create_engine(f"sqlite:///{other}")
         SQLModel.metadata.create_all(other_engine)
@@ -2249,17 +2247,14 @@ class TestServerMode(_ServeTestCase):
             # A restored copy carries its index tables; a request never builds one.
             snippet_find_matches(other_session, query, top_n=5)
         other_engine.dispose()
-        shutil.copyfile(other, self._db)
+        os.replace(other, self._db)
         for suffix in ("-wal", "-shm"):
             sidecar = self._db + suffix
             if os.path.exists(sidecar):
                 os.remove(sidecar)
-        for path in (other, other + "-wal", other + "-shm"):
-            if os.path.exists(path):
-                os.remove(path)
 
         after = _find_one(self._session, {"top_n": 5}, query, params)
-        self.assertNotEqual(after["lsh_candidates"], first["lsh_candidates"])
+        self.assertEqual(after, first)
 
     def test_result_cache_keys_isolate_served_databases(self):
         """One process serving two databases never shares result-cache hits.
