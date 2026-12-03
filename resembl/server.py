@@ -406,6 +406,24 @@ def _as_float(value: object, name: str) -> float:
     return float(value)
 
 
+def _bands_check(threshold: float, num_permutations: int) -> None:
+    """Raise :class:`BadRequestError` unless the banding has at least 2 bands.
+
+    An unbuildable threshold would make a find return zero matches silently.
+    """
+    from .lsh import banding_params
+
+    try:
+        bands, _ = banding_params(threshold, num_permutations)
+    except ValueError:
+        bands = 1
+    if bands < 2:
+        raise BadRequestError(
+            f"threshold {threshold} is too high for "
+            f"{num_permutations} permutations (fewer than 2 bands)"
+        )
+
+
 def _parse_find_request(body: dict, params: ResemblConfig) -> _FindRequest:
     """Validate *body*'s find parameters, or raise :class:`BadRequestError`.
 
@@ -515,21 +533,9 @@ def _parse_find_request(body: dict, params: ResemblConfig) -> _FindRequest:
     # export of the snippet table.
     if top_n > _MAX_TOP_N:
         raise BadRequestError(f"top_n must be at most {_MAX_TOP_N}")
-    # Reject an unbuildable threshold up front: the banding needs b >= 2
-    # bands, and an unbuildable one would make the find return zero matches
-    # silently.  (The thin client cannot run the banding search without
-    # losing its ~50 ms startup, so the server is the right place.)
-    from .lsh import banding_params
-
-    try:
-        bands, _ = banding_params(effective_threshold, num_permutations)
-    except ValueError:
-        bands = 1
-    if bands < 2:
-        raise BadRequestError(
-            f"threshold {effective_threshold} is too high for "
-            f"{num_permutations} permutations (fewer than 2 bands)"
-        )
+    # (The thin client cannot run the banding search without losing its
+    # ~50 ms startup, so the server is the right place.)
+    _bands_check(effective_threshold, num_permutations)
     # The served index is built once, at startup, for a single
     # (threshold, ngram_size, num_permutations) triple; a request naming a
     # different one cannot be answered from it.  Honouring it would rebuild
@@ -2467,6 +2473,9 @@ def _find_defaults_load() -> ResemblConfig:
     # Fail fast on a malformed file; a missing file is the documented default run.
     _read_config_dict()
     cfg = load_config()
+    # The config layer accepts thresholds up to 0.99; one that leaves fewer
+    # than 2 bands would make the server refuse every request it serves.
+    _bands_check(cfg.lsh_threshold, cfg.num_permutations)
     # The config layer leaves ``top_n`` unbounded (only the request path needs
     # a bound), so a config above ``_MAX_TOP_N`` would become a default the
     # endpoint refuses: every request that omitted ``top_n`` was answered 400

@@ -454,7 +454,9 @@ jaccard_weight = 0.5
 `config set` refuses a value outside these ranges. A hand-edited
 `config.toml` holding one is reported on stderr and ignored, and the default
 is used instead, so a bad value cannot silently produce a degenerate index
-or an empty result set. `config.toml` holds tuning only; database
+or an empty result set. `serve` exits 1 at startup when `lsh_threshold`
+leaves fewer than 2 LSH bands at `num_permutations` (0.985 at 128), since it
+would refuse every find with that default. `config.toml` holds tuning only; database
 credentials belong in `RESEMBL_DATABASE_URL`, never in this file.
 `config.toml.example` in the repository root carries every key with its
 range and default, for copying into the config directory.

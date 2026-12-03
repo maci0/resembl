@@ -7,6 +7,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -2950,6 +2951,18 @@ class TestStatelessServe(unittest.TestCase):
         status, payload = self._get_status(port, "/health")
         self.assertEqual((status, payload["mode"]), (200, "stateless"))
         self.assertFalse(os.path.exists(os.path.dirname(self._db)))
+
+    def test_cli_serve_refuses_a_threshold_that_leaves_fewer_than_two_bands(self):
+        """Startup fails, rather than a server that answers every request 400."""
+        cfg_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cfg_dir)
+        with open(os.path.join(cfg_dir, "config.toml"), "w", encoding="utf-8") as f:
+            f.write("lsh_threshold = 0.985\n")
+        with patch.dict(os.environ, {"RESEMBL_CONFIG_DIR": cfg_dir}):
+            server = self._cli_serve("--port", "0", token=None)
+        _, errors = server.communicate(timeout=30)
+        self.assertEqual(server.returncode, 1)
+        self.assertIn("threshold 0.985 is too high for 128 permutations", errors)
 
     _TOKEN = "t" * 40
 
