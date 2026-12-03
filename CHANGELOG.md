@@ -39,6 +39,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `fuzzers/fuzz_pinned_snapshot.py` stores a fuzzed `Inf` as `lsh_meta.threshold` and asserts `index_digest` refuses it with `ValueError`, and writes the other fuzzed scalars to `app_meta`. Its guard (`isinstance(..., object)`) was always false, so neither insert ran. (D-engines10-513)
 - `fuzzers/fuzz_http_handler.py` reports a `500` as an undocumented status, as its docstring says; it accepted one, so a request that made a handler raise passed the fuzzer. (D-engines10-511)
 - `resembl compare`'s hybrid score uses the configured `jaccard_weight`, as `find` does; it always used 0.4, so with `jaccard_weight = 0.8` one pair scored 70.5 in `compare` and 56.3 in `find`. A fingerprint `compare` recomputes from code uses the configured `ngram_size` and `num_permutations`. `snippet_compare` takes those three as keyword arguments with the old defaults. (D-engines10-509)
 - `resembl serve` (with or without `--stateless`) exits 1 at startup when the configured `lsh_threshold` leaves fewer than 2 LSH bands at `num_permutations`, naming both. A stateless server started and then answered every request 400, `GET /scheme` included, which the backend reports as its own malformed request. (D-engines10-507)

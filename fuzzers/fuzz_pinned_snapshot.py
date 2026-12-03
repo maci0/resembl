@@ -371,17 +371,22 @@ def _test_digest(fdp: atheris.FuzzedDataProvider) -> None:
     # app_meta, an Inf in lsh_meta) is reached here, not just in the
     # per-value harness.
     candidate = _encoder_value(fdp)
-    if candidate is not None and not isinstance(candidate, (list, tuple, dict, object)):
-        if isinstance(candidate, float) and not math.isfinite(candidate):
-            connection.exec_driver_sql(
-                "INSERT INTO lsh_meta (id, threshold, num_perm) VALUES (1, ?, 128)",
-                (candidate,),
-            )
-        elif isinstance(candidate, (int, float, str, bytes)):
-            connection.exec_driver_sql(
-                "INSERT INTO app_meta (key, value) VALUES (?, ?)",
-                ("fuzz-key", str(candidate)),
-            )
+    # Only Inf: SQLite stores NaN as NULL, which the NOT NULL threshold refuses.
+    if isinstance(candidate, float) and math.isinf(candidate):
+        connection.exec_driver_sql(
+            "INSERT INTO lsh_meta (id, threshold, num_perm) VALUES (1, ?, 128)",
+            (candidate,),
+        )
+        try:
+            index_digest(connection)
+        except ValueError:
+            return
+        raise AssertionError(f"a stored {candidate} threshold was not refused")
+    if isinstance(candidate, (int, float, str, bytes)):
+        connection.exec_driver_sql(
+            "INSERT INTO app_meta (key, value) VALUES (?, ?)",
+            ("fuzz-key", str(candidate)),
+        )
 
     try:
         digest = index_digest(connection)
