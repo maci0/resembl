@@ -136,6 +136,9 @@ def _ensure_indexes(eng: Engine) -> None:
     every DELETE FROM lsh_bucket WHERE checksum = ? (snippet delete) to a
     full scan.
     """
+    if eng.dialect.name in ("mysql", "mariadb"):
+        _ensure_indexes_mysql(eng)
+        return
     from sqlalchemy import text as _text
 
     statements = (
@@ -178,3 +181,46 @@ def _ensure_indexes(eng: Engine) -> None:
             conn.execute(_text(stmt))
         for stmt in drops:
             conn.execute(_text(stmt))
+
+
+#: MySQL errors meaning the index is already as wanted, the ``IF [NOT] EXISTS``
+#: MySQL lacks: 1061 duplicate key name (create), 1091 can't drop (drop).
+_MYSQL_INDEX_SETTLED = frozenset({1061, 1091})
+
+
+def _ensure_indexes_mysql(eng: Engine) -> None:
+    """:func:`_ensure_indexes` for MySQL and MariaDB.
+
+    The same indexes, built from the models' own definitions (which carry the
+    ``mysql_length`` a TEXT column needs), and ``DROP INDEX name ON table``.
+    """
+    from sqlalchemy import Column, Index, MetaData, Table
+    from sqlalchemy.exc import DBAPIError
+    from sqlalchemy.schema import CreateIndex, DropIndex
+
+    tables = SQLModel.metadata.tables
+    creates = [
+        CreateIndex(next(ix for ix in tables[table].indexes if ix.name == name))
+        for table, name in (
+            ("snippetversion", "ix_snippetversion_checksum_created"),
+            ("snippet", "ix_snippet_collection_checksum"),
+            ("lsh_bucket", "ix_lsh_bucket_checksum"),
+        )
+    ]
+    # The retired indexes are in no model; a detached table names their table.
+    retired = MetaData()
+    drops = [
+        DropIndex(Index(name, Table(table, retired, Column(column)).c[column]))
+        for table, name, column in (
+            ("snippet", "ix_snippet_collection", "collection"),
+            ("snippetversion", "ix_snippetversion_snippet_checksum", "snippet_checksum"),
+        )
+    ]
+    with eng.begin() as conn:
+        for statement in (*creates, *drops):
+            try:
+                conn.execute(statement)
+            except DBAPIError as exc:
+                code = exc.orig.args[0] if exc.orig is not None and exc.orig.args else None
+                if code not in _MYSQL_INDEX_SETTLED:
+                    raise

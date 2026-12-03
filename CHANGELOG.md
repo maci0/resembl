@@ -81,6 +81,12 @@ project follows [Semantic Versioning](https://semver.org/).
   the engine and exits; a second signal exits at once. It exited at once, so every rolling restart of the engine cut
   off the similarity calls in flight with no answer. `resembl.server.serve` is annotated with the server class it
   returns. (D-engines10-505)
+- The index migration every command runs when it opens the database sends MySQL and MariaDB statements they accept:
+  the indexes are built from the models' definitions (with the prefix length a TEXT column needs) and dropped with
+  `DROP INDEX name ON table`, and MySQL's "already exists" and "nothing to drop" errors (1061, 1091) stand for the
+  `IF [NOT] EXISTS` it lacks. It sent `CREATE INDEX IF NOT EXISTS` and a table-less `DROP INDEX`, which MySQL refuses,
+  so a `mysql+pymysql://` database could not be opened. Verified by compiling the statements with SQLAlchemy's MySQL
+  dialect, not on a MySQL server. (D-engines10-510)
 
 ## [5.4.2] - 2026-12-01
 
