@@ -117,6 +117,31 @@ class TestBenchmarkScaleScript(unittest.TestCase):
             self.assertIn("--data-dir", result.stderr)
             self.assertTrue(os.path.exists(kept))
 
+    def test_a_failed_command_stops_the_run_instead_of_being_timed(self):
+        with tempfile.TemporaryDirectory() as work:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(REPO_ROOT, "benchmarks", "benchmark_scale.py"),
+                    "--num-files",
+                    "5",
+                    "--data-dir",
+                    os.path.join(work, "data"),
+                    "--db-url",
+                    "nosuchdialect://nowhere/db",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+                env={**os.environ, "PYTHONPATH": REPO_ROOT},
+                cwd=REPO_ROOT,
+                timeout=60,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Import took", result.stdout)
+        self.assertIn("'resembl --quiet import --force", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

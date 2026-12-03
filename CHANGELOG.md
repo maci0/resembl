@@ -39,6 +39,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `benchmarks/benchmark_scale.py` stops with the failed command's exit code and output when `import`, `find` or `reindex` exits non-zero, as `benchmark.py` does; it timed and printed the failure as a result. (D-engines10-522)
 - `docs/http_api.md`'s Errors table lists `401` (a missing or wrong bearer token), the `403` for a computed endpoint on a non-loopback bind without a token, and the `503` `/find` and `/find-batch` answer when the index is missing; the metrics section names `/find-pinned` and `/runtime-generation` among the labelled paths. `tests/test_http_api_doc.py` checks both against the server. (D-engines10-520)
 - Two suite tests check output, not only the exit code: the thin-client test reads the top match the server returned, and `test_reindex_command` stores a 64-permutation fingerprint and asserts `reindex --force` rewrote it, and the stamp, at 128. (D-engines10-519)
 - The suite's pooled-connection cache test renames the top match from another connection and asserts the answer shows the new name. It asserted only that a fresh dict came back, which a cache hit also returns, so it could not fail. (D-engines10-518)

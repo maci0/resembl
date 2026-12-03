@@ -49,19 +49,29 @@ DEFAULT_DB = "scale_benchmark.db"
 
 
 def run_command(command: list[str], extra_env: dict | None = None) -> float:
-    """Run a CLI command and return the elapsed wall time in seconds."""
+    """Run a CLI command and return the elapsed wall time in seconds.
+
+    A non-zero exit raises, as in ``benchmark.py``: a timing of a failed
+    command is a timing of its error path.
+    """
     env = {**os.environ, "PYTHONPATH": os.path.join(os.getcwd(), ".")}
     if extra_env:
         env.update(extra_env)
     start = time.monotonic()
-    subprocess.run(
+    result = subprocess.run(
         [sys.executable, "-m", "resembl.cli", *command],
         capture_output=True,
         text=True,
         env=env,
         check=False,
     )
-    return time.monotonic() - start
+    elapsed = time.monotonic() - start
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"'resembl {' '.join(command)}' exited with {result.returncode}\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        )
+    return elapsed
 
 
 def db_size_mb(db_path: str) -> float:
