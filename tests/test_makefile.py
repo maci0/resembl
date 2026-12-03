@@ -210,6 +210,48 @@ class MakefileShellTests(unittest.TestCase):
             self.assertIn("failed verify-backup", result.stdout + result.stderr)
             self.assertIn(good.name, (backup_dir / ".restore-drill.log").read_text())
 
+    def test_backup_restore_drill_walks_filename_order_and_falls_back(self) -> None:
+        """The restore drill orders by the filename timestamp, not mtime, and skips a bad copy.
+
+        Newest by name is corrupt, then the real backup; an older-named copy was
+        touched last, so modification time would pick it.
+        """
+        make = shutil.which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as directory:
+            backup_dir = Path(directory) / "backups"
+            backup_dir.mkdir()
+            env = dict(os.environ)
+            env["RESEMBL_DATABASE_URL"] = f"sqlite:///{Path(directory) / 'assembly.db'}"
+            env["RESEMBL_CONFIG_DIR"] = str(Path(directory) / "cfg")
+            cli = ["uv", "run", "--frozen", "python", "-m", "resembl"]
+            for command in (
+                ["add", "foo", "mov eax, 1; ret"],
+                ["backup", str(backup_dir), "--force", "--allow-shared-volume"],
+            ):
+                subprocess.run(
+                    cli + command, cwd=root, env=env, capture_output=True, text=True, check=True
+                )
+            good = min(backup_dir.glob("assembly-*.db"))
+            (backup_dir / "assembly-29991231T235959-999999.db").write_bytes(b"corrupt-not-a-db")
+            older = backup_dir / "assembly-20000101T000000-000000.db"
+            shutil.copyfile(good, older)
+            later = good.stat().st_mtime + 60
+            os.utime(older, (later, later))
+            result = subprocess.run(
+                [make, "backup-restore-drill", f"BACKUP_DIR={backup_dir}"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            log = (backup_dir / ".restore-drill.log").read_text()
+            self.assertIn(f"{good.name}\trestore ok", log)
+            self.assertNotIn(older.name, log)
+
     def test_backup_drill_names_missing_backup_dir(self) -> None:
         """Without BACKUP_DIR, backup-drill fails loud for the same reason."""
         make = shutil.which("make")

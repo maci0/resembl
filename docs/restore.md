@@ -37,7 +37,7 @@ ran is visible instead of a silent gap in the restore points.
 
 A backup that has never been restored is a hypothesis: run a restore drill
 at least quarterly with `make backup-drill BACKUP_DIR=<off-host-dir>`:
-it copies the newest verified backup to a scratch path, `verify-backup`
+it copies the newest verified backup under `.scratch/` in the checkout, `verify-backup`
 proves it there, and records (date, backup filename, verify result) in
 `<off-host-dir>/.restore-drill.log` beside the backup directory.
 `make backup-restore-drill BACKUP_DIR=<off-host-dir>` proves the full

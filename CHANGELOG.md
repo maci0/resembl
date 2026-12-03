@@ -39,6 +39,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `make backup-restore-drill` walks the backups newest-first by the timestamp in the filename and falls back to the next older copy when a restore or verify fails, as `backup-drill` and `docs/restore.md` describe. It restored the copy with the newest modification time and stopped at the first failure, so a hand-copied older backup or a corrupt newest one decided the drill. Both drills keep their scratch copies under `.scratch/` instead of `mktemp`'s default, a tmpfs on Linux. (D-engines10-525)
 - `AGENTS.md` and `CONTRIBUTING.md` name uv 0.13.10, the version CI installs, and `AGENTS.md` says the `Makefile` checks the lock once in `sync` and then runs `uv run --frozen`, where it claimed every `Makefile` command passed `--locked`. `tests/test_ci_images.py` holds the stated version to `.github/actions/setup-uv/action.yml`. (D-engines10-523)
 - `benchmarks/benchmark_scale.py` stops with the failed command's exit code and output when `import`, `find` or `reindex` exits non-zero, as `benchmark.py` does; it timed and printed the failure as a result. (D-engines10-522)
 - `docs/http_api.md`'s Errors table lists `401` (a missing or wrong bearer token), the `403` for a computed endpoint on a non-loopback bind without a token, and the `503` `/find` and `/find-batch` answer when the index is missing; the metrics section names `/find-pinned` and `/runtime-generation` among the labelled paths. `tests/test_http_api_doc.py` checks both against the server. (D-engines10-520)

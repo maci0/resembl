@@ -211,6 +211,14 @@ backup:  ## Take a verified backup into BACKUP_DIR (cron entry point, docs/resto
 	fi
 	$(UV_RUN) python -m resembl backup "$(BACKUP_DIR)" --keep "$(BACKUP_KEEP)" --force
 
+# Every assembly-*.db in BACKUP_DIR, one path per line, newest first by the
+# timestamp in the filename (`_db_backup_candidates`, the order `db_backup`
+# retains and prunes by; a copy or a replay moves the modification time).
+# Both drills walk this list and prove the first copy that passes.  Their
+# scratch copies go under `.scratch/`, not `mktemp`'s default (a tmpfs on
+# Linux), as in `dist`.
+BACKUP_CANDIDATES = $(UV_RUN) python -c "import sys, os; from resembl.core import _db_backup_candidates; d=sys.argv[1]; names=[n for n in os.listdir(d) if n.startswith('assembly-') and n.endswith('.db')]; c=_db_backup_candidates(d, names); sys.stdout.buffer.write((chr(10).join(os.path.join(d, n) for n in reversed(c)) + chr(10)).encode())" "$(BACKUP_DIR)"
+
 # Restore drill (docs/restore.md): copies the newest verified backup to a
 # scratch directory, proves it opens and verifies there, and records the
 # result beside the backup directory so the next operator knows restore
@@ -225,11 +233,12 @@ backup-drill:  ## Prove the newest backup restores (docs/restore.md)
 	found=0; \
 	for candidate in "$(BACKUP_DIR)"/assembly-*.db; do [ -e "$$candidate" ] && found=1 && break; done; \
 	if [ "$$found" -eq 0 ]; then echo "backup-drill: no assembly-*.db in $(BACKUP_DIR)"; exit 1; fi; \
-	candidates_file=$$(mktemp); \
-	$(UV_RUN) python -c "import sys, os; from resembl.core import _db_backup_candidates; d=sys.argv[1]; names=[n for n in os.listdir(d) if n.startswith('assembly-') and n.endswith('.db')]; c=_db_backup_candidates(d, names); sys.stdout.buffer.write((chr(10).join(os.path.join(d, n) for n in reversed(c)) + chr(10)).encode())" "$(BACKUP_DIR)" > "$$candidates_file"; \
+	mkdir -p .scratch; \
+	candidates_file=$$(mktemp .scratch/backup-drill-XXXXXX); \
+	$(BACKUP_CANDIDATES) > "$$candidates_file"; \
 	while IFS= read -r candidate; do \
 		[ -n "$$candidate" ] || continue; \
-		scratch=$$(mktemp -d); \
+		scratch=$$(mktemp -d .scratch/backup-drill-XXXXXX); \
 		basename_candidate=$$(basename "$$candidate"); \
 		cp "$$candidate" "$$scratch/$$basename_candidate"; \
 		stem=$$(basename "$$candidate" .db); \
@@ -248,20 +257,35 @@ backup-drill:  ## Prove the newest backup restores (docs/restore.md)
 # Full restore drill: copies the newest verified backup over a throwaway
 # live path via `resembl restore --dest`, so the restore procedure itself
 # (single-file copy, WAL sidecar removal, post-restore verify) is proven,
-# not just that the backup opens.
+# not just that the backup opens.  A copy that fails falls back to the next
+# older one, as in `backup-drill`.
 backup-restore-drill:  ## Prove the full restore path on a throwaway database (docs/restore.md)
 	@if [ -z "$(BACKUP_DIR)" ]; then \
 		echo "make backup-restore-drill needs BACKUP_DIR=<off-host-dir> (docs/restore.md)."; \
 		exit 1; \
 	fi
 	@set -e; \
-	newest=$$(ls -t "$(BACKUP_DIR)"/assembly-*.db 2>/dev/null | head -n 1); \
-	if [ -z "$$newest" ]; then echo "backup-restore-drill: no assembly-*.db in $(BACKUP_DIR)"; exit 1; fi; \
-	scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
-	RESEMBL_DATABASE_URL="sqlite:///$$scratch/live.db" $(UV_RUN) python -m resembl restore "$$newest" --dest "$$scratch/live.db" --force; \
-	RESEMBL_DATABASE_URL="sqlite:///$$scratch/live.db" $(UV_RUN) python -m resembl verify; \
-	printf '%s\t%s\t%s\n' "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$(basename "$$newest")" "restore ok (restore-drill)" >> "$(BACKUP_DIR)/.restore-drill.log"; \
-	echo "backup-restore-drill: $$newest restored to a throwaway live path and verified"
+	if [ ! -d "$(BACKUP_DIR)" ]; then echo "backup-restore-drill: BACKUP_DIR is not a directory: $(BACKUP_DIR)"; exit 1; fi; \
+	mkdir -p .scratch; \
+	candidates_file=$$(mktemp .scratch/restore-drill-XXXXXX); \
+	$(BACKUP_CANDIDATES) > "$$candidates_file"; \
+	found=0; \
+	while IFS= read -r candidate; do \
+		[ -n "$$candidate" ] || continue; \
+		found=1; \
+		scratch=$$(mktemp -d .scratch/restore-drill-XXXXXX); \
+		if RESEMBL_DATABASE_URL="sqlite:///$$scratch/live.db" $(UV_RUN) python -m resembl restore "$$candidate" --dest "$$scratch/live.db" --force \
+			&& RESEMBL_DATABASE_URL="sqlite:///$$scratch/live.db" $(UV_RUN) python -m resembl verify; then \
+			printf '%s\t%s\t%s\n' "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$(basename "$$candidate")" "restore ok (restore-drill)" >> "$(BACKUP_DIR)/.restore-drill.log"; \
+			echo "backup-restore-drill: $$candidate restored to a throwaway live path and verified"; \
+			rm -rf "$$scratch"; rm -f "$$candidates_file"; exit 0; \
+		fi; \
+		echo "backup-restore-drill: $$candidate failed restore or verify (trying next older backup)"; \
+		rm -rf "$$scratch"; \
+	done < "$$candidates_file"; \
+	rm -f "$$candidates_file"; \
+	if [ "$$found" -eq 0 ]; then echo "backup-restore-drill: no assembly-*.db in $(BACKUP_DIR)"; exit 1; fi; \
+	echo "backup-restore-drill: no assembly-*.db in $(BACKUP_DIR) restored and verified"; exit 1
 
 # The experimental Go query service in service/ has its own module and its own
 # CI job (.github/workflows/service.yml).  It is not part of `check` so a
