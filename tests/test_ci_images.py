@@ -236,6 +236,17 @@ class CiImagePinTests(unittest.TestCase):
         assert version is not None and digest is not None
         self.assertEqual((version.group(1), digest.group(1)), _UV_INSTALLER)
 
+    def test_contributor_docs_name_the_uv_version_ci_installs(self) -> None:
+        text = (_ROOT / ".github" / "actions" / "setup-uv" / "action.yml").read_text(
+            encoding="utf-8"
+        )
+        version = re.search(r'UV_VERSION: "([^"]+)"', text)
+        assert version is not None
+        for doc in ("AGENTS.md", "CONTRIBUTING.md"):
+            prose = " ".join((_ROOT / doc).read_text(encoding="utf-8").split())
+            stated = f"CI installs uv {version.group(1)}."
+            self.assertTrue(stated in prose, f"{doc} does not say {stated!r}")
+
     def _run_sync_script(self, failures: int) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         """uv_sync.sh under a fake ``uv`` failing *failures* times and a ``sleep`` that logs."""
         with tempfile.TemporaryDirectory() as scratch:

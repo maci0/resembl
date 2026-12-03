@@ -7,7 +7,7 @@ disagree, the commands here are the ones that are exercised.
 ## Environment
 
 Defaults to Python 3.15.2; Python 3.14+ remains supported. Requires uv
-0.12.13 or newer; CI installs uv 0.13.6.
+0.12.13 or newer; CI installs uv 0.13.10.
 On macOS, install Homebrew `make` and prepend `$(brew --prefix make)/libexec/gnubin`
 to `PATH`; Apple's old Make ignores the recipe shell flags. CI does this too.
 `pyproject.toml` sets the floor under `[tool.uv] required-version` (a floor,
@@ -20,10 +20,13 @@ make install   # uv sync --locked --extra dev, then the git hooks; same as CI
 ```
 
 `uv.lock` is the source of truth. Never hand-edit it; only `uv add` / `uv lock`
-write it. Every `uv run` in the hooks and the `Makefile` passes `--locked`, so a
-check that needs a re-resolution fails instead of silently rewriting the lockfile
-under the contributor; plain `uv run` re-resolves whenever `pyproject.toml` has
-drifted and then gates the code against a lockfile nobody else has.
+write it. The hooks run `uv run --locked`, so a check that needs a re-resolution
+fails instead of silently rewriting the lockfile under the contributor; plain
+`uv run` re-resolves whenever `pyproject.toml` has drifted and then gates the
+code against a lockfile nobody else has. The `Makefile` checks the lock once, in
+`sync` (`uv sync --locked`, which `install`, `check` and the release targets
+depend on), and runs every other command with `uv run --frozen`, which installs
+from `uv.lock` without re-checking it (the `Makefile` header says why).
 
 ## Quality gates
 
