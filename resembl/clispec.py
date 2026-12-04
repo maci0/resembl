@@ -14,6 +14,13 @@ _RETRY = (
     " knowing whether the first run finished."
 )
 
+_FIND_WRITES = (
+    " Without a running server it searches in process: it first recomputes"
+    " every stored fingerprint when their format, n-gram size, or permutation"
+    " count differs from the current one, and builds and stamps the LSH index"
+    " when it is missing or was built with other settings."
+)
+
 _ITEMS: list[dict[str, Any]] = [
     {"name": "items", "type": "array", "items": {"type": "object"}},
     {"name": "total", "type": "integer"},
@@ -118,13 +125,13 @@ _COMMANDS: tuple[dict[str, Any], ...] = (
     ),
     _command(
         "find",
-        "Find snippets similar to one query.",
-        "read_only",
+        "Find snippets similar to one query." + _FIND_WRITES,
+        "idempotent",
     ),
     _command(
         "find-batch",
-        "Find snippets for each query in a file.",
-        "read_only",
+        "Find snippets for each query in a file." + _FIND_WRITES,
+        "idempotent",
         collection=True,
     ),
     _command(
@@ -292,6 +299,8 @@ _RESEMBL_ARGS: list[dict[str, Any]] = [
     {"name": "--tz", "description": "IANA zone for printed timestamps.", "type": "string"},
 ]
 
+_CONFIRMING = [c["name"] for c in _COMMANDS if "confirmation_bypass_arg" in c]
+
 _RESEMBL_ERRORS: list[dict[str, Any]] = [
     {
         "kind": "usage",
@@ -313,9 +322,8 @@ _RESEMBL_ERRORS: list[dict[str, Any]] = [
         "exit_code": 1,
         "retryable": False,
         "description": (
-            "export, export-yara, import, rm, reindex, clean, backup, merge, and "
-            "collection delete need a terminal to confirm. Pass --force to proceed "
-            "without a prompt."
+            ", ".join(_CONFIRMING[:-1]) + f", and {_CONFIRMING[-1]} need a terminal to confirm."
+            " Pass --force to proceed without a prompt."
         ),
     },
 ]

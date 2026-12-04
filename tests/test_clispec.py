@@ -2,9 +2,11 @@
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import unittest
+from contextlib import closing
 
 from tests.test_cli import BaseCLITest
 
@@ -47,6 +49,14 @@ class TestSchema(unittest.TestCase):
         self.assertIn("confirmation_required", kinds)
         for command in document["commands"]:
             self.assertIn(command["effects"], {"read_only", "idempotent", "non_idempotent"})
+
+    def test_confirmation_required_names_every_command_that_asks(self) -> None:
+        document = json.loads(_run("resembl.cli", ["schema"]).stdout)
+        (error,) = [e for e in document["errors"] if e["kind"] == "confirmation_required"]
+        asking = [c["name"] for c in document["commands"] if "confirmation_bypass_arg" in c]
+        self.assertIn("restore", asking)
+        named = error["description"].split(" need a terminal")[0].replace(", and ", ", ")
+        self.assertEqual(named.split(", "), asking)
 
     def test_root_help_mentions_schema(self) -> None:
         env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
@@ -91,6 +101,54 @@ class TestSchema(unittest.TestCase):
         self.assertIn("--json", names)
         self.assertTrue(document["commands"])
         self.assertTrue(document["errors"])
+
+
+class TestDeclaredEffects(BaseCLITest):
+    """``read_only`` is declared exactly for the commands that leave the database unchanged."""
+
+    def _dump(self) -> list[str]:
+        with closing(sqlite3.connect(self.db_name)) as connection:
+            return list(connection.iterdump())
+
+    def test_every_read_only_command_leaves_the_database_unchanged(self) -> None:
+        workdir = os.path.dirname(self.db_name)
+        backups = os.path.join(workdir, "backups")
+        for setup in (
+            "add other_snippet 'MOV EBX, 2'",
+            "collection create kept",
+            f"backup {backups} --force --allow-shared-volume",
+        ):
+            result = self.run_command(setup)
+            self.assertEqual(result.returncode, 0, setup + result.stderr)
+        checksum = json.loads(self.run_command("-o json list").stdout)["items"][0]["checksum"]
+        backup = os.path.join(backups, min(os.listdir(backups)))
+        arguments = {
+            "list": "",
+            "show": checksum,
+            "stats": "",
+            "verify": "",
+            "search": "snippet",
+            "compare": f"{checksum} {checksum}",
+            "verify-backup": backup,
+            "collection list": "",
+            "collection show": "kept",
+            "version": checksum,
+            "config path": "",
+            "config list": "",
+            "config get": "top_n",
+            "schema": "",
+        }
+        document = json.loads(self.run_command("schema").stdout)
+        read_only = [c["name"] for c in document["commands"] if c["effects"] == "read_only"]
+        self.assertEqual(sorted(read_only), sorted(arguments))
+        for name in read_only:
+            with self.subTest(command=name):
+                # No index and no stamp: a command that builds one writes.
+                self.assertEqual(self.run_command("clean --force").returncode, 0)
+                before = self._dump()
+                result = self.run_command(f"{name} {arguments[name]}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self._dump(), before, f"{name} wrote to the database")
 
 
 class TestOutputMode(BaseCLITest):
