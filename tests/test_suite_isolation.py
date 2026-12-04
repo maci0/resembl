@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -13,6 +14,21 @@ from resembl.core import snippet_add
 
 #: One shipped test that adds a snippet through the CLI.
 _SHIPPED_TEST = "tests/test_cli.py::TestCLICommands::test_add_command"
+
+
+def _held_open(path: str) -> bool:
+    """Whether this process has *path* open (read from ``/proc``; False elsewhere)."""
+    fds = "/proc/self/fd"
+    if not os.path.isdir(fds):
+        return False
+    target = os.path.realpath(path)
+    for fd in os.listdir(fds):
+        try:
+            if os.path.realpath(os.readlink(os.path.join(fds, fd))) == target:
+                return True
+        except OSError:  # the fd closed (or was listdir's own) between listing and reading
+            continue
+    return False
 
 
 class TestSuiteIsolation(unittest.TestCase):
@@ -40,10 +56,13 @@ class TestSuiteIsolation(unittest.TestCase):
                 timeout=300,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            with sqlite3.connect(user_db) as connection:
+            with closing(sqlite3.connect(user_db)) as connection:
                 names = [row[0] for row in connection.execute("SELECT names FROM snippet")]
             self.assertEqual(names, ['["users_own_routine"]'])
             self.assertFalse(os.path.exists(user_config))
+            # Windows cannot delete a file a handle holds open, so the
+            # directory cleanup below fails if this test leaks one.
+            self.assertFalse(_held_open(user_db), "user.db is still open")
 
 
 if __name__ == "__main__":
