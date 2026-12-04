@@ -23,6 +23,9 @@ project follows [Semantic Versioning](https://semver.org/).
   `...\resembl-home-fallback\.cache/resembl`, and a `~` override kept `..`
   segments. Files landed in the same directory; only the returned string
   differed.
+- `resembl schema` declares `find` and `find-batch` `idempotent` instead of `read_only`, and their descriptions say
+  what they write: without a running server they recompute stale fingerprints and build and stamp the LSH index.
+  The `confirmation_required` error now names `restore`, which already asked for a terminal or `--force`.
 
 ## [6.0.0] - 2026-12-07
 
