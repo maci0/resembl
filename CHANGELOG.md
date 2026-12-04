@@ -39,6 +39,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The file-replace cache test asserts on Windows that the served database cannot be replaced while `serve` holds it (`os.replace` raises `PermissionError`, so `db_restore` fails there instead of swapping the file), and that the served find is unchanged. It replaced the file unconditionally, which only POSIX allows.
 - The suite-isolation test closes the connection it reads the user database with (a `sqlite3` connection's `with` block commits but does not close), so Windows can delete the temporary directory; the test now asserts the file is no longer held open.
 - Three fuzz harnesses drive the shipped code instead of a copy of it: `fuzz_find_batch_request.py` and `fuzz_find_pinned_request.py` call `_handle_find_batch` and `_handle_find_pinned` on a socketless handler and assert on its answers, with only the database step stubbed; `fuzz_yara_escape.py` parses the rule `snippet_export_yara` writes, now rendered by `resembl.core._yara_rule`. Each catches a defect injected into its handler, which the copies could not. (D-engines10-512)
 - Five concurrency tests prove their guard without a timeout or a sleep: the pinned-snapshot writer runs with SQLite's busy timeout at 0, so the held fence makes it fail at once; the two `db_clean` tests and the template-cache and sampling-generator races wait until the other threads reach the guarded lock (`tests/lock_probe.py`). Each fails with its guard removed. (D-engines10-528)

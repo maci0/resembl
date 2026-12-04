@@ -2222,6 +2222,8 @@ class TestServerMode(_ServeTestCase):
         underneath a running server needs that server restarted.
         ``db_restore`` publishes with ``os.replace``; the probe keeps the old
         file open, so the cached find of the previous corpus is still served.
+        On Windows the open file cannot be replaced at all, with the same
+        result for the served find.
         """
         from resembl.server import _RESULT_CACHE, _find_one
 
@@ -2251,11 +2253,18 @@ class TestServerMode(_ServeTestCase):
             # A restored copy carries its index tables; a request never builds one.
             snippet_find_matches(other_session, query, top_n=5)
         other_engine.dispose()
-        os.replace(other, self._db)
-        for suffix in ("-wal", "-shm"):
-            sidecar = self._db + suffix
-            if os.path.exists(sidecar):
-                os.remove(sidecar)
+        if os.name == "nt":
+            # Windows refuses to replace a file the server holds open, so a
+            # restore fails instead of swapping the file underneath it.
+            self.addCleanup(os.remove, other)
+            with self.assertRaises(PermissionError):
+                os.replace(other, self._db)
+        else:
+            os.replace(other, self._db)
+            for suffix in ("-wal", "-shm"):
+                sidecar = self._db + suffix
+                if os.path.exists(sidecar):
+                    os.remove(sidecar)
 
         after = _find_one(self._session, {"top_n": 5}, query, params)
         self.assertEqual(after, first)
