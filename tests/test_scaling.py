@@ -421,6 +421,66 @@ class TestBatchConsistency(BaseScalingTest):
         for checksum, blob in expected.items():
             self.assertEqual(stored[checksum], blob)
 
+    def test_parallel_reindex_odd_count_not_multiple_of_batch(self):
+        """Every row reindexed when count is no multiple of batch/jobs.
+
+        31 rows at batch_size=10 leaves a 1-row final batch; a banded
+        form that dropped the short batch (or applied batches out of
+        order against the wrong rows) leaves stale blobs behind.  Seed
+        stale fingerprints so a missed row cannot hide behind identical
+        recomputation, and prove the pool actually ran candidates
+        (a silent sequential fallback compares the code with itself):
+        wrap the real executor and require at least one submission.
+        """
+        from concurrent.futures import ProcessPoolExecutor as _RealExecutor
+
+        expected_all = self._seed_stale_fingerprints()  # 30 stale rows
+        extra = snippet_prepare("fn_extra", "PUSH EBP\nMOV EBP, ESP\nPOP EBP\nRET", 3)
+        assert extra is not None
+        cs, name, code, _mh = extra
+        stale = minhash_pack(code_create_minhash(code + "\nNOP"))
+        self.session.execute(
+            text(
+                "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+                "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+            ),
+            {
+                "checksum": cs,
+                "names": json.dumps([name]),
+                "code": code,
+                "minhash": stale,
+                "tags": "[]",
+                "collection": None,
+            },
+        )
+        self.session.commit()
+        expected_all[cs] = minhash_pack(code_create_minhash(code))
+        self.assertEqual(len(expected_all), 31)
+
+        submitted: list[int] = []
+
+        class _CountingExecutor(_RealExecutor):
+            # pylint: disable=arguments-differ
+            def submit(self, fn, *args, **kwargs):
+                submitted.append(1)
+                return super().submit(fn, *args, **kwargs)
+
+            # pylint: enable=arguments-differ
+
+        with patch("concurrent.futures.ProcessPoolExecutor", _CountingExecutor):
+            result = db_reindex(self.session, ngram_size=3, batch_size=10, jobs=2)
+
+        self.assertGreaterEqual(len(submitted), 1, "parallel path never submitted work")
+        self.assertEqual(result["num_reindexed"], 31)
+        self.session.expire_all()
+        stored = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+        for checksum, blob in expected_all.items():
+            self.assertEqual(
+                stored[checksum],
+                blob,
+                f"fingerprint for {checksum} was not persisted by the parallel reindex",
+            )
+
 
 class TestSnippetAddBatch(BaseScalingTest):
     """Bulk import semantics."""
@@ -1268,6 +1328,57 @@ class TestIndexBuild(BaseScalingTest):
         # within 12 places (a float reassociation would pass AlmostEqual
         # yet break the exact-output contract the per-pair values keep).
         self.assertEqual(result, expected)
+
+    def test_average_similarity_exact_at_non_power_of_two_perms(self):
+        """Vectorized mean is the exact rational mean at perm=100.
+
+        At the default 128 perms every pair count/128 is a dyadic
+        fraction, so a pairwise float sum cannot drift.  At perm=100 the
+        per-pair values are not dyadic and numpy's blocked float sum
+        reassociated them build-dependently (last-bit differences from
+        the exact mean).  The estimate must equal the correctly rounded
+        rational mean over all pairs, independent of reduction order.
+        """
+        from fractions import Fraction
+
+        # Synthetic perm-100 blobs (seeded): this corpus is one where the
+        # old pairwise float sum lands a last bit away from the exact
+        # mean, so the assertion below fails on that implementation.
+        rng = random.Random(1234)
+        blobs = [
+            b"RMLH"
+            + struct.pack(">I", 100)
+            + struct.pack(">100I", *[rng.randrange(50) for _ in range(100)])
+            for _ in range(20)
+        ]
+        for idx, blob in enumerate(blobs):
+            self.session.add(
+                Snippet(
+                    checksum=f"{idx:064d}",
+                    names=json.dumps([f"s{idx}"]),
+                    code=f"MOV EAX, {idx}",
+                    minhash=blob,
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        self.session.commit()
+        n = len(blobs)
+        total = sum(
+            sum(
+                1
+                for a, b in zip(
+                    struct.unpack(">100I", blobs[i][8:]),
+                    struct.unpack(">100I", blobs[j][8:]),
+                    strict=True,
+                )
+                if a == b
+            )
+            for i in range(n)
+            for j in range(i + 1, n)
+        )
+        expected = float(Fraction(total, 100 * (n * (n - 1) // 2)))
+        self.assertEqual(db_calculate_average_similarity(self.session, sample_size=1000), expected)
 
     def test_custom_num_permutations_honored(self):
         """A non-default perm count builds at that count, with no rebuild loop.

@@ -269,6 +269,41 @@ class TestPropertyJaccardBatch(unittest.TestCase):
                 f"chunk_size={chunk_size}",
             )
 
+    def test_batch_bit_identical_at_permutation_extremes(self):
+        """Bit-identical at the smallest and largest accepted perm counts.
+
+        ``minhash_jaccard_batch`` counts in int64 and divides in float64;
+        at 4096 permutations a count fits exactly either way, but a
+        float32 intermediate or a narrower accumulator would show first
+        at the extremes.  Compare every lane (as floats, bit-for-bit via
+        ``assertEqual`` on the lists) against scalar ``minhash_jaccard``
+        at perm 3 (smallest non-degenerate odd) and 4096 (MAX_NUM_PERM),
+        with a chunk size that leaves a short final batch each time.
+        """
+        import random as _random
+        import struct as _struct
+
+        from resembl.models import minhash_jaccard, minhash_jaccard_batch
+
+        def packed(values):
+            return (
+                b"RMLH"
+                + _struct.pack(">I", len(values))
+                + _struct.pack(f">{len(values)}I", *values)
+            )
+
+        for perm in (3, 4096):
+            rng = _random.Random(perm)
+            query = packed([rng.randrange(2**32) for _ in range(perm)])
+            blobs = [packed([rng.randrange(2**32) for _ in range(perm)]) for _ in range(9)]
+            blobs[0] = query
+            expected = [minhash_jaccard(query, b) for b in blobs]
+            self.assertEqual(
+                minhash_jaccard_batch(query, blobs, chunk_size=4),
+                expected,
+                f"perm={perm}",
+            )
+
     @given(seed=st.integers(min_value=0, max_value=2**32 - 1))
     @settings(max_examples=10, deadline=None)
     def test_permutation_mismatch_raises(self, seed: int) -> None:

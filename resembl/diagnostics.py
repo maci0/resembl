@@ -239,18 +239,18 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
     values = np.frombuffer(b"".join([blob[8:] for blob in packed_blobs]), dtype=">u4").reshape(
         num_snippets, num_perm
     )
-    total_similarity = 0.0
+    # Accumulate the integer equality counts, not the per-pair floats: a
+    # float64 sum over ``count / num_perm`` values reassociates pairwise
+    # (numpy's blocked reduction), so the result depended on numpy's
+    # reduction blocking and differed across builds for non-power-of-two
+    # permutation counts.  One Python-int total and one correctly rounded
+    # division at the end gives the exact rational mean on every build.
+    total_count = 0
     for i in range(num_snippets - 1):
-        # Per-pair value equals ``minhash_jaccard``: equal-count / num_perm,
-        # each division rounded to float64 exactly as Python's int/int `/`.
-        # ``.sum(axis=1)`` accumulates in int64 (exact for num_perm <= 4096)
-        # before the single float64 division, so no float32 intermediate
-        # biases the total.
-        row_counts = (values[i + 1 :] == values[i]).sum(axis=1)
-        row_jaccards = row_counts / num_perm
-        total_similarity += float(row_jaccards.sum(dtype=np.float64))
-
-    return total_similarity / (num_snippets * (num_snippets - 1) // 2)
+        row_counts = (values[i + 1 :] == values[i]).sum(axis=1, dtype=np.int64)
+        total_count += int(row_counts.sum())
+    num_pairs = num_snippets * (num_snippets - 1) // 2
+    return total_count / (num_perm * num_pairs)
 
 
 def db_stats(session: Session) -> dict:
