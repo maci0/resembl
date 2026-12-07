@@ -190,6 +190,17 @@ class TestConstructorFromHashvalues(unittest.TestCase):
         m = MinHash(hashvalues=[0, 4294967295])
         self.assertEqual([int(v) for v in m.digest()], [0, 4294967295])
 
+    def test_rejects_non_integer_hashvalues(self):
+        """Fractional floats truncated to ints, colliding distinct fingerprints.
+
+        ``[0.5, 1.5]`` stored as ``[0, 1]`` and compared at Jaccard 1.0
+        against ``[0.0, 1.0]``; integral floats and strings are not integers
+        either, matching the constructor's other type checks.
+        """
+        for values in ([0.5, 1.5], [1.0, 2.0], [True, 1], ["5", 6]):
+            with self.assertRaises(ValueError):
+                MinHash(hashvalues=values)
+
 
 class TestOptimalParamMatchesDatasketch(unittest.TestCase):
     """Banding search must pick datasketch's exact (b, r) parameters.

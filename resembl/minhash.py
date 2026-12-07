@@ -56,6 +56,20 @@ def sha1_hash32(data: bytes) -> int:
     return struct.unpack("<I", hashlib.sha1(data).digest()[:4])[0]
 
 
+def _is_uint32_hashvalue(value: object) -> bool:
+    """Return whether *value* is an integer hash value in uint32 range.
+
+    Takes ``object`` so a fractional float, integral float, string or bool
+    handed to the constructor is a checkable wrong type here, not a silent
+    truncation in the ``uint64`` array built from it.
+    """
+    return bool(
+        not isinstance(value, bool)
+        and isinstance(value, (int, np.integer))
+        and 0 <= int(value) <= int(_MAX_HASH)
+    )
+
+
 class MinHash:
     """MinHash fingerprint, compatible with ``datasketch.MinHash``.
 
@@ -94,7 +108,7 @@ class MinHash:
             # [0, 2**32) would silently truncate on pack: two distinct
             # fingerprints would compare equal once stored.  Reject it here
             # instead, matching the constructor's other range checks.
-            if any(isinstance(v, bool) or not 0 <= v <= int(_MAX_HASH) for v in values):
+            if any(not _is_uint32_hashvalue(v) for v in values):
                 raise ValueError(
                     f"hashvalues must be integers in [0, {int(_MAX_HASH)}], got {values!r}"
                 )

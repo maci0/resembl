@@ -764,7 +764,12 @@ def score_hybrid(jaccard: float, levenshtein: float, jaccard_weight: float = 0.4
         raise ValueError(f"levenshtein must be in range, got {levenshtein!r}")
     if not 0.0 <= jaccard_weight <= 1.0:
         raise ValueError(f"jaccard_weight must be in range, got {jaccard_weight!r}")
-    return (jaccard * 100 * jaccard_weight) + (levenshtein * (1 - jaccard_weight))
+    # Clamp to the documented [0, 100] range: at the perfect-match corner
+    # the two terms can sum a hair past 100 in binary floating point
+    # (w=0.0004: 100.00000000000001), which the JSON API, the CLI table and
+    # the early-exit bound all promise never happens.
+    result = (jaccard * 100 * jaccard_weight) + (levenshtein * (1 - jaccard_weight))
+    return min(100.0, max(0.0, result))
 
 
 def cfg_extract(code: str) -> dict:

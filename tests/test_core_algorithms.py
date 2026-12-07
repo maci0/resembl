@@ -107,6 +107,16 @@ class TestScoreHybrid(unittest.TestCase):
         """Both scores zero gives zero."""
         self.assertAlmostEqual(score_hybrid(0.0, 0.0), 0.0)
 
+    def test_perfect_match_never_exceeds_100(self):
+        """Binary rounding must not push a perfect match past the 0-100 cap.
+
+        At w=0.0004 the unclamped sum is 100.00000000000001; the documented
+        range is [0, 100] and consumers (early-exit bound, JSON) rely on it.
+        """
+        self.assertEqual(score_hybrid(1.0, 100.0, jaccard_weight=0.0004), 100.0)
+        for i in range(10001):
+            self.assertLessEqual(score_hybrid(1.0, 100.0, jaccard_weight=i / 10000), 100.0)
+
     def test_pure_jaccard(self):
         """Weight 1.0 should give pure Jaccard (scaled to 100)."""
         self.assertAlmostEqual(score_hybrid(0.8, 50.0, jaccard_weight=1.0), 80.0)

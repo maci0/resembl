@@ -407,12 +407,24 @@ def lsh_meta_matches(meta: tuple[float, int] | None, threshold: float, num_perm:
     small tolerance because the stored value may round-trip through a
     single-precision column (see ``_THRESHOLD_MATCH_TOLERANCE``); anything
     else means the index must be rebuilt.
+
+    The tolerance alone is not sufficient: ``banding_params`` is a step
+    function of the threshold, and a flip can fall inside the tolerance
+    window (0.1406 bands as ``(59, 2)`` at 128 permutations, 0.1406009 as
+    ``(58, 2)``).  Accepting the stored index there would query bands the
+    requested threshold never builds, so a within-tolerance pair is only a
+    match when both thresholds derive the same banding.
     """
-    return (
-        meta is not None
-        and abs(meta[0] - threshold) < _THRESHOLD_MATCH_TOLERANCE
-        and meta[1] == num_perm
-    )
+    if meta is None or meta[1] != num_perm:
+        return False
+    if abs(meta[0] - threshold) >= _THRESHOLD_MATCH_TOLERANCE:
+        return False
+    if meta[0] == threshold:
+        return True
+    try:
+        return banding_params(meta[0], num_perm) == banding_params(threshold, num_perm)
+    except ValueError:
+        return False
 
 
 #: The three ``app_meta`` stamps describing the stored fingerprint population.

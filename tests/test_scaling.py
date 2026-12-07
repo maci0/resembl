@@ -1964,6 +1964,18 @@ class TestLSHMetaThresholdTolerance(BaseScalingTest):
         self.assertFalse(lsh_meta_matches((stored32, 128), 0.71, 128))
         self.assertFalse(lsh_meta_matches(None, 0.7, 128))
 
+    def test_within_tolerance_but_different_banding_is_no_match(self):
+        """A banding flip inside the tolerance window must force a rebuild.
+
+        0.1406 bands as (59, 2) at 128 permutations and 0.1406009 (9e-7
+        away, inside tolerance) as (58, 2); accepting the stored index
+        would query bands the requested threshold never builds.
+        """
+        from resembl.lsh import banding_params, lsh_meta_matches
+
+        self.assertNotEqual(banding_params(0.1406, 128), banding_params(0.1406009, 128))
+        self.assertFalse(lsh_meta_matches((0.1406, 128), 0.1406009, 128))
+
 
 class TestLegacyMigration(BaseScalingTest):
     """Databases created by older versions must keep working.
