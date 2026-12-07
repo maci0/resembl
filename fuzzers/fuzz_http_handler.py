@@ -223,9 +223,7 @@ def _is_parseable_request(method: str, path: str, version: str = "HTTP/1.1") -> 
         return False
     # A lone CR or LF in the path ends the request line early: the
     # stdlib answers (or drops) a truncated line before dispatch.
-    if any(ch in path for ch in "\r\n"):
-        return False
-    return True
+    return not any(ch in path for ch in "\r\n")
 
 
 def _pick(fdp: atheris.FuzzedDataProvider, pool: tuple[str, ...]) -> str:
@@ -267,7 +265,7 @@ _LOCK = threading.Lock()
 
 def _ensure_server() -> tuple[_FindServer, int]:
     """Bind the stateless server once; the port is discovered, never chosen."""
-    global _SERVER, _PORT  # pylint: disable=global-variable-not-assigned
+    global _SERVER, _PORT
     with _LOCK:
         if _SERVER is not None:
             return _SERVER, _PORT

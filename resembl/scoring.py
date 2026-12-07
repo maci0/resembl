@@ -1001,13 +1001,10 @@ def cfg_similarity(cfg1: dict, cfg2: dict) -> float:
     mag1 = math.sqrt(sq1)
     mag2 = math.sqrt(sq2)
 
-    if sq1 == 0 or sq2 == 0:
-        cosine_sim = 0.0
-    else:
-        # Clamp: float rounding can push the ratio a hair past 1.0
-        # (e.g. dot/(sqrt(S)**2) == 1.0000000000000002 for S=3), which
-        # would put the result above the documented [0, 1] range.
-        cosine_sim = min(1.0, max(0.0, dot / (mag1 * mag2)))
+    # Clamp: float rounding can push the ratio a hair past 1.0
+    # (e.g. dot/(sqrt(S)**2) == 1.0000000000000002 for S=3), which
+    # would put the result above the documented [0, 1] range.
+    cosine_sim = 0.0 if sq1 == 0 or sq2 == 0 else min(1.0, max(0.0, dot / (mag1 * mag2)))
 
     return min(1.0, max(0.0, (block_ratio + edge_ratio + cosine_sim) / 3.0))
 
@@ -1082,7 +1079,7 @@ def minhash_num_perm(data: bytes) -> int:
         raise ValueError("Corrupt MinHash payload: shorter than the 8-byte header.")
     if not data.startswith(MINHASH_MAGIC):
         raise ValueError("Corrupt MinHash payload: missing RMLH magic (unsupported format).")
-    num_perm = struct.unpack(">I", data[4:8])[0]
+    num_perm = int(struct.unpack(">I", data[4:8])[0])
     if num_perm < 2 or num_perm > MAX_NUM_PERM:
         raise ValueError(f"Corrupt MinHash payload: implausible permutation count {num_perm}.")
     expected = 8 + 4 * num_perm
@@ -1181,7 +1178,7 @@ def minhash_jaccard(packed_a: bytes, packed_b: bytes) -> float:
     b = struct.unpack(f">{num_perm_a}I", packed_b[8 : 8 + 4 * num_perm_a])
     # ``map(operator.eq, ...)`` iterates with C-level callbacks instead of a
     # Python ``for``/generator — ~1.6x faster over 128 hash values.
-    return sum(map(operator.eq, a, b, strict=True)) / num_perm_a
+    return float(sum(map(operator.eq, a, b, strict=True)) / num_perm_a)
 
 
 def minhash_jaccard_batch(

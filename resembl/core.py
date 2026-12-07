@@ -1627,7 +1627,7 @@ def _yara_string_escape(text: str) -> str:
     parts: list[str] = []
     for ch in escaped:
         code = ord(ch)
-        if 0x20 <= code and not 0x7F <= code <= 0x9F and not 0xD800 <= code <= 0xDFFF:
+        if code >= 0x20 and not 0x7F <= code <= 0x9F and not 0xD800 <= code <= 0xDFFF:
             parts.append(ch)
         elif code < 0x80:
             # YARA ``\xNN`` takes exactly two hex digits: ``f"\x{ord:02x}"``
@@ -2832,7 +2832,7 @@ def _live_db_path(session: Session) -> str | None:
     bind = session.get_bind()
     url = getattr(bind, "url", None)
     database = getattr(url, "database", None) if url is not None else None
-    if not database or database == ":memory:":
+    if not isinstance(database, str) or not database or database == ":memory:":
         return None
     return os.path.abspath(database)
 
@@ -3319,7 +3319,7 @@ def _db_backup_prune(backup_dir: str, keep: int, *, preserve: str | None = None)
 
 def db_verify_backup(
     session: Session, backup_path: str, *, max_age_days: float | None = None
-) -> dict:  # pylint: disable=unused-argument
+) -> dict:
     """Check that *backup_path* opens and holds the data its manifest promised.
 
     Opens the backup as a read-only SQLite database, runs

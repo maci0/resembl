@@ -53,7 +53,7 @@ _BATCH_PASS = 4096
 
 def sha1_hash32(data: bytes) -> int:
     """Return the first 4 bytes of SHA1(*data*) as a little-endian uint32."""
-    return struct.unpack("<I", hashlib.sha1(data).digest()[:4])[0]
+    return int(struct.unpack("<I", hashlib.sha1(data).digest()[:4])[0])
 
 
 def _is_uint32_hashvalue(value: object) -> bool:

@@ -248,7 +248,7 @@ _DEFAULT_FIND_PARAMS = ResemblConfig()
 
 def _session_engine(session: Session) -> Engine:
     """Return the engine behind *session* (every caller binds an ``Engine``)."""
-    return cast(Engine, session.get_bind())
+    return cast("Engine", session.get_bind())
 
 
 def _db_version(session: Session) -> int | None:
@@ -1350,11 +1350,12 @@ class _FindHandler(BaseHTTPRequestHandler):
         :meth:`handle_one_request`): before it, ``self.headers`` does
         not yet hold the request line.
         """
-        supplied = None
+        supplied: str | None = None
         headers = getattr(self, "headers", None)
         if headers is not None:
             try:
-                supplied = headers.get("X-Request-Id")
+                raw_supplied: object = headers.get("X-Request-Id")
+                supplied = raw_supplied if isinstance(raw_supplied, str) else None
             except Exception:
                 # A headers-like that raises on read must not kill the
                 # request: fall back to a server-minted id.
@@ -1561,7 +1562,7 @@ class _FindHandler(BaseHTTPRequestHandler):
     def find_defaults(self) -> ResemblConfig:
         """This server's configured find defaults (see :func:`serve`)."""
         # Lives on the server instance, like ``engine`` above.
-        return self.server.find_defaults  # type: ignore[attr-defined]
+        return cast("ResemblConfig", self.server.find_defaults)  # type: ignore[attr-defined]
 
     def _read_body(self) -> dict | None:
         """Read and parse the JSON request body; None if malformed.
@@ -2009,7 +2010,7 @@ class _FindHandler(BaseHTTPRequestHandler):
                         _release_fence()
                         self._respond(503, {"error": "pinned index requires rebuild"})
                         return
-                    payload = _find_uncached(session, cast(str, query), request)
+                    payload = _find_uncached(session, cast("str", query), request)
                     verify_runtime(manifest_path, artifact)
                 except BaseException:
                     # The BEGIN IMMEDIATE fence must not outlive the request:
@@ -2209,7 +2210,7 @@ class _FindHandler(BaseHTTPRequestHandler):
 
     def log_message(
         self,
-        format: str,  # noqa: A002  # pylint: disable=redefined-builtin
+        format: str,  # noqa: A002
         *args: Any,
     ) -> None:
         # The base class routes its own error records here (``log_error``);

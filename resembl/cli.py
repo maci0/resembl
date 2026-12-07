@@ -642,7 +642,7 @@ def _session_db_url(session: Session) -> str:
     from sqlalchemy.engine import make_url
     from sqlalchemy.exc import ArgumentError
 
-    url = cast(Engine, session.get_bind()).url
+    url = cast("Engine", session.get_bind()).url
     configured = db_url_get()
     try:
         if make_url(configured) == url:

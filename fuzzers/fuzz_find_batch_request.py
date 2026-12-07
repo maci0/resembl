@@ -178,7 +178,7 @@ class _RecordingHandler(_FindHandler):
         self.path = "/find-batch"
         self.request_id = "fuzz"
 
-    def _respond(  # pylint: disable=unused-argument  # only the answer is recorded
+    def _respond(
         self,
         status: int,
         payload: dict[str, Any] | str,

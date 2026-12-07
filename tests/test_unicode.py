@@ -10,8 +10,6 @@ Covers:
   host's locale is.
 """
 
-# pylint: disable=protected-access  # tests exercise private internals
-
 import io
 import json
 import os

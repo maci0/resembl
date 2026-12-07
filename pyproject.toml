@@ -155,6 +155,7 @@ enable = [
     "use-list-literal",
     "use-yield-from",
     "unnecessary-dict-index-lookup",
+    "useless-suppression",
 ]
 # Pylint is the defect gate (error-level checks stay on). The messages below
 # are disabled with cause: they conflict with deliberate project conventions
@@ -267,6 +268,14 @@ select = [
     # not reach for a stdlib name directly (a vendored replacement, a
     # subprocess) say so here instead of in review comments.
     "TID",
+    # Simplify subrules the tree already passes (needless bool, Yoda
+    # conditions, if/else-as-ternary) plus type-checking-block import
+    # hygiene that already passes (TC001, TC006).
+    "SIM103",
+    "SIM108",
+    "SIM300",
+    "TC001",
+    "TC006",
 ]
 
 [tool.ruff.lint.flake8-bugbear]
@@ -314,6 +323,11 @@ disallow_untyped_defs = true
 disallow_incomplete_defs = true
 disallow_untyped_globals = true
 disallow_untyped_decorators = true
+# The package is fully annotated, so these strict flags hold there even
+# though tests/fuzzers (gradual typing) do not pass them yet.
+disallow_untyped_calls = true
+check_untyped_defs = true
+warn_return_any = true
 
 # numpy is type-checked through its shipped stubs.  An earlier
 # `follow_imports = "skip"` override for `numpy.*` was needed while the check

@@ -150,7 +150,7 @@ class TestSnippetWrites(BaseDBTest):
 
         prepared = [snippet_prepare("proc", "MOV EAX, 1", 3)]
 
-        def _boom(session, rows, batch_size=500):  # pylint: disable=unused-argument
+        def _boom(session, rows, batch_size=500):
             raise IntegrityError("INSERT INTO snippet", {}, Exception("persistent"))
 
         original = core._insert_snippet_rows

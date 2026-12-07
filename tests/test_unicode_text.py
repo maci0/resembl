@@ -475,7 +475,7 @@ class TestSurrogateAndLengthUnits(unittest.TestCase):
         handler.headers = {"X-Request-Id": "é" * 64}
 
         class _Headers(dict):
-            def get(self, key):  # pylint: disable=missing-function-docstring
+            def get(self, key):
                 return dict.get(self, key)
 
         handler.headers = _Headers({"X-Request-Id": "é" * 64})

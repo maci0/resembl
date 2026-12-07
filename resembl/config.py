@@ -234,7 +234,7 @@ DEFAULTS = ResemblConfig().to_dict()
 logger = logging.getLogger(__name__)
 
 
-class ConfigError(OSError):  # pylint: disable=too-few-public-methods
+class ConfigError(OSError):
     """A config file exists but cannot be read or parsed.
 
     Subclasses ``OSError`` so existing ``except OSError`` handlers in the
