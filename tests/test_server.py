@@ -3055,8 +3055,15 @@ class TestStatelessServe(unittest.TestCase):
 
     _TOKEN = "t" * 40
 
-    def _cli_serve(self, *args: str, token: str | None) -> subprocess.Popen:
-        """Start ``resembl serve --stateless *args`` with ``RESEMBL_SERVE_TOKEN``."""
+    def _cli_serve(
+        self, *args: str, token: str | None, script: str | None = None
+    ) -> subprocess.Popen:
+        """Start ``resembl serve --stateless *args`` with ``RESEMBL_SERVE_TOKEN``.
+
+        *script* runs the CLI through a test entry point instead of
+        ``-m resembl.cli``.
+        """
+        entry = [script] if script is not None else ["-m", "resembl.cli"]
         env = {
             **os.environ,
             "PYTHONPATH": os.path.abspath("."),
@@ -3068,7 +3075,7 @@ class TestStatelessServe(unittest.TestCase):
         if token is not None:
             env["RESEMBL_SERVE_TOKEN"] = token
         server = subprocess.Popen(
-            [sys.executable, "-m", "resembl.cli", "serve", "--stateless", *args],
+            [sys.executable, *entry, "serve", "--stateless", *args],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -3172,14 +3179,29 @@ class TestStatelessServe(unittest.TestCase):
         self.assertEqual(server.wait(timeout=60), 0)
 
     def test_cli_serve_answers_a_request_in_flight_when_stopped(self):
-        """SIGTERM drains: a request already read is answered before the process exits.
+        """SIGTERM drains: a request already read is answered before the process exits."""
+        self._assert_stop_mid_request_is_answered(self._cli_serve(token=None))
+
+    def test_cli_serve_stop_inside_the_request_handoff_keeps_the_connection(self):
+        """A stop that lands while the accept loop hands off a connection still drains it.
+
+        ``socketserver`` closes the connection when an exception is raised
+        inside ``process_request``; a stop raised there as
+        ``KeyboardInterrupt`` closed the request a handler thread already
+        owned, and the client read an empty reply. The test entry point holds
+        the loop at that point until the stop is requested.
+        """
+        script = os.path.join(os.path.dirname(__file__), "serve_held_handoff.py")
+        self._assert_stop_mid_request_is_answered(self._cli_serve(token=None, script=script))
+
+    def _assert_stop_mid_request_is_answered(self, server: subprocess.Popen) -> None:
+        """Stop *server* mid-request and check the request is answered, then exit 0.
 
         ``Expect: 100-continue`` makes the server confirm it has read the
         request line and headers, so the stop provably lands mid-request.
         """
         import socket
 
-        server = self._cli_serve(token=None)
         port, _ = self._listening_port(server)
         listing = "".join(f"mov eax, {i}\n" for i in range(_DRAIN_LINES))
         body = json.dumps(

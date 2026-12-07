@@ -31,6 +31,7 @@ import operator
 import os
 import signal
 import sys
+import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from datetime import UTC, tzinfo
@@ -1028,33 +1029,39 @@ def serve(
 
     # Service managers (systemd, Docker stop, kill) send SIGTERM, whose
     # default disposition kills the process without running the atexit
-    # cleanup — leaving a stale port file behind.  Turn SIGTERM into a
-    # KeyboardInterrupt so the normal shutdown path runs (server close +
-    # port-file removal); the thin client tolerates a stale file, but a
-    # clean lifecycle keeps the cache dir tidy across restarts.
-    def _handle_sigterm(signum: int, frame: object) -> None:
-        raise KeyboardInterrupt
+    # cleanup — leaving a stale port file behind.  The first stop asks
+    # serve_forever to return between requests; it must not raise in the
+    # accept loop: socketserver closes the connection when anything is raised
+    # inside process_request, including one a handler thread already owns, so
+    # that request would get no answer.  A second stop raises to end the drain.
+    stop_requested = threading.Event()
 
-    signal.signal(signal.SIGTERM, _handle_sigterm)
+    def _handle_stop(_signum: int, _frame: object) -> None:
+        if stop_requested.is_set():
+            raise KeyboardInterrupt
+        stop_requested.set()
+        # shutdown() waits for serve_forever to return, which runs on this thread.
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
     # Windows has no SIGTERM.  What a service manager sends there is
     # CTRL_BREAK_EVENT, which arrives as SIGBREAK, and its default disposition
     # ends the process without running the shutdown above — the same stale port
     # file this handler exists to prevent.  SIGBREAK is the Windows spelling of
     # the same request, so it takes the same handler.
     if hasattr(signal, "SIGBREAK"):
-        signal.signal(signal.SIGBREAK, _handle_sigterm)
+        signal.signal(signal.SIGBREAK, _handle_stop)
 
     try:
         httpd.serve_forever()
+        if not httpd.drain(SERVE_DRAIN_SECONDS):
+            err_console.print(
+                f"[yellow]Warning:[/yellow] requests still running after "
+                f"{SERVE_DRAIN_SECONDS}s were cut off at shutdown."
+            )
     except KeyboardInterrupt:
-        try:
-            if not httpd.drain(SERVE_DRAIN_SECONDS):
-                err_console.print(
-                    f"[yellow]Warning:[/yellow] requests still running after "
-                    f"{SERVE_DRAIN_SECONDS}s were cut off at shutdown."
-                )
-        except KeyboardInterrupt:
-            pass  # a second stop signal ends the drain
+        pass  # a second stop signal ends serving or the drain at once
     finally:
         httpd.server_close()
 

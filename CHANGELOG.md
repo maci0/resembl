@@ -39,6 +39,10 @@ project follows [Semantic Versioning](https://semver.org/).
 - The parallel-import order test forces the completion order instead of relying on file sizes: it replaces the pool
   and its `wait` so each round finishes the latest-submitted file, and fails against a consumer that yields each
   finished batch.
+- `resembl serve` answers a request in flight when a stop signal lands while the accept loop is handing a connection
+  to its handler thread. The stop was raised as `KeyboardInterrupt` there, and `socketserver` closes the connection
+  on anything raised inside `process_request`, so the client read an empty reply. The first SIGTERM, SIGINT or
+  SIGBREAK now asks `serve_forever` to return between requests; a second one still ends the drain at once.
 
 ### Changed
 
