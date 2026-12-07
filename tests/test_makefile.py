@@ -126,6 +126,28 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("needs uv 0.12.13", result.stdout + result.stderr)
         self.assertIn("https://docs.astral.sh/uv/", result.stdout + result.stderr)
 
+    def test_test_names_missing_uv(self) -> None:
+        """Without uv on PATH, `make test` names uv instead of `uv: command not found`."""
+        make = shutil.which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ)
+            env["PATH"] = directory
+            result = subprocess.run(
+                [make, "test", f"SHELL={shutil.which('sh')}"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("needs uv 0.12.13", result.stdout + result.stderr)
+        self.assertIn("https://docs.astral.sh/uv/", result.stdout + result.stderr)
+        self.assertNotIn("command not found", result.stdout + result.stderr)
+
     def test_dist_uses_uv_python_not_bare_python3(self) -> None:
         """The wheel rewrite in `dist` runs on the locked interpreter."""
         root = Path(__file__).resolve().parent.parent

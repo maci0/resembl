@@ -236,6 +236,23 @@ class CiImagePinTests(unittest.TestCase):
         assert version is not None and digest is not None
         self.assertEqual((version.group(1), digest.group(1)), _UV_INSTALLER)
 
+    def test_contributor_docs_use_frozen_uv_run(self) -> None:
+        """README/CONTRIBUTING teach the flag make and CI run: `--frozen`, not `--locked`.
+
+        `uv run --locked` re-checks the lock against the atheris release URLs on
+        every call (the failure that broke `make coverage` in CI); `--frozen`
+        reads uv.lock as it is. A contributor docs loop on `--locked` therefore
+        diverges from `make test`/`make check` and can fail on a network check
+        the gates never make. The one-time sync and the pre-commit hooks keep
+        `--locked`/`--frozen` as their configs state; only `uv run` in the
+        contributor docs is held here.
+        """
+        for doc in ("README.md", "CONTRIBUTING.md"):
+            text = (_ROOT / doc).read_text(encoding="utf-8")
+            with self.subTest(doc=doc):
+                self.assertNotIn("uv run --locked", text, f"{doc} teaches `uv run --locked`")
+                self.assertIn("uv run --frozen", text, f"{doc} teaches `uv run --frozen`")
+
     def test_contributor_docs_name_the_uv_version_ci_installs(self) -> None:
         text = (_ROOT / ".github" / "actions" / "setup-uv" / "action.yml").read_text(
             encoding="utf-8"

@@ -36,6 +36,14 @@ project follows [Semantic Versioning](https://semver.org/).
   such check failed `make coverage` in the Code Coverage workflow (run 46577099815) after the retried sync had
   passed. The lock-drift check moves to the new `make sync` (`uv_sync.sh --locked --extra dev`), which `install`,
   `check`, `dist` and `sbom` run first; `make fuzz` syncs its own environment through the script.
+- `README.md` and `CONTRIBUTING.md` now teach `uv run --frozen` for every post-install command, as the
+  Makefile and CI run it, instead of `uv run --locked`; the documented loops no longer re-check the lock
+  against the atheris release URLs on every call. The one-time `uv sync --locked` and the pre-commit hooks'
+  `uv run --locked` are unchanged (the hooks stay on `--locked` so a commit never resolves against a drifted
+  lock). `tests/test_ci_images.py` holds the contributor docs to that flag.
+- `make test`, `lint`, `types`, `format`, `bench`, `coverage`, `test-one` and `db-test` now check for uv on
+  PATH first and name the install docs when it is missing, as `make install` already did, instead of failing
+  with `uv: command not found` from the recipe shell.
 
 ### Fixed
 

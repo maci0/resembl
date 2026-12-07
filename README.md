@@ -31,7 +31,7 @@ source .venv/bin/activate
 ```
 
 Without `make`, the same two steps are `uv sync --locked --extra dev` and
-`uv run --locked pre-commit install`. `uv sync --locked` installs the exact
+`uv run --frozen pre-commit install`. `uv sync --locked` installs the exact
 versions recorded in `uv.lock` and fails if that lockfile has drifted from
 `pyproject.toml`. Windows activation, macOS Make and the tested platforms are
 in [CONTRIBUTING.md](./CONTRIBUTING.md#one-time-setup).
@@ -56,7 +56,7 @@ Run the CLI through uv or invoke `resembl` directly after activating the virtual
 **Examples:**
 ```bash
 # Run commands through uv
-uv run --locked resembl add my_memcpy "MOV EAX, EBX"
+uv run --frozen resembl add my_memcpy "MOV EAX, EBX"
 
 # Or, after activating the virtual environment, you can call it directly
 resembl find --query "MOV EAX, EBX"
@@ -75,7 +75,7 @@ The [manual page](./docs/man.md) lists every command, global option, exit
 status and environment variable; the [User Stories](./docs/user_stories.md)
 give each command's acceptance criteria. The same command list is in:
 ```bash
-uv run --locked resembl --help
+uv run --frozen resembl --help
 ```
 
 ### 4. Example with test_data
@@ -84,28 +84,28 @@ This is an example of how to import the provided `test_data` and then search for
 
 ```bash
 # import the data
-uv run --locked resembl import tests/test_data
+uv run --frozen resembl import tests/test_data
 ```
 
 ```bash
 # search for a snippet
 # (single-line --query strings use ';' as a statement separator)
-uv run --locked resembl find --threshold 0.2 --query "push esi; mov esi, dword [esp+0CH]; push edi"
+uv run --frozen resembl find --threshold 0.2 --query "push esi; mov esi, dword [esp+0CH]; push edi"
 ```
 
 ```bash
 # search for a function
-uv run --locked resembl find --file tests/test_data/1000A0A0.asm
+uv run --frozen resembl find --file tests/test_data/1000A0A0.asm
 ```
 
 ```bash
 # or pipe the query in (stdin is read when --query/--file are absent)
-cat tests/test_data/1000A0A0.asm | uv run --locked resembl find
+cat tests/test_data/1000A0A0.asm | uv run --frozen resembl find
 ```
 
 ```bash
 # check many queries in one process (amortizes startup + index load)
-uv run --locked resembl find-batch --file queries.txt --top-n 5
+uv run --frozen resembl find-batch --file queries.txt --top-n 5
 ```
 
 ## Documentation
@@ -286,7 +286,7 @@ A simple benchmarking script is included to measure the performance of the `impo
 The script works in a new temporary directory, which it removes when done; nothing in the checkout is written or deleted:
 
 ```bash
-uv run --locked python benchmarks/benchmark.py
+uv run --frozen python benchmarks/benchmark.py
 ```
 
 The script will:
@@ -298,7 +298,7 @@ The script will:
 `benchmarks/generate_data.py` writes randomized assembly files on its own (1,000 into `data/` by default), for importing with `resembl import data/`:
 
 ```bash
-uv run --locked python benchmarks/generate_data.py --num-files 500 --data-dir custom_data/
+uv run --frozen python benchmarks/generate_data.py --num-files 500 --data-dir custom_data/
 ```
 
 For larger datasets, use `benchmarks/benchmark_scale.py`, which reports the metrics that matter at scale:
@@ -306,7 +306,7 @@ bulk import throughput, cold and warm `find` latency, `reindex` time, database s
 MinHash footprint:
 
 ```bash
-uv run --locked python benchmarks/benchmark_scale.py --num-files 5000
+uv run --frozen python benchmarks/benchmark_scale.py --num-files 5000
 ```
 
 `--data-dir` (default `scale_data`) and `--db` (default `scale_benchmark.db`) must name new paths: an existing one
@@ -396,7 +396,7 @@ the optimization.
 
 ## Development
 
-The [Contributor Guide](./CONTRIBUTING.md) covers the test suite (`uv run --locked pytest`), `make check`, coverage, the PostgreSQL and MySQL integration tests, fuzzing and the release steps.
+The [Contributor Guide](./CONTRIBUTING.md) covers the test suite (`uv run --frozen pytest`), `make check`, coverage, the PostgreSQL and MySQL integration tests, fuzzing and the release steps.
 
 ## Security
 

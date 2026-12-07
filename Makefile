@@ -39,6 +39,18 @@ endif
 UV_SYNC := bash .github/actions/uv-sync/uv_sync.sh
 UV_RUN := uv run --frozen
 
+# Every target that runs through $(UV_RUN) needs uv on PATH. Without this
+# preflight a contributor who skipped `make install` (or whose PATH lost uv)
+# gets `sh: uv: command not found` from the recipe shell instead of the named
+# message `sync` prints, and `make test`/`make lint` read as Makefile bugs.
+# Version drift is left to uv itself: required-version already fails the
+# first uv call loudly.
+UV_CHECK = if ! command -v uv >/dev/null 2>&1; then \
+		echo "make $(or $(MAKECMDGOALS),test) needs uv 0.12.13 or newer (see pyproject.toml [tool.uv] required-version)."; \
+		echo "Install uv from https://docs.astral.sh/uv/getting-started/installation/ and re-run 'make install'."; \
+		exit 1; \
+	fi
+
 .DEFAULT_GOAL := help
 
 .PHONY: help sync install format lint types hygiene test test-one bench coverage db-test service-check service-test-one service-fuzz fuzz check dist dist-verify sbom backup backup-drill backup-restore-drill
@@ -95,14 +107,17 @@ install: sync  ## Create .venv from uv.lock and install the git hooks
 	$(UV_RUN) pre-commit install
 
 format:  ## Apply the auto-fixes black and ruff can make
+	@$(UV_CHECK)
 	$(UV_RUN) black .
 	$(UV_RUN) ruff check --fix .
 
 lint:  ## Run ruff and pylint
+	@$(UV_CHECK)
 	$(UV_RUN) ruff check .
 	$(UV_RUN) pylint resembl/ tests/ fuzzers/ benchmarks/
 
 types:  ## Run mypy over resembl/, tests/, fuzzers/ and benchmarks/
+	@$(UV_CHECK)
 	$(UV_RUN) mypy
 
 # The text files the pre-commit hygiene hooks rewrite.  The pathspecs mirror
@@ -146,6 +161,7 @@ hygiene:  ## Check the file hygiene the pre-commit hooks enforce (trailing white
 	fi
 
 test:  ## Run the test suite (pass args through: make test PYTEST_ARGS="-k cache")
+	@$(UV_CHECK)
 	$(UV_RUN) pytest -q $(PYTEST_ARGS)
 
 # One-file-or-one-test shortcut: `make test-one TEST=tests/test_cli.py` or
@@ -161,6 +177,7 @@ test-one:  ## Run one test file or one test (make test-one TEST=tests/test_cli.p
 		echo "for the full suite or PYTEST_ARGS for arbitrary selection."; \
 		exit 1; \
 	fi
+	@$(UV_CHECK)
 	$(UV_RUN) pytest -q $(TEST) $(PYTEST_ARGS)
 
 # The microbenchmarks in tests/test_bench.py run disabled by default
@@ -168,6 +185,7 @@ test-one:  ## Run one test file or one test (make test-one TEST=tests/test_cli.p
 # never measures them.  This target enables them explicitly; it is not
 # part of `check` so the default gate stays fast.
 bench:  ## Run the microbenchmarks in tests/test_bench.py
+	@$(UV_CHECK)
 	$(UV_RUN) pytest -q tests/test_bench.py --benchmark-enable $(PYTEST_ARGS)
 
 # The command the Code Coverage workflow runs, so the number a contributor
@@ -178,6 +196,7 @@ bench:  ## Run the microbenchmarks in tests/test_bench.py
 # partial selection measures a partial codebase, so PYTEST_ARGS is deliberately
 # not passed through.
 coverage:  ## Run the suite under coverage (terminal report plus build/coverage.xml)
+	@$(UV_CHECK)
 	@mkdir -p build
 	$(UV_RUN) pytest --cov=resembl --cov-report=term-missing --cov-report=xml:build/coverage.xml
 
@@ -189,6 +208,7 @@ db-test:  ## Run only the PostgreSQL and MySQL integration tests (needs both URL
 		echo "  RESEMBL_TEST_MYSQL_URL=mysql+pymysql://user:pass@host/db make db-test"; \
 		exit 1; \
 	fi
+	@$(UV_CHECK)
 	$(UV_RUN) pytest -q $(DB_TESTS) $(PYTEST_ARGS)
 
 # Scheduled operator backup (docs/restore.md).  BACKUP_DIR must name a
