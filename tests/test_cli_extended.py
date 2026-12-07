@@ -1032,23 +1032,67 @@ class TestImportJobs(BaseCLITest):
     def test_parallel_import_preserves_submission_order(self):
         """Pool results land in file order even when workers finish reversed.
 
-        Earlier files are far larger, so workers finish them last;
-        rows must still be written in sorted-file order (the documented
-        replay contract), which a completion-order consumer would break.
-        Jobs are forced to 4 so the pool path runs.  Spawn workers
-        re-import the module, so graded file sizes (not a parent-process
-        patch) create the reversed completion order.
+        The pool and its ``wait`` are replaced so each round finishes exactly
+        one pending file, the latest submitted: s5 completes first and s0
+        last, every run. Rows must still be written in sorted-file order (the
+        documented replay contract), which a consumer that yields each
+        finished batch would break. Jobs are forced to 4 so the pool path runs.
         """
-        import json
+        from collections.abc import Callable, Collection
+        from concurrent.futures import FIRST_COMPLETED, Future
+        from typing import Self
+
+        class _Pool:
+            """Holds submitted work until ``wait_reversed`` finishes it."""
+
+            def __init__(self) -> None:
+                self.pending: list[
+                    tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
+                ] = []
+
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(
+                self, fn: Callable[[tuple[str, int, int]], object], arg: tuple[str, int, int]
+            ) -> Future:
+                future: Future = Future()
+                self.pending.append((future, fn, arg))
+                return future
+
+        pools: list[_Pool] = []
+        finished: list[str] = []
+
+        def make_pool(*_args: object, **_kwargs: object) -> _Pool:
+            pools.append(_Pool())
+            return pools[-1]
+
+        def wait_reversed(
+            futures: Collection[Future], return_when: str
+        ) -> tuple[set[Future], set[Future]]:
+            self.assertEqual(return_when, FIRST_COMPLETED)
+            self.assertEqual(len(pools), 1)
+            waiting = [entry for entry in pools[0].pending if entry[0] in futures]
+            future, fn, arg = [entry for entry in waiting if not entry[0].done()][-1]
+            future.set_result(fn(arg))
+            finished.append(os.path.basename(arg[0]))
+            done = {entry[0] for entry in waiting if entry[0].done()}
+            return done, {entry[0] for entry in waiting} - done
 
         with tempfile.TemporaryDirectory() as import_dir:
             for i in range(6):
-                # s0 largest (finishes last), s5 smallest (finishes first).
-                body = "\n".join(f"MOV R{j}, {j}" for j in range((6 - i) * 4000)) + "\nRET"
                 with open(os.path.join(import_dir, f"s{i}.asm"), "w", encoding="utf-8") as f:
-                    f.write(body)
+                    f.write(f"MOV EAX, {i}\nRET")
 
-            result = self.run_command(f"--format json import --force --jobs 4 {import_dir}")
+            with (
+                patch("resembl.cli.ProcessPoolExecutor", make_pool),
+                patch("resembl.cli.wait", wait_reversed),
+            ):
+                result = self.run_command(f"--format json import --force --jobs 4 {import_dir}")
+            self.assertEqual(finished, [f"s{i}.asm" for i in reversed(range(6))])
             self.assertEqual(result.returncode, 0, result.stderr)
             data = json.loads(result.stdout)
             self.assertEqual(data["num_imported"], 6)

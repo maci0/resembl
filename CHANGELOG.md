@@ -36,6 +36,9 @@ project follows [Semantic Versioning](https://semver.org/).
   `service-check` runs with a logging stand-in `go`, which must vet all four cross targets and stop at a failing one;
   `dist-verify`'s contents check runs against planted archives with a stray, a missing and a `service/` file; and
   `tests/test_bench.py` runs disabled, with one recorded `build_mode` required per benchmark test.
+- The parallel-import order test forces the completion order instead of relying on file sizes: it replaces the pool
+  and its `wait` so each round finishes the latest-submitted file, and fails against a consumer that yields each
+  finished batch.
 
 ### Changed
 
