@@ -609,14 +609,31 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
         self.assertIsNone(retrieved)
 
     def test_snippet_compare(self):
-        """Test comparing two snippets."""
+        """Comparing two snippets pins the exact metrics, not key presence.
+
+        Both codes normalize to the same token stream, so Jaccard is
+        1.0 and CFG similarity 1.0; Levenshtein on the raw code is
+        90.0, hybrid is 0.4*100 + 0.6*90 = 94.0, and all 3 normalized
+        tokens are shared.  Key-presence alone passed a compare that
+        returned zeros or swapped its metrics.
+        """
         s1 = snippet_add(self.session, "s1", "MOV EAX, 1")
         s2 = snippet_add(self.session, "s2", "MOV EAX, 2")
         self.assertIsNotNone(s1)
         self.assertIsNotNone(s2)
         result = snippet_compare(self.session, s1.checksum, s2.checksum)
         self.assertIsNotNone(result)
-        self.assertIn("comparison", result)
+        assert result is not None  # narrow for the type checker
+        self.assertEqual(result["snippet1"]["checksum"], s1.checksum)
+        self.assertEqual(result["snippet2"]["checksum"], s2.checksum)
+        self.assertEqual(result["snippet1"]["names"], ["s1"])
+        self.assertEqual(result["snippet2"]["names"], ["s2"])
+        comp = result["comparison"]
+        self.assertEqual(comp["jaccard_similarity"], 1.0)
+        self.assertEqual(comp["levenshtein_score"], 90.0)
+        self.assertEqual(comp["hybrid_score"], 94.0)
+        self.assertEqual(comp["cfg_similarity"], 1.0)
+        self.assertEqual(comp["shared_normalized_tokens"], 3)
 
     def test_snippet_list(self):
         """Test listing snippets."""

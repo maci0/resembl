@@ -430,24 +430,25 @@ class TestSnippetCompareNewMetrics(unittest.TestCase):
         self.session.close()
 
     def test_compare_includes_hybrid_and_cfg(self):
-        """snippet_compare should return hybrid_score and cfg_similarity."""
+        """snippet_compare returns the exact hybrid and CFG metrics.
+
+        Bounds-only assertions passed all-zeros and all-max compares
+        alike.  Both codes normalize identically (Jaccard 1.0, shared
+        tokens 4, CFG 1.0); raw Levenshtein is 600/7, so hybrid is
+        0.4*100 + 0.6*(600/7) = 640/7.
+        """
         s1 = snippet_add(self.session, "func1", "MOV EAX, 1\nRET")
         s2 = snippet_add(self.session, "func2", "MOV EBX, 2\nRET")
         result = snippet_compare(self.session, s1.checksum, s2.checksum)
 
         self.assertIsNotNone(result)
+        assert result is not None  # narrow for the type checker
         comp = result["comparison"]
-        self.assertIn("jaccard_similarity", comp)
-        self.assertIn("levenshtein_score", comp)
-        self.assertIn("hybrid_score", comp)
-        self.assertIn("cfg_similarity", comp)
-        self.assertIn("shared_normalized_tokens", comp)
-
-        self.assertGreaterEqual(comp["hybrid_score"], 0.0)
-        self.assertLessEqual(comp["hybrid_score"], 100.0)
-
-        self.assertGreaterEqual(comp["cfg_similarity"], 0.0)
-        self.assertLessEqual(comp["cfg_similarity"], 1.0)
+        self.assertEqual(comp["jaccard_similarity"], 1.0)
+        self.assertAlmostEqual(comp["levenshtein_score"], 600.0 / 7.0)
+        self.assertAlmostEqual(comp["hybrid_score"], 640.0 / 7.0)
+        self.assertEqual(comp["cfg_similarity"], 1.0)
+        self.assertEqual(comp["shared_normalized_tokens"], 4)
 
 
 class TestSnippetLex(unittest.TestCase):

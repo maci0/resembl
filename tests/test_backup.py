@@ -500,15 +500,24 @@ class TestDbBackup(FileDBTest):
         self.assertEqual(os.path.basename(second["backup"]), "assembly-20240601T120001-000000.db")
 
     def test_backup_rejects_non_sqlite(self):
-        """Non-SQLite backends must use their own backup tooling."""
-        engine = create_engine("sqlite:///:memory:")
-        SQLModel.metadata.create_all(engine)
-        with Session(engine) as session:
-            # In-memory SQLite has no file to name; the backup API still
-            # runs, so this case documents the guard by backend name
-            # rather than by refusing here.
-            result = db_backup(session, os.path.join(self._tmpdir.name, "mem-backups"))
-            self.assertIn("backup", result)
+        """Non-SQLite backends must use their own backup tooling.
+
+        The guard is ``bind.dialect.name != "sqlite"`` in ``db_backup``;
+        drive it with a fake non-SQLite bind (the same pattern as
+        ``test_pg_dialect``) so the test actually refuses, instead of
+        backing up an in-memory SQLite database and asserting a key
+        exists — which passed even if the guard were deleted.
+        """
+        for backend in ("postgresql", "mysql", "duckdb"):
+            with self.subTest(backend=backend):
+                fake_session = mock.MagicMock()
+                fake_session.get_bind.return_value.dialect.name = backend
+                backup_dir = os.path.join(self._tmpdir.name, f"{backend}-backups")
+                with self.assertRaisesRegex(
+                    ValueError, f"db_backup supports SQLite only.*{backend!r}"
+                ):
+                    db_backup(fake_session, backup_dir)
+                self.assertFalse(os.path.exists(backup_dir))
 
     def test_repeated_backup_of_unchanged_content_is_convergent(self):
         """A re-run of ``db_backup`` on unchanged data writes no second file.

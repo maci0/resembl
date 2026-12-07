@@ -639,14 +639,30 @@ class TestLSHCacheLifecycle(BaseDBTest):
     """Tests for LSH cache save/load flow."""
 
     def test_build_and_save_cache(self):
-        """Building and saving cache should produce loadable index."""
-        snippet_add(self.session, "func", "MOV EAX, 1")
-        self.assertIsNotNone(lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS))
+        """Build + save leaves a loadable index that still finds the snippet.
+
+        A build that wrote no bucket rows, or a save that stamped the
+        wrong threshold, used to pass: ``lsh_cache_load`` happily
+        constructs an index object over an empty/mismatched table.
+        Pin the observable contract: the loaded index answers a query
+        for the stored fingerprint with the snippet's checksum, a
+        load at a different threshold misses, and no legacy pickle is
+        written to the cache directory.
+        """
+        snippet = snippet_add(self.session, "func", "MOV EAX, 1")
+        built = lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS)
+        self.assertIsNotNone(built)
+        assert built is not None  # narrow for the type checker
+        self.assertIn(snippet.checksum, built.query(snippet.minhash))
         with tempfile.TemporaryDirectory() as tmpdir:
             with patch.dict(os.environ, {"RESEMBL_CACHE_DIR": tmpdir}):
                 lsh_cache_save(self.session, 0.5)
                 loaded = lsh_cache_load(self.session, 0.5)
                 self.assertIsNotNone(loaded)
+                assert loaded is not None  # narrow for the type checker
+                self.assertIn(snippet.checksum, loaded.query(snippet.minhash))
+                self.assertIsNone(lsh_cache_load(self.session, 0.75, NUM_PERMUTATIONS))
+                self.assertEqual(os.listdir(tmpdir), [])
 
 
 if __name__ == "__main__":

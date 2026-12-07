@@ -49,12 +49,22 @@ class TestCache(unittest.TestCase):
                 self.assertEqual(cache_dir_get(), override)
 
     def test_cache_dir_unresolvable_home_falls_back_to_temp(self):
-        """A home expanduser cannot resolve must not yield a literal '~' path."""
+        """A home expanduser cannot resolve must not yield a literal '~' path.
+
+        Pin the exact fallback: ``<tempdir>/resembl-home-fallback/.cache/resembl``
+        (the ``~/.cache/resembl`` default with ``~`` replaced).  The old
+        substring checks also passed a path nested under a ``~`` directory
+        or anywhere else in the temp tree.
+        """
+        import tempfile
+
         with patch("os.path.expanduser", side_effect=lambda p: p):
             with patch.dict(os.environ, {"XDG_CACHE_HOME": "", "RESEMBL_CACHE_DIR": ""}):
                 result = cache_dir_get()
-                self.assertFalse(result.startswith("~"))
-                self.assertIn("resembl", result)
+                expected = os.path.join(
+                    tempfile.gettempdir(), "resembl-home-fallback", ".cache", "resembl"
+                )
+                self.assertEqual(result, os.path.normpath(expected))
 
     def test_load_nonexistent_cache(self):
         """Test loading a nonexistent cache file."""

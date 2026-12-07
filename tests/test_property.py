@@ -103,11 +103,20 @@ class TestPropertyMinHash(unittest.TestCase):
     @given(code=asm_text)
     @settings(max_examples=200, deadline=None)
     def test_minhash_always_returns_valid_object(self, code: str) -> None:
-        """code_create_minhash must return a MinHash for any input."""
+        """code_create_minhash must return a MinHash for any input.
+
+        The empty-code comparison is exact, not a bounds check: an
+        empty token stream fingerprints to the max sentinel in every
+        lane, so a non-empty code shares no lane with it (0.0) and an
+        empty/whitespace/comment-only code is identical to it (1.0).
+        A bounds assertion also passed a degenerate all-constant
+        fingerprint.
+        """
         m = code_create_minhash(code)
         self.assertIsInstance(m, MinHash)
         self.assertEqual(m.jaccard(m), 1.0)
-        self.assertTrue(0.0 <= m.jaccard(code_create_minhash("")) <= 1.0)
+        expected_vs_empty = 0.0 if code_tokenize(code) else 1.0
+        self.assertEqual(m.jaccard(code_create_minhash("")), expected_vs_empty)
 
     @given(code=asm_text)
     @settings(max_examples=100, deadline=None)
