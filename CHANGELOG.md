@@ -32,6 +32,10 @@ project follows [Semantic Versioning](https://semver.org/).
 - `docs/api_reference.md` and the tutorial list the registers `code_tokenize` really normalizes. They named ARM `ip`,
   which stays a literal token, and MIPS registers, which lex as a literal `$` plus a name that becomes `REG` only
   where RISC-V shares it. Tokenization is unchanged; a test now tokenizes every register the reference names.
+- Three `tests/test_makefile.py` tests run the gate they cover instead of searching files for its text:
+  `service-check` runs with a logging stand-in `go`, which must vet all four cross targets and stop at a failing one;
+  `dist-verify`'s contents check runs against planted archives with a stray, a missing and a `service/` file; and
+  `tests/test_bench.py` runs disabled, with one recorded `build_mode` required per benchmark test.
 
 ### Changed
 
