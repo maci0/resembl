@@ -79,6 +79,7 @@ from .paths import (
 )
 from .scoring import (
     NUM_PERMUTATIONS,
+    _pre4_checksum_lexed,  # private: same lexed stream
     cfg_extract,
     cfg_similarity,
     code_create_minhash,
@@ -93,7 +94,6 @@ from .scoring import (
     minhash_pack,
     normalize_unicode,
     score_hybrid,
-    string_checksum_pre_4,
 )
 
 # Re-exported for external backward compatibility only; not used in this
@@ -693,14 +693,12 @@ def snippet_tag_remove(
 # Snippet CRUD
 
 
-def snippet_lex(code: str) -> tuple[str, list[str]] | None:
-    """Lex *code* once and return ``(checksum, normalized_tokens)``.
+def _snippet_lex_tokens(code: str) -> tuple[str, list[str], list] | None:
+    """Lex *code* once; return ``(checksum, tokens, raw_token_stream)``.
 
-    Returns ``None`` for empty code.  The normalized string (for the
-    checksum) and the token list (for the MinHash) come from a single fused
-    pass over one Pygments token stream.  Callers that need only the
-    checksum (the alias path of :func:`snippet_add`) or only the fingerprint
-    still pay the lexer exactly once, instead of once per derived value.
+    The raw stream is kept so a caller that also needs the pre-4.0.0
+    checksum (merge row validation) derives it from the same lexing
+    instead of lexing the snippet a second time.
     """
     # NFC first: the checksum is the snippet's primary key, so the same string
     # in two composition forms would have to be stored twice and neither
@@ -716,7 +714,20 @@ def snippet_lex(code: str) -> tuple[str, list[str]] | None:
     tokens = list(get_lexer().get_tokens(normalized_code))
     token_list, normalized = code_tokenize_normalize_lexed(tokens)
     checksum = hashlib.sha256(normalized.encode("utf-8", errors="surrogatepass")).hexdigest()
-    return checksum, token_list
+    return checksum, token_list, tokens
+
+
+def snippet_lex(code: str) -> tuple[str, list[str]] | None:
+    """Lex *code* once and return ``(checksum, normalized_tokens)``.
+
+    Returns ``None`` for empty code.  The normalized string (for the
+    checksum) and the token list (for the MinHash) come from a single fused
+    pass over one Pygments token stream.  Callers that need only the
+    checksum (the alias path of :func:`snippet_add`) or only the fingerprint
+    still pay the lexer exactly once, instead of once per derived value.
+    """
+    lexed = _snippet_lex_tokens(code)
+    return None if lexed is None else (lexed[0], lexed[1])
 
 
 def snippet_prepare(
@@ -3842,7 +3853,9 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
         # imported collection); new names are added to the snapshot as they
         # are created so duplicates stay impossible without re-querying.
         local_collections = {name_normalize(col.name): col for col in Collection.get_all(session)}
-        for col in source_session.exec(select(Collection).order_by(Collection.name)).all():
+        for col in source_session.exec(select(Collection).order_by(Collection.name)).yield_per(
+            1000
+        ):
             # The name is the collection's primary key on both sides, so the
             # comparison has to be on the form both stores: a source row whose
             # name arrived in a different composition would otherwise miss the
@@ -4072,10 +4085,10 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
             # The checksum is the key every later add dedups on, so a row
             # keyed by another code's checksum would capture that code.  The
             # key 4.0.0 left on older rows is valid and is moved to today's.
-            lexed = snippet_lex(source_snippet.code or "")
+            lexed = _snippet_lex_tokens(source_snippet.code or "")
             if lexed is None or (
                 source_snippet.checksum != lexed[0]
-                and source_snippet.checksum != string_checksum_pre_4(source_snippet.code)
+                and source_snippet.checksum != _pre4_checksum_lexed(lexed[2])
             ):
                 logger.warning(
                     "Skipping source snippet %s: the checksum is not its code's.",
