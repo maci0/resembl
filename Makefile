@@ -169,6 +169,10 @@ test:  ## Run the test suite (pass args through: make test PYTEST_ARGS="-k cache
 # Without TEST it names the missing variable instead of running the full
 # suite by accident.  Extra pytest flags pass through as PYTEST_ARGS, so
 # `make test-one TEST=tests/test_cli.py PYTEST_ARGS="-k config_set"` works.
+# A benchmark test named here runs benchmark-disabled by default (the
+# pyproject addopt), so nothing is timed: the recipe says so and fails
+# unless PYTEST_ARGS carries --benchmark-enable, instead of reporting a
+# passing run that measured nothing.
 TEST ?=
 test-one:  ## Run one test file or one test (make test-one TEST=tests/test_cli.py)
 	@if [ -z "$(TEST)" ]; then \
@@ -178,6 +182,14 @@ test-one:  ## Run one test file or one test (make test-one TEST=tests/test_cli.p
 		exit 1; \
 	fi
 	@$(UV_CHECK)
+	@case " $(TEST) $(PYTEST_ARGS) " in \
+	*test_bench.py*|*test_bench_*|*::test_bench_*) \
+		case " $(PYTEST_ARGS) " in \
+		*" --benchmark-enable "*) ;; \
+		*) echo "make test-one: '$(TEST)' is a benchmark test; it runs benchmark-disabled (nothing timed) here."; \
+			echo "Re-run with PYTEST_ARGS='--benchmark-enable', or use 'make bench'."; exit 1 ;; \
+		esac ;; \
+	esac
 	$(UV_RUN) pytest -q $(TEST) $(PYTEST_ARGS)
 
 # The microbenchmarks in tests/test_bench.py run disabled by default

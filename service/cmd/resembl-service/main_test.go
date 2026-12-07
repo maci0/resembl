@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,6 +74,28 @@ func TestNewServerRejectsBadConfiguration(t *testing.T) {
 	} {
 		if _, _, err := newServer(args(t, overrides)); err == nil {
 			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
+	// -version must name the build mode without needing custody, a
+	// token or an engine: a timing from a -race build must not be
+	// read as the shipped mode. Exercised through the built binary so
+	// the shipped entry point, not a helper, is what is asserted.
+	bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	for _, arg := range []string{"-version", "--version"} {
+		out, err := exec.Command(bin, arg).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", arg, err, out)
+		}
+		if !strings.Contains(string(out), "resembl-service build: go ") {
+			t.Fatalf("%s: output does not name the build mode: %q", arg, out)
 		}
 	}
 }

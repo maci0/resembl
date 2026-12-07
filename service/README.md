@@ -18,7 +18,7 @@ The experimental `PinnedSQLiteEngine` calls `/find-pinned` on a compatible warm 
 
 ## `resembl-service` flags
 
-`resembl-service -h` prints the same list. `-resource`, `-index-sha256`, `-artifact-sha256`, `-generation` and `-custody` are required; the process exits at startup when one is missing or invalid.
+`resembl-service -h` prints the same list. `-resource`, `-index-sha256`, `-artifact-sha256`, `-generation` and `-custody` are required; the process exits at startup when one is missing or invalid. `resembl-service -version` (or `--version`) prints one line naming the toolchain and build mode (`optimized` shipped mode or `race-instrumented`) and exits 0 without custody or engine checks; the same line is logged at startup, so a timing or profile taken from a `-race` build is visibly not the shipped mode.
 
 | Flag | Default | Meaning |
 | ---- | ------- | ------- |

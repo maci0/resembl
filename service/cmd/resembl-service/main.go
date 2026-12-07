@@ -15,6 +15,7 @@ import (
 	"time"
 
 	service "github.com/maci0/resembl/service"
+	"github.com/maci0/resembl/service/internal/buildinfo"
 )
 
 func main() {
@@ -33,6 +34,7 @@ func main() {
 	// shutdown_unix.go / shutdown_windows.go supply shutdownSIGTERM
 	// under build constraints, falling back to os.Interrupt when the
 	// platform has no SIGTERM; NotifyContext then works unchanged.
+	log.Print(buildinfo.String())
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, shutdownSIGTERM)
 	defer stop()
 	shutdownDone := make(chan struct{})
@@ -64,6 +66,12 @@ func main() {
 // connections on shutdown; on any construction failure after the engine
 // is built, the engine is retired before the error is returned.
 func newServer(args []string) (*http.Server, *service.PinnedSQLiteEngine, error) {
+	// -version names the build mode a timing/profile from this binary
+	// was taken in, before any flag or custody validation can exit.
+	if len(args) == 1 && (args[0] == "-version" || args[0] == "--version") {
+		fmt.Println(buildinfo.String())
+		os.Exit(0)
+	}
 	flags := flag.NewFlagSet("resembl-service", flag.ContinueOnError)
 	address := flags.String("listen", "127.0.0.1:8080", "listen address")
 	engineURL := flags.String("engine", "http://127.0.0.1:8081", "isolated loopback Resembl engine")

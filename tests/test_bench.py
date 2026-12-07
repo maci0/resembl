@@ -5,6 +5,7 @@
 # pylint: disable=use-implicit-booleaness-not-comparison  # exact comparison with [] is tested
 
 import os
+import sys
 
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
@@ -41,11 +42,30 @@ _FIXED_TOKENS_RAW = ["MOV", "EAX", "1", "RET"]
 _FIXED_NORMALIZED = "MOV EAX , 1\nRET"
 
 
+def _benchmark_mode(benchmark) -> str:
+    """Name the mode a timing was (or was not) taken in.
+
+    ``--benchmark-disable`` (the ``pyproject.toml`` addopt) makes the
+    fixture run the callable once with no stats: a named single-test
+    run then passes with nothing timed, indistinguishable from a real
+    measurement in the output. Naming the mode in the recorded stats
+    and on stderr keeps a disabled run from standing in for a figure.
+    """
+    mode = "benchmark-enable" if not benchmark.disabled else "benchmark-disable"
+    benchmark.extra_info["build_mode"] = (
+        f"python {sys.version.split()[0]}; {mode} (no optimized/unoptimized split: "
+        "interpreted code, no compile flag)"
+    )
+    print(f"resembl bench: {benchmark.extra_info['build_mode']}", file=sys.stderr)
+    return mode
+
+
 # --- Pure function benchmarks (no DB) ---
 
 
 def test_bench_tokenize(benchmark):
     """Benchmark tokenizing a real assembly sample."""
+    _benchmark_mode(benchmark)
     result = benchmark(code_tokenize, _SAMPLE_CODE)
     assert isinstance(result, list) and result, "tokenize returned no tokens"
     assert all(isinstance(t, str) and t for t in result)
@@ -57,6 +77,7 @@ def test_bench_tokenize(benchmark):
 
 def test_bench_tokenize_no_normalize(benchmark):
     """Benchmark tokenizing without normalization."""
+    _benchmark_mode(benchmark)
     result = benchmark(code_tokenize, _SAMPLE_CODE, False)
     assert isinstance(result, list) and result, "unnormalized tokenize returned no tokens"
     assert all(isinstance(t, str) and t for t in result)
@@ -66,6 +87,7 @@ def test_bench_tokenize_no_normalize(benchmark):
 
 def test_bench_normalize(benchmark):
     """Benchmark string normalization."""
+    _benchmark_mode(benchmark)
     result = benchmark(string_normalize, _SAMPLE_CODE)
     assert isinstance(result, str) and result.strip(), "normalize returned empty text"
     assert string_normalize(_FIXED_CODE) == _FIXED_NORMALIZED
@@ -74,6 +96,7 @@ def test_bench_normalize(benchmark):
 
 def test_bench_minhash_small(benchmark):
     """Benchmark MinHash creation on a small snippet."""
+    _benchmark_mode(benchmark)
     result = benchmark(code_create_minhash, _SAMPLE_CODE)
     assert result.jaccard(result) == 1.0, "minhash must be self-identical"
     # Self-identity alone holds for any deterministic hash, even a broken
@@ -85,6 +108,7 @@ def test_bench_minhash_small(benchmark):
 
 def test_bench_minhash_large(benchmark):
     """Benchmark MinHash creation on a larger combined snippet."""
+    _benchmark_mode(benchmark)
     result = benchmark(code_create_minhash, _LARGE_CODE)
     assert result.jaccard(result) == 1.0, "minhash must be self-identical"
     assert result.jaccard(code_create_minhash(_LARGE_CODE)) == 1.0
@@ -111,6 +135,7 @@ def db_session():
 
 def test_bench_find_matches(benchmark, db_session):
     """Benchmark finding matches in a populated database."""
+    _benchmark_mode(benchmark)
     _count, result = benchmark(snippet_find_matches, db_session, _SAMPLE_CODE, top_n=5)
     assert isinstance(result, list) and result, "find_matches returned no matches"
     assert all(score > 0 for _snippet, score in result), "match scores must be positive"

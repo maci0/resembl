@@ -413,3 +413,46 @@ class MakefileShellTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("tests/test_cli.py", result.stdout)
         self.assertIn("pytest", result.stdout)
+
+    def test_test_one_refuses_benchmark_without_enable(self) -> None:
+        """A named benchmark test fails fast instead of passing untimed."""
+        make = shutil.which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = Path(__file__).resolve().parent.parent
+        refused = subprocess.run(
+            [make, "test-one", "TEST=tests/test_bench.py::test_bench_tokenize"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+        self.assertIn("nothing timed", refused.stdout + refused.stderr)
+        self.assertIn("--benchmark-enable", refused.stdout + refused.stderr)
+        enabled = subprocess.run(
+            [
+                make,
+                "-n",
+                "test-one",
+                "TEST=tests/test_bench.py::test_bench_tokenize",
+                "PYTEST_ARGS=--benchmark-enable",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(enabled.returncode, 0, enabled.stdout + enabled.stderr)
+        self.assertIn("--benchmark-enable", enabled.stdout)
+
+    def test_bench_tests_name_their_build_mode(self) -> None:
+        """Every benchmark test records its mode before timing anything."""
+        root = Path(__file__).resolve().parent.parent
+        text = (root / "tests" / "test_bench.py").read_text(encoding="utf-8")
+        self.assertIn("def _benchmark_mode", text)
+        self.assertIn("build_mode", text)
+        count = text.count("_benchmark_mode(benchmark)")
+        self.assertGreaterEqual(count, 6, "a benchmark test takes no labelled mode")
