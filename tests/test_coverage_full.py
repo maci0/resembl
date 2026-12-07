@@ -240,14 +240,21 @@ class TestAverageSimilarity(BaseDBTest):
         self.assertEqual(result, 1.0)
 
     def test_avg_similarity_many_snippets(self):
-        """With >2 snippets, should return a float between 0 and 1 (line 660)."""
+        """Mean pairwise Jaccard over all pairs, not merely a value in [0, 1].
+
+        The old bounds-only assertion passed for any value in range —
+        including the 0.0 a broken implementation returns when it drops
+        every pair, and 1.0 when it compares each blob to itself.  Pin the
+        exact mean: pairs are 1.0 (func1/func2 share the normalized token
+        stream), 0.0, 0.5234375, 0.0, 0.5234375 and 0.0, so
+        2.046875 / 6.
+        """
         snippet_add(self.session, "func1", "MOV EAX, 1")
-        snippet_add(self.session, "func2", "XOR EBX, EBX")
-        snippet_add(self.session, "func3", "PUSH EBP; LEA ECX, [ESP+4]")
-        result = db_calculate_average_similarity(self.session, sample_size=2)
-        self.assertIsInstance(result, float)
-        self.assertGreaterEqual(result, 0.0)
-        self.assertLessEqual(result, 1.0)
+        snippet_add(self.session, "func2", "MOV EAX, 2")
+        snippet_add(self.session, "func3", "XOR EBX, EBX")
+        snippet_add(self.session, "func4", "MOV EAX, 1\nRET")
+        result = db_calculate_average_similarity(self.session)
+        self.assertEqual(result, 2.046875 / 6)
 
     def test_avg_similarity_rejects_non_positive_sample_size(self):
         """Sample sizes below 1 raise instead of reporting 1.0 / no limit."""
@@ -532,8 +539,12 @@ class TestDBStats(BaseDBTest):
         snippet_add(self.session, "func2", "RET")
         stats = db_stats(self.session)
         self.assertEqual(stats["num_snippets"], 2)
-        self.assertGreater(stats["avg_snippet_size"], 0)
-        self.assertGreater(stats["vocabulary_size"], 0)
+        # "NOP" and "RET" are 3 chars each.
+        self.assertEqual(stats["avg_snippet_size"], 3.0)
+        # Vocabulary is the normalized tokens: {"NOP", "RET"}.
+        self.assertEqual(stats["vocabulary_size"], 2)
+        # NOP and RET share no MinHash positions.
+        self.assertEqual(stats["avg_jaccard_similarity"], 0.0)
 
 
 # snippet_delete edge cases

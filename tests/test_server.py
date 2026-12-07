@@ -92,7 +92,8 @@ class _ServeTestCase(unittest.TestCase):
     snippet_count = 10
 
     def setUp(self):
-        self._db = tempfile.mktemp(suffix=".db")
+        _fd, self._db = tempfile.mkstemp(suffix=".db")
+        os.close(_fd)
         cache = tempfile.TemporaryDirectory()
         self.addCleanup(cache.cleanup)
         self._cache_dir = cache.name
@@ -2239,7 +2240,8 @@ class TestServerMode(_ServeTestCase):
 
         # Build a different database and rename it over the served path, the
         # way db_restore publishes a backup.
-        other = tempfile.mktemp(suffix=".db")
+        _fd, other = tempfile.mkstemp(suffix=".db")
+        os.close(_fd)
         other_engine = create_engine(f"sqlite:///{other}")
         SQLModel.metadata.create_all(other_engine)
         from resembl.core import snippet_add_batch, snippet_prepare
@@ -2283,7 +2285,9 @@ class TestServerMode(_ServeTestCase):
         _RESULT_CACHE.clear()
         self.addCleanup(_RESULT_CACHE.clear)
 
-        db_b = tempfile.mktemp(suffix=".db")
+        _fd, db_b = tempfile.mkstemp(suffix=".db")
+
+        os.close(_fd)
         engine_b = create_engine(f"sqlite:///{db_b}")
         self.addCleanup(
             lambda: [
@@ -2326,8 +2330,11 @@ class TestServerMode(_ServeTestCase):
         from resembl import server as server_mod
         from resembl.config import ResemblConfig
 
-        db_a = tempfile.mktemp(suffix=".db")
-        db_b = tempfile.mktemp(suffix=".db")
+        _fd, db_a = tempfile.mkstemp(suffix=".db")
+
+        os.close(_fd)
+        _fd, db_b = tempfile.mkstemp(suffix=".db")
+        os.close(_fd)
         engines = []
         for db_path in (db_a, db_b):
             engine = create_engine(f"sqlite:///{db_path}")
@@ -2422,7 +2429,9 @@ class TestServerMode(_ServeTestCase):
         """
         from resembl import lsh as lsh_mod
 
-        db_path = tempfile.mktemp(suffix=".db")
+        _fd, db_path = tempfile.mkstemp(suffix=".db")
+
+        os.close(_fd)
         self.addCleanup(
             lambda: [
                 os.remove(p)
@@ -2456,7 +2465,8 @@ class TestServerMode(_ServeTestCase):
         # The marker is per engine, not process-wide: a second engine for a
         # different database in the same process must get its own DDL run —
         # with the old module-global flag it silently skipped table creation.
-        db_path2 = tempfile.mktemp(suffix=".db")
+        _fd, db_path2 = tempfile.mkstemp(suffix=".db")
+        os.close(_fd)
         self.addCleanup(
             lambda: [
                 os.remove(p)
@@ -3528,7 +3538,8 @@ class TestResultCacheCoherence(unittest.TestCase):
     """The version guard holds across the connections of a pool."""
 
     def setUp(self):
-        self._db = tempfile.mktemp(suffix=".db")
+        _fd, self._db = tempfile.mkstemp(suffix=".db")
+        os.close(_fd)
         self.addCleanup(lambda: os.path.exists(self._db) and os.remove(self._db))
         self._engine = create_engine(f"sqlite:///{self._db}", pool_size=4)
         # Runs before the file removal above (last-in-first-out cleanups):
@@ -3676,7 +3687,8 @@ class TestCLIServerEndToEnd(unittest.TestCase):
     """The real CLI `serve` + `find` wiring, via subprocesses."""
 
     def setUp(self):
-        self._db = tempfile.mktemp(suffix=".db")
+        _fd, self._db = tempfile.mkstemp(suffix=".db")
+        os.close(_fd)
         cache = tempfile.TemporaryDirectory()
         self.addCleanup(cache.cleanup)
         self._cache_dir = cache.name

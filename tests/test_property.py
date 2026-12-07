@@ -1,4 +1,11 @@
-"""Property-based tests for resembl core functions using hypothesis."""
+"""Property-based tests for resembl core functions using hypothesis.
+
+All ``@settings`` here use ``deadline=None``: a per-example wall-clock
+deadline flakes under CI load (a 200 ms default already failed a DuckDB
+round-trip at 396 ms — see test_duckdb_integration), and correctness of
+these properties does not depend on speed.  A genuinely hung example is
+bounded by the CI job timeout, not by an in-test deadline.
+"""
 
 import unittest
 
@@ -27,7 +34,7 @@ class TestPropertyTokenize(unittest.TestCase):
     """Property-based tests for the tokenizer."""
 
     @given(code=asm_text)
-    @settings(max_examples=200, deadline=2000)
+    @settings(max_examples=200, deadline=None)
     def test_tokenize_never_crashes(self, code: str) -> None:
         """code_tokenize must never raise for any input string."""
         result = code_tokenize(code)
@@ -36,7 +43,7 @@ class TestPropertyTokenize(unittest.TestCase):
             self.assertIsInstance(token, str)
 
     @given(code=asm_text)
-    @settings(max_examples=200, deadline=2000)
+    @settings(max_examples=200, deadline=None)
     def test_tokenize_no_normalize_never_crashes(self, code: str) -> None:
         """code_tokenize(normalize=False) must never raise."""
         result = code_tokenize(code, normalize=False)
@@ -49,7 +56,7 @@ class TestPropertyChecksum(unittest.TestCase):
     """Property-based tests for checksum determinism."""
 
     @given(code=asm_text)
-    @settings(max_examples=200, deadline=2000)
+    @settings(max_examples=200, deadline=None)
     def test_checksum_deterministic(self, code: str) -> None:
         """The same input must always produce the same checksum."""
         c1 = string_checksum(code)
@@ -57,7 +64,7 @@ class TestPropertyChecksum(unittest.TestCase):
         self.assertEqual(c1, c2)
 
     @given(code=asm_text)
-    @settings(max_examples=200, deadline=2000)
+    @settings(max_examples=200, deadline=None)
     def test_checksum_is_hex_string(self, code: str) -> None:
         """Checksums must be valid hex strings of length 64 (SHA-256)."""
         c = string_checksum(code)
@@ -69,14 +76,14 @@ class TestPropertyNormalize(unittest.TestCase):
     """Property-based tests for string normalization."""
 
     @given(code=asm_text)
-    @settings(max_examples=200, deadline=2000)
+    @settings(max_examples=200, deadline=None)
     def test_normalize_never_crashes(self, code: str) -> None:
         """string_normalize must never raise for any input string."""
         result = string_normalize(code)
         self.assertIsInstance(result, str)
 
     @given(code=asm_text)
-    @settings(max_examples=200, deadline=2000)
+    @settings(max_examples=200, deadline=None)
     def test_tokenize_idempotent(self, code: str) -> None:
         """Tokenizing the normalized output should be stable.
 
@@ -94,7 +101,7 @@ class TestPropertyMinHash(unittest.TestCase):
     """Property-based tests for MinHash creation."""
 
     @given(code=asm_text)
-    @settings(max_examples=200, deadline=2000)
+    @settings(max_examples=200, deadline=None)
     def test_minhash_always_returns_valid_object(self, code: str) -> None:
         """code_create_minhash must return a MinHash for any input."""
         m = code_create_minhash(code)
@@ -103,7 +110,7 @@ class TestPropertyMinHash(unittest.TestCase):
         self.assertTrue(0.0 <= m.jaccard(code_create_minhash("")) <= 1.0)
 
     @given(code=asm_text)
-    @settings(max_examples=100, deadline=2000)
+    @settings(max_examples=100, deadline=None)
     def test_minhash_deterministic(self, code: str) -> None:
         """The same input must produce equivalent MinHash objects."""
         m1 = code_create_minhash(code)
@@ -128,7 +135,7 @@ class TestPropertyBandBuckets(unittest.TestCase):
         # (see ``test_banding_past_the_fingerprint_raises``).
         br=st.sampled_from([(8, 4), (8, 8), (16, 4), (25, 2), (32, 2), (64, 1)]),
     )
-    @settings(max_examples=40, deadline=10000)
+    @settings(max_examples=40, deadline=None)
     def test_bucket_keys_match_reference(self, perm: int, seed: int, br: tuple[int, int]) -> None:
         import random
         import struct
@@ -196,7 +203,7 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         perm=st.sampled_from([32, 64, 128]),
         seed=st.integers(min_value=0, max_value=2**32 - 1),
     )
-    @settings(max_examples=40, deadline=10000)
+    @settings(max_examples=40, deadline=None)
     def test_batch_matches_per_blob(self, n: int, perm: int, seed: int) -> None:
         import random
 
@@ -229,7 +236,7 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         self.assertEqual(chunked, per_blob)
 
     @given(seed=st.integers(min_value=0, max_value=2**32 - 1))
-    @settings(max_examples=10, deadline=10000)
+    @settings(max_examples=10, deadline=None)
     def test_permutation_mismatch_raises(self, seed: int) -> None:
         import random
 
@@ -292,7 +299,7 @@ class TestPropertyPackedStorage(unittest.TestCase):
     """Property-based tests for the packed fingerprint format."""
 
     @given(code=asm_text)
-    @settings(max_examples=100, deadline=2000)
+    @settings(max_examples=100, deadline=None)
     def test_pack_unpack_roundtrip(self, code: str) -> None:
         """minhash_pack -> minhash_unpack must round-trip any fingerprint."""
         from resembl.models import minhash_pack, minhash_unpack
@@ -308,7 +315,7 @@ class TestPropertyPackedStorage(unittest.TestCase):
         self.assertEqual(minhash_jaccard(raw, raw), 1.0)
 
     @given(code=asm_text.filter(lambda c: c.strip()))
-    @settings(max_examples=100, deadline=2000)
+    @settings(max_examples=100, deadline=None)
     def test_checksum_matches_stored_minhash(self, code: str) -> None:
         """The checksum identifies the exact code; equal minhash for equal checksum."""
         from sqlmodel import Session, SQLModel, create_engine
@@ -326,7 +333,7 @@ class TestPropertyPackedStorage(unittest.TestCase):
         engine.dispose()
 
     @given(data=st.binary(max_size=128))
-    @settings(max_examples=200, deadline=2000)
+    @settings(max_examples=200, deadline=None)
     def test_malformed_packed_blobs_raise_value_error(self, data: bytes) -> None:
         """Hostile blobs always fail with a controlled ``ValueError``.
 

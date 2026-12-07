@@ -145,7 +145,8 @@ class TestCLICommands(BaseCLITest):
         self.assertIn("too high", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         # find-batch gets the same guard.
-        queries_file = tempfile.mktemp(suffix=".txt")
+        _fd, queries_file = tempfile.mkstemp(suffix=".txt")
+        os.close(_fd)
         with open(queries_file, "w", encoding="utf-8") as f:
             f.write("MOV EAX, 1\n")
         try:
@@ -282,6 +283,59 @@ class TestCLICommands(BaseCLITest):
         with Session(self.engine) as session:
             snippet = Snippet.get_by_checksum(session, checksum)
             self.assertIsNone(snippet)
+
+    def test_rm_takes_verified_pre_delete_backup(self):
+        """``rm`` backs up before deleting; the backup still holds the snippet.
+
+        Spec: CHANGELOG/THREAT_MODEL pin ``rm``/``clean``/``collection
+        delete`` taking a verified ``db_backup_for_delete`` backup first
+        (merge's equivalent is covered in test_cli_extended).  ``rm``
+        without ``--no-backup`` must leave a verifiable backup containing
+        the snippet being deleted, and ``--no-backup`` must write none.
+        Removing the ``_backup_before_delete`` call from ``rm`` passed
+        every test before this one.
+        """
+        from resembl.core import db_verify_backup
+
+        with Session(self.engine) as session:
+            checksum = Snippet.get_by_name(session, "test_snippet").checksum
+        backup_dir = os.path.join(os.path.dirname(self.db_name), "pre-delete")
+        try:
+            result = self.run_command(f"rm --force --backup-dir {backup_dir} {checksum}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            backups = [
+                n for n in os.listdir(backup_dir) if n.startswith("assembly-") and n.endswith(".db")
+            ]
+            self.assertEqual(len(backups), 1, os.listdir(backup_dir))
+            backup_path = os.path.join(backup_dir, backups[0])
+            # The backup was taken before the delete: it verifies and
+            # still contains the snippet.
+            verify_engine = create_engine(f"sqlite:///{backup_path}")
+            try:
+                with Session(verify_engine) as verify_session:
+                    check = db_verify_backup(verify_session, backup_path)
+                    self.assertTrue(check["ok"], check)
+                    self.assertIsNotNone(Snippet.get_by_checksum(verify_session, checksum))
+            finally:
+                verify_engine.dispose()
+            with Session(self.engine) as session:
+                self.assertIsNone(Snippet.get_by_checksum(session, checksum))
+        finally:
+            if os.path.isdir(backup_dir):
+                for name in os.listdir(backup_dir):
+                    os.unlink(os.path.join(backup_dir, name))
+                os.rmdir(backup_dir)
+
+    def test_rm_no_backup_writes_no_backup(self):
+        """``rm --no-backup`` skips the pre-delete backup entirely."""
+        with Session(self.engine) as session:
+            checksum = Snippet.get_by_name(session, "test_snippet").checksum
+        backup_dir = os.path.join(os.path.dirname(self.db_name), "pre-delete-none")
+        result = self.run_command(f"rm --force --no-backup --backup-dir {backup_dir} {checksum}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(os.path.exists(backup_dir) and os.listdir(backup_dir))
+        with Session(self.engine) as session:
+            self.assertIsNone(Snippet.get_by_checksum(session, checksum))
 
     def test_export_command(self):
         """Test the export command."""

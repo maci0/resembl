@@ -29,7 +29,10 @@ class TestDuckDBIntegration(unittest.TestCase):
     def setUp(self):
         from sqlmodel import Session, SQLModel, create_engine
 
-        self._db = tempfile.mktemp(suffix=".duckdb")
+        _fd, self._db = tempfile.mkstemp(suffix=".duckdb")
+        os.close(_fd)
+        # DuckDB refuses a pre-existing empty file (see test_scaling).
+        os.unlink(self._db)
         self.engine = create_engine(f"duckdb:///{self._db}")
         SQLModel.metadata.create_all(self.engine)
         self.session = Session(self.engine)

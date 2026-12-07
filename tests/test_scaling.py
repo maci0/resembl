@@ -1647,7 +1647,8 @@ class TestFingerprintVersion(BaseScalingTest):
 
         self._add()
         fingerprint_version_set(self.session, FINGERPRINT_VERSION)
-        src = tempfile.mktemp(suffix=".db")
+        _fd, src = tempfile.mkstemp(suffix=".db")
+        os.close(_fd)
         source_engine = create_db_engine(f"sqlite:///{src}")
         try:
             SQLModel.metadata.create_all(source_engine)
@@ -1686,7 +1687,8 @@ class TestFingerprintVersion(BaseScalingTest):
         lexed = snippet_lex(code)
         assert lexed is not None
         checksum = lexed[0]
-        src = tempfile.mktemp(suffix=".db")
+        _fd, src = tempfile.mkstemp(suffix=".db")
+        os.close(_fd)
         source_engine = create_engine(f"sqlite:///{src}")
         try:
             SQLModel.metadata.create_all(source_engine)
@@ -1729,7 +1731,11 @@ class TestFingerprintVersion(BaseScalingTest):
             self.skipTest("duckdb-engine not installed")
 
         self._add(5)
-        src = tempfile.mktemp(suffix=".duckdb")
+        # DuckDB refuses a pre-existing empty file; reserve the name then
+        # remove the placeholder so the engine creates a fresh database.
+        _fd, src = tempfile.mkstemp(suffix=".duckdb")
+        os.close(_fd)
+        os.unlink(src)
         source_engine = create_engine(f"duckdb:///{src}")
         try:
             SQLModel.metadata.create_all(source_engine)
@@ -1929,7 +1935,8 @@ class TestFingerprintPermStamp(BaseScalingTest):
         from resembl.lsh import fingerprint_perm_get
 
         self._add()
-        src = tempfile.mktemp(suffix=".db")
+        _fd, src = tempfile.mkstemp(suffix=".db")
+        os.close(_fd)
         source_engine = create_engine(f"sqlite:///{src}")
         try:
             SQLModel.metadata.create_all(source_engine)

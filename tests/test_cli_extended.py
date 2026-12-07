@@ -38,7 +38,9 @@ class TestCLIFindBatch(BaseCLITest):
             snippet_add(session, "f2", "MOV EAX, 2\nRET")
             snippet_add(session, "f3", "XOR EBX, EBX\nRET")
 
-        queries_file = tempfile.mktemp(suffix=".txt")
+        _fd, queries_file = tempfile.mkstemp(suffix=".txt")
+
+        os.close(_fd)
         with open(queries_file, "w", encoding="utf-8") as f:
             f.write("MOV EAX, 1; RET\nMOV EAX, 2; RET\n# a comment\nXOR EBX, EBX; RET\n")
 
@@ -1098,7 +1100,8 @@ class TestCLIServeLifecycle(BaseCLITest):
                 )
 
                 # find-batch also routes through the server, one round trip.
-                queries_file = tempfile.mktemp(suffix=".txt")
+                _fd, queries_file = tempfile.mkstemp(suffix=".txt")
+                os.close(_fd)
                 with open(queries_file, "w", encoding="utf-8") as f:
                     f.write("MOV EAX, 1\nMOV EAX, 2\n")
                 try:
@@ -1204,7 +1207,8 @@ class TestServerFallback(unittest.TestCase):
 
         self._cache = tempfile.TemporaryDirectory()
         self.addCleanup(self._cache.cleanup)
-        self._db = tempfile.mktemp(suffix=".db")
+        _fd, self._db = tempfile.mkstemp(suffix=".db")
+        os.close(_fd)
         self.addCleanup(lambda: os.path.exists(self._db) and os.remove(self._db))
         engine = create_engine(f"sqlite:///{self._db}")
         SQLModel.metadata.create_all(engine)

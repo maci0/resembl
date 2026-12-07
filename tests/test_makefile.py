@@ -214,9 +214,9 @@ class MakefileShellTests(unittest.TestCase):
             ]
             subprocess.run(bak, cwd=root, env=env, capture_output=True, text=True, check=True)
             good = min(backup_dir.glob("assembly-*.db"))
-            import time as _time
-
-            _time.sleep(0.02)
+            # No sleep: the drill orders by the timestamp embedded in the
+            # filename (2999...), not mtime, so the corrupt copy is newest
+            # regardless of creation order or clock granularity.
             corrupt = backup_dir / "assembly-29991231T235959-999999.db"
             corrupt.write_bytes(b"corrupt-not-a-db")
             # Manifest for corrupt would be absent; verify fails for it.
