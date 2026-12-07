@@ -24,6 +24,7 @@ The band-slicing behavior derived from datasketch is MIT-licensed
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import weakref
@@ -417,6 +418,12 @@ def lsh_meta_matches(meta: tuple[float, int] | None, threshold: float, num_perm:
     """
     if meta is None or meta[1] != num_perm:
         return False
+    # A non-finite stored or requested threshold never matches: with both
+    # at ``inf``, ``abs(inf - inf)`` is NaN (not ``>=`` the tolerance) and
+    # ``inf == inf`` held, so a corrupt stored row matched a matching
+    # request and the unusable index was queried instead of rebuilt.
+    if not math.isfinite(meta[0]) or not math.isfinite(threshold):
+        return False
     if abs(meta[0] - threshold) >= _THRESHOLD_MATCH_TOLERANCE:
         return False
     if meta[0] == threshold:
@@ -681,9 +688,26 @@ class ResemblLSH:
     """
 
     def __init__(self, session: Session, threshold: float, num_perm: int) -> None:
-        if not 0.0 <= threshold <= 1.0:
+        # A bool/non-number/huge-int threshold must fail with the same
+        # ValueError as an out-of-range float: ``lsh_index_build`` catches
+        # ValueError to report an unbuildable index, so a TypeError from
+        # the comparison (or ``True`` silently read as 1.0) would crash
+        # the build instead.  ``math.isfinite`` alone overflows on a huge
+        # int, so the conversion is guarded the way ``optimal_param`` is.
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
             raise ValueError("threshold must be in [0.0, 1.0]")
-        if num_perm < 2:
+        try:
+            finite = math.isfinite(threshold)
+        except OverflowError, TypeError, ValueError:
+            finite = False
+        if not finite or not 0.0 <= threshold <= 1.0:
+            raise ValueError("threshold must be in [0.0, 1.0]")
+        num_perm_value: object = num_perm
+        if (
+            isinstance(num_perm_value, bool)
+            or not isinstance(num_perm_value, int)
+            or num_perm_value < 2
+        ):
             raise ValueError("Too few permutation functions")
         self.session = session
         self.num_perm = num_perm

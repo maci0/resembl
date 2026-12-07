@@ -2563,7 +2563,10 @@ def _usable_band_count(threshold: float, num_perm: int) -> int | None:
     """
     if not 0.0 <= threshold <= 1.0 or num_perm < 2:
         return None
-    bands, _rows = banding_params(threshold, num_perm)
+    try:
+        bands, _rows = banding_params(threshold, num_perm)
+    except ValueError:
+        return None
     return bands if bands >= 2 else None
 
 

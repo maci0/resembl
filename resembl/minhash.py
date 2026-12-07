@@ -88,7 +88,13 @@ class MinHash:
     ) -> None:
         # ``>=``: uint32 packing caps the count at 2**32 - 1, so 2**32 itself
         # must fail here rather than allocating its hash array and failing
-        # later in ``minhash_pack`` with a bare ``struct.error``.
+        # later in ``minhash_pack`` with a bare ``struct.error``.  A bool,
+        # float or string count is a wrong type, not a truncatable value:
+        # ``True`` would otherwise build a 1-permutation fingerprint and
+        # ``128.0`` fail inside numpy with a message naming neither.
+        if isinstance(num_perm, bool) or not isinstance(num_perm, (int, np.integer)):
+            raise ValueError(f"num_perm must be an integer, got {num_perm!r}")
+        num_perm = int(num_perm)
         if num_perm >= _HASH_RANGE:
             raise ValueError(
                 f"Cannot have more than {_HASH_RANGE - 1} number of permutation functions"
@@ -217,16 +223,45 @@ def optimal_param(
     *num_perm* below 1, or a non-finite or negative weight: a NaN threshold
     or weight otherwise propagates through the error integrals and the
     argmin silently returns an arbitrary ``(1, 1)`` banding.
+
+    A bool, a non-number or an integer too large for a float is rejected
+    the same way rather than silently read as 1.0/1 (``True`` threshold
+    searched as 1.0) or leaking ``OverflowError``/``TypeError`` from
+    ``math.isfinite`` — callers that probe usability with
+    ``except ValueError`` (:func:`resembl.lsh.banding_params` users)
+    would treat those raw errors as crashes, not as "unusable".
     """
-    if not math.isfinite(threshold) or not 0.0 <= threshold <= 1.0:
+    if isinstance(threshold, bool) or not isinstance(
+        threshold, (int, float, np.integer, np.floating)
+    ):
         raise ValueError(f"threshold must be in [0.0, 1.0], got {threshold!r}")
-    if num_perm < 1:
+    try:
+        finite_threshold = math.isfinite(threshold)
+    except OverflowError, TypeError, ValueError:
+        finite_threshold = False
+    if not finite_threshold or not 0.0 <= threshold <= 1.0:
+        raise ValueError(f"threshold must be in [0.0, 1.0], got {threshold!r}")
+    num_perm_value: object = num_perm
+    if (
+        isinstance(num_perm_value, bool)
+        or not isinstance(num_perm_value, (int, np.integer))
+        or num_perm_value < 1
+    ):
         raise ValueError("num_perm must be at least 1")
+    num_perm = int(num_perm_value)
     for label, weight in (
         ("false_positive_weight", false_positive_weight),
         ("false_negative_weight", false_negative_weight),
     ):
-        if not math.isfinite(weight) or weight < 0.0:
+        if isinstance(weight, bool) or not isinstance(
+            weight, (int, float, np.integer, np.floating)
+        ):
+            raise ValueError(f"{label} must be a finite non-negative number, got {weight!r}")
+        try:
+            finite_weight = math.isfinite(weight)
+        except OverflowError, TypeError, ValueError:
+            finite_weight = False
+        if not finite_weight or weight < 0.0:
             raise ValueError(f"{label} must be a finite non-negative number, got {weight!r}")
     nodes, weights = _quad_nodes_weights()
     bs = np.concatenate([np.full(num_perm // b, b, dtype=np.int64) for b in range(1, num_perm + 1)])

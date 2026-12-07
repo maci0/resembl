@@ -1913,6 +1913,20 @@ class TestServerMode(_ServeTestCase):
         with self.assertRaises(BadRequestError):
             _parse_find_request({"query": "push ebx\nret", "threshold": 0.5}, params)
 
+    def test_huge_integer_float_field_is_a_bad_request(self):
+        """``10**400`` as threshold overflows ``float()``; it must answer 400.
+
+        ``float()`` on an integer beyond float range raises
+        ``OverflowError`` — without the guard in ``_as_float`` that leaked
+        as an internal error instead of the clean bad-request envelope.
+        """
+        from resembl.config import ResemblConfig
+        from resembl.server import BadRequestError, _parse_find_request
+
+        params = ResemblConfig(lsh_threshold=0.7, ngram_size=3, num_permutations=128)
+        with self.assertRaises(BadRequestError):
+            _parse_find_request({"query": "push ebx\nret", "threshold": 10**400}, params)
+
     def test_result_cache_refuses_an_oversized_payload(self):
         """The entry count is not a memory bound; a huge payload is not stored.
 

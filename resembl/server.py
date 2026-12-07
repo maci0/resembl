@@ -403,7 +403,12 @@ def _as_float(value: object, name: str) -> float:
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise BadRequestError(f"{name} must be a number, got {value!r}")
-    return float(value)
+    try:
+        return float(value)
+    except OverflowError as exc:
+        # A JSON integer beyond float range (``10**400``) overflows
+        # ``float()``; it is a bad request like any other, not a 500.
+        raise BadRequestError(f"{name} must be a number, got {value!r}") from exc
 
 
 def _bands_check(threshold: float, num_permutations: int) -> None:

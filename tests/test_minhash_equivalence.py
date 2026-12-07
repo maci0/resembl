@@ -265,6 +265,34 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
         with self.assertRaises(ValueError):
             optimal_param(0.5, 0, 0.5, 0.5)
 
+    def test_rejects_bool_non_number_and_huge_int_inputs(self):
+        """Bool/non-number/huge-int inputs raise ValueError, not silent 1.0/1.
+
+        ``True`` as threshold otherwise searched as 1.0 (banding ``(1, 128)``),
+        ``True`` as num_perm/weight as 1, and a huge int leaked
+        ``OverflowError`` from ``math.isfinite`` where callers probing with
+        ``except ValueError`` expected the documented refusal.
+        """
+        for args in (
+            (True, 128, 0.5, 0.5),
+            (0.5, True, 0.5, 0.5),
+            (0.5, 128, True, 0.5),
+            (0.5, 128, 0.5, True),
+            ("0.5", 128, 0.5, 0.5),
+            (0.5, 128.0, 0.5, 0.5),
+            (10**400, 128, 0.5, 0.5),
+            (0.5, 128, 10**400, 0.5),
+            (0.5, 128, 0.5, 10**400),
+        ):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                optimal_param(*args)
+
+    def test_rejects_non_integer_num_perm(self):
+        """A bool/float/str permutation count is rejected, not truncated to 1."""
+        for num_perm in (True, 128.0, "128"):
+            with self.subTest(num_perm=num_perm), self.assertRaises(ValueError):
+                MinHash(num_perm=num_perm)
+
 
 if __name__ == "__main__":
     unittest.main()

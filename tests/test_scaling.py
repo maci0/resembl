@@ -2098,6 +2098,21 @@ class TestLSHMetaThresholdTolerance(BaseScalingTest):
         self.assertNotEqual(banding_params(0.1406, 128), banding_params(0.1406009, 128))
         self.assertFalse(lsh_meta_matches((0.1406, 128), 0.1406009, 128))
 
+    def test_non_finite_thresholds_never_match(self):
+        """Inf/NaN stored or requested thresholds force a rebuild, never a match.
+
+        ``abs(inf - inf)`` is NaN, which is not ``>=`` the tolerance, so the
+        equality arm alone matched a corrupt stored Inf row against an Inf
+        request and queried the unusable index instead of rebuilding it.
+        """
+        from resembl.lsh import lsh_meta_matches
+
+        self.assertFalse(lsh_meta_matches((float("inf"), 128), float("inf"), 128))
+        self.assertFalse(lsh_meta_matches((float("inf"), 128), 0.5, 128))
+        self.assertFalse(lsh_meta_matches((0.5, 128), float("inf"), 128))
+        self.assertFalse(lsh_meta_matches((float("nan"), 128), float("nan"), 128))
+        self.assertFalse(lsh_meta_matches((0.5, 128), float("nan"), 128))
+
 
 class TestLegacyMigration(BaseScalingTest):
     """Databases created by older versions must keep working.
