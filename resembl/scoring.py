@@ -129,6 +129,17 @@ def _reordered_nasm_lexer() -> NasmLexer:
     this by diffing the whole token stream against the stock NasmLexer over
     the corpus, so a Pygments change that invalidates the assumption fails
     loudly instead of silently changing fingerprints.
+
+    One rule is also dropped: the state's bare ``\n`` whitespace rule (no
+    state change).  The ``[\r\n]+`` rule ahead of it — moved to the front
+    above, and already ahead of it in stock Pygments — matches every input
+    the bare rule can: at a newline both match, ``[\r\n]+`` greedily takes
+    at least that newline, and the lexer stops at the first matching rule,
+    so the bare rule is unreachable.  Measured on the corpus it was tried
+    67,745 times per 80 files (9.6% of all match attempts) and matched
+    never.  The drop is exact for the same reason and is identified by
+    pattern, action and transition together, so a Pygments change to any of
+    the three leaves the rule in place instead of dropping a live one.
     """
     from pygments.lexers.asm import NasmLexer
     from pygments.token import Whitespace
@@ -147,6 +158,22 @@ def _reordered_nasm_lexer() -> NasmLexer:
                 rule for rule in args if rule[1] not in (Whitespace, Comment.Single)
             ]
             lexer._tokens = tables  # pylint: disable=protected-access
+        # Drop the shadowed bare-newline rule (see the docstring).  The
+        # compiled pattern is a bound ``re.Pattern.match`` method; its
+        # ``__self__`` is the pattern object, whose ``pattern`` is the
+        # source.  Any shape other than exactly (``\n``, Whitespace, no
+        # transition) keeps the rule.
+        ordered = tables["instruction-args"]
+
+        def _is_shadowed_newline(rule: tuple) -> bool:
+            match, action, new_state = rule
+            if action is not Whitespace or new_state is not None:
+                return False
+            pattern = getattr(getattr(match, "__self__", None), "pattern", None)
+            return pattern == "\\n"
+
+        tables["instruction-args"] = [rule for rule in ordered if not _is_shadowed_newline(rule)]
+        lexer._tokens = tables  # pylint: disable=protected-access
     return lexer
 
 

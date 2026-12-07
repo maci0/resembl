@@ -60,11 +60,50 @@ class TestReorderedLexerEquivalence(unittest.TestCase):
         self.assertEqual(actions[: len(early)], early, "whitespace rules are not at the front")
 
     def test_every_action_survives_the_reorder(self):
-        """Reordering must not drop or duplicate any rule."""
+        """Reordering must not drop or duplicate any rule — except the one
+        shadowed bare-newline rule ``_reordered_nasm_lexer`` drops.
+
+        Stock ``instruction-args`` carries a ``\n`` Text.Whitespace rule
+        (no state change) behind the ``[\r\n]+`` rule (pops to ``root``).
+        The earlier rule matches every input the bare one can, and the
+        lexer stops at the first match, so the bare rule is unreachable:
+        measured on the corpus it was tried tens of thousands of times and
+        matched never.  Exactly that one rule may be missing; every other
+        stock rule must survive exactly once, in neither order nor
+        multiplicity changed beyond the whitespace/comment rules moving to
+        the front (positions are pinned by the test above and by the
+        token-stream diff).
+        """
         stock = NasmLexer()
         fast = get_lexer()
+        stock_rules = stock._tokens["instruction-args"]
+        fast_rules = fast._tokens["instruction-args"]
+        self.assertEqual(len(fast_rules), len(stock_rules) - 1)
+
+        def _is_shadowed_newline(rule) -> bool:
+            match, action, new_state = rule
+            if action is not Whitespace or new_state is not None:
+                return False
+            pattern = getattr(getattr(match, "__self__", None), "pattern", None)
+            return pattern == "\\n"
+
+        shadowed = [rule for rule in stock_rules if _is_shadowed_newline(rule)]
+        self.assertEqual(len(shadowed), 1, "stock lexer lost its shadowed newline rule")
+
+        # The fast table is the stock multiset minus that one rule: compare
+        # by identity of the (match-callable, action, new_state) triples'
+        # pattern sources, actions and transitions, order aside (the
+        # reorder legitimately permutes the whitespace/comment rules).
+        def _key(rule) -> tuple[object, object, object]:
+            match, action, new_state = rule
+            pattern = getattr(getattr(match, "__self__", None), "pattern", None)
+            return (pattern, action, new_state)
+
+        from collections import Counter
+
         self.assertEqual(
-            len(fast._tokens["instruction-args"]), len(stock._tokens["instruction-args"])
+            Counter(map(_key, fast_rules)),
+            Counter(map(_key, stock_rules)) - Counter(map(_key, shadowed)),
         )
 
 
