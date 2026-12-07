@@ -26,6 +26,9 @@ project follows [Semantic Versioning](https://semver.org/).
 - `resembl schema` declares `find` and `find-batch` `idempotent` instead of `read_only`, and their descriptions say
   what they write: without a running server they recompute stale fingerprints and build and stamp the LSH index.
   The `confirmation_required` error now names `restore`, which already asked for a terminal or `--force`.
+- `resembl-service -version` and its startup line name a build whose recorded `-gcflags` turn off optimization or
+  inlining (`-N`, `-l`) `unoptimized`, and a binary with no recorded build settings `unknown mode`; both were called
+  the optimized shipped mode, so a figure from an unoptimized build could still pass as one.
 
 ### Changed
 
