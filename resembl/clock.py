@@ -75,7 +75,7 @@ def parse_instant(value: str) -> datetime | None:
     try:
         moment = datetime.fromisoformat(text)
         if moment.tzinfo is not None:
-            moment.astimezone(UTC)
+            moment = moment.astimezone(UTC)
         return moment
     except ValueError, OverflowError:
         return None

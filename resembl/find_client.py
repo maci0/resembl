@@ -237,6 +237,23 @@ def _json_on(output: str, json_flag: bool) -> bool:
     return output == "json" or json_flag
 
 
+def _output_scan(argv: list[str]) -> tuple[str, bool]:
+    """Return ``(output, json_flag)`` scanned from *argv* before argparse runs.
+
+    The last ``-o``/``--output`` (either spelling) wins, matching argparse;
+    ``--json`` anywhere sets the flag.  Both pre-argparse paths (the
+    ``schema`` shortcut and the parser's own error envelope) read the
+    output mode from this one scan so they cannot drift apart.
+    """
+    output = "auto"
+    for index, token in enumerate(argv):
+        if token in {"-o", "--output"} and index + 1 < len(argv):
+            output = argv[index + 1]
+        elif token.startswith("--output="):
+            output = token.split("=", 1)[1]
+    return output, "--json" in argv
+
+
 def _fail(
     message: str,
     code: int,
@@ -283,13 +300,7 @@ def _main(argv: list[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     schema_words = _schema_words(args_list)
     if schema_words is not None:
-        output = "auto"
-        json_flag = "--json" in args_list
-        for index, token in enumerate(args_list):
-            if token in {"-o", "--output"} and index + 1 < len(args_list):
-                output = args_list[index + 1]
-            elif token.startswith("--output="):
-                output = token.split("=", 1)[1]
+        output, json_flag = _output_scan(args_list)
         if output not in ("auto", "text", "json"):
             return _fail(
                 f"--output must be one of auto, text, json, got {output!r}",
@@ -301,15 +312,8 @@ def _main(argv: list[str] | None = None) -> int:
 
     # JSON mode must be known before argparse reports a usage error, so
     # argparse's own error path can emit the stderr envelope instead of
-    # its usage text. Scan argv the same way the schema path does.
-    _pre_output = "auto"
-    _pre_json = "--json" in args_list
-    for _i, _t in enumerate(args_list):
-        if _t in {"-o", "--output"} and _i + 1 < len(args_list):
-            _pre_output = args_list[_i + 1]
-        elif _t.startswith("--output="):
-            _pre_output = _t.split("=", 1)[1]
-    _pre_json_on = _json_on(_pre_output, _pre_json)
+    # its usage text.
+    _pre_json_on = _json_on(*_output_scan(args_list))
 
     class _Parser(argparse.ArgumentParser):
         def error(self, message: str) -> NoReturn:

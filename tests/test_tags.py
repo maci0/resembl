@@ -33,6 +33,18 @@ class TestCLITags(BaseCLITest):
             assert snippet is not None
             self.assertEqual(snippet.tag_list, [])
 
+    def test_tag_list_corrupt_tags_raise_like_name_list(self):
+        """Corrupt stored tags raise ValueError, as corrupt names do."""
+        from resembl.models import Snippet
+
+        for stored in ("not-json", '{"a": 1}', '["ok", 1]'):
+            with self.subTest(stored=stored):
+                snippet = Snippet(
+                    checksum="0" * 64, names='["x"]', code="RET", minhash=b"", tags=stored
+                )
+                with self.assertRaises(ValueError):
+                    _ = snippet.tag_list
+
     def test_tag_invalid_snippet(self):
         """Test adding a tag to a non-existent snippet."""
         result = self.run_command("tag add invalid_checksum 'malware'")

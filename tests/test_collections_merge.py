@@ -287,6 +287,18 @@ class TestTimestampNormalize(unittest.TestCase):
             timestamp_normalize("2024-06-01T10:00:00+00:00"), "2024-06-01T10:00:00+00:00"
         )
 
+    def test_parse_instant_returns_utc_offset(self):
+        """parse_instant re-expresses an aware instant in UTC, not verbatim."""
+        from datetime import UTC
+
+        from resembl.clock import parse_instant
+
+        moment = parse_instant("2024-06-01T12:00:00+02:00")
+        self.assertIsNotNone(moment)
+        if moment is not None:
+            self.assertEqual(moment.tzinfo, UTC)
+            self.assertEqual(moment.isoformat(), "2024-06-01T10:00:00+00:00")
+
     def test_lowercase_z_is_normalized_to_utc(self):
         """A lowercase ``z`` (valid ISO 8601) is not left verbatim.
 

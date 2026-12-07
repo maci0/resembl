@@ -1624,6 +1624,23 @@ class _FindHandler(BaseHTTPRequestHandler):
             return True
         return ascii_fold_lower((self.headers.get("Host") or "").strip()) in allowed
 
+    def _host_refused(self, *, send_body: bool = True) -> bool:
+        """Answer ``403`` when the ``Host`` header is not allowed.
+
+        Returns whether it answered, like :meth:`_token_refused`.
+        *send_body* is false for ``HEAD`` (see :meth:`_method_not_allowed`).
+        """
+        if self._host_allowed():
+            return False
+        logger.warning(
+            "[%s] %s %s refused: host not allowed",
+            self.request_id,
+            (self.command or "").translate(_LOG_CONTROL_CHARS),
+            (self.route or "").translate(_LOG_CONTROL_CHARS),
+        )
+        self._respond(403, {"error": "host not allowed"}, send_body=send_body)
+        return True
+
     def _token_refused(self) -> bool:
         """Answer ``401`` when the server has a token and the request lacks it.
 
@@ -1681,14 +1698,7 @@ class _FindHandler(BaseHTTPRequestHandler):
         return False
 
     def do_POST(self) -> None:  # pylint: disable=invalid-name; http.server API
-        if not self._host_allowed():
-            logger.warning(
-                "[%s] %s %s refused: host not allowed",
-                self.request_id,
-                (self.command or "").translate(_LOG_CONTROL_CHARS),
-                (self.route or "").translate(_LOG_CONTROL_CHARS),
-            )
-            self._respond(403, {"error": "host not allowed"})
+        if self._host_refused():
             return
         if self._token_refused():
             return
@@ -1756,14 +1766,7 @@ class _FindHandler(BaseHTTPRequestHandler):
         *send_body* is false for ``HEAD``, which carries the status and headers
         of the answer a ``GET`` would have produced and no body bytes.
         """
-        if not self._host_allowed():
-            logger.warning(
-                "[%s] %s %s refused: host not allowed",
-                self.request_id,
-                (self.command or "").translate(_LOG_CONTROL_CHARS),
-                (self.route or "").translate(_LOG_CONTROL_CHARS),
-            )
-            self._respond(403, {"error": "host not allowed"}, send_body=send_body)
+        if self._host_refused(send_body=send_body):
             return
         if self.route not in _ALL_PATHS:
             # self.route is request-controlled (path split on '?'): strip
@@ -1783,14 +1786,7 @@ class _FindHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # pylint: disable=invalid-name; http.server API
         # The endpoints a supervisor, a scraper and a client read; every other
         # path keeps the verb answer, so a stray GET cannot look like a find.
-        if not self._host_allowed():
-            logger.warning(
-                "[%s] %s %s refused: host not allowed",
-                self.request_id,
-                (self.command or "").translate(_LOG_CONTROL_CHARS),
-                (self.route or "").translate(_LOG_CONTROL_CHARS),
-            )
-            self._respond(403, {"error": "host not allowed"})
+        if self._host_refused():
             return
         if self._token_refused():
             return

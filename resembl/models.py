@@ -88,7 +88,7 @@ def name_json_escape(text: str) -> str:
 
 
 def _name_list_decode(value: str) -> list[str]:
-    """Validate aliases before a mutation can replace their stored representation."""
+    """Validate a stored JSON string-list column before a mutation rewrites it."""
     try:
         names = json.loads(value)
     except (ValueError, TypeError, RecursionError) as exc:
@@ -242,7 +242,7 @@ class Snippet(SQLModel, table=True):
     @property
     def tag_list(self) -> list[str]:
         """Return the list of tags for the snippet."""
-        return json.loads(self.tags)
+        return _name_list_decode(self.tags)
 
     @classmethod
     def get_by_checksum(cls, session: Session, checksum: str) -> Snippet | None:
