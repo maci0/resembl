@@ -905,15 +905,18 @@ class TestCLIServeWarnings(BaseCLITest):
         self.assertNotIn("unauthenticated", result.stdout)
 
     def test_port_out_of_range_is_a_usage_error(self):
-        """An unbindable --port exits 2 with a clean message, not a traceback.
+        """A --port the find clients would not dial exits 2 before binding.
 
         ``bind()`` raises OverflowError for a port outside 0-65535, which is
         not an OSError: the command used to dump a rich traceback and exit 1.
+        A privileged port (1-1023) is refused too: both find clients dial only
+        1024-65535 (``resembl.paths.server_port_allowed``), so a server there
+        would never be used.
         """
-        for bad_port in ("-1", "99999"):
+        for bad_port in ("-1", "1", "80", "1023", "65536", "99999"):
             result = self.run_command(f"serve --port {bad_port}")
             self.assertEqual(result.returncode, 2, (bad_port, result.stdout, result.stderr))
-            self.assertIn("--port must be between 0 and 65535", result.stderr)
+            self.assertIn("--port must be 0 or between 1024 and 65535", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
             self.assertNotIn("Traceback", result.stdout)
 

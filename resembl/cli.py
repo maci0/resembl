@@ -106,6 +106,8 @@ from .lsh import banding_params, lsh_meta_get, lsh_meta_matches
 from .paths import (
     _ASCII_LOWER_TABLE,
     LOG_LEVEL_ENV_VAR,
+    SERVER_PORT_MAX,
+    SERVER_PORT_MIN,
     ascii_fold_lower,
     cache_dir_get,
     console_utf8_reconfigure,
@@ -115,6 +117,7 @@ from .paths import (
     port_file_cleanup,
     serve_allow_unauthenticated_get,
     serve_token_get,
+    server_port_allowed,
     server_port_path,
     terminal_text_clean,
 )
@@ -672,10 +675,7 @@ def _server_request(path: str, body: dict, timeout: float) -> dict | None:
             port = int(f.read().strip())
     except OSError, ValueError:
         return None
-    # Same ephemeral-range guard as the standalone client (find_client.py):
-    # a planted port file must not steer the query to a privileged local
-    # service (22, 3306, 6379) — treat it as no server and fall back.
-    if not 1024 <= port <= 65535:
+    if not server_port_allowed(port):
         return None
 
     request = urllib.request.Request(
@@ -886,7 +886,7 @@ def serve(
     host: str = typer.Option(
         "127.0.0.1", "--host", help="Interface to bind (default: loopback only)."
     ),
-    port: int = typer.Option(0, "--port", help="Port to bind (0 = auto-assign)."),
+    port: int = typer.Option(0, "--port", help="Port to bind: 0 (auto-assign) or 1024-65535."),
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Log every served request (DEBUG)."
     ),
@@ -920,8 +920,14 @@ def serve(
     and ``RESEMBL_SERVE_TOKEN`` (environment only) makes it require a bearer
     token.
     """
-    if not 0 <= port <= 65535:
-        err_console.print(f"[red]Error:[/red] --port must be between 0 and 65535 (got {port}).")
+    port_refusal = (
+        f"[red]Error:[/red] --port must be 0 or between {SERVER_PORT_MIN} and"
+        f" {SERVER_PORT_MAX} (got {port})."
+    )
+    # The find clients dial only server_port_allowed ports; a server bound
+    # elsewhere would never be used.
+    if port != 0 and not server_port_allowed(port):
+        err_console.print(port_refusal)
         raise typer.Exit(code=USAGE_ERROR)
     from .server import serve as serve_start
     from .server import serve_token_check
@@ -1009,7 +1015,7 @@ def serve(
         # ("bind(): port must be 0-65535"), not OSError.  The range check
         # above rejects it first; keep this as a safety net so a future
         # caller that bypasses it still gets a clean usage error.
-        err_console.print(f"[red]Error:[/red] --port must be between 0 and 65535 (got {port}).")
+        err_console.print(port_refusal)
         raise typer.Exit(code=USAGE_ERROR) from None
     except OSError as e:
         # e.g. --port already in use by another process.

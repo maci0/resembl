@@ -170,7 +170,9 @@ Global options go before the subcommand: `resembl --format json find ...`.
     the fingerprint migration and index build happen once at startup, and a
     restart skips rebuilding an index that is already current.  Starting a
     second server for the same database is refused (as is an occupied
-    `--port`), with a clean error rather than a traceback.
+    `--port`), with a clean error rather than a traceback.  `--port` takes
+    `0` (auto-assign) or 1024-65535, the only ports `find` and
+    `resembl-find` dial; any other value exits 2.
     `resembl serve -v` logs the configuration the server started with (the
     served database with its password masked, the port file, and the find
     defaults every request inherits), and every request it serves.  Every

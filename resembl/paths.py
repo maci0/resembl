@@ -285,6 +285,23 @@ def server_port_path(db_url: str, cache_dir: str) -> str:
     return os.path.join(cache_dir, f"server_{digest}.port")
 
 
+#: Lowest and highest port ``serve --port`` binds and the find clients dial.
+SERVER_PORT_MIN = 1024
+SERVER_PORT_MAX = 65535
+
+
+def server_port_allowed(port: int) -> bool:
+    """Return whether *port* is one ``serve`` binds and both find clients dial.
+
+    The one port rule: ``serve --port`` refuses anything else except ``0``
+    (the OS assigns a port), and ``resembl find`` and ``resembl-find`` treat
+    a port file naming anything else as no server. The port file is
+    unauthenticated (THREAT_MODEL R3), so a planted file must not steer a
+    query to a privileged local service (22, 3306, 6379).
+    """
+    return SERVER_PORT_MIN <= port <= SERVER_PORT_MAX
+
+
 def port_file_cleanup(port_file: str, port: int) -> None:
     """Remove the port file only when it still advertises our own *port*.
 

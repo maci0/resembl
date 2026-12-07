@@ -16,8 +16,8 @@ The `serve` controls below (the loopback `Host` check, the non-loopback
 bind refusal without `--allow-unauthenticated` or a qualifying `RESEMBL_SERVE_ALLOW_UNAUTHENTICATED` value (not blank and not `0`/`false`/`no`/`off`, case-insensitive, `resembl/paths.py` `serve_allow_unauthenticated_get`), the Go service's
 `-token-file` requirement for a non-loopback `-listen`, `serve -v` request
 logging, the `0700` cache directory, the `0600` port file, the `0600`
-config file on save, the standalone client's 1-65535 port-range check and
-the in-process client's 1024-65535 check, the loopback proxy bypass and
+config file on save, both clients' 1024-65535 port-range check (the
+range `serve --port` binds), the loopback proxy bypass and
 the 16 MiB bounded client response reads, the log-path control-character
 stripping on both servers,
 the 1000-row `top_n` cap, the 96 handler-thread bound in `resembl/server.py`, the
@@ -100,12 +100,11 @@ relies on, not configuration options.
   answer off loopback without `--allow-unauthenticated`.
 - **The cache directory is private to the user.** The port file in it is
   read as an unauthenticated port number by every `find` client, which then
-  dials that port on `127.0.0.1`. The standalone client `resembl-find`
-  refuses a port outside 1-65535 before dialing, so a planted port that
-  cannot be bound is not dialed; the in-process `find` client refuses a
-  port outside 1024-65535. A forged port inside the admitted range, and
-  the in-process client's low-port exclusion of a legitimately bound
-  low port, are still unchecked.
+  dials that port on `127.0.0.1`. Both clients refuse a port outside
+  1024-65535 before dialing, the range `serve --port` binds (it refuses
+  1-1023), so a planted port naming a privileged service or one that
+  cannot be bound is not dialed. A forged port inside the admitted range
+  is still unchecked.
   `resembl serve` creates that directory with
   mode `0700` and the port file with mode `0600`, so a directory the server
   made itself is not writable by anyone else. Nothing re-checks the mode, so

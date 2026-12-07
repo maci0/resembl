@@ -834,7 +834,7 @@ class TestServerMode(_ServeTestCase):
 
         port_file = server_port_path(f"sqlite:///{self._db}", self._cache_dir)
         with open(port_file, "w", encoding="utf-8") as f:
-            f.write(str(1))
+            f.write(str(1024))
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             with patch(
@@ -1000,6 +1000,57 @@ class TestServerMode(_ServeTestCase):
                         else:
                             self.assertIsNone(cli._server_request("/find", {"query": "ret"}, 5))
                     self.assertTrue(os.path.exists(port_file))
+
+    def test_clients_dial_exactly_the_ports_serve_binds(self):
+        """Both find clients dial a port-file port only in 1024-65535.
+
+        That is the range ``serve --port`` binds. ``resembl-find`` dialed any
+        port from 1, while ``resembl find`` refused below 1024, so a planted
+        port file naming a privileged local service (22) steered the thin
+        client's query there.
+        """
+        import contextlib
+        import io
+
+        from resembl import cli
+        from resembl.find_client import _main
+        from resembl.paths import cache_dir_get, server_port_path
+
+        port_file = server_port_path(f"sqlite:///{self._db}", cache_dir_get())
+        os.makedirs(os.path.dirname(port_file), exist_ok=True)
+        answer = json.dumps({"lsh_candidates": 0, "matches": []}).encode()
+        cases = (
+            (0, False),
+            (22, False),
+            (1023, False),
+            (1024, True),
+            (65535, True),
+            (65536, False),
+        )
+        for port, dialed in cases:
+            for thin in (True, False):
+                with self.subTest(port=port, thin=thin):
+                    with open(port_file, "w", encoding="utf-8") as output:
+                        output.write(str(port))
+                    opener = self._opener_with(lambda request, timeout=5: io.BytesIO(answer))
+                    stderr = io.StringIO()
+                    with (
+                        contextlib.redirect_stdout(io.StringIO()),
+                        contextlib.redirect_stderr(stderr),
+                        patch("urllib.request.build_opener", return_value=opener),
+                        patch.object(cli.state, "session", self._session, create=True),
+                    ):
+                        if thin:
+                            result = _main(["--query", "ret", "--json"])
+                        else:
+                            result = cli._server_request("/find", {"query": "ret"}, 5)
+                    self.assertEqual(opener.open.called, dialed)
+                    if thin:
+                        self.assertEqual(result, 0 if dialed else 1, stderr.getvalue())
+                        if not dialed:
+                            self.assertIn("no server running", stderr.getvalue())
+                    else:
+                        self.assertEqual(result is not None, dialed)
 
     def test_clients_refuse_malformed_match_payloads(self):
         """Invalid result columns must not crash rendering or be emitted as success."""

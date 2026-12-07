@@ -27,6 +27,14 @@ project follows [Semantic Versioning](https://semver.org/).
   what they write: without a running server they recompute stale fingerprints and build and stamp the LSH index.
   The `confirmation_required` error now names `restore`, which already asked for a terminal or `--force`.
 
+### Changed
+
+- **Breaking:** `resembl serve --port` exits 2 for a port from 1 to 1023, which it used to bind. `resembl-find` now
+  refuses a port-file port below 1024 as no server, as `resembl find` already did, so a planted port file can no
+  longer steer the thin client's query to a privileged local service (22, 3306). Both clients and `serve` read one
+  rule, `resembl.paths.server_port_allowed` (1024-65535; `--port 0` still asks the OS for a port). A server run on a
+  low port was never used by `resembl find`; move it to 1024 or above.
+
 ## [6.0.0] - 2026-12-07
 
 ### Fixed

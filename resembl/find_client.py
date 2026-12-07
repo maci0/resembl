@@ -31,6 +31,7 @@ from .paths import (
     console_utf8_reconfigure,
     db_url_get,
     db_url_mask,
+    server_port_allowed,
     server_port_path,
     terminal_text_clean,
 )
@@ -414,15 +415,7 @@ def _main(argv: list[str] | None = None) -> int:
             1,
             json_on=json_on,
         )
-    # Only a TCP-bindable port can name a serve process: ``serve`` binds
-    # the port it writes here (``--port 0`` lets the OS assign one, so a
-    # written 0 is never a live server), and a value outside 1-65535
-    # cannot be bound at all.  Ports below 1024 are not excluded: the
-    # documented trust model for the port file is that its contents are
-    # trusted to name the loopback server (THREAT_MODEL R3), and a
-    # legitimately bound low port (e.g. ``serve --port 80``) must be
-    # dialable, matching ``resembl.cli._server_request``.
-    if not 1 <= port <= 65535:
+    if not server_port_allowed(port):
         return _fail(
             f"no server running for {db_url_mask(db_url)} (start `resembl serve`)",
             1,
