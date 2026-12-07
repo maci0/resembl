@@ -13,6 +13,11 @@ project follows [Semantic Versioning](https://semver.org/).
   macOS portability job, whose runner has no Go, failed
   `test_service_test_one_names_missing_test` on the Go message (run
   47747571538).
+- The Test Suite and Code Coverage jobs install Go 1.27.4, the patch
+  `service.yml` pins. Since the Makefile runs Go with `GOTOOLCHAIN=local`,
+  the runner's Go 1.26.11 refused `service/go.mod`'s `go 1.27` and
+  `test_service_test_one_no_match_fails` failed on Linux, Windows and in
+  coverage. `tests/test_ci_images.py` checks every pytest job pins it.
 
 ## [6.0.0] - 2026-12-07
 
