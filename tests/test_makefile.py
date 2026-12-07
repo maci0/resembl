@@ -376,6 +376,10 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("FuzzHandle", result.stdout)
         self.assertIn("FuzzServeHTTP", result.stdout)
         self.assertIn("( cd $d", result.stdout)
+        # Same toolchain pin as every other Go recipe: without it the
+        # fuzz build resolves go.mod's toolchain over the network and
+        # drifts from the patch service-check and the image build use.
+        self.assertIn("GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test", result.stdout)
 
     def test_service_check_cross_compiles_named_goos(self) -> None:
         """service-check vet-compiles windows/darwin/js/wasip1, not only the host GOOS."""

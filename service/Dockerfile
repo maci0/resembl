@@ -17,7 +17,10 @@ WORKDIR /src
 COPY service/go.mod service/go.sum ./
 # Download modules before copying sources, so a source-only edit reuses
 # the cached module layer instead of re-fetching every dependency.
-RUN go mod download
+# GOTOOLCHAIN=local keeps the download on the digest-pinned image's Go:
+# go.mod's toolchain line could otherwise fetch a newer toolchain over
+# the network, below the GOPROXY=off the build RUN sets.
+RUN GOFLAGS=-mod=readonly GOTOOLCHAIN=local go mod download
 COPY LICENSE NOTICE /tmp/licenses-src/
 COPY service/*.go ./
 COPY service/cmd ./cmd

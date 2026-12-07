@@ -146,6 +146,11 @@ class CiImagePinTests(unittest.TestCase):
         # the runtime stage is `scratch` and needs no pin.
         self.assertRegex(text, r"ARG GO_IMAGE=\S+@sha256:[0-9a-f]{64}")
         self.assertIn("FROM ${GO_IMAGE} AS build", text)
+        # The module download runs before ENV sets GOTOOLCHAIN=local for
+        # the build RUN, so it names the pin itself: otherwise go.mod's
+        # toolchain line fetches a newer Go over the network and the
+        # image's modules are resolved by a toolchain no pin names.
+        self.assertIn("GOFLAGS=-mod=readonly GOTOOLCHAIN=local go mod download", text)
 
     def test_db_service_wiring_agrees_between_workflows(self) -> None:
         """tests.yml and coverage.yml declare the same PostgreSQL/MySQL services.

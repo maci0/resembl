@@ -381,7 +381,7 @@ service-fuzz:  ## Fuzz the Go service targets for FUZZ_SECONDS, or one via FUZZE
 	@for t in $(if $(FUZZER),$(FUZZER),FuzzHandle FuzzServeHTTP); do \
 		case $$t in FuzzHandle) d=service/internal/lambdaproxy ;; *) d=service ;; esac; \
 		echo "== fuzz $$t in $$d for $(FUZZ_SECONDS)s"; \
-		( cd $$d && go test -run=$$t -fuzz=$$t -fuzztime=$(FUZZ_SECONDS)s . ) || exit $$?; \
+		( cd $$d && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -run=$$t -fuzz=$$t -fuzztime=$(FUZZ_SECONDS)s . ) || exit $$?; \
 	done
 
 # Isolate the maintained Python 3.15 Atheris build from normal development.
