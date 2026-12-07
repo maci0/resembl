@@ -45,6 +45,10 @@ project follows [Semantic Versioning](https://semver.org/).
   to its handler thread. The stop was raised as `KeyboardInterrupt` there, and `socketserver` closes the connection
   on anything raised inside `process_request`, so the client read an empty reply. The first SIGTERM, SIGINT or
   SIGBREAK now asks `serve_forever` to return between requests; a second one still ends the drain at once.
+- The random-sample test pins its drawn keys. It asserted two unseeded 100-row draws from 500 rows always differ,
+  but a sample is the checksum run from the first key at or above the drawn one, so two keys in the same gap return
+  the same run (0.4% per run for its 500 rows; macOS portability, run 47846251052). It now checks the run, the
+  shared gap, the wrap and an over-count limit for fixed keys. Sampling is unchanged.
 
 ### Changed
 

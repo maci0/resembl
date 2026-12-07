@@ -713,16 +713,33 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
         # type-only assertion.
         self.assertEqual(similarity, 1.0)
 
-    def test_random_snippet_rows_samples_distinctly(self):
-        """Keyset random sampling returns distinct rows and wraps around."""
+    def test_random_snippet_rows_returns_the_run_at_the_key(self):
+        """A sample is the checksum-ordered run from the first key >= the drawn key, wrapping."""
         for i in range(500):
             snippet_add(self.session, f"r{i}", f"MOV EAX, {i}")
-        rows = _random_snippet_rows(self.session, 100)
-        self.assertEqual(len(rows), 100)
-        self.assertEqual(len({s.checksum for s in rows}), 100)  # distinct
-        rows2 = _random_snippet_rows(self.session, 100)
-        # Two draws of 100 from 500 differ (a full collision is impossible).
-        self.assertNotEqual({s.checksum for s in rows}, {s.checksum for s in rows2})
+        keys = list(self.session.exec(select(Snippet.checksum).order_by(Snippet.checksum)).all())
+        drawn = [
+            keys[200],
+            # Any key in the gap after keys[199] starts the same run, so two
+            # unseeded draws repeat a sample whenever they share a gap.
+            f"{int(keys[199], 16) + 1:064x}",
+            keys[201],
+            keys[450],
+            "f" * 64,  # past the highest checksum
+            keys[450],
+        ]
+        with patch("resembl.diagnostics._sample_key", side_effect=drawn):
+            samples = [
+                [s.checksum for s in _random_snippet_rows(self.session, limit)]
+                for limit in (100, 100, 100, 100, 100, 600)
+            ]
+        self.assertEqual(samples[0], keys[200:300])
+        self.assertEqual(samples[1], keys[200:300])
+        self.assertEqual(samples[2], keys[201:301])
+        self.assertEqual(samples[3], keys[450:] + keys[:50])
+        self.assertEqual(samples[4], keys[:100])
+        # A limit above the row count returns every row once.
+        self.assertEqual(samples[5], keys[450:] + keys[:450])
 
     def test_snippet_name_add_nonexistent_snippet(self):
         """Test adding a name to a non-existent snippet."""
