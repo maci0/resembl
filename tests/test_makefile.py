@@ -284,6 +284,93 @@ class MakefileShellTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("make test-one needs TEST=", result.stdout + result.stderr)
 
+    def test_service_test_one_names_missing_test(self) -> None:
+        """Without TEST, service-test-one names it instead of running every Go test."""
+        make = shutil.which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = Path(__file__).resolve().parent.parent
+        result = subprocess.run(
+            [make, "service-test-one"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("make service-test-one needs TEST=", result.stdout + result.stderr)
+
+    def test_service_test_one_dry_run_is_plain_not_race(self) -> None:
+        """The edit loop runs one Go test without -race; the gate keeps -race."""
+        make = shutil.which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = Path(__file__).resolve().parent.parent
+        text = (root / "Makefile").read_text(encoding="utf-8")
+        self.assertIn("go test -race -count=1 ./...", text)
+        result = subprocess.run(
+            [make, "-n", "service-test-one", "TEST=TestBoundaryAndLocalAdapter"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("go test", result.stdout)
+        self.assertNotIn("-race", result.stdout)
+        self.assertIn("TestBoundaryAndLocalAdapter", result.stdout)
+
+    def test_service_test_one_no_match_fails(self) -> None:
+        """A TEST matching nothing fails instead of passing with nothing run."""
+        go = shutil.which("go")
+        make = shutil.which("make")
+        if make is None or go is None:
+            self.skipTest("make and go are required")
+        root = Path(__file__).resolve().parent.parent
+        result = subprocess.run(
+            [make, "service-test-one", "TEST=TestNoSuchTestAnywhere"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("matched no test", result.stdout + result.stderr)
+
+    def test_service_fuzz_dry_run_returns_to_module_root(self) -> None:
+        """Each fuzz iteration cds in a subshell, so the second target still resolves."""
+        make = shutil.which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = Path(__file__).resolve().parent.parent
+        result = subprocess.run(
+            [make, "-n", "service-fuzz", "FUZZ_SECONDS=1"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("FuzzHandle", result.stdout)
+        self.assertIn("FuzzServeHTTP", result.stdout)
+        self.assertIn("( cd $d", result.stdout)
+
+    def test_service_check_cross_compiles_named_goos(self) -> None:
+        """service-check vet-compiles windows/darwin/js/wasip1, not only the host GOOS."""
+        root = Path(__file__).resolve().parent.parent
+        text = (root / "Makefile").read_text(encoding="utf-8")
+        for target in ('"windows amd64"', '"darwin arm64"', '"js wasm"', '"wasip1 wasm"'):
+            self.assertIn(target, text)
+        self.assertIn("GOOS=$$1 GOARCH=$$2", text)
+
+    def test_dist_verify_checks_declared_contents(self) -> None:
+        """dist-verify compares the whole wheel set, not a name pattern."""
+        root = Path(__file__).resolve().parent.parent
+        text = (root / "Makefile").read_text(encoding="utf-8")
+        self.assertIn("dist contents ok", text)
+        self.assertIn("assert have==want", text)
+        self.assertIn("service/ leaked into sdist", text)
+
     def test_test_one_dry_run_shows_single_target(self) -> None:
         """test-one with TEST invokes pytest on that target only."""
         make = shutil.which("make")

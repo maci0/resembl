@@ -41,7 +41,7 @@ UV_RUN := uv run --frozen
 
 .DEFAULT_GOAL := help
 
-.PHONY: help sync install format lint types hygiene test test-one bench coverage db-test service-check service-fuzz fuzz check dist dist-verify sbom backup backup-drill backup-restore-drill
+.PHONY: help sync install format lint types hygiene test test-one bench coverage db-test service-check service-test-one service-fuzz fuzz check dist dist-verify sbom backup backup-drill backup-restore-drill
 
 PYTEST_ARGS ?=
 
@@ -302,6 +302,16 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi
 	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go vet ./...
 	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -race -count=1 ./...
+	@# Cross-compile every GOOS this tree names: `go vet ./...` above only
+	@# compiles the host GOOS, so a windows/js/wasip1-only file
+	@# (shutdown_windows.go, shutdown_other.go) could stop compiling and no
+	@# gate would notice until a cross-build. `go vet` per target typechecks
+	@# and vets without linking a binary nobody runs.
+	@for target in "windows amd64" "darwin arm64" "js wasm" "wasip1 wasm"; do \
+		set -- $$target; \
+		echo "== cross-compile GOOS=$$1 GOARCH=$$2"; \
+		( cd service && GOOS=$$1 GOARCH=$$2 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go vet ./... ) || exit 1; \
+	done
 	@# Build the deployment artifacts the README documents so a broken
 	@# link/layout fails here instead of on an operator's host. `go vet`
 	@# compiles the Lambda main only for the host GOOS; the artifact is
@@ -311,6 +321,34 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	cd service && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags='-s -w' -o ../.scratch/service-check/resembl-service ./cmd/resembl-service && \
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags='-s -w' -o ../.scratch/service-check/bootstrap ./cmd/resembl-lambda && \
 	rm -rf ../.scratch/service-check
+
+# One-test shortcut for the Go service, without the race detector: `go test
+# -race` rebuilds every package with instrumentation, which measured ~5x the
+# wall time of a plain build here (1.44s vs 0.30s cold for one cached test on
+# this tree). The edit loop wants that plain compile; `service-check` keeps
+# the race run as the gate. TEST is a package-relative name or a regexp:
+#   make service-test-one TEST=TestBoundaryAndLocalAdapter
+#   make service-test-one TEST=TestShutdownSIGTERMNonNil PKG=./cmd/resembl-service/
+# PKG defaults to the module root package (service/). Extra flags pass
+# through as GO_TEST_ARGS. Nothing is installed anywhere.
+TEST ?=
+PKG ?= ./
+GO_TEST_ARGS ?=
+service-test-one:  ## Run one Go service test without -race (make service-test-one TEST=TestBoundaryAndLocalAdapter)
+	@if ! command -v go >/dev/null 2>&1; then \
+		echo "make service-test-one needs Go 1.27+ (see service/go.mod)."; \
+		echo "Install Go from https://go.dev/dl/ and re-run 'make service-check'."; \
+		exit 1; \
+	fi
+	@if [ -z "$(TEST)" ]; then \
+		echo "make service-test-one needs TEST=<testname-or-regexp> (e.g. TEST=TestBoundaryAndLocalAdapter)"; \
+		echo "PKG=<package> selects the package (default ./ at the module root). See"; \
+		echo "'make service-check' for the full race-detector gate."; \
+		exit 1; \
+	fi
+	@out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -count=1 -run '$(TEST)' -v $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
+	echo "$$out"; \
+	case "$$out" in *"no tests to run"*) echo "service-test-one: TEST='$(TEST)' matched no test in PKG='$(PKG)' (nothing ran)"; exit 1 ;; esac
 
 # Go fuzz targets (service/fuzz_service_test.go, service/internal/lambdaproxy).
 # `go test -fuzz` is the native tool; the Python `fuzz` target below is the
@@ -323,7 +361,7 @@ service-fuzz:  ## Fuzz the Go service targets for FUZZ_SECONDS, or one via FUZZE
 	@for t in $(if $(FUZZER),$(FUZZER),FuzzHandle FuzzServeHTTP); do \
 		case $$t in FuzzHandle) d=service/internal/lambdaproxy ;; *) d=service ;; esac; \
 		echo "== fuzz $$t in $$d for $(FUZZ_SECONDS)s"; \
-		cd $$d && go test -run=$$t -fuzz=$$t -fuzztime=$(FUZZ_SECONDS)s . || exit $$?; \
+		( cd $$d && go test -run=$$t -fuzz=$$t -fuzztime=$(FUZZ_SECONDS)s . ) || exit $$?; \
 	done
 
 # Isolate the maintained Python 3.15 Atheris build from normal development.
@@ -407,8 +445,14 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 # repeated rather than exported.  The sums sit under `.scratch/`, the
 # repository's scratch directory, so a failed comparison leaves nothing behind
 # in the tree a contributor would have to notice and delete.
-dist-verify:  ## Build dist/ twice and fail unless the two builds are byte-identical
+dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set against the declared deliverables
 	@$(MAKE) --no-print-directory dist
+	@# Declared deliverables, checked exactly (not a name pattern): the wheel
+	@# is resembl/ plus its dist-info metadata, nothing at any other top
+	@# level; the sdist carries the documented install/example material and
+	@# no service/ tree. A new file under resembl/ must be declared here in
+	@# the same change, so a stray artifact cannot ride the wheel in.
+	@$(UV_RUN) python -c "import glob,pathlib,tarfile,zipfile; whls=sorted(glob.glob('dist/*.whl')); assert len(whls)==1, whls; names=zipfile.ZipFile(whls[0]).namelist(); tops={n.split('/')[0] for n in names}; assert tops=={'resembl', names[0].split('/')[0]}, sorted(tops); have={n for n in names if n.startswith('resembl/')}; want={str(q) for q in pathlib.Path('resembl').iterdir() if q.is_file()}; assert have==want, (sorted(have-want), sorted(want-have)); sd=sorted(glob.glob('dist/*.tar.gz')); assert len(sd)==1, sd; sn=tarfile.open(sd[0]).getnames(); assert not any('/service/' in n for n in sn), 'service/ leaked into sdist'; print('dist contents ok', len(names), len(sn))"
 	@mkdir -p .scratch
 	@if command -v sha256sum >/dev/null 2>&1; then \
 		sha256sum dist/* > .scratch/dist-first.sha256; \

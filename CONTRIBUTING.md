@@ -111,7 +111,7 @@ resembl is developed test-first.
     ```bash
     make bench
     ```
-    `make help` lists every target: `install`, `format`, `lint`, `types`, `hygiene`, `test`, `test-one`, `bench`, `coverage`, `db-test`, `backup`, `backup-drill`, `service-check`, `service-fuzz`, `fuzz`, `check`, `dist`, `dist-verify`, `sbom`.
+    `make help` lists every target: `install`, `format`, `lint`, `types`, `hygiene`, `test`, `test-one`, `bench`, `coverage`, `db-test`, `backup`, `backup-drill`, `service-check`, `service-test-one`, `service-fuzz`, `fuzz`, `check`, `dist`, `dist-verify`, `sbom`.
 
 - **Database Integration Tests:** `tests/test_pg_integration.py` and `tests/test_mysql_integration.py` skip themselves unless `RESEMBL_TEST_PG_URL` and `RESEMBL_TEST_MYSQL_URL` are set, so the suite is green without a database server. CI sets both and runs them, which means a local `uv run --locked pytest` covers strictly less than CI. If your change touches the PostgreSQL or MySQL dialects, point the variables at your own servers and run those two modules:
     ```bash
@@ -271,7 +271,7 @@ Before opening a pull request, run through this checklist.
     ```bash
     make check
     ```
-    A change under `service/` (the experimental Go query service) also needs `make service-check`, which needs Go 1.27 or newer; the `Go service` workflow runs it.
+    A change under `service/` (the experimental Go query service) also needs `make service-check`, which needs Go 1.27 or newer; the `Go service` workflow runs it. For one Go test while editing, `make service-test-one TEST=<name> PKG=<pkg>` runs it without `-race`; the race run stays the gate.
 2.  **Update Your Branch:** Make sure your branch is up-to-date with the
     latest changes from the `resembl` main branch. This helps avoid merge
     conflicts.
