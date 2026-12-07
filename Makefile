@@ -413,6 +413,12 @@ check: sync  ## Run every check CI runs, plus the commit-gate file checks
 		echo "note: the PostgreSQL and MySQL integration tests were skipped (unset"; \
 		echo "RESEMBL_TEST_PG_URL / RESEMBL_TEST_MYSQL_URL). CI runs them; 'make db-test' does too."; \
 	fi
+	@if ! command -v go >/dev/null 2>&1; then \
+		echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
+		echo "(no go on PATH); the Python half passed. CI's service job runs the Go side."; \
+	fi
+	@echo "note: the microbenchmarks in tests/test_bench.py are disabled in this run"; \
+	echo "(--benchmark-disable in pyproject.toml addopts); 'make bench' runs them."
 
 # The release build.  `uv build` alone is not reproducible: setuptools honors
 # SOURCE_DATE_EPOCH for the wheel, but the sdist keeps the source mtimes, the

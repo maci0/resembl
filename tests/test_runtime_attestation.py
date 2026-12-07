@@ -93,6 +93,10 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
             result = json.load(response)
         assert result["artifact_sha256"] == pin and result["index_sha256"] == index
         if shutil.which("go") is None:
+            print(
+                "note: the Go half of this test was skipped (no go on PATH);"
+                " the Python half above passed."
+            )
             pytest.skip("Python half passed; the Go half needs a go toolchain")
         env = os.environ.copy()
         env.update(

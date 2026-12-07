@@ -322,4 +322,8 @@ disallow_untyped_decorators = true
 # resembl.minhash is checked against real numpy types instead of `Any`.
 
 [tool.pytest.ini_options]
-addopts = "--benchmark-disable"
+# --benchmark-disable keeps the microbenchmarks out of the plain gate
+# (`make bench` passes --benchmark-enable). -rs names every skip and why,
+# and --durations keeps the slowest tests in every gate run's output, so a
+# skipped check or a slow one is visible instead of a lone `s` / a guess.
+addopts = "--benchmark-disable -rs --durations=10"
