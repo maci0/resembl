@@ -969,6 +969,35 @@ def snippet_add_batch(
     *,
     _add_batch_retry_seen: bool = False,
 ) -> dict:
+    """Insert many prepared snippets under the index-rebuild lock.
+
+    The lock serializes the dedup read through the commit (including the
+    incremental index sync) against a concurrent rebuild: without it a
+    batch committing while the rebuild scans past its checksums is
+    stamped into a complete index that lacks it (see ``snippet_add``).
+    The lock is reentrant, so the IntegrityError retry below re-enters
+    freely.  Separate processes are not serialized by it.
+    """
+    with index_build_lock(session):
+        return _snippet_add_batch_locked(
+            session,
+            prepared_items,
+            batch_size,
+            ngram_size,
+            num_perm,
+            _add_batch_retry_seen=_add_batch_retry_seen,
+        )
+
+
+def _snippet_add_batch_locked(
+    session: Session,
+    prepared_items: list[tuple[str, str, str, bytes]],
+    batch_size: int = 500,
+    ngram_size: int = 3,
+    num_perm: int = NUM_PERMUTATIONS,
+    *,
+    _add_batch_retry_seen: bool = False,
+) -> dict:
     """Insert many prepared snippets in one pass.
 
     ``prepared_items`` is a list of ``(checksum, name, code, minhash_bytes)``
@@ -1079,7 +1108,7 @@ def snippet_add_batch(
             session.rollback()
             if _add_batch_retry_seen:
                 raise
-            return snippet_add_batch(
+            return _snippet_add_batch_locked(
                 session,
                 prepared_items,
                 batch_size,
@@ -1107,7 +1136,7 @@ def snippet_add_batch(
             session.rollback()
             if _add_batch_retry_seen:
                 raise
-            return snippet_add_batch(
+            return _snippet_add_batch_locked(
                 session,
                 prepared_items,
                 batch_size,
@@ -1153,7 +1182,26 @@ def snippet_add(
     checksum, token_list = lexed
     name = normalize_unicode(name)
     code = normalize_unicode(code)
+    # The new-row path below must not commit while an index rebuild is
+    # scanning: the rebuild has already passed this checksum, and its
+    # ``lsh_meta_set`` would then stamp a complete index that lacks this
+    # snippet forever (the incremental add saw no built index to join).
+    # The rebuild lock (reentrant) serializes the two; lexing above stays
+    # outside so the wait never covers the CPU work.
+    with index_build_lock(session):
+        return _snippet_add_locked(session, name, code, checksum, token_list, ngram_size, num_perm)
 
+
+def _snippet_add_locked(
+    session: Session,
+    name: str,
+    code: str,
+    checksum: str,
+    token_list: list[str],
+    ngram_size: int,
+    num_perm: int,
+) -> Snippet | None:
+    """The locked body of :func:`snippet_add` (see its lock rationale)."""
     existing_snippet = Snippet.get_by_checksum(session, checksum)
 
     if existing_snippet:
@@ -1575,7 +1623,19 @@ def snippet_matches_payload(num_candidates: int, matches: list[tuple[Snippet, fl
 
 
 def snippet_delete(session: Session, checksum: str, quiet: bool = False) -> bool:
-    """Delete a snippet by its checksum."""
+    """Delete a snippet by its checksum.
+
+    The purge and the row delete commit under the index-rebuild lock: a
+    rebuild scanning concurrently would otherwise re-insert bucket rows
+    for the deleted checksum after the purge, stamping a complete index
+    over rows whose snippet no longer exists (see ``snippet_add``).
+    """
+    with index_build_lock(session):
+        return _snippet_delete_locked(session, checksum, quiet)
+
+
+def _snippet_delete_locked(session: Session, checksum: str, quiet: bool = False) -> bool:
+    """The locked body of :func:`snippet_delete` (see its lock rationale)."""
     snippet = Snippet.get_by_checksum(session, checksum)
     if not snippet:
         if not quiet:
@@ -3898,30 +3958,38 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
         merge_flush_size = 5000
 
         def flush_new_rows() -> None:
-            """Bulk-insert buffered new rows and sync the index, then clear."""
+            """Bulk-insert buffered new rows and sync the index, then clear.
+
+            The chunk commits under the index-rebuild lock so a concurrent
+            rebuild cannot scan past these checksums and stamp a complete
+            index without them (see ``snippet_add``).
+            """
             if not new_rows:
                 return
-            try:
-                _insert_snippet_rows(session, new_rows)
-                # Same atomicity as ``snippet_add_batch``: the new snippets
-                # and the buckets that make them findable commit together,
-                # so a merge interrupted between the two cannot leave
-                # either half behind.
-                index_threshold = lsh_index_add_batch(session, added_minhashes, commit=False)
-                session.commit()
-            except IntegrityError:
-                # A concurrent merge of the same source committed the same
-                # checksums first.  Rolling back undoes this chunk; the
-                # colliding rows already live locally, so drop the count
-                # and let the outer handler re-run the merge from the
-                # start, where they take the idempotent existing-row path.
-                session.rollback()
-                raise _MergeRetryError from None
-            if index_threshold is not None:
-                lsh_pickle_cache_remove(index_threshold)
-            new_rows.clear()
-            pending_keys.clear()
-            added_minhashes.clear()
+            with index_build_lock(session):
+                if not new_rows:
+                    return
+                try:
+                    _insert_snippet_rows(session, new_rows)
+                    # Same atomicity as ``snippet_add_batch``: the new snippets
+                    # and the buckets that make them findable commit together,
+                    # so a merge interrupted between the two cannot leave
+                    # either half behind.
+                    index_threshold = lsh_index_add_batch(session, added_minhashes, commit=False)
+                    session.commit()
+                except IntegrityError:
+                    # A concurrent merge of the same source committed the same
+                    # checksums first.  Rolling back undoes this chunk; the
+                    # colliding rows already live locally, so drop the count
+                    # and let the outer handler re-run the merge from the
+                    # start, where they take the idempotent existing-row path.
+                    session.rollback()
+                    raise _MergeRetryError from None
+                if index_threshold is not None:
+                    lsh_pickle_cache_remove(index_threshold)
+                new_rows.clear()
+                pending_keys.clear()
+                added_minhashes.clear()
 
         def record_new(source_snippet: Snippet) -> None:
             nonlocal added, skipped

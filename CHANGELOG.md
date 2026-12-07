@@ -8,6 +8,10 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A snippet added (or batch-added, merged, or deleted) in the same process while an
+  index rebuild was scanning is no longer lost from the finished index: the writer
+  now waits for the rebuild lock, so the rebuild cannot stamp `lsh_meta` complete
+  over an index missing the snippet. No migration step.
 - `benchmarks/benchmark_scale.py`'s thin-client figure timed server result-cache hits
   (the same query repeated) and averaged failed client runs into a warm-find time;
   each timed run now sends a distinct query, a failed client or a dead `serve` refuses

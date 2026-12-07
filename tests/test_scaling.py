@@ -799,6 +799,84 @@ class TestIncrementalIndexSync(BaseScalingTest):
         self.assertEqual(len(matches), 1)
         self.assertEqual(matches[0][0].name_list, ["post_42"])
 
+    def test_add_during_index_build_is_indexed(self):
+        """A snippet added while a rebuild scans must land in that index.
+
+        The rebuild clears ``lsh_meta`` and streams existing rows, then
+        stamps the index complete.  An add committing mid-scan saw no built
+        index to join (``lsh_index_add`` returned ``None``), so the stamp
+        published a complete index missing the new snippet forever: later
+        finds take the index fast path and never rebuild.  The add must
+        wait for the rebuild lock and then join the finished index.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            engine = create_engine(f"sqlite:///{tmpdir}/race.db")
+            try:
+                SQLModel.metadata.create_all(engine)
+                with Session(engine) as session:
+                    for i in range(3):
+                        snippet_add(session, f"s{i}", f"mov eax, {i}\nret\n")
+
+                paused = threading.Event()
+                resume = threading.Event()
+                build_errors: list[BaseException] = []
+
+                def progress(done: int, total: int) -> None:  # pylint: disable=unused-argument
+                    if not paused.is_set():
+                        paused.set()
+                        if not resume.wait(timeout=60):
+                            raise AssertionError("build was never resumed")
+
+                def build() -> None:
+                    try:
+                        with Session(engine) as session:
+                            built = lsh_index_build(
+                                session, 0.5, NUM_PERMUTATIONS, progress=progress
+                            )
+                            if built is None:
+                                raise AssertionError("index build returned None")
+                    except BaseException as exc:  # surfaced in the main thread
+                        build_errors.append(exc)
+
+                builder = threading.Thread(target=build)
+                builder.start()
+                self.assertTrue(paused.wait(timeout=60), "build never reached its scan")
+
+                added = threading.Event()
+
+                def add_late() -> None:
+                    with Session(engine) as session:
+                        snippet_add(session, "late", "mov ecx, 99\nret\n")
+                    added.set()
+
+                adder = threading.Thread(target=add_late)
+                adder.start()
+                adder.join(timeout=2)
+                self.assertFalse(
+                    added.is_set(),
+                    "add committed while the rebuild was mid-scan",
+                )
+
+                resume.set()
+                builder.join(timeout=60)
+                adder.join(timeout=60)
+                self.assertFalse(builder.is_alive(), "index build did not finish")
+                self.assertFalse(adder.is_alive(), "concurrent add did not finish")
+                self.assertEqual(build_errors, [])
+
+                with Session(engine) as session:
+                    self.assertIsNotNone(lsh_meta_get(session))
+                    rows = session.exec(select(Snippet)).all()
+                    late_rows = [row for row in rows if "late" in row.name_list]
+                    self.assertEqual(len(late_rows), 1)
+                    bucket_rows = session.execute(
+                        text("SELECT COUNT(*) FROM lsh_bucket WHERE checksum = :c"),
+                        {"c": late_rows[0].checksum},
+                    ).scalar()
+                    self.assertGreater(bucket_rows, 0)
+            finally:
+                engine.dispose()
+
     def test_threshold_mismatch_rebuilds(self):
         """Changing the threshold invalidates the built index (rebuild)."""
         self._add_batch(20, "pre")
