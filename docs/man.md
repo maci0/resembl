@@ -457,7 +457,7 @@ jaccard_weight = 0.5
 `config.toml` holding one is reported on stderr and ignored, and the default
 is used instead, so a bad value cannot silently produce a degenerate index
 or an empty result set. `serve` exits 1 at startup when `lsh_threshold`
-leaves fewer than 2 LSH bands at `num_permutations` (0.985 at 128), since it
+leaves fewer than 2 LSH bands at `num_permutations` (0.981 at 128), since it
 would refuse every find with that default. `config.toml` holds tuning only; database
 credentials belong in `RESEMBL_DATABASE_URL`, never in this file.
 `config.toml.example` in the repository root carries every key with its
@@ -466,8 +466,9 @@ range and default, for copying into the config directory.
 ## EXAMPLES
 
 ```bash
-# Add a snippet (';' starts a comment in add, like any NASM source:
-# put each statement on its own line for multi-statement code)
+# Add a snippet (single-line code uses ';' as a statement separator,
+# as `find --query` does; multi-line code keeps NASM semantics, where
+# ';' starts a comment)
 resembl add "memcpy" "mov ecx, [esp+8]"
 
 # Find similar snippets

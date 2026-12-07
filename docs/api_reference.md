@@ -55,7 +55,7 @@ The four scoring helpers below (`shingle_weight`, `score_hybrid`,
 from their module (`from resembl.scoring import score_hybrid`).
 
 ### `code_tokenize(code_snippet: str, normalize: bool = True) → list[str]`
-Tokenize assembly code using the Pygments NASM lexer. When `normalize=True`, registers become `REG`, immediates become `IMM`, labels become `LABEL`, and memory sizes become `MEM_SIZE`. Supports x86 registers, 32-bit ARM and ARM64 (`r0`–`r15`, `x0`–`x30`/`w0`–`w30`, `sp`/`lr`/`ip`, `s0`–`s31`/`d0`–`d31`, FP `fa0`–`fa7`), MIPS (`$t0`–`$t9`, `$a0`–`$a3`, `$s0`–`$s7`, `$ra`, …), and RISC-V (`x1`–`x31`, `a0`–`a7`, `t0`–`t6`, `s0`/`s1`/`s2`–`s11`, `f0`–`f31`).
+Tokenize assembly code using the Pygments NASM lexer. When `normalize=True`, registers become `REG`, immediates become `IMM`, labels become `LABEL`, and memory sizes become `MEM_SIZE`. Supports x86 registers, 32-bit ARM and ARM64 (`r0`–`r15`, `x0`–`x30`/`w0`–`w30`, `sp`/`lr`/`ip`, `s0`–`s15`/`d0`–`d15`/`q0`–`q15`), MIPS (`$t0`–`$t9`, `$a0`–`$a3`, `$s0`–`$s7`, `$ra`, …), and RISC-V (`x0`–`x31`, `a0`–`a7`, `t0`–`t6`, `s0`–`s11`, `f0`–`f31`, `ft0`–`ft11`/`fs0`–`fs11`/`fa0`–`fa7`).
 
 ### `code_create_minhash(code_snippet: str, normalize: bool = True, ngram_size: int = 3, num_perm: int = 128) → MinHash`
 Create a MinHash fingerprint for a code snippet using weighted n-gram shingling. Rare instruction shingles get 3× insertion weight, common instruction shingles get 1×.
@@ -83,15 +83,15 @@ Insert many prepared snippets in one pass (content-addressable dedup, alias merg
 ### `snippet_get(session, checksum: str) → Snippet | None`
 Retrieve a snippet by checksum.
 
-### `snippet_list(session, start: int = 0, end: int | None = None, limit=None) → list[Snippet]`
+### `snippet_list(session, start: int = 0, end: int | None = None, limit: int | None = <unset>) → list[Snippet]`
 List snippets, optionally within a `[start, end)` window of the full listing.
 `end=None` lists from `start` to the end, capped by `limit`; when neither
-`end` nor `limit` is given, `limit` defaults to 1000 so an unbounded call
-cannot materialize the whole corpus (the `code` column included) in memory.
-An explicit `end` selects a window, so `end=0` is the empty window rather
-than "no window". Pass `limit=None` explicitly with `end=None` only when a
-full unbounded list is intended; prefer `Snippet.stream_all` for
-bounded-memory full scans.
+`end` nor `limit` is given, `limit` defaults to 1000 with lightweight rows
+(`code=""`, `minhash=b""`). An explicit `end` selects a window with full
+rows, so `end=0` is the empty window rather than "no window". Pass
+`limit=None` explicitly with `end=None` only when a full unbounded list of
+lightweight rows is intended; for full rows use `Snippet.get_all` or
+`Snippet.stream_all` (bounded memory).
 
 ### `snippet_delete(session, checksum: str, quiet: bool = False) → bool`
 Delete a snippet. Returns `True` on success. With `quiet=True`, a missing snippet returns `False` without logging an error.
@@ -318,7 +318,7 @@ unmasked for the port file. No secret is stored in `config.toml` (mode
 
 ## Database
 
-### `create_db_engine(url: str | None = None)`
+### `create_db_engine(url: str | None = None, *, pool_size: int | None = None, max_overflow: int | None = None)`
 Create a SQLAlchemy engine, defaulting to `db_url_get()`. SQLite pragmas applied automatically (WAL, `synchronous=NORMAL`, `busy_timeout`); `synchronous=NORMAL` survives a process crash but an OS/power loss can lose the last committed transactions. See the [write durability notes](restore.md#write-durability-power-loss--os-crash). Pass a PostgreSQL URL for team use.
 
 ### `db_stats(session) → dict` / `db_clean(session) → dict` / `db_merge(session, source_db_path: str) → dict`

@@ -87,10 +87,15 @@ with Session(my_custom_engine) as session:
 
     print(f"Snippet added. Checksum: {new_snippet.checksum}")
 
-    # Verify the snippet was added to our custom database
+    # Verify the snippet was added to our custom database.
+    # snippet_list with end=None returns lightweight rows (code="",
+    # minhash=b""); fetch full rows with Snippet.get_by_checksum or
+    # Snippet.stream_all when the code column is needed.
     all_snippets = snippet_list(session)
     print(f"Found {len(all_snippets)} snippet(s) in our database.")
     print(f"Retrieved from custom DB: {all_snippets[0].name_list}")
+    full = Snippet.get_by_checksum(session, all_snippets[0].checksum)
+    print(f"Code: {full.code!r}")
 
 ```
 

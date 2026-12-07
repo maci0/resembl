@@ -48,10 +48,10 @@ proves the newest backup that *passes* verify-backup,
 so a corrupt newest copy cannot block the drill forever while an older
 good copy sits unproven.  `db_backup` re-verifies a reused retained
 backup and refuses a copy with a `-wal`/`-shm` sidecar, but only the drill
-proves the restore procedure itself.  The drill copies NLP backup,
-manifest, and sidecars under their original names so `verify-backup`
-cross-checks the manifest and config hash rather than reporting "no
-readable manifest".
+proves the restore procedure itself.  The drill copies the backup,
+its manifest, and any config/runtime sidecars under their original
+names so `verify-backup` cross-checks the manifest and config hash
+rather than reporting "no readable manifest".
 
 `make backup-drill` covers SQLite `assembly-*.db` copies only.  For DuckDB,
 PostgreSQL, or MySQL there is no `resembl backup` to drill: stop every
