@@ -29,6 +29,9 @@ project follows [Semantic Versioning](https://semver.org/).
 - `resembl-service -version` and its startup line name a build whose recorded `-gcflags` turn off optimization or
   inlining (`-N`, `-l`) `unoptimized`, and a binary with no recorded build settings `unknown mode`; both were called
   the optimized shipped mode, so a figure from an unoptimized build could still pass as one.
+- `docs/api_reference.md` and the tutorial list the registers `code_tokenize` really normalizes. They named ARM `ip`,
+  which stays a literal token, and MIPS registers, which lex as a literal `$` plus a name that becomes `REG` only
+  where RISC-V shares it. Tokenization is unchanged; a test now tokenizes every register the reference names.
 
 ### Changed
 

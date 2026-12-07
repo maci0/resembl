@@ -108,7 +108,7 @@ resembl normalizes registers from multiple architectures:
 
 - **x86/x64:** `eax`, `rbx`, `r15d` → `REG`
 - **ARM/ARM64:** `r0`, `x19`, `w0`, `sp`/`lr`, `s1`, `d0`, `fa7` → `REG`
-- **MIPS:** `$t0`, `$ra`, `$f1` → `REG`
+- **MIPS:** `$t0`, `$ra`, `$f1` → `$`, `REG`: the `$` stays a literal token, and the name becomes `REG` only where RISC-V shares it (`$t9` gives `$`, `T9`)
 - **RISC-V:** `a0`, `s1`, `t3`, `fa7` → `REG`
 
 This means two builds for one architecture that differ only in register
