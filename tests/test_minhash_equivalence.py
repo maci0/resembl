@@ -105,6 +105,27 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
         m.update_batch([])
         np.testing.assert_array_equal(before, m.digest())
 
+    def test_update_batch_multipass_matches_scalar_update(self):
+        """Batched folds spanning _BATCH_PASS passes equal repeated update.
+
+        ``update_batch`` folds 4096 elements per pass and takes the
+        per-position minimum across passes.  Counts straddling the pass
+        boundary (4096/4097, and >2 passes) must match the scalar fold
+        bit-for-bit; the existing 10-element test never crosses a pass.
+        """
+        from resembl.minhash import _BATCH_PASS
+
+        for count in (_BATCH_PASS - 1, _BATCH_PASS, _BATCH_PASS + 1, 2 * _BATCH_PASS + 3):
+            items = [f"tok{i}".encode() for i in range(count)]
+            single = MinHash(num_perm=64)
+            batched = MinHash(num_perm=64)
+            for item in items:
+                single.update(item)
+            batched.update_batch(items)
+            np.testing.assert_array_equal(
+                single.digest(), batched.digest(), err_msg=f"count={count}"
+            )
+
 
 class TestJaccardMatchesDatasketch(unittest.TestCase):
     """Jaccard values and rejection errors must match datasketch's method."""

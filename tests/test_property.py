@@ -235,6 +235,40 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         chunked = minhash_jaccard_batch(query, blobs, chunk_size=16)
         self.assertEqual(chunked, per_blob)
 
+    def test_short_last_batch_and_extreme_hashvalues(self):
+        """Short final chunk + 0 / max lanes stay bit-identical to scalar.
+
+        The vectorized pass reshapes a joined chunk; a short last batch
+        must not read past the end or append spare lanes, and hash
+        values at the uint32 extremes must count exactly as scalar does.
+        """
+        import struct as _struct
+
+        from resembl.models import minhash_jaccard, minhash_jaccard_batch
+
+        def packed(values):
+            return (
+                b"RMLH"
+                + _struct.pack(">I", len(values))
+                + _struct.pack(f">{len(values)}I", *values)
+            )
+
+        query = packed([0, 2**32 - 1, 7, 7])
+        blobs = [
+            packed([0, 2**32 - 1, 7, 7]),
+            packed([0, 0, 0, 0]),
+            packed([2**32 - 1] * 4),
+            packed([1, 2, 3, 4]),
+            packed([0, 2**32 - 1, 7, 8]),
+        ]
+        expected = [minhash_jaccard(query, b) for b in blobs]
+        for chunk_size in (1, 2, 3, 50_000):
+            self.assertEqual(
+                minhash_jaccard_batch(query, blobs, chunk_size=chunk_size),
+                expected,
+                f"chunk_size={chunk_size}",
+            )
+
     @given(seed=st.integers(min_value=0, max_value=2**32 - 1))
     @settings(max_examples=10, deadline=None)
     def test_permutation_mismatch_raises(self, seed: int) -> None:

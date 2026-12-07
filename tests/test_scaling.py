@@ -1264,6 +1264,10 @@ class TestIndexBuild(BaseScalingTest):
         # count (12) <= sample_size -> the exact whole-corpus sample is used.
         result = db_calculate_average_similarity(self.session, sample_size=1000)
         self.assertAlmostEqual(result, expected, places=12)
+        # Stricter: the vector form must be bit-identical, not merely
+        # within 12 places (a float reassociation would pass AlmostEqual
+        # yet break the exact-output contract the per-pair values keep).
+        self.assertEqual(result, expected)
 
     def test_custom_num_permutations_honored(self):
         """A non-default perm count builds at that count, with no rebuild loop.

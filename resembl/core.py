@@ -484,6 +484,28 @@ class _MergeRetryError(Exception):
     """
 
 
+def available_cpu_count() -> int:
+    """Return how many CPUs this process may run on.
+
+    ``os.cpu_count()`` counts every logical CPU in the machine, so a
+    process pinned to two cores (``taskset``, a cgroup/affinity mask)
+    would still spawn a worker per machine CPU and oversubscribe.
+    ``os.process_cpu_count()`` (3.13+) already applies the affinity
+    mask; fall back to ``sched_getaffinity`` where it is missing, then
+    to ``cpu_count``.  Never returns below 1.
+    """
+    process_count = getattr(os, "process_cpu_count", None)
+    if callable(process_count):
+        return max(1, int(process_count()))
+    sched_getaffinity = getattr(os, "sched_getaffinity", None)
+    if callable(sched_getaffinity):
+        try:
+            return max(1, len(sched_getaffinity(0)))
+        except AttributeError, OSError, ValueError:
+            pass
+    return max(1, os.cpu_count() or 1)
+
+
 def adaptive_worker_count(num_items: int, cpu_count: int) -> int:
     """Choose a sensible worker count for a parallel job of *num_items* items.
 
@@ -493,6 +515,9 @@ def adaptive_worker_count(num_items: int, cpu_count: int) -> int:
     The default scales with the work (one worker per ~100 items) and is
     capped at the CPU count, so small jobs stay single-process and large
     ones parallelize fully.
+
+    Callers pass :func:`available_cpu_count`, not ``os.cpu_count()``,
+    so a pinned process caps its pool at the CPUs it may run on.
     """
     return max(1, min(cpu_count, num_items // 100 + 1))
 
@@ -1267,7 +1292,7 @@ def snippet_find_matches(
         reindex_result = db_reindex(
             session,
             ngram_size=ngram_size,
-            jobs=adaptive_worker_count(num_snippets, os.cpu_count() or 1),
+            jobs=adaptive_worker_count(num_snippets, available_cpu_count()),
             num_perm=num_permutations,
             progress=progress,
         )

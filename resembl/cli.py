@@ -65,6 +65,7 @@ from .config import (
 from .core import (
     IndexBuildError,
     adaptive_worker_count,
+    available_cpu_count,
     collection_add_snippet,
     collection_create,
     collection_delete,
@@ -1671,7 +1672,7 @@ def import_cmd(
     num_perm = state.config.num_permutations
 
     if jobs is None:
-        jobs = adaptive_worker_count(len(file_paths), os.cpu_count() or 1)
+        jobs = adaptive_worker_count(len(file_paths), available_cpu_count())
     jobs = min(jobs, max(1, len(file_paths)))
 
     # Prepared results are flushed to the database in chunks, so importing a
@@ -1749,14 +1750,23 @@ def import_cmd(
                     # row order (and with it the outcome of every later
                     # score tie) depend on worker scheduling.  A replay of
                     # the same file list then reproduces the same database.
+                    # Yield only the ready prefix: a later future finishing
+                    # early stays queued behind its earlier siblings, and
+                    # new work is submitted only as each yielded slot frees.
                     while in_flight:
                         done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
                         finished = set(done)
-                        completed = [future for future in in_flight if future in finished]
-                        still_running = [future for future in in_flight if future not in finished]
-                        in_flight.clear()
-                        in_flight.extend(still_running)
-                        for future in completed:
+                        # still_running keeps submission order; the ready
+                        # prefix is every leading future already done.
+                        ready = 0
+                        for future in in_flight:
+                            if future not in finished:
+                                break
+                            ready += 1
+                        prefix = list(in_flight)[:ready]
+                        for _ in range(ready):
+                            in_flight.popleft()
+                        for future in prefix:
                             yield future
                             _submit_next()
 
@@ -2077,7 +2087,7 @@ def reindex(
     )
 
     if jobs is None:
-        jobs = max(1, os.cpu_count() or 1)
+        jobs = available_cpu_count()
     result = db_reindex(
         state.session,
         ngram_size=state.config.ngram_size,

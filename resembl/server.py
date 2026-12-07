@@ -2631,7 +2631,7 @@ def serve(
             # One-time migration + index build, before any request is served.
             # The migration worker count scales with the database (spawning a
             # worker per CPU for a small database costs more than the work).
-            from .core import adaptive_worker_count, fingerprints_need_reindex
+            from .core import adaptive_worker_count, available_cpu_count, fingerprints_need_reindex
 
             if fingerprints_need_reindex(
                 session, find_defaults.ngram_size, find_defaults.num_permutations
@@ -2645,7 +2645,7 @@ def serve(
                 ).one()
                 reindex_result = db_reindex(
                     session,
-                    jobs=adaptive_worker_count(num_snippets, os.cpu_count() or 1),
+                    jobs=adaptive_worker_count(num_snippets, available_cpu_count()),
                     ngram_size=find_defaults.ngram_size,
                     num_perm=find_defaults.num_permutations,
                 )

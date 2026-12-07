@@ -1015,6 +1015,51 @@ class TestImportJobs(BaseCLITest):
         self.assertEqual(d(10000, 32), 32)  # large dirs: capped at CPU count
         self.assertEqual(d(10_000, 4), 4)
 
+    def test_available_cpu_count_respects_affinity(self):
+        """A pinned process caps workers at its affinity, not machine CPUs."""
+        from resembl.core import adaptive_worker_count, available_cpu_count
+
+        with (
+            patch("resembl.core.os.process_cpu_count", return_value=2, create=True),
+            patch("resembl.core.os.cpu_count", return_value=32),
+        ):
+            self.assertEqual(available_cpu_count(), 2)
+            self.assertEqual(adaptive_worker_count(10000, available_cpu_count()), 2)
+
+    def test_parallel_import_preserves_submission_order(self):
+        """Pool results land in file order even when workers finish reversed.
+
+        Earlier files are far larger, so workers finish them last;
+        rows must still be written in sorted-file order (the documented
+        replay contract), which a completion-order consumer would break.
+        Jobs are forced to 4 so the pool path runs.  Spawn workers
+        re-import the module, so graded file sizes (not a parent-process
+        patch) create the reversed completion order.
+        """
+        import json
+
+        with tempfile.TemporaryDirectory() as import_dir:
+            for i in range(6):
+                # s0 largest (finishes last), s5 smallest (finishes first).
+                body = "\n".join(f"MOV R{j}, {j}" for j in range((6 - i) * 4000)) + "\nRET"
+                with open(os.path.join(import_dir, f"s{i}.asm"), "w", encoding="utf-8") as f:
+                    f.write(body)
+
+            result = self.run_command(f"--format json import --force --jobs 4 {import_dir}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads(result.stdout)
+            self.assertEqual(data["num_imported"], 6)
+
+            from sqlmodel import Session as _Session
+            from sqlmodel import text as _text
+
+            with _Session(self.engine) as session:
+                rows = session.exec(_text("SELECT names FROM snippet ORDER BY rowid")).all()
+            names = [
+                json.loads(row[0])[0] for row in rows if json.loads(row[0])[0] != "test_snippet"
+            ]
+            self.assertEqual(names, [f"s{i}" for i in range(6)])
+
 
 class TestCLIServeLifecycle(BaseCLITest):
     """End-to-end: a real ``resembl serve`` subprocess answers warm finds.
