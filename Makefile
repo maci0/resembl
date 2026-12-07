@@ -217,11 +217,13 @@ bench:  ## Run the microbenchmarks in tests/test_bench.py
 # lands in build/ with the other generated output rather than the repository
 # root.  The suite is not quieter here than in `test`: a coverage run over a
 # partial selection measures a partial codebase, so PYTEST_ARGS is deliberately
-# not passed through.
+# not passed through.  --junitxml saves per-test times beside the coverage
+# XML the Code Coverage workflow uploads, so a slow coverage leg is comparable
+# with the plain gate instead of only visible in its live log.
 coverage:  ## Run the suite under coverage (terminal report plus build/coverage.xml)
 	@$(UV_CHECK)
 	@mkdir -p build
-	$(UV_RUN) pytest --cov=resembl --cov-report=term-missing --cov-report=xml:build/coverage.xml
+	$(UV_RUN) pytest --cov=resembl --cov-report=term-missing --cov-report=xml:build/coverage.xml --junitxml=build/junit-coverage.xml
 
 db-test:  ## Run only the PostgreSQL and MySQL integration tests (needs both URLs set)
 	@if [ -z "$${RESEMBL_TEST_PG_URL:-}" ] || [ -z "$${RESEMBL_TEST_MYSQL_URL:-}" ]; then \

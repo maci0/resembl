@@ -86,6 +86,15 @@ jobs:
       # same invocation of the same suite.
       run: make coverage
 
+    - name: Upload test timings
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: junit-coverage-${{ github.run_attempt }}
+        path: build/junit-coverage.xml
+        if-no-files-found: warn
+        retention-days: 30
+
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
       with:

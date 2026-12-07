@@ -280,8 +280,9 @@ class TestCfgExtract(unittest.TestCase):
     def test_real_asm_file(self):
         """Test CFG extraction on a real ASM file (1000A133.asm)."""
         asm_path = os.path.join(TEST_DATA_DIR, "1000A133.asm")
-        if not os.path.exists(asm_path):
-            self.skipTest("Test data file not found")
+        # A tracked fixture, not an optional tool: its absence is a broken
+        # checkout, and skipping would let the gate pass having run nothing.
+        self.assertTrue(os.path.exists(asm_path), f"test data file not found: {asm_path}")
 
         with open(asm_path, encoding="utf-8") as f:
             code = f.read()
