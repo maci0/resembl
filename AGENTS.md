@@ -25,8 +25,11 @@ fails instead of silently rewriting the lockfile under the contributor; plain
 `uv run` re-resolves whenever `pyproject.toml` has drifted and then gates the
 code against a lockfile nobody else has. The `Makefile` checks the lock once, in
 `sync` (`uv sync --locked`, which `install`, `check` and the release targets
-depend on), and runs every other command with `uv run --frozen`, which installs
-from `uv.lock` without re-checking it (the `Makefile` header says why).
+depend on), and runs every other command with `uv run --frozen --extra dev`,
+which installs from `uv.lock` without re-checking it (the `Makefile` header
+says why; the `--extra dev` keeps a clean clone's `make test`/`make lint`
+working without a prior `make install`, since every tool they run lives in
+the dev extra).
 
 ## Quality gates
 

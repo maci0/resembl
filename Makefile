@@ -31,13 +31,24 @@ endif
 # fails when pyproject.toml has drifted from uv.lock instead of rewriting it,
 # and retries a failed download (the release-URL atheris wheel is sometimes
 # read as GitHub's 501 error page).  Every other target runs `uv run
-# --frozen` ($(UV_RUN)), which installs from uv.lock without resolving and,
-# once `make install` (or a CI sync) has built the environment, touches no
-# network: `uv run --locked` re-checked the lock against the atheris URLs on
-# every call.  `install`, `check` and the release targets depend on `sync`;
-# `uv lock` is the deliberate way to move the lockfile forward.
+# --frozen --extra dev` ($(UV_RUN)), which installs from uv.lock without
+# resolving and, once `make install` (or a CI sync) has built the
+# environment, touches no network: `uv run --locked` re-checked the lock
+# against the atheris URLs on every call.  `install`, `check` and the
+# release targets depend on `sync`; `uv lock` is the deliberate way to move
+# the lockfile forward.
+#
+# `--extra dev` is on every $(UV_RUN) call, not only the sync that builds
+# .venv: a bare `uv run --frozen` from a clean clone (no .venv yet, or
+# after a `uv sync` without the extra) creates a runtime-only environment
+# and then fails cryptically (`--benchmark-disable` unrecognized, `Failed
+# to spawn: black`), because pytest/black/pylint/mypy/pre-commit all live
+# in the dev extra.  Naming the extra here makes `make test`, `make lint`
+# and `make format` work with no prior `make install`, and makes a prior
+# runtime-only sync self-heal on the next Makefile invocation instead of
+# stranding the contributor until they guess at `uv sync --extra dev`.
 UV_SYNC := bash .github/actions/uv-sync/uv_sync.sh
-UV_RUN := uv run --frozen
+UV_RUN := uv run --frozen --extra dev
 
 # Every target that runs through $(UV_RUN) needs uv on PATH. Without this
 # preflight a contributor who skipped `make install` (or whose PATH lost uv)

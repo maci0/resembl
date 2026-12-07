@@ -31,7 +31,7 @@ source .venv/bin/activate
 ```
 
 Without `make`, the same two steps are `uv sync --locked --extra dev` and
-`uv run --frozen pre-commit install`. `uv sync --locked` installs the exact
+`uv run --frozen --extra dev pre-commit install`. `uv sync --locked` installs the exact
 versions recorded in `uv.lock` and fails if that lockfile has drifted from
 `pyproject.toml`. Windows activation, macOS Make and the tested platforms are
 in [CONTRIBUTING.md](./CONTRIBUTING.md#one-time-setup).
@@ -396,7 +396,7 @@ the optimization.
 
 ## Development
 
-The [Contributor Guide](./CONTRIBUTING.md) covers the test suite (`uv run --frozen pytest`), `make check`, coverage, the PostgreSQL and MySQL integration tests, fuzzing and the release steps.
+The [Contributor Guide](./CONTRIBUTING.md) covers the test suite (`uv run --frozen --extra dev pytest`), `make check`, coverage, the PostgreSQL and MySQL integration tests, fuzzing and the release steps.
 
 ## Security
 

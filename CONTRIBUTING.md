@@ -53,7 +53,7 @@ Every contributor gets the same environment from the lockfile:
     On Windows, use `.venv\Scripts\Activate.ps1` (PowerShell) or `.venv\Scripts\activate.bat` (cmd.exe). The manual equivalent, if you would rather not use `make`, is:
     ```bash
     uv sync --locked --extra dev
-    uv run --frozen pre-commit install
+    uv run --frozen --extra dev pre-commit install
     ```
     `uv sync --locked` creates `.venv` itself, so `uv venv` beforehand is not needed. Every locked artifact is hash-pinned, so the install is reproducible and verified, matching what CI runs. The pre-commit hooks run `black`, `ruff`, `mypy` and `pylint` on each commit, so a hook failure is a fix-and-commit-again, not a surprise at review time.
  
@@ -94,15 +94,15 @@ resembl is developed test-first.
 
 - **Run Tests Locally:** You can run the full test suite at any time with the following command:
     ```bash
-    uv run --frozen pytest
+    uv run --frozen --extra dev pytest
     ```
     The pre-commit hooks run formatting, linting, and type checks, but no tests, so it is good practice to run the entire suite before submitting your work to catch any unintended side effects.
 
     The full suite takes several minutes. While editing, run only what you touched:
     ```bash
-    uv run --frozen pytest tests/test_cli.py                                    # one file
-    uv run --frozen pytest tests/test_cli.py -k config_set                      # by name
-    uv run --frozen pytest tests/test_cli.py::TestCLIConfig::test_config_unset  # one test
+    uv run --frozen --extra dev pytest tests/test_cli.py                                    # one file
+    uv run --frozen --extra dev pytest tests/test_cli.py -k config_set                      # by name
+    uv run --frozen --extra dev pytest tests/test_cli.py::TestCLIConfig::test_config_unset  # one test
     make test PYTEST_ARGS="tests/test_cli.py -k config_set"                     # same, via the Makefile
     make test-one TEST=tests/test_cli.py                                        # one file, via the Makefile
     make test-one TEST=tests/test_cli.py::TestCLIConfig::test_config_unset      # one test, via the Makefile
@@ -113,7 +113,7 @@ resembl is developed test-first.
     ```
     `make help` lists every target: `sync`, `install`, `format`, `lint`, `types`, `hygiene`, `test`, `test-one`, `bench`, `coverage`, `db-test`, `backup`, `backup-drill`, `backup-restore-drill`, `service-check`, `service-test-one`, `service-fuzz`, `fuzz`, `check`, `dist`, `dist-verify`, `sbom`.
 
-- **Database Integration Tests:** `tests/test_pg_integration.py` and `tests/test_mysql_integration.py` skip themselves unless `RESEMBL_TEST_PG_URL` and `RESEMBL_TEST_MYSQL_URL` are set, so the suite is green without a database server. CI sets both and runs them, which means a local `uv run --frozen pytest` covers strictly less than CI. If your change touches the PostgreSQL or MySQL dialects, point the variables at your own servers and run those two modules:
+- **Database Integration Tests:** `tests/test_pg_integration.py` and `tests/test_mysql_integration.py` skip themselves unless `RESEMBL_TEST_PG_URL` and `RESEMBL_TEST_MYSQL_URL` are set, so the suite is green without a database server. CI sets both and runs them, which means a local `uv run --frozen --extra dev pytest` covers strictly less than CI. If your change touches the PostgreSQL or MySQL dialects, point the variables at your own servers and run those two modules:
     ```bash
     RESEMBL_TEST_PG_URL=postgresql+pg8000://user:pass@host/db \
     RESEMBL_TEST_MYSQL_URL=mysql+pymysql://user:pass@host/db \
@@ -313,7 +313,7 @@ Releases are cut by a maintainer from `main`. Every release is a single `release
 2. **Write the notes for a consumer.** Turn the `[Unreleased]` section of `CHANGELOG.md` into a `## [X.Y.Z] - YYYY-MM-DD` section, grouped as `### Added` / `### Changed` / `### Fixed`, with the migration step spelled out for anything breaking. A note is consumer-facing: what changed for you, not the commit hash. A name that is removed belongs in the notes with its replacement, even when nothing else calls it: a public export a consumer imported is the one removal they cannot discover from a traceback.
 3. **Bump `pyproject.toml`.** `version = "X.Y.Z"`, in the same commit, plus the tag link reference at the foot of the changelog. `uv lock` follows, because the lockfile records the project's own version.
 4. **Update the support policy.** In `SECURITY.md`, move the `yes` row of the supported-versions table to the new line and correct the sentence that names the current release. Without it the project tells a reporter that the line it just abandoned is the supported one, which is the one question that document exists to answer. `tests/test_changelog.py` holds both to the manifest version.
-5. **Verify, then tag.** `uv run --frozen pytest` green, plus `make dist` and an install of the wheel that answers `resembl --help` and one `resembl find` run. `make dist` writes `dist/resembl-X.Y.Z.tar.gz` and `dist/resembl-X.Y.Z-py3-none-any.whl`: the build clock comes from the commit's `SOURCE_DATE_EPOCH`, and the sdist is re-tarred with sorted members, a fixed mtime, root ownership and a name-free gzip, so two builds of the same commit are byte-identical. `make dist-verify` builds twice and fails unless the sha256 sums match, which is the check to run if you change anything in the packaging. `make sbom` writes `build/sbom.cdx.json`, the CycloneDX 1.5 inventory of the runtime dependency graph taken from `uv.lock`; the `SBOM` workflow runs that same target on a push to `main` and on every tag. Both halves of the dist run are also CI, in the `Build` workflow: it builds twice, then installs the wheel and the sdist into throwaway environments and runs `resembl --help`, so a packaging change that breaks the install cannot reach `main` on the strength of the test suite alone.
+5. **Verify, then tag.** `uv run --frozen --extra dev pytest` green, plus `make dist` and an install of the wheel that answers `resembl --help` and one `resembl find` run. `make dist` writes `dist/resembl-X.Y.Z.tar.gz` and `dist/resembl-X.Y.Z-py3-none-any.whl`: the build clock comes from the commit's `SOURCE_DATE_EPOCH`, and the sdist is re-tarred with sorted members, a fixed mtime, root ownership and a name-free gzip, so two builds of the same commit are byte-identical. `make dist-verify` builds twice and fails unless the sha256 sums match, which is the check to run if you change anything in the packaging. `make sbom` writes `build/sbom.cdx.json`, the CycloneDX 1.5 inventory of the runtime dependency graph taken from `uv.lock`; the `SBOM` workflow runs that same target on a push to `main` and on every tag. Both halves of the dist run are also CI, in the `Build` workflow: it builds twice, then installs the wheel and the sdist into throwaway environments and runs `resembl --help`, so a packaging change that breaks the install cannot reach `main` on the strength of the test suite alone.
 6. **Publish, then check the artifact.** Push the tag, publish, and confirm the published version imports and runs. A published version is immutable: if something is wrong, cut a new patch. Never re-upload over an existing version. Pushing the tag also starts the `attest` job in the `Build` workflow, which records a Sigstore-backed provenance attestation for the sdist and the wheel; `gh attestation verify resembl-X.Y.Z-py3-none-any.whl --repo maci0/resembl` checks a downloaded artifact against it. Publish the artifacts that job attested, so the attestation names the bytes a consumer actually received.
 
 Nothing reaches a release without a changelog entry. If a change cannot be described for a consumer in one bullet, it is not ready to ship.

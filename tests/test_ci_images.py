@@ -338,7 +338,9 @@ class CiImagePinTests(unittest.TestCase):
         covers. `uv build` and `uv pip install` fetch from PyPI, not from a
         release URL, and are not matched here.
         """
-        resolving = re.compile(r"\buv\s+(run|export|sync|lock)\b(?!\s+--frozen\b)")
+        resolving = re.compile(
+            r"\buv\s+(run|export|sync|lock)\b(?!\s+--frozen(?:\s+--extra\s+dev)?\b)"
+        )
         for path in [_ROOT / "Makefile", *_WORKFLOWS]:
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if line.lstrip().startswith("#"):
@@ -347,7 +349,42 @@ class CiImagePinTests(unittest.TestCase):
                     self.assertIsNone(resolving.search(line), line.strip())
         makefile = (_ROOT / "Makefile").read_text(encoding="utf-8")
         self.assertIn("UV_SYNC := bash .github/actions/uv-sync/uv_sync.sh\n", makefile)
-        self.assertIn("UV_RUN := uv run --frozen\n", makefile)
+        self.assertIn("UV_RUN := uv run --frozen --extra dev\n", makefile)
+
+    def test_make_test_loop_names_the_dev_extra(self) -> None:
+        """`make test`/`make lint` from a clean clone carry `--extra dev`.
+
+        A bare `uv run --frozen` with no .venv (or after a runtime-only
+        `uv sync`) creates a runtime-only environment: pytest then rejects
+        addopts' `--benchmark-disable` and black/pylint fail to spawn,
+        because every tool the loop runs lives in the dev extra. CI never
+        saw it (its sync step passes `--extra dev` first); a fresh clone
+        following CONTRIBUTING hit it before `make install` ran.
+        """
+        make = shutil.which("make")
+        if make is None:
+            self.skipTest("make not on PATH")
+        for goal, needles in (
+            ("test", ("--extra dev", "pytest")),
+            ("lint", ("--extra dev", "pylint")),
+            ("format", ("--extra dev", "black")),
+            ("types", ("--extra dev", "mypy")),
+        ):
+            with self.subTest(goal=goal):
+                out = subprocess.run(
+                    ["make", "-n", goal],
+                    cwd=_ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=True,
+                ).stdout
+                for needle in needles:
+                    self.assertIn(needle, out)
+        for doc in ("README.md", "CONTRIBUTING.md"):
+            text = (_ROOT / doc).read_text(encoding="utf-8")
+            with self.subTest(doc=doc):
+                self.assertIn("uv run --frozen --extra dev pytest", text)
 
     def test_every_uv_sync_retries_through_the_shared_action(self) -> None:
         """Every workflow sync runs uv_sync.sh through the uv-sync action.
