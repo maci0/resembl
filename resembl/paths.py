@@ -155,12 +155,12 @@ def _expand_home(path: str) -> str:
     expanded = os.path.expanduser(path)
     if expanded == path and path.startswith("~"):
         rest = path[1:].lstrip(os.sep + "/")
-        return (
+        expanded = (
             os.path.join(tempfile.gettempdir(), "resembl-home-fallback", rest)
             if rest
             else tempfile.gettempdir()
         )
-    # ``expanduser`` keeps the forward slashes of the ``~/.cache`` spelling
+    # Both branches keep the forward slashes of the ``~/.cache`` spelling
     # verbatim, so on Windows the result mixes separators
     # (``C:\Users\u/.cache\resembl``).  The OS accepts both spellings, but a
     # caller comparing the returned path as a string against an

@@ -18,6 +18,11 @@ project follows [Semantic Versioning](https://semver.org/).
   the runner's Go 1.26.11 refused `service/go.mod`'s `go 1.27` and
   `test_service_test_one_no_match_fails` failed on Linux, Windows and in
   coverage. `tests/test_ci_images.py` checks every pytest job pins it.
+- When no home directory resolves, the cache and config directories are
+  normalized like a resolved home path: on Windows the temp fallback was
+  `...\resembl-home-fallback\.cache/resembl`, and a `~` override kept `..`
+  segments. Files landed in the same directory; only the returned string
+  differed.
 
 ## [6.0.0] - 2026-12-07
 

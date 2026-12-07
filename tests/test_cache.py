@@ -66,6 +66,19 @@ class TestCache(unittest.TestCase):
                 )
                 self.assertEqual(result, os.path.normpath(expected))
 
+    def test_cache_dir_home_fallback_is_normalized(self):
+        """The temp fallback is normalized like a resolved home path.
+
+        Without it Windows returned ``...\\resembl-home-fallback\\.cache/resembl``
+        (run 47747571538); on every platform a ``..`` segment survived.
+        """
+        with patch("os.path.expanduser", side_effect=lambda p: p):
+            with patch.dict(os.environ, {"RESEMBL_CACHE_DIR": "~/a/../cache"}):
+                self.assertEqual(
+                    cache_dir_get(),
+                    os.path.join(tempfile.gettempdir(), "resembl-home-fallback", "cache"),
+                )
+
     def test_load_nonexistent_cache(self):
         """Test loading a nonexistent cache file."""
         with tempfile.TemporaryDirectory() as tmpdir:
