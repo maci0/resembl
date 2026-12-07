@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `make service-test-one` without `TEST=` names the missing `TEST` before it
+  checks for Go, so the usage error is the same on a host without Go. The
+  macOS portability job, whose runner has no Go, failed
+  `test_service_test_one_names_missing_test` on the Go message (run
+  47747571538).
+
 ## [6.0.0] - 2026-12-07
 
 ### Fixed

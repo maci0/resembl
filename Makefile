@@ -380,15 +380,15 @@ TEST ?=
 PKG ?= ./
 GO_TEST_ARGS ?=
 service-test-one:  ## Run one Go service test without -race (make service-test-one TEST=TestBoundaryAndLocalAdapter)
-	@if ! command -v go >/dev/null 2>&1; then \
-		echo "make service-test-one needs Go 1.27+ (see service/go.mod)."; \
-		echo "Install Go from https://go.dev/dl/ and re-run 'make service-check'."; \
-		exit 1; \
-	fi
 	@if [ -z "$(TEST)" ]; then \
 		echo "make service-test-one needs TEST=<testname-or-regexp> (e.g. TEST=TestBoundaryAndLocalAdapter)"; \
 		echo "PKG=<package> selects the package (default ./ at the module root). See"; \
 		echo "'make service-check' for the full race-detector gate."; \
+		exit 1; \
+	fi
+	@if ! command -v go >/dev/null 2>&1; then \
+		echo "make service-test-one needs Go 1.27+ (see service/go.mod)."; \
+		echo "Install Go from https://go.dev/dl/ and re-run 'make service-check'."; \
 		exit 1; \
 	fi
 	@out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -count=1 -run '$(TEST)' -v $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
