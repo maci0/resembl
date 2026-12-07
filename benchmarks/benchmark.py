@@ -81,7 +81,11 @@ def main():
 
         # --- 3. Benchmark `find` command ---
         print("\n--- Benchmarking 'find' on a single query ---")
-        query_file_path = os.path.join(data_dir, random.choice(os.listdir(data_dir)))
+        # Seeded choice: an unseeded pick times a different query (and a
+        # different LSH-candidate count) on every run, so two runs are
+        # never the same workload. Sorted listing for the same reason.
+        random.seed(0)
+        query_file_path = os.path.join(data_dir, random.choice(sorted(os.listdir(data_dir))))
         find_time = run_command(["find", "--file", query_file_path], extra_env=extra_env)
         print(f"Find took: {find_time:.4f} seconds")
 

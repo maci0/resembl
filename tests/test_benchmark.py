@@ -85,6 +85,7 @@ class TestBenchmarkScaleScript(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Done.", result.stdout)
+            self.assertIn("ms amortized", result.stdout)
             self.assertFalse(os.path.exists(decoy), "The run wrote to RESEMBL_DATABASE_URL.")
 
     def test_an_existing_data_dir_is_refused_not_replaced(self):
@@ -141,6 +142,44 @@ class TestBenchmarkScaleScript(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("Import took", result.stdout)
         self.assertIn("'resembl --quiet import --force", result.stderr)
+
+    def test_a_dead_serve_stops_the_run_instead_of_timing_the_client(self):
+        """Planted fault for the thin-client measurement: serve dies at
+        startup (cache dir is a file, so its port file cannot be written),
+        so every client run would fail fast. Old code averaged those
+        failures into a warm-find figure and printed Done; the run must
+        refuse before printing one."""
+        with tempfile.TemporaryDirectory() as work:
+            cache_file = os.path.join(work, "cache")
+            with open(cache_file, "w", encoding="utf-8") as handle:
+                handle.write("not a directory")
+            env = {
+                **os.environ,
+                "PYTHONPATH": REPO_ROOT,
+                "RESEMBL_CACHE_DIR": cache_file,
+            }
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(REPO_ROOT, "benchmarks", "benchmark_scale.py"),
+                    "--num-files",
+                    "5",
+                    "--data-dir",
+                    os.path.join(work, "data"),
+                    "--db",
+                    os.path.join(work, "scale.db"),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+                env=env,
+                cwd=REPO_ROOT,
+                timeout=300,
+            )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("Thin-client warm find via serve", result.stdout)
+        self.assertNotIn("Reindex took", result.stdout)
 
 
 if __name__ == "__main__":

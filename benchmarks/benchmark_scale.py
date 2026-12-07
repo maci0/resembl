@@ -43,6 +43,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from benchmarks.generate_data import generate_files
 from resembl.paths import DB_URL_ENV_VARS
 
+# Anchored to the repository root, not the working directory, as in
+# benchmark.py: a cwd-relative PYTHONPATH makes the timed subprocess import
+# whatever package the caller's directory happens to hold.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 DEFAULT_NUM_FILES = 5000
 DEFAULT_DATA_DIR = "scale_data"
 DEFAULT_DB = "scale_benchmark.db"
@@ -54,7 +59,7 @@ def run_command(command: list[str], extra_env: dict | None = None) -> float:
     A non-zero exit raises, as in ``benchmark.py``: a timing of a failed
     command is a timing of its error path.
     """
-    env = {**os.environ, "PYTHONPATH": os.path.join(os.getcwd(), ".")}
+    env = {**os.environ, "PYTHONPATH": REPO_ROOT}
     if extra_env:
         env.update(extra_env)
     start = time.monotonic()
@@ -160,7 +165,7 @@ def main() -> None:
     serve_env = {
         **os.environ,
         **env,
-        "PYTHONPATH": os.path.join(os.getcwd(), "."),
+        "PYTHONPATH": REPO_ROOT,
     }
     serve_proc = subprocess.Popen(
         [sys.executable, "-m", "resembl.cli", "--quiet", "serve"],
@@ -179,26 +184,53 @@ def main() -> None:
                     int(f.read().strip())
                 break
             except OSError, ValueError:
-                time.sleep(0.1)
+                pass
+            if serve_proc.poll() is not None:
+                raise RuntimeError(
+                    f"serve exited with {serve_proc.returncode} before its port file"
+                )
+            time.sleep(0.1)
         else:
             raise RuntimeError("serve did not write its port file in time")
+        # One untimed warm-up, then timed runs each costing full work. The
+        # server memoizes an identical query (version-guarded result cache),
+        # so repeating one query timed cache hits, not finds; a trailing
+        # comment changes the cache key without changing the token work.
+        # A failed client is refused, as run_command refuses one: timing an
+        # error path as a warm find understates it. The figure amortizes
+        # client startup over the loop: label it that, not a per-run cost.
+        run_client = [
+            sys.executable,
+            "-m",
+            "resembl.find_client",
+        ]
+        subprocess.run(
+            [*run_client, "--query", query_text],
+            capture_output=True,
+            text=True,
+            env=serve_env,
+            check=True,
+        )
         n_runs = 5
         t0 = time.monotonic()
-        for _ in range(n_runs):
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "resembl.find_client",
-                    "--query",
-                    query_text,
-                ],
+        for run in range(n_runs):
+            result = subprocess.run(
+                [*run_client, "--query", f"{query_text}\n; bench run {run}\n"],
                 capture_output=True,
+                text=True,
                 env=serve_env,
                 check=False,
             )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    "thin client exited with "
+                    f"{result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+                )
         avg_ms = (time.monotonic() - t0) / n_runs * 1000
-        print(f"Thin-client warm find via serve: {avg_ms:.1f} ms avg ({n_runs} runs)")
+        print(
+            f"Thin-client warm find via serve: {avg_ms:.1f} ms amortized "
+            f"({n_runs} runs, client startup included)"
+        )
     finally:
         serve_proc.terminate()
         try:

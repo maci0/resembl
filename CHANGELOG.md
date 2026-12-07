@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `benchmarks/benchmark_scale.py`'s thin-client figure timed server result-cache hits
+  (the same query repeated) and averaged failed client runs into a warm-find time;
+  each timed run now sends a distinct query, a failed client or a dead `serve` refuses
+  the run, and the figure is labelled amortized client-startup-inclusive cost.
+  `benchmarks/benchmark.py` picks its query with a fixed seed.
+
 ### Changed
 
 - **Breaking:** `POST /score` refuses a `source` or a candidate longer than 1 MiB as UTF-8
