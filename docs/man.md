@@ -449,7 +449,7 @@ jaccard_weight = 0.5
 | lsh_threshold    | float | 0.5     | 0.0 <= v < 0.99   | Minimum LSH Jaccard similarity  |
 | num_permutations | int   | 128     | 2 <= v <= 4096    | MinHash permutation count       |
 | top_n            | int   | 5       | v >= 1            | Default number of results       |
-| ngram_size       | int   | 3       | v >= 1            | Token n-gram size for shingling |
+| ngram_size       | int   | 3       | 1 <= v <= 32      | Token n-gram size for shingling |
 | jaccard_weight   | float | 0.4     | 0.0 <= v <= 1.0   | Weight of Jaccard in hybrid score |
 | format           | str   | table   | table/json/csv    | Default output format           |
 

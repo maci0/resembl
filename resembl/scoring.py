@@ -438,7 +438,7 @@ BRANCH_INSTRUCTIONS = {
     "RET",
     "RETN",
     "RETF",
-    "CALL",  # not a terminator per-se, but starts a new edge
+    "CALL",  # ends the block and adds a fallthrough-plus-target edge
 }
 
 

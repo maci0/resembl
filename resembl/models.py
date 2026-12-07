@@ -145,10 +145,10 @@ class Collection(SQLModel, table=True):
 class SnippetVersion(SQLModel, table=True):
     """A historical version of a snippet's code.
 
-    The primary key is a plain integer set by the caller.  DuckDB (as of
-    1.5.x) does not implement any auto-increment form (SERIAL / IDENTITY
-    both raise "Constraint not implemented"), so a portable schema cannot
-    rely on database-generated ids.  This model has no production writer
+    The primary key is a plain integer set by the caller.  DuckDB does not
+    implement any auto-increment form (SERIAL / IDENTITY raise a constraint
+    error), so a portable schema cannot rely on database-generated ids.
+    This model has no production writer
     yet; the versioning feature should assign ids explicitly when it lands.
     """
 

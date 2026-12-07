@@ -47,6 +47,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `config.toml.example` and `docs/man.md` state the `ngram_size` range the code enforces (1 to 32), not an unbounded positive integer. `docs/api_reference.md` no longer claims every name lookup probes both canonical spellings (`get_by_collection` and `Collection.get_by_name` look up the normalized spelling only) or that `Snippet.collection` is a soft reference (it is a foreign key to `collection.name`).
 - `make service-fuzz` runs both Go fuzz targets: each iteration now cds in a subshell, so the second target (`FuzzServeHTTP`) resolves instead of failing with `cd: service: No such file or directory`. `make service-check` also vet-compiles every GOOS the tree names (windows, darwin, js/wasm, wasip1/wasm) instead of only the host, so a cross-only file cannot rot uncompiled. A new `make service-test-one TEST=<name> PKG=<pkg>` runs one Go test without `-race` for the edit loop; `service-check` keeps the race gate.
 - `make dist-verify` now compares the whole installed wheel set with the declared deliverables (`resembl/` plus dist-info, no `service/` tree in wheel or sdist), not only two-build byte equality, so an undeclared artifact cannot ride the release in. `tests/test_collection_guard.py` requires every `tests/test_*.py` with a declared test to appear in `pytest --collect-only`, so a test file collected nowhere fails instead of running nowhere.
 

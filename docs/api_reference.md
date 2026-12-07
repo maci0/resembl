@@ -214,7 +214,7 @@ Remove a snippet from its collection. With `quiet=True`, a missing snippet retur
 ## Models
 
 ### `Snippet`
-SQLModel with fields: `checksum` (PK), `names` (JSON), `code`, `minhash` (bytes), `tags` (JSON), `collection` (optional collection name; a soft reference to `Collection.name`, not an enforced FK).
+SQLModel with fields: `checksum` (PK), `names` (JSON), `code`, `minhash` (bytes), `tags` (JSON), `collection` (optional collection name; a foreign key to `Collection.name`, enforced on SQLite connections via `PRAGMA foreign_keys=ON`).
 `Snippet.get_all(session, limit=None)`, `Snippet.get_by_collection(session, collection_name, limit=None)`, `Collection.get_all(session, limit=None)` and `SnippetVersion.get_by_checksum(session, checksum, limit=None)` accept an optional `limit` that caps the fetch; `None` (the default) keeps the historical unbounded behavior, so existing calls are unchanged.
 
 ### `name_normalize(name: str) → str`
@@ -225,8 +225,10 @@ argument or a file read as UTF-8. macOS yields decomposed spellings and Linux
 yields composed ones, so the two platforms spell one file differently. The
 ingestion paths (`snippet_add`, `snippet_prepare`, `collection_create`) and the
 lookup paths (`Snippet.get_by_name`, `Collection.get_by_name`,
-`Snippet.get_by_collection`) both normalize; lookups probe both canonical
-spellings, so a row written before normalization still resolves.
+`Snippet.get_by_collection`) both normalize. `Snippet.get_by_name` also probes
+the decomposed spelling, so a row written before normalization still resolves;
+`Collection.get_by_name` and `Snippet.get_by_collection` look up the normalized
+spelling only.
 
 
 ### `Collection`

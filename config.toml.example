@@ -25,7 +25,7 @@
 # Default number of results returned by `find`.  Range: v >= 1.  Default: 5
 # top_n = 5
 
-# Token n-gram size for shingling.  Range: v >= 1.  Default: 3
+# Token n-gram size for shingling.  Range: 1 <= v <= 32.  Default: 3
 # ngram_size = 3
 
 # Weight of Jaccard in the hybrid score.  Range: 0.0 <= v <= 1.0.  Default: 0.4
