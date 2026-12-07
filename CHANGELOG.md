@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [6.0.0] - 2026-12-07
+
 ### Fixed
 
 - A snippet added (or batch-added, merged, or deleted) in the same process while an
@@ -1587,7 +1589,8 @@ entry covers the changes a 0.x consumer needs to know about, not the full
 Initial release: content-addressed snippet store, database-backed LSH index,
 and the `resembl find` matching pipeline.
 
-[Unreleased]: https://github.com/maci0/resembl/compare/v5.4.2...HEAD
+[Unreleased]: https://github.com/maci0/resembl/compare/v6.0.0...HEAD
+[6.0.0]: https://github.com/maci0/resembl/compare/v5.4.2...v6.0.0
 [5.4.2]: https://github.com/maci0/resembl/compare/v5.4.1...v5.4.2
 [5.4.1]: https://github.com/maci0/resembl/compare/v5.4.0...v5.4.1
 [5.4.0]: https://github.com/maci0/resembl/compare/v5.3.0...v5.4.0
