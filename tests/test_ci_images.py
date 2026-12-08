@@ -368,7 +368,7 @@ class CiImagePinTests(unittest.TestCase):
             ("test", ("--extra dev", "pytest")),
             ("lint", ("--extra dev", "pylint")),
             ("format", ("--extra dev", "black")),
-            ("types", ("--extra dev", "mypy")),
+            ("types", ("--extra dev", "ty check")),
         ):
             with self.subTest(goal=goal):
                 out = subprocess.run(

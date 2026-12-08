@@ -98,8 +98,8 @@ jobs:
         uses: ./.github/actions/uv-sync
         with:
           args: --locked --extra dev
-      - name: Run mypy
-        run: uv run --frozen --extra dev mypy
+      - name: Run ty
+        run: uv run --frozen --extra dev ty check
 
       - name: Run ruff
         run: uv run --frozen --extra dev ruff check .

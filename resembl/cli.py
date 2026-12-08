@@ -250,7 +250,7 @@ def _install_click_error_hook() -> None:
     # Patch the function in its module so that path also emits the envelope.
     import typer.rich_utils
 
-    typer.rich_utils.rich_format_error = _rich_format_error
+    setattr(typer.rich_utils, "rich_format_error", _rich_format_error)  # noqa: B010
 
 
 def _install_hooks() -> None:
@@ -1203,14 +1203,14 @@ def _resolve_checksum(prefix: str) -> str | None:
     # real number without pulling every match through the ORM (a 1-char
     # prefix used to materialize the whole matching set in memory just to
     # print its size).
-    from sqlmodel import func
+    from sqlmodel import col, func
 
     # Checksums are hex, so a legitimate prefix never contains SQL LIKE
     # metacharacters — escape them so garbage input ("%", "_") is matched
     # literally and reports "no snippet found" instead of silently resolving
     # to (and e.g. deleting) an arbitrary wildcard-matched snippet.
     escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    like_expr = SnippetModel.checksum.like(f"{escaped}%", escape="\\")  # type: ignore[attr-defined]
+    like_expr = col(SnippetModel.checksum).like(f"{escaped}%", escape="\\")
     candidate_checksums: Sequence[str] = state.session.exec(
         select(SnippetModel.checksum).where(like_expr).limit(2)
     ).all()
@@ -1220,7 +1220,7 @@ def _resolve_checksum(prefix: str) -> str | None:
         return None
     if len(candidate_checksums) > 1:
         total = state.session.exec(
-            select(func.count(SnippetModel.checksum)).where(like_expr)  # type: ignore[arg-type]
+            select(func.count(col(SnippetModel.checksum))).where(like_expr)
         ).one()
         err_console.print(
             f"[red]Error:[/red] Ambiguous prefix '{_display(prefix)}' matches {total} snippets."
@@ -1330,12 +1330,12 @@ def app_callback(
         command = ctx.command
         original_mode = getattr(command, "rich_markup_mode", None)
         if original_mode is not None:
-            command.rich_markup_mode = None  # type: ignore[attr-defined]
+            setattr(command, "rich_markup_mode", None)  # noqa: B010
         try:
             help_text = ctx.get_help()
         finally:
             if original_mode is not None:
-                command.rich_markup_mode = original_mode  # type: ignore[attr-defined]
+                setattr(command, "rich_markup_mode", original_mode)  # noqa: B010
         err_console.print(help_text)
         raise typer.Exit(code=2)
 

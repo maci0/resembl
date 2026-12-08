@@ -17,7 +17,7 @@ import unittest
 
 from sqlalchemy import event, func
 from sqlalchemy.exc import IntegrityError, OperationalError
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, SQLModel, col, create_engine, select
 
 from resembl.cache import lsh_index_build
 from resembl.core import (
@@ -42,6 +42,7 @@ from resembl.core import (
 from resembl.lsh import banding_params
 from resembl.models import Collection, LSHBucket, Snippet
 from resembl.scoring import NUM_PERMUTATIONS
+from tests import require_value
 
 
 def _state(session: Session) -> dict:
@@ -90,9 +91,9 @@ class BaseDBTest(unittest.TestCase):
             for name, code, tags, col in snippets:
                 s = snippet_add(src_session, name, code)
                 for tag in tags:
-                    snippet_tag_add(src_session, s.checksum, tag)
+                    snippet_tag_add(src_session, require_value(s).checksum, tag)
                 if col:
-                    collection_add_snippet(src_session, col, s.checksum)
+                    collection_add_snippet(src_session, col, require_value(s).checksum)
         source_engine.dispose()
         return tmp.name
 
@@ -103,7 +104,7 @@ class TestSnippetWrites(BaseDBTest):
     def test_add_twice_adds_no_second_row(self):
         snippet_add(self.session, "proc", "MOV EAX, 1")
         after_first = _state(self.session)
-        again = snippet_add(self.session, "proc", "MOV EAX, 1")
+        again = require_value(snippet_add(self.session, "proc", "MOV EAX, 1"))
         self.assertEqual(_state(self.session), after_first)
         self.assertEqual(again.name_list, ["proc"])
 
@@ -114,10 +115,11 @@ class TestSnippetWrites(BaseDBTest):
 
         nfd = unicodedata.normalize("NFD", "café.asm")
         snippet = snippet_add(self.session, nfd, "MOV EAX, 1")
+        assert snippet is not None
         snippet.names = json.dumps([nfd])
         self.session.add(snippet)
         self.session.commit()
-        again = snippet_add(self.session, "café.asm", "MOV EAX, 1")
+        again = require_value(snippet_add(self.session, "café.asm", "MOV EAX, 1"))
         self.assertEqual(len(again.name_list), 1)
 
     def test_add_twice_with_a_new_alias_merges_names(self):
@@ -129,7 +131,7 @@ class TestSnippetWrites(BaseDBTest):
         self.assertEqual(_state(self.session), after_first)
 
     def test_add_batch_twice_adds_nothing(self):
-        prepared = [snippet_prepare("proc", "MOV EAX, 1", 3)]
+        prepared = [require_value(snippet_prepare("proc", "MOV EAX, 1", 3))]
         first = snippet_add_batch(self.session, prepared)
         after_first = _state(self.session)
         second = snippet_add_batch(self.session, prepared)
@@ -148,13 +150,13 @@ class TestSnippetWrites(BaseDBTest):
         """
         import resembl.core as core
 
-        prepared = [snippet_prepare("proc", "MOV EAX, 1", 3)]
+        prepared = [require_value(snippet_prepare("proc", "MOV EAX, 1", 3))]
 
-        def _boom(session, rows, batch_size=500):
+        def _boom(session: Session, rows: list[dict[str, object]], batch_size: int = 500) -> None:
             raise IntegrityError("INSERT INTO snippet", {}, Exception("persistent"))
 
         original = core._insert_snippet_rows
-        core._insert_snippet_rows = _boom
+        setattr(core, "_insert_snippet_rows", _boom)  # noqa: B010
         try:
             with self.assertRaises(IntegrityError):
                 snippet_add_batch(self.session, prepared)
@@ -163,33 +165,33 @@ class TestSnippetWrites(BaseDBTest):
         self.assertEqual(_state(self.session), {"snippets": [], "collections": []})
 
     def test_name_add_twice_is_a_noop(self):
-        snippet = snippet_add(self.session, "proc", "MOV EAX, 1")
-        result = snippet_name_add(self.session, snippet.checksum, "alias")
+        snippet = require_value(snippet_add(self.session, "proc", "MOV EAX, 1"))
+        result = require_value(snippet_name_add(self.session, snippet.checksum, "alias"))
         after_first = _state(self.session)
         again = snippet_name_add(self.session, snippet.checksum, "alias")
-        self.assertIsNotNone(again)
+        assert again is not None
         self.assertEqual(again.name_list, result.name_list)
         self.assertEqual(_state(self.session), after_first)
 
     def test_name_remove_twice_is_a_noop(self):
-        snippet = snippet_add(self.session, "proc", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "proc", "MOV EAX, 1"))
         snippet_name_add(self.session, snippet.checksum, "alias")
-        first = snippet_name_remove(self.session, snippet.checksum, "alias")
+        first = require_value(snippet_name_remove(self.session, snippet.checksum, "alias"))
         after_first = _state(self.session)
         again = snippet_name_remove(self.session, snippet.checksum, "alias")
-        self.assertIsNotNone(again)
+        assert again is not None
         self.assertEqual(again.name_list, first.name_list)
         self.assertEqual(_state(self.session), after_first)
 
     def test_tag_add_twice_is_a_noop(self):
-        snippet = snippet_add(self.session, "proc", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "proc", "MOV EAX, 1"))
         snippet_tag_add(self.session, snippet.checksum, "crypto")
         after_first = _state(self.session)
         snippet_tag_add(self.session, snippet.checksum, "crypto")
         self.assertEqual(_state(self.session), after_first)
 
     def test_tag_remove_twice_is_a_noop(self):
-        snippet = snippet_add(self.session, "proc", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "proc", "MOV EAX, 1"))
         snippet_tag_add(self.session, snippet.checksum, "crypto")
         snippet_tag_remove(self.session, snippet.checksum, "crypto")
         after_first = _state(self.session)
@@ -197,7 +199,7 @@ class TestSnippetWrites(BaseDBTest):
         self.assertEqual(_state(self.session), after_first)
 
     def test_delete_twice_leaves_one_state(self):
-        snippet = snippet_add(self.session, "proc", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "proc", "MOV EAX, 1"))
         self.assertTrue(snippet_delete(self.session, snippet.checksum, quiet=True))
         after_first = _state(self.session)
         # The second run reports "not found"; what must not happen is a second
@@ -208,7 +210,7 @@ class TestSnippetWrites(BaseDBTest):
 
 class TestCollectionMembershipWrites(BaseDBTest):
     def test_add_remove_twice_converges(self):
-        snippet = snippet_add(self.session, "proc", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "proc", "MOV EAX, 1"))
         collection_create(self.session, "col")
         collection_add_snippet(self.session, "col", snippet.checksum)
         after_first = _state(self.session)
@@ -314,13 +316,13 @@ class TestIndexSyncAtomicity(unittest.TestCase):
             with Session(probe_engine) as probe:
                 try:
                     buckets = probe.exec(
-                        select(func.count(LSHBucket.checksum))  # type: ignore[arg-type]
+                        select(func.count(col(LSHBucket.checksum)))  # type: ignore[arg-type]
                     ).one()
                 except OperationalError:
                     # No index has been built yet, so there is nothing to lag.
                     return
                 snippets = probe.exec(
-                    select(func.count(Snippet.checksum))  # type: ignore[arg-type]
+                    select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
                 ).one()
                 self.snapshots.append((snippets, buckets))
         finally:
@@ -440,7 +442,7 @@ class TestExportWrites(BaseDBTest):
             self.assertEqual(
                 self._read_export(out), {"alpha.asm": "MOV EAX, 1", "beta.asm": "MOV EBX, 2"}
             )
-            snippet_delete(self.session, beta.checksum, quiet=True)
+            snippet_delete(self.session, require_value(beta).checksum, quiet=True)
             result = snippet_export(self.session, out)
             self.assertEqual(self._read_export(out), {"alpha.asm": "MOV EAX, 1"})
         self.assertEqual(result["num_removed"], 1)
@@ -455,8 +457,8 @@ class TestExportWrites(BaseDBTest):
             snippet_export(self.session, out)
             # Renaming the primary name changes the exported file name, so the
             # old one is stale: a re-run must not leave both.
-            snippet_name_add(self.session, alpha.checksum, "gamma", quiet=True)
-            snippet_name_remove(self.session, alpha.checksum, "alpha", quiet=True)
+            snippet_name_add(self.session, require_value(alpha).checksum, "gamma", quiet=True)
+            snippet_name_remove(self.session, require_value(alpha).checksum, "alpha", quiet=True)
             result = snippet_export(self.session, out)
             self.assertEqual(
                 self._read_export(out),

@@ -9,6 +9,7 @@ a stop signal land at that point every run instead of by chance.
 Usage: ``python tests/serve_held_handoff.py serve --stateless``.
 """
 
+import socket
 import socketserver
 import time
 
@@ -23,10 +24,12 @@ _held: list[bool] = []
 
 
 def _process_request_held(
-    self: socketserver.ThreadingMixIn, request: object, client_address: object
+    self: socketserver.ThreadingMixIn,
+    request: socket.socket | tuple[bytes, socket.socket],
+    client_address: tuple,
 ) -> None:
     """Start the handler thread, then stay in the handoff until shutdown is requested."""
-    _handoff(self, request, client_address)  # type: ignore[arg-type]
+    _handoff(self, request, client_address)
     if _held:
         return
     _held.append(True)

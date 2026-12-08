@@ -11,7 +11,11 @@ import os
 import tempfile
 import unittest
 
+from sqlalchemy.orm import Session as OrmSession
+from sqlmodel import col
+
 import resembl.models  # noqa: F401  (registers all tables with SQLModel.metadata)
+from tests import require_value
 
 try:
     import duckdb  # noqa: F401
@@ -128,7 +132,7 @@ class TestDuckDBIntegration(unittest.TestCase):
             rows,
         )
         self.session.commit()
-        count = self.session.exec(select(func.count(LSHBucket.band))).one()
+        count = self.session.exec(select(func.count(col(LSHBucket.band)))).one()
         self.assertEqual(count, 2500)
 
         # Incremental variant with conflict handling: duplicates are no-ops.
@@ -139,7 +143,7 @@ class TestDuckDBIntegration(unittest.TestCase):
             rows[:100],
         )
         self.session.commit()
-        count = self.session.exec(select(func.count(LSHBucket.band))).one()
+        count = self.session.exec(select(func.count(col(LSHBucket.band)))).one()
         self.assertEqual(count, 2500)
 
     def test_add_batch_tricky_content_roundtrips(self):
@@ -160,12 +164,12 @@ class TestDuckDBIntegration(unittest.TestCase):
         result = snippet_add_batch(self.session, [x for x in items if x])
         self.assertEqual(result["added"], 2)
 
-        stored = snippet_get(self.session, items[0][0])
-        self.assertIsNotNone(stored)
+        stored = snippet_get(self.session, require_value(items[0])[0])
+        assert stored is not None
         self.assertEqual(stored.code, tricky_code)
         self.assertIn(tricky_name, stored.name_list)
         # Binary payload survived verbatim (blob via FROM_HEX).
-        self.assertEqual(stored.minhash, items[0][3])
+        self.assertEqual(stored.minhash, require_value(items[0])[3])
 
     def test_literal_builder_roundtrips_arbitrary_text(self):
         """Randomized round-trip through the DuckDB SQL literal builder.
@@ -216,8 +220,8 @@ class TestDuckDBIntegration(unittest.TestCase):
             # Hypothesis shrinks toward degenerate values (e.g. an all-zeros
             # checksum), which can repeat across examples — clear any prior
             # row with this checksum so each example is self-contained.
-            self.session.execute(
-                sqltext("DELETE FROM snippet WHERE checksum = :c"), {"c": checksum}
+            OrmSession.execute(
+                self.session, sqltext("DELETE FROM snippet WHERE checksum = :c"), {"c": checksum}
             )
             self.session.commit()
             # snippet.collection is a foreign key to collection.name, so a
@@ -225,7 +229,8 @@ class TestDuckDBIntegration(unittest.TestCase):
             # examples may reuse the same name, hence the duplicate guard.
             if col is not None:
                 try:
-                    self.session.execute(
+                    OrmSession.execute(
+                        self.session,
                         sqltext(
                             "INSERT INTO collection (name, description, created_at) "
                             "VALUES (:n, '', '2024-01-01T00:00:00+00:00')"
@@ -253,7 +258,8 @@ class TestDuckDBIntegration(unittest.TestCase):
                 ],
             )
             self.session.commit()
-            row = self.session.exec(
+            row = OrmSession.execute(
+                self.session,
                 sqltext("SELECT names, code, minhash, collection FROM snippet WHERE checksum = :c"),
                 params={"c": checksum},
             ).one()

@@ -3,6 +3,7 @@
 import os
 import re
 import unittest
+from typing import Any, cast
 
 from resembl.core import (
     BRANCH_INSTRUCTIONS,
@@ -22,6 +23,7 @@ from resembl.core import (
     snippet_prepare,
     string_checksum,
 )
+from tests import require_value
 
 # Path to the real test ASM file
 TEST_DATA_DIR = os.path.join(os.path.dirname(__file__), "test_data")
@@ -146,7 +148,7 @@ class TestScoreHybrid(unittest.TestCase):
             ((0.5, 50.0), {"jaccard_weight": float("nan")}),
         ]:
             with self.assertRaises(ValueError):
-                score_hybrid(*args, **kwargs)
+                cast("Any", score_hybrid)(*args, **kwargs)
 
     def test_asymmetric_scores(self):
         """Jaccard high, Levenshtein low."""
@@ -172,7 +174,7 @@ class TestScoreHybrid(unittest.TestCase):
             ((None, 50.0), {}),
         ]:
             with self.assertRaises(ValueError):
-                score_hybrid(*args, **kwargs)
+                cast("Any", score_hybrid)(*args, **kwargs)
 
 
 # CFG Extraction
@@ -439,8 +441,8 @@ class TestSnippetCompareNewMetrics(unittest.TestCase):
         tokens 4, CFG 1.0); raw Levenshtein is 600/7, so hybrid is
         0.4*100 + 0.6*(600/7) = 640/7.
         """
-        s1 = snippet_add(self.session, "func1", "MOV EAX, 1\nRET")
-        s2 = snippet_add(self.session, "func2", "MOV EBX, 2\nRET")
+        s1 = require_value(snippet_add(self.session, "func1", "MOV EAX, 1\nRET"))
+        s2 = require_value(snippet_add(self.session, "func2", "MOV EBX, 2\nRET"))
         result = snippet_compare(self.session, s1.checksum, s2.checksum)
 
         self.assertIsNotNone(result)

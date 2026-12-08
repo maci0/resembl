@@ -15,7 +15,7 @@ import os
 import random
 import threading
 
-from sqlmodel import Session, func, select
+from sqlmodel import Session, col, func, select
 
 from .models import Snippet
 from .scoring import (
@@ -180,7 +180,7 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
     """
     if sample_size < 1:
         raise ValueError(f"sample_size must be at least 1, got {sample_size!r}")
-    count = session.exec(select(func.count(Snippet.checksum))).one()  # type: ignore[arg-type]
+    count = session.exec(select(func.count(col(Snippet.checksum)))).one()  # type: ignore[arg-type]
     if count < 2:
         return 1.0
 
@@ -259,7 +259,7 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
 def db_stats(session: Session) -> dict:
     """Return a dictionary of database statistics."""
     num_snippets = session.exec(
-        select(func.count(Snippet.checksum))  # type: ignore[arg-type]
+        select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
     ).one()
     if num_snippets == 0:
         return {

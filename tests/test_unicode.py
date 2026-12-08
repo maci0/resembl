@@ -23,6 +23,7 @@ from unittest.mock import patch
 import typer.main
 from sqlalchemy import func
 from sqlmodel import Session, SQLModel, create_engine, select
+from typer.core import TyperGroup, TyperOption
 
 from resembl import cli
 from resembl.core import (
@@ -42,6 +43,7 @@ from resembl.core import (
 from resembl.models import Collection, Snippet
 from resembl.paths import console_utf8_reconfigure
 from resembl.scoring import code_tokenize, normalize_unicode
+from tests import require_value
 
 #: The same assembly snippet written two ways: ``café`` precomposed (NFC)
 #: and ``cafe`` + U+0301 combining acute (NFD).  macOS produces the second
@@ -132,8 +134,8 @@ class TestSnippetRoundTrip(_InMemoryDbTestCase):
 
     def test_adding_both_spellings_stores_one_snippet(self):
         first = snippet_add(self.session, "nfc", _NFC_CODE)
-        second = snippet_add(self.session, "nfd", _NFD_CODE)
-        self.assertIsNotNone(first)
+        second = require_value(snippet_add(self.session, "nfd", _NFD_CODE))
+        assert first is not None
         self.assertEqual(first.checksum, second.checksum)
         self.assertEqual(
             self.session.exec(select(func.count()).select_from(Snippet)).one(),
@@ -141,18 +143,18 @@ class TestSnippetRoundTrip(_InMemoryDbTestCase):
         )
 
     def test_stored_code_is_the_normalized_form_that_was_hashed(self):
-        snippet = snippet_add(self.session, "nfd", _NFD_CODE)
+        snippet = require_value(snippet_add(self.session, "nfd", _NFD_CODE))
         self.assertEqual(snippet.code, normalize_unicode(_NFD_CODE))
 
     def test_prepare_normalizes_name_and_code(self):
-        checksum, name, code, _minhash = snippet_prepare("cafe\u0301", _NFD_CODE, 3)
+        checksum, name, code, _minhash = require_value(snippet_prepare("cafe\u0301", _NFD_CODE, 3))
         self.assertEqual(checksum, string_checksum(_NFC_CODE))
         self.assertEqual(name, "café")
         self.assertEqual(code, _NFC_CODE)
 
     def test_nfd_name_spelling_is_idempotent_against_an_nfc_one(self):
         """macOS hands back NFD names; adding the NFD spelling must not alias twice."""
-        snippet = snippet_add(self.session, "café", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "café", "MOV EAX, 1"))
         snippet_name_add(self.session, snippet.checksum, "second")
         same = snippet_name_add(self.session, snippet.checksum, "cafe\u0301")
         self.assertEqual(snippet.name_list, ["café", "second"])
@@ -162,14 +164,14 @@ class TestSnippetRoundTrip(_InMemoryDbTestCase):
         self.assertIsNotNone(snippet_name_remove(self.session, snippet.checksum, "café"))
 
     def test_tags_collapse_the_same_way(self):
-        snippet = snippet_add(self.session, "s", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "s", "MOV EAX, 1"))
         snippet_tag_add(self.session, snippet.checksum, "café")
         snippet_tag_add(self.session, snippet.checksum, "café")
         self.assertEqual(snippet.tag_list, ["café"])
 
     def test_tag_add_is_idempotent_against_a_legacy_nfd_tag(self):
         """A tag stored decomposed must not gain a composed twin."""
-        snippet = snippet_add(self.session, "s", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "s", "MOV EAX, 1"))
         snippet.tags = json.dumps(["cafe\u0301"])
         self.session.add(snippet)
         self.session.commit()
@@ -179,7 +181,7 @@ class TestSnippetRoundTrip(_InMemoryDbTestCase):
         self.assertEqual(len(result.tag_list), 1)
 
     def test_tag_remove_accepts_nfc_against_a_legacy_nfd_tag(self):
-        snippet = snippet_add(self.session, "s", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "s", "MOV EAX, 1"))
         snippet.tags = json.dumps(["cafe\u0301"])
         self.session.add(snippet)
         self.session.commit()
@@ -191,6 +193,7 @@ class TestSnippetRoundTrip(_InMemoryDbTestCase):
     def test_readding_code_does_not_alias_a_legacy_nfd_name(self):
         """Re-adding stored code under its composed name adds no second alias."""
         snippet = snippet_add(self.session, "unused", "MOV EAX, 1")
+        assert snippet is not None
         snippet.names = json.dumps(["cafe\u0301"])
         self.session.add(snippet)
         self.session.commit()
@@ -202,8 +205,8 @@ class TestSnippetRoundTrip(_InMemoryDbTestCase):
     def test_astral_and_combining_characters_survive_the_round_trip(self):
         code = 'db "\U0001f600é", 0'
         snippet = snippet_add(self.session, "\U0001f600-combining", code)
-        self.assertIsNotNone(snippet)
-        stored = snippet_get(self.session, snippet.checksum)
+        assert snippet is not None
+        stored = require_value(snippet_get(self.session, snippet.checksum))
         self.assertEqual(stored.code, code)
         self.assertEqual(stored.name_list, ["\U0001f600-combining"])
 
@@ -315,7 +318,7 @@ class TestNameSearch(_InMemoryDbTestCase):
         """The pattern macOS and a copy-paste hand over: the base letter plus
         a combining acute, a sequence no stored row contains."""
         snippet = snippet_add(self.session, "café", "MOV EAX, 1")
-        self.assertIsNotNone(snippet)
+        assert snippet is not None
         found = snippet_search_by_name(self.session, "cafe\u0301")
         self.assertEqual([s.checksum for s in found], [snippet.checksum])
 
@@ -326,13 +329,14 @@ class TestNameSearch(_InMemoryDbTestCase):
     def test_search_is_case_insensitive(self):
         """The documented search is case-insensitive, verification included."""
         snippet = snippet_add(self.session, "café", "MOV EAX, 1")
-        self.assertIsNotNone(snippet)
+        assert snippet is not None
         found = snippet_search_by_name(self.session, "CAFÉ")
         self.assertEqual([s.checksum for s in found], [snippet.checksum])
 
     def test_search_finds_a_name_stored_before_normalization(self):
         """A legacy decomposed row must be reachable, not just verifiable."""
-        snippet = snippet_add(self.session, "unused", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "unused", "MOV EAX, 1"))
+        assert snippet is not None
         snippet.names = json.dumps(["cafe\u0301"])
         self.session.add(snippet)
         self.session.commit()
@@ -344,16 +348,16 @@ class TestNameSearch(_InMemoryDbTestCase):
         ``json.dumps`` escapes every non-ASCII character, so the character
         itself matches no row."""
         snippet = snippet_add(self.session, "café", "MOV EAX, 1")
-        self.assertIsNotNone(snippet)
+        assert snippet is not None
         found = Snippet.get_by_name(self.session, "café")
-        self.assertIsNotNone(found)
+        assert found is not None
         self.assertEqual(found.checksum, snippet.checksum)
 
     def test_a_name_lookup_still_finds_a_name_with_a_quote(self):
         snippet = snippet_add(self.session, 'say "hi"', "MOV EAX, 1")
-        self.assertIsNotNone(snippet)
+        assert snippet is not None
         found = Snippet.get_by_name(self.session, 'say "hi"')
-        self.assertIsNotNone(found)
+        assert found is not None
         self.assertEqual(found.checksum, snippet.checksum)
 
 
@@ -370,9 +374,11 @@ class TestEncodingBoundaries(unittest.TestCase):
         as, and a file outside the local code page is refused outright.
         """
         command = typer.main.get_command(cli.app)
+        assert isinstance(command, TyperGroup)
         for name in ("find", "find-batch"):
             sub = command.commands[name]
             file_param = next(p for p in sub.params if p.name == "file")
+            assert isinstance(file_param, TyperOption)
             self.assertEqual(file_param.type_descriptor.parameter_info.encoding, "utf-8", name)
 
     def test_a_utf8_query_file_matches_the_imported_snippet(self):

@@ -22,7 +22,7 @@ import sys
 import tomllib
 import urllib.error
 import urllib.request
-from typing import NoReturn
+from typing import NoReturn, Protocol
 
 from .paths import (
     ascii_fold_lower,
@@ -48,7 +48,11 @@ from .paths import (
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
-def _read_bounded_response(response: object, limit: int = _MAX_RESPONSE_BYTES) -> bytes:
+class _Readable(Protocol):
+    def read(self, size: int, /) -> bytes: ...
+
+
+def _read_bounded_response(response: _Readable, limit: int = _MAX_RESPONSE_BYTES) -> bytes:
     """Read up to *limit* bytes from *response*, refusing an oversize body.
 
     ``response.read()`` with no size would buffer an unbounded body
@@ -59,7 +63,7 @@ def _read_bounded_response(response: object, limit: int = _MAX_RESPONSE_BYTES) -
     chunks: list[bytes] = []
     total = 0
     while True:
-        chunk = response.read(65536)  # type: ignore[attr-defined]
+        chunk = response.read(65536)
         if not chunk:
             break
         total += len(chunk)

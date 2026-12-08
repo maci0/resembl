@@ -15,9 +15,12 @@ import unittest
 import zoneinfo
 from contextvars import Context
 from datetime import datetime
+from typing import cast
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+import typer
+from click import Command
 from click.testing import CliRunner
 from sqlmodel import Session, SQLModel, create_engine, select
 from typer.main import get_command
@@ -27,6 +30,7 @@ from resembl.cli import _format_created_at, _zone_get
 from resembl.core import snippet_add
 from resembl.models import Snippet
 from resembl.paths import terminal_text_clean
+from tests import require_value
 
 
 class BaseCLITest(unittest.TestCase):
@@ -61,7 +65,7 @@ class BaseCLITest(unittest.TestCase):
             try:
                 result = Context().run(
                     CliRunner().invoke,
-                    self.cli_command,
+                    cast("Command", self.cli_command),
                     args,
                     input=input_data,
                     env=env,
@@ -182,7 +186,7 @@ class TestCLICommands(BaseCLITest):
         self.assertEqual(result.returncode, 0, result.stderr)
         with Session(self.engine) as session:
             self.assertEqual(fingerprint_perm_get(session), 64)
-            blob = Snippet.get_by_name(session, "test_snippet").minhash
+            blob = require_value(Snippet.get_by_name(session, "test_snippet")).minhash
             self.assertEqual(minhash_num_perm(blob), 64)
 
     def test_find_rejects_invalid_config_num_permutations(self):
@@ -225,8 +229,8 @@ class TestCLICommands(BaseCLITest):
         with Session(self.engine) as session:
             snippet_add(session, "first", "MOV EAX, 1\nADD EAX, 2\nRET")
             snippet_add(session, "second", "MOV EAX, 1\nADD EAX, 2\nPUSH EBX\nRET")
-            first = Snippet.get_by_name(session, "first").checksum
-            second = Snippet.get_by_name(session, "second").checksum
+            first = require_value(Snippet.get_by_name(session, "first")).checksum
+            second = require_value(Snippet.get_by_name(session, "second")).checksum
         with tempfile.TemporaryDirectory() as cfgdir:
             with open(os.path.join(cfgdir, "config.toml"), "w", encoding="utf-8") as f:
                 f.write("jaccard_weight = 0.8\n")
@@ -256,7 +260,7 @@ class TestCLICommands(BaseCLITest):
         from resembl.scoring import minhash_num_perm
 
         with Session(self.engine) as session:
-            snippet = Snippet.get_by_name(session, "test_snippet")
+            snippet = require_value(Snippet.get_by_name(session, "test_snippet"))
             prepared = snippet_prepare("test_snippet", snippet.code, 3, 64)
             assert prepared is not None
             snippet.minhash = prepared[3]
@@ -267,14 +271,14 @@ class TestCLICommands(BaseCLITest):
         self.assertIn("Re-indexing Complete", result.stdout)
         with Session(self.engine) as session:
             self.assertEqual(fingerprint_perm_get(session), 128)
-            blob = Snippet.get_by_name(session, "test_snippet").minhash
+            blob = require_value(Snippet.get_by_name(session, "test_snippet")).minhash
             self.assertEqual(minhash_num_perm(blob), 128)
 
     def test_delete_by_checksum_with_confirmation(self):
         """Removing a snippet by checksum after confirmation should update the database."""
         with Session(self.engine) as session:
             snippet = Snippet.get_by_name(session, "test_snippet")
-            self.assertIsNotNone(snippet)
+            assert snippet is not None
             checksum = snippet.checksum
 
         rm_result = self.run_command(f"rm --force {checksum}")
@@ -298,7 +302,7 @@ class TestCLICommands(BaseCLITest):
         from resembl.core import db_verify_backup
 
         with Session(self.engine) as session:
-            checksum = Snippet.get_by_name(session, "test_snippet").checksum
+            checksum = require_value(Snippet.get_by_name(session, "test_snippet")).checksum
         backup_dir = os.path.join(os.path.dirname(self.db_name), "pre-delete")
         try:
             result = self.run_command(f"rm --force --backup-dir {backup_dir} {checksum}")
@@ -329,7 +333,7 @@ class TestCLICommands(BaseCLITest):
     def test_rm_no_backup_writes_no_backup(self):
         """``rm --no-backup`` skips the pre-delete backup entirely."""
         with Session(self.engine) as session:
-            checksum = Snippet.get_by_name(session, "test_snippet").checksum
+            checksum = require_value(Snippet.get_by_name(session, "test_snippet")).checksum
         backup_dir = os.path.join(os.path.dirname(self.db_name), "pre-delete-none")
         result = self.run_command(f"rm --force --no-backup --backup-dir {backup_dir} {checksum}")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -410,21 +414,21 @@ class TestCLICommands(BaseCLITest):
         """Test the name add and remove commands."""
         with Session(self.engine) as session:
             snippet = Snippet.get_by_name(session, "test_snippet")
-            self.assertIsNotNone(snippet)
+            assert snippet is not None
             checksum = snippet.checksum
 
         result = self.run_command(f"name add {checksum} new_name")
         self.assertEqual(result.returncode, 0)
 
         with Session(self.engine) as session:
-            snippet = Snippet.get_by_checksum(session, checksum)
+            snippet = require_value(Snippet.get_by_checksum(session, checksum))
             self.assertIn("new_name", snippet.name_list)
 
         result = self.run_command(f"name remove {checksum} new_name")
         self.assertEqual(result.returncode, 0)
 
         with Session(self.engine) as session:
-            snippet = Snippet.get_by_checksum(session, checksum)
+            snippet = require_value(Snippet.get_by_checksum(session, checksum))
             self.assertNotIn("new_name", snippet.name_list)
 
     def test_failed_mutations_exit_nonzero_in_every_mode(self):
@@ -684,7 +688,9 @@ class TestCLIOptions(BaseCLITest):
             s1 = Snippet.get_by_name(session, "test_snippet")
             s2 = Snippet.get_by_name(session, "snippet2")
 
-        result = self.run_command(f"--no-color compare {s1.checksum} {s2.checksum}")
+        result = self.run_command(
+            f"--no-color compare {require_value(s1).checksum} {require_value(s2).checksum}"
+        )
         self.assertEqual(result.returncode, 0)
         self.assertNotIn("\033[1m", result.stdout)
 
@@ -1099,13 +1105,17 @@ class TestResolveChecksum(unittest.TestCase):
                 for garbage in ("%", "_", "%%", "_%", "%_"):
                     self.assertIsNone(cli._resolve_checksum(garbage), garbage)
                 # A literal underscore inside a longer garbage prefix too.
-                self.assertIsNone(cli._resolve_checksum(f"{snippet.checksum[:4]}_%"))
+                self.assertIsNone(cli._resolve_checksum(f"{require_value(snippet).checksum[:4]}_%"))
                 # Real prefixes keep resolving.
-                self.assertEqual(cli._resolve_checksum(snippet.checksum[:8]), snippet.checksum)
+                self.assertEqual(
+                    cli._resolve_checksum(require_value(snippet).checksum[:8]),
+                    require_value(snippet).checksum,
+                )
             finally:
-                cli.state.session = old_session
                 if old_session is None:
                     del cli.state.session
+                else:
+                    cli.state.session = old_session
 
 
 class _StubContext:
@@ -1146,7 +1156,9 @@ class TestSessionLifecycle(unittest.TestCase):
             patch.object(cli, "db_create"),
             patch("resembl.database.get_engine"),
         ):
-            cli.app_callback(_StubContext(), False, False, False, None, False, None)
+            cli.app_callback(
+                cast("typer.Context", _StubContext()), False, False, False, None, False, None
+            )
         return session
 
     def test_a_new_callback_closes_the_previous_session(self):

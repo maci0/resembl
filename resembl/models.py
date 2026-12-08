@@ -9,7 +9,7 @@ from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING
 
 from sqlalchemy import Column, ForeignKey, Index, Integer, String, Text
-from sqlmodel import Field, Session, SQLModel, select
+from sqlmodel import Field, Session, SQLModel, col, select
 
 # Re-exported for external backward compatibility only
 # (`from resembl.models import minhash_pack` keeps working); modules inside
@@ -203,7 +203,7 @@ class SnippetVersion(SQLModel, table=True):
         stmt = (
             select(cls)
             .where(cls.snippet_checksum == checksum)
-            .order_by(cls.created_at.desc(), cls.id.desc())  # type: ignore[attr-defined, union-attr]
+            .order_by(col(cls.created_at).desc(), col(cls.id).desc())
         )
         if limit is not None:
             stmt = stmt.limit(limit)
@@ -286,7 +286,7 @@ class Snippet(SQLModel, table=True):
             # (the first verified candidate still wins).
             candidates = session.exec(
                 select(cls.checksum, cls.names).where(
-                    cls.names.like(f'%"{literal}"%', escape="\\")  # type: ignore[attr-defined]
+                    col(cls.names).like(f'%"{literal}"%', escape="\\")
                 )
             ).yield_per(1000)
             # The query is already NFC.  ASCII is NFC as well, so composing

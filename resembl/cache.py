@@ -18,7 +18,8 @@ import os
 from collections.abc import Callable
 
 from sqlalchemy.exc import OperationalError
-from sqlmodel import Session, func, select, text
+from sqlalchemy.orm import Session as OrmSession
+from sqlmodel import Session, col, func, select, text
 
 from .clock import _retry_sleep
 from .lsh import (
@@ -188,11 +189,11 @@ def _build_once(
 
     is_sqlite = session.get_bind().dialect.name == "sqlite"
     if is_sqlite:
-        session.execute(text("DROP INDEX IF EXISTS ix_lsh_bucket_checksum"))
+        OrmSession.execute(session, text("DROP INDEX IF EXISTS ix_lsh_bucket_checksum"))
         # Random bucket inserts into a large b-tree thrash the default 8 MiB
         # page cache; a few hundred MiB keeps the active index pages resident
         # during the build.  Soft upper bound — SQLite does not preallocate.
-        session.execute(text("PRAGMA cache_size=-262144"))
+        OrmSession.execute(session, text("PRAGMA cache_size=-262144"))
         session.commit()
 
     # The build's rows are unique by construction; DuckDB's ON CONFLICT
@@ -205,7 +206,7 @@ def _build_once(
     band_rows: list[list[tuple[str, str]]] = [[] for _ in range(lsh.b)]
 
     total_snippets = session.exec(
-        select(func.count(Snippet.checksum))  # type: ignore[arg-type]
+        select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
     ).one()
     processed = 0
     skipped_corrupt = 0
@@ -244,8 +245,9 @@ def _build_once(
         )
 
     if is_sqlite:
-        session.execute(
-            text("CREATE INDEX IF NOT EXISTS ix_lsh_bucket_checksum ON lsh_bucket (checksum)")
+        OrmSession.execute(
+            session,
+            text("CREATE INDEX IF NOT EXISTS ix_lsh_bucket_checksum ON lsh_bucket (checksum)"),
         )
         session.commit()
 

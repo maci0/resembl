@@ -8,6 +8,8 @@ server when ``RESEMBL_TEST_PG_URL`` is set.
 
 import unittest
 
+from sqlalchemy import inspect
+
 
 class _FakePreparer:
     """Minimal stand-in for a dialect's identifier preparer."""
@@ -148,10 +150,10 @@ class TestSchemaPortability(unittest.TestCase):
         }
         d = dialects[dialect]
         return (
-            str(CreateTable(LSHBucket.__table__).compile(dialect=d)),
-            str(CreateTable(Snippet.__table__).compile(dialect=d)),
-            str(CreateTable(Collection.__table__).compile(dialect=d)),
-            str(CreateTable(SnippetVersion.__table__).compile(dialect=d)),
+            str(CreateTable(inspect(LSHBucket).local_table).compile(dialect=d)),
+            str(CreateTable(inspect(Snippet).local_table).compile(dialect=d)),
+            str(CreateTable(inspect(Collection).local_table).compile(dialect=d)),
+            str(CreateTable(inspect(SnippetVersion).local_table).compile(dialect=d)),
         )
 
     def test_mysql_lsh_bucket_has_indexable_string_pk(self):
@@ -173,7 +175,7 @@ class TestSchemaPortability(unittest.TestCase):
 
         from resembl.models import SnippetVersion
 
-        index = next(iter(SnippetVersion.__table__.indexes))
+        index = next(iter(inspect(SnippetVersion).local_table.indexes))
         ddl = str(CreateIndex(index).compile(dialect=mysql.dialect()))
         self.assertIn("created_at(32)", ddl)
         for dialect in (postgresql.dialect(), sqlite.dialect()):

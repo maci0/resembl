@@ -5,7 +5,7 @@
 # interpreter and tool versions, which drift from uv.lock: a green commit then
 # fails remotely, or the reverse, and the local result stops predicting CI.
 # `pass_filenames: false` keeps each tool on the scope its own config declares
-# (ruff: the project; black: the project; mypy: `files` in pyproject.toml),
+# (ruff: the project; black: the project; ty: `include` in pyproject.toml),
 # which is also the scope CI runs.  `--locked` on every entry is what makes
 # "the project's own locked environment" true: plain `uv run` re-resolves and
 # rewrites uv.lock in the working tree when pyproject.toml has drifted, so the
@@ -42,14 +42,12 @@ repos:
         pass_filenames: false
         args: [--fix, --exit-non-zero-on-fix]
 
-    -   id: mypy
-        name: mypy
-        entry: uv run --locked mypy
+    -   id: ty
+        name: ty
+        entry: uv run --locked --extra dev ty check
         language: system
         types: [python]
         pass_filenames: false
-        # mypy's incremental cache is not safe against concurrent writers.
-        require_serial: true
 
     -   id: pylint
         name: pylint

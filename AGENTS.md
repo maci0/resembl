@@ -40,7 +40,7 @@ The pre-commit hooks run over the project rather than the staged files
 | ------ | ------------------ | -------------------------- |
 | black  | `uv run --locked black .`   | project                    |
 | ruff   | `uv run --locked ruff check --fix --exit-non-zero-on-fix` | project |
-| mypy  | `uv run --locked mypy`      | `files` in `pyproject.toml` |
+| ty  | `uv run --locked --extra dev ty check`      | `include` in `pyproject.toml` |
 | pylint | `uv run --locked pylint`    | `resembl/ tests/ fuzzers/ benchmarks/` |
 
 The same config also runs three mirror hooks: `check-yaml`,
@@ -53,7 +53,7 @@ The hooks run **no tests**. Before handing work over, run the full gate
 yourself:
 
 ```bash
-make check                         # hygiene, mypy, ruff, black --check, pylint, pytest
+make check                         # hygiene, ty, ruff, black --check, pylint, pytest
 make coverage                      # the same pytest-cov invocation the codecov workflow runs
 ```
 
@@ -69,9 +69,7 @@ it for any change under `service/`, and for a change to `/find-pinned`,
 
 Coverage may rise, never fall; CI reports the number to Codecov from
 `.github/workflows/coverage.yml`, so that file is the ratchet's record, not a
-local threshold. mypy's incremental cache is not safe against concurrent
-writers, which is why the mypy hook is `require_serial`; run these commands one
-at a time.
+local threshold.
 
 `make check` covers the source tree, not the artifacts. The `Build` workflow
 (`.github/workflows/build.yml`) is what covers those: it runs
@@ -249,3 +247,7 @@ dist-verify` builds twice and compares the sha256 sums.
 Push the tag, then confirm the published version imports and runs. A
 published version is immutable: something wrong means a new patch, never a
 re-upload.
+
+## Python type checking
+
+Use `ty` for local Python type checking. Run `uvx ty check` on the relevant paths from the project root, or `uv run ty check` if the project already pins `ty`.

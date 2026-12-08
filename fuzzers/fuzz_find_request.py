@@ -33,7 +33,7 @@ import io
 import json
 import math
 import sys
-from typing import Any
+from typing import Any, cast
 
 import atheris
 
@@ -143,7 +143,7 @@ def test_one_input(data):
     # A malformed body answers None, never an exception: the handler turns
     # that into a clean 400.
     parsed = _FindHandler._read_body(  # pylint: disable=protected-access
-        _StubHandler(content_length, body)
+        cast("_FindHandler", _StubHandler(content_length, body))
     )
     assert parsed is None or isinstance(
         parsed, dict

@@ -21,11 +21,14 @@ import tempfile
 import unicodedata
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from sqlalchemy import delete, update
+from sqlalchemy import select as orm_select
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, OperationalError
-from sqlmodel import Session, func, select, text
+from sqlalchemy.orm import Session as OrmSession
+from sqlmodel import Session, col, func, select, text
 
 if TYPE_CHECKING:
     from .minhash import MinHash
@@ -112,6 +115,7 @@ from .scoring import (  # noqa: F401
 #: for the compatibility surface ``from resembl.core import db_stats`` keeps
 #: working.
 # isort: split
+
 from .diagnostics import (  # noqa: F401
     SEED_ENV_VAR,
     db_calculate_average_similarity,
@@ -354,10 +358,15 @@ def _db_content_hash(session: Session) -> str:
     digest = hashlib.sha256()
     # Stream: the old ``.all()`` materialized every row (O(corpus) memory)
     # just to hash it.  Iterating the result keeps this O(1) extra memory.
-    rows = session.exec(
-        select(  # type: ignore[call-overload]
-            Snippet.checksum, Snippet.names, Snippet.tags, Snippet.collection, Snippet.minhash
-        ).order_by(Snippet.checksum)
+    rows = OrmSession.execute(
+        session,
+        orm_select(
+            col(Snippet.checksum),
+            col(Snippet.names),
+            col(Snippet.tags),
+            col(Snippet.collection),
+            col(Snippet.minhash),
+        ).order_by(col(Snippet.checksum)),
     ).yield_per(1000)
     for checksum, names, tags, collection, minhash in rows:
         for value in (checksum, names, tags, collection or ""):
@@ -783,7 +792,7 @@ def _snippets_by_checksums(session: Session, checksums: list[str]) -> dict[str, 
     result: dict[str, Snippet] = {}
     for chunk in _checksum_chunks(list(checksums)):
         for snippet in session.exec(
-            select(Snippet).where(Snippet.checksum.in_(chunk))  # type: ignore[attr-defined]
+            select(Snippet).where(col(Snippet.checksum).in_(chunk))  # type: ignore[attr-defined]
         ).all():
             result[snippet.checksum] = snippet
     return result
@@ -810,7 +819,18 @@ def _string_list_or_none(raw: str | None) -> list[str] | None:
     return value if isinstance(value, list) and all(isinstance(i, str) for i in value) else None
 
 
-def _source_lists_or_none(source_snippet: Snippet) -> tuple[list[str], list[str]] | None:
+class _SnippetMetadata(Protocol):
+    @property
+    def names(self) -> str: ...
+
+    @property
+    def tags(self) -> str: ...
+
+    @property
+    def checksum(self) -> str: ...
+
+
+def _source_lists_or_none(source_snippet: _SnippetMetadata) -> tuple[list[str], list[str]] | None:
     """Return a merge source's ``(names, tags)``, or ``None`` if either is corrupt.
 
     Both columns are written into the destination (tags verbatim, names
@@ -840,7 +860,7 @@ def _snippet_minhashes_by_checksums(session: Session, checksums: list[str]) -> d
     for chunk in _checksum_chunks(list(checksums)):
         for row in session.exec(
             select(Snippet.checksum, Snippet.minhash).where(
-                Snippet.checksum.in_(chunk)  # type: ignore[attr-defined]
+                col(Snippet.checksum).in_(chunk)  # type: ignore[attr-defined]
             )
         ).all():
             result[row[0]] = row[1]
@@ -853,7 +873,7 @@ def _snippet_codes_by_checksums(session: Session, checksums: list[str]) -> dict[
     for chunk in _checksum_chunks(list(checksums)):
         for row in session.exec(
             select(Snippet.checksum, Snippet.code).where(
-                Snippet.checksum.in_(chunk)  # type: ignore[attr-defined]
+                col(Snippet.checksum).in_(chunk)  # type: ignore[attr-defined]
             )
         ).all():
             result[row[0]] = row[1]
@@ -944,7 +964,7 @@ def _insert_snippet_rows(
         return
     if dialect != "duckdb":
         for i in range(0, len(rows), batch_size):
-            session.execute(text(_SNIPPET_INSERT_SQL), params=rows[i : i + batch_size])
+            OrmSession.execute(session, text(_SNIPPET_INSERT_SQL), params=rows[i : i + batch_size])
         return
     for i in range(0, len(rows), batch_size):
         values = ",".join(
@@ -962,7 +982,7 @@ def _insert_snippet_rows(
 
 def snippet_add_batch(
     session: Session,
-    prepared_items: list[tuple[str, str, str, bytes]],
+    prepared_items: Sequence[tuple[str, str, str, bytes]],
     batch_size: int = 500,
     ngram_size: int = 3,
     num_perm: int = NUM_PERMUTATIONS,
@@ -991,7 +1011,7 @@ def snippet_add_batch(
 
 def _snippet_add_batch_locked(
     session: Session,
-    prepared_items: list[tuple[str, str, str, bytes]],
+    prepared_items: Sequence[tuple[str, str, str, bytes]],
     batch_size: int = 500,
     ngram_size: int = 3,
     num_perm: int = NUM_PERMUTATIONS,
@@ -1346,7 +1366,7 @@ def snippet_find_matches(
         if not build_missing:
             raise IndexMissingError("the stored fingerprints need a reindex")
         num_snippets = session.exec(
-            select(func.count(Snippet.checksum))  # type: ignore[arg-type]
+            select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
         ).one()
         reindex_result = db_reindex(
             session,
@@ -1484,7 +1504,7 @@ def snippet_find_matches(
 #: numpy pass still runs wide (SIMD pays off well past a few hundred rows),
 #: small enough that peak memory is a function of this constant rather than
 #: of the corpus.
-_FIND_CANDIDATE_CHUNK = 20_000
+_FIND_CANDIDATE_CHUNK: int = 20_000
 
 
 def _find_candidate_jaccards(
@@ -1652,8 +1672,9 @@ def _snippet_delete_locked(session: Session, checksum: str, quiet: bool = False)
     # Version history dies with its snippet (the foreign key without a
     # database-level cascade — DuckDB's FK parser rejects ON DELETE
     # actions — so the cleanup is explicit and in the same transaction).
-    session.execute(
-        delete(SnippetVersion).where(SnippetVersion.snippet_checksum == checksum)  # type: ignore[arg-type]
+    OrmSession.execute(
+        session,
+        delete(SnippetVersion).where(col(SnippetVersion.snippet_checksum) == checksum),  # type: ignore[arg-type]
     )
     session.delete(snippet)
     session.commit()
@@ -1846,7 +1867,7 @@ def _db_reindex(
 
     start_time = monotonic_now()
     num_snippets = session.exec(
-        select(func.count(Snippet.checksum))  # type: ignore[arg-type]
+        select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
     ).one()
 
     if num_snippets == 0:
@@ -2060,17 +2081,22 @@ def snippet_compare(
 
 _SNIPPET_LIST_DEFAULT_LIMIT = 1000
 
+
 #: Sentinel for ``snippet_list``'s ``limit``: distinguishes "not given"
 #: (apply :data:`_SNIPPET_LIST_DEFAULT_LIMIT`) from an explicit
 #: ``limit=None`` (unbounded, historical behavior).
-_SNIPPET_LIST_LIMIT_UNSET = object()
+class _SnippetListLimitUnset:
+    pass
+
+
+_SNIPPET_LIST_LIMIT_UNSET = _SnippetListLimitUnset()
 
 
 def snippet_list(
     session: Session,
     start: int = 0,
     end: int | None = None,
-    limit: int | None = _SNIPPET_LIST_LIMIT_UNSET,  # type: ignore[assignment]
+    limit: int | _SnippetListLimitUnset | None = _SNIPPET_LIST_LIMIT_UNSET,
 ) -> list[Snippet]:
     """List snippets, optionally within a given half-open ``[start, end)`` range.
 
@@ -2111,7 +2137,7 @@ def snippet_list(
                 select(Snippet).order_by(Snippet.checksum).offset(start).limit(limit)
             ).all()
         )
-    if limit is _SNIPPET_LIST_LIMIT_UNSET:
+    if isinstance(limit, _SnippetListLimitUnset):
         limit = _SNIPPET_LIST_DEFAULT_LIMIT
     if limit is not None and limit <= 0:
         return []
@@ -2651,7 +2677,7 @@ def db_verify(session: Session) -> dict:
     only when ``issues`` is non-empty.
     """
     num_snippets = session.exec(
-        select(func.count(Snippet.checksum))  # type: ignore[arg-type]
+        select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
     ).one()
     warnings: list[str] = []
     issues: list[str] = []
@@ -2690,7 +2716,7 @@ def db_verify(session: Session) -> dict:
                 # consistent index, and the scan is 1/b of the full count
                 # (~100ms -> ~4ms at 500k, minutes -> seconds at billions).
                 band0 = session.exec(
-                    select(func.count(LSHBucket.checksum)).where(  # type: ignore[arg-type]
+                    select(func.count(col(LSHBucket.checksum))).where(  # type: ignore[arg-type]
                         LSHBucket.band == 0
                     )
                 ).one()
@@ -2744,7 +2770,7 @@ def db_clean(session: Session) -> dict:
 
         # 2. Vacuum the database to reclaim space (SQLite only).
         if session.get_bind().dialect.name == "sqlite":
-            session.execute(text("VACUUM"))
+            OrmSession.execute(session, text("VACUUM"))
             session.commit()
             vacuum_success = True
 
@@ -2831,8 +2857,9 @@ def db_restore(session: Session, backup_path: str, dest_path: str | None = None)
         pass
     try:
         bind = session.get_bind()
-        if hasattr(bind, "dispose"):
-            bind.dispose()
+        dispose = getattr(bind, "dispose", None)
+        if callable(dispose):
+            dispose()
     except Exception:
         pass
     dest_dir = os.path.dirname(dest_abs) or "."
@@ -2968,8 +2995,6 @@ def db_backup(session: Session, backup_dir: str, *, keep: int = 7) -> dict:
     if keep < 1:
         raise ValueError("keep must be at least 1")
     bind = session.get_bind()
-    # ``get_bind`` on a Session always returns an Engine in this codebase;
-    # mypy models it as ``Engine | Connection``, so narrow by attribute.
     if not hasattr(bind, "dialect") or bind.dialect.name != "sqlite":
         backend = getattr(getattr(bind, "dialect", None), "name", "unknown")
         raise ValueError(
@@ -3029,7 +3054,7 @@ def db_backup(session: Session, backup_dir: str, *, keep: int = 7) -> dict:
         check = db_verify_backup(session, reused)
         if check["ok"]:
             try:
-                num_snippets = session.exec(select(func.count(Snippet.checksum))).one()  # type: ignore[arg-type]
+                num_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()  # type: ignore[arg-type]
             except Exception as e:
                 # As in the fresh-backup path below: never fabricate a 0 count,
                 # which db_verify_backup reads as an empty database.
@@ -3082,7 +3107,7 @@ def db_backup(session: Session, backup_dir: str, *, keep: int = 7) -> dict:
     # live file and its sidecars, which a path-only check would miss.
     live_path = ""
     try:
-        row = session.execute(text("PRAGMA database_list")).first()
+        row = OrmSession.execute(session, text("PRAGMA database_list")).first()
         if row is not None and len(row) > 2 and row[2]:
             live_path = os.path.realpath(str(row[2]))
     except Exception as exc:
@@ -3125,7 +3150,9 @@ def db_backup(session: Session, backup_dir: str, *, keep: int = 7) -> dict:
                 )
         except OSError as e:
             logger.warning("db_backup: could not check backup filesystem: %s", e)
-    dbapi_connection = bind.raw_connection()  # type: ignore[union-attr]
+    if not isinstance(bind, Engine):
+        raise ValueError("db_backup requires an engine-bound session")
+    dbapi_connection = bind.raw_connection()
     if dbapi_connection is None:
         raise ValueError("db_backup: no database connection available")
     try:
@@ -3190,7 +3217,7 @@ def db_backup(session: Session, backup_dir: str, *, keep: int = 7) -> dict:
 
     count_known = True
     try:
-        num_snippets = session.exec(select(func.count(Snippet.checksum))).one()  # type: ignore[arg-type]
+        num_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()  # type: ignore[arg-type]
     except Exception as e:
         # The backup file itself is complete; only the count is unknown.  A
         # 0 would be read as "empty database" by db_verify_backup and fail a
@@ -3378,7 +3405,7 @@ def _db_backup_prune(backup_dir: str, keep: int, *, preserve: str | None = None)
 
 
 def db_verify_backup(
-    session: Session, backup_path: str, *, max_age_days: float | None = None
+    session: Session | None, backup_path: str, *, max_age_days: float | None = None
 ) -> dict:
     """Check that *backup_path* opens and holds the data its manifest promised.
 
@@ -3713,10 +3740,11 @@ def collection_delete(session: Session, name: str, quiet: bool = False) -> bool:
     # member's full row (the ``code`` column dominates the table) through the
     # ORM just to null one column, and issued one UPDATE per row on flush —
     # quadratic round-trip pressure for a large collection.
-    session.execute(
+    OrmSession.execute(
+        session,
         update(Snippet)
-        .where(Snippet.collection == name)  # type: ignore[arg-type]
-        .values(collection=None)
+        .where(col(Snippet.collection) == name)  # type: ignore[arg-type]
+        .values(collection=None),
     )
 
     session.delete(collection)
@@ -3737,9 +3765,9 @@ def collection_list(session: Session) -> list[dict]:
         session.exec(
             select(
                 Snippet.collection,
-                func.count(Snippet.checksum),  # type: ignore[arg-type]
+                func.count(col(Snippet.checksum)),  # type: ignore[arg-type]
             )
-            .where(Snippet.collection.is_not(None))  # type: ignore[union-attr]
+            .where(col(Snippet.collection).is_not(None))  # type: ignore[union-attr]
             .group_by(Snippet.collection)
         ).all()
     )
@@ -3822,7 +3850,7 @@ def snippet_version_list(
             SnippetVersion.created_at,
         )
         .where(SnippetVersion.snippet_checksum == checksum)
-        .order_by(SnippetVersion.created_at.desc(), SnippetVersion.id.desc())  # type: ignore[attr-defined, union-attr]
+        .order_by(col(SnippetVersion.created_at).desc(), col(SnippetVersion.id).desc())  # type: ignore[attr-defined, union-attr]
     )
     if limit is not None:
         if limit <= 0:
