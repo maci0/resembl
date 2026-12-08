@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [7.0.1] - 2026-12-09
+
+### Changed
+
+- The type gate runs `ty` instead of mypy: the `ty` pre-commit hook and
+  `make check` call `ty check` over the `include` list in `pyproject.toml`.
+  No runtime change.
+
 ## [7.0.0] - 2026-12-07
 
 ### Fixed
@@ -1641,7 +1649,8 @@ entry covers the changes a 0.x consumer needs to know about, not the full
 Initial release: content-addressed snippet store, database-backed LSH index,
 and the `resembl find` matching pipeline.
 
-[Unreleased]: https://github.com/maci0/resembl/compare/v7.0.0...HEAD
+[Unreleased]: https://github.com/maci0/resembl/compare/v7.0.1...HEAD
+[7.0.1]: https://github.com/maci0/resembl/compare/v7.0.0...v7.0.1
 [7.0.0]: https://github.com/maci0/resembl/compare/v6.0.0...v7.0.0
 [6.0.0]: https://github.com/maci0/resembl/compare/v5.4.2...v6.0.0
 [5.4.2]: https://github.com/maci0/resembl/compare/v5.4.1...v5.4.2
