@@ -16,6 +16,7 @@ fails and forces a deliberate compatibility decision (and a
 
 import random
 import unittest
+from typing import Any, cast
 
 import numpy as np
 
@@ -198,7 +199,7 @@ class TestConstructorFromHashvalues(unittest.TestCase):
         """Zero/negative permutation counts are rejected, not ZeroDivision."""
         for num_perm in (0, -1):
             with self.assertRaises(ValueError):
-                MinHash(num_perm=num_perm)
+                MinHash(num_perm=cast("Any", num_perm))
         with self.assertRaises(ValueError):
             MinHash(hashvalues=[])
 
@@ -220,7 +221,7 @@ class TestConstructorFromHashvalues(unittest.TestCase):
         """
         for values in ([0.5, 1.5], [1.0, 2.0], [True, 1], ["5", 6]):
             with self.assertRaises(ValueError):
-                MinHash(hashvalues=values)
+                MinHash(hashvalues=cast("Any", values))
 
 
 class TestOptimalParamMatchesDatasketch(unittest.TestCase):
@@ -285,13 +286,13 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
             (0.5, 128, 0.5, 10**400),
         ):
             with self.subTest(args=args), self.assertRaises(ValueError):
-                optimal_param(*args)
+                cast("Any", optimal_param)(*args)
 
     def test_rejects_non_integer_num_perm(self):
         """A bool/float/str permutation count is rejected, not truncated to 1."""
         for num_perm in (True, 128.0, "128"):
             with self.subTest(num_perm=num_perm), self.assertRaises(ValueError):
-                MinHash(num_perm=num_perm)
+                MinHash(num_perm=cast("Any", num_perm))
 
 
 if __name__ == "__main__":

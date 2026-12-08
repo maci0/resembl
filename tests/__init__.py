@@ -5,6 +5,12 @@ import signal
 import subprocess
 
 
+def require_value[T](value: T | None) -> T:
+    """Assert a lookup found its required test fixture."""
+    assert value is not None
+    return value
+
+
 def serve_stop_flags() -> dict:
     """Return ``Popen`` kwargs that let the platform stop ``serve`` cleanly.
 

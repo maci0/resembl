@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from sqlmodel import Session, SQLModel, create_engine, select, text
+from sqlmodel import Session, SQLModel, col, create_engine, select, text
 
 from resembl.config import ResemblConfig
 from resembl.core import (
@@ -37,6 +37,7 @@ from resembl.models import (
     timestamp_normalize,
     timestamp_now,
 )
+from tests import require_value
 
 
 class BaseDBTest(unittest.TestCase):
@@ -71,9 +72,9 @@ class BaseDBTest(unittest.TestCase):
                 s = snippet_add(src_session, name, code)
                 if tags:
                     for t in tags:
-                        snippet_tag_add(src_session, s.checksum, t)
+                        snippet_tag_add(src_session, require_value(s).checksum, t)
                 if col:
-                    collection_add_snippet(src_session, col, s.checksum)
+                    collection_add_snippet(src_session, col, require_value(s).checksum)
         source_engine.dispose()
         return tmp.name
 
@@ -114,13 +115,15 @@ class TestCollections(BaseDBTest):
     def test_delete_collection_unassigns_snippets(self):
         """Deleting a collection should unassign its snippets."""
         collection_create(self.session, "libc")
-        snippet = snippet_add(self.session, "memcpy", "REP MOVSB")
+        snippet = require_value(snippet_add(self.session, "memcpy", "REP MOVSB"))
         collection_add_snippet(self.session, "libc", snippet.checksum)
-        self.assertEqual(snippet_get(self.session, snippet.checksum).collection, "libc")
+        self.assertEqual(
+            require_value(snippet_get(self.session, snippet.checksum)).collection, "libc"
+        )
         result = collection_delete(self.session, "libc")
         self.assertTrue(result)
         s = snippet_get(self.session, snippet.checksum)
-        self.assertIsNotNone(s)
+        assert s is not None
         self.assertIsNone(s.collection)
 
     def test_delete_nonexistent_collection(self):
@@ -130,7 +133,7 @@ class TestCollections(BaseDBTest):
     def test_collection_list_with_counts(self):
         """collection_list should include snippet counts."""
         collection_create(self.session, "group_a")
-        snippet = snippet_add(self.session, "func1", "NOP")
+        snippet = require_value(snippet_add(self.session, "func1", "NOP"))
         collection_add_snippet(self.session, "group_a", snippet.checksum)
         result = collection_list(self.session)
         self.assertEqual(len(result), 1)
@@ -139,7 +142,7 @@ class TestCollections(BaseDBTest):
 
     def test_add_snippet_to_nonexistent_collection(self):
         """Adding to a nonexistent collection should return None."""
-        snippet = snippet_add(self.session, "func", "RET")
+        snippet = require_value(snippet_add(self.session, "func", "RET"))
         result = collection_add_snippet(self.session, "missing", snippet.checksum, quiet=True)
         self.assertIsNone(result)
 
@@ -152,10 +155,10 @@ class TestCollections(BaseDBTest):
     def test_remove_snippet_from_collection(self):
         """Removing a snippet from its collection should set collection to None."""
         collection_create(self.session, "test_col")
-        snippet = snippet_add(self.session, "f", "PUSH EBP")
+        snippet = require_value(snippet_add(self.session, "f", "PUSH EBP"))
         collection_add_snippet(self.session, "test_col", snippet.checksum)
         result = collection_remove_snippet(self.session, snippet.checksum)
-        self.assertIsNotNone(result)
+        assert result is not None
         self.assertIsNone(result.collection)
 
     def test_remove_nonexistent_snippet(self):
@@ -172,30 +175,30 @@ class TestTagCore(BaseDBTest):
 
     def test_tag_add(self):
         """Adding a tag should persist."""
-        snippet = snippet_add(self.session, "func", "XOR EAX, EAX")
+        snippet = require_value(snippet_add(self.session, "func", "XOR EAX, EAX"))
         result = snippet_tag_add(self.session, snippet.checksum, "crypto")
-        self.assertIsNotNone(result)
+        assert result is not None
         self.assertIn("crypto", result.tag_list)
 
     def test_tag_add_duplicate(self):
         """Adding the same tag twice should be idempotent."""
-        snippet = snippet_add(self.session, "func", "XOR EAX, EAX")
+        snippet = require_value(snippet_add(self.session, "func", "XOR EAX, EAX"))
         snippet_tag_add(self.session, snippet.checksum, "crypto")
         result = snippet_tag_add(self.session, snippet.checksum, "crypto")
-        self.assertIsNotNone(result)
+        assert result is not None
         self.assertEqual(result.tag_list.count("crypto"), 1)
 
     def test_tag_remove(self):
         """Removing a tag should persist."""
-        snippet = snippet_add(self.session, "func", "XOR EAX, EAX")
+        snippet = require_value(snippet_add(self.session, "func", "XOR EAX, EAX"))
         snippet_tag_add(self.session, snippet.checksum, "malware")
         result = snippet_tag_remove(self.session, snippet.checksum, "malware")
-        self.assertIsNotNone(result)
+        assert result is not None
         self.assertNotIn("malware", result.tag_list)
 
     def test_tag_remove_nonexistent(self):
         """Removing a tag that doesn't exist should return the snippet unchanged."""
-        snippet = snippet_add(self.session, "func", "XOR EAX, EAX")
+        snippet = require_value(snippet_add(self.session, "func", "XOR EAX, EAX"))
         snippet_tag_add(self.session, snippet.checksum, "keep")
         result = snippet_tag_remove(self.session, snippet.checksum, "nosuch")
         self.assertIsNotNone(result)
@@ -459,7 +462,7 @@ class TestDBMerge(BaseDBTest):
             result = db_merge(self.session, tmp.name)
             self.assertEqual(result["added"], 0)
             merged = Collection.get_by_name(self.session, "offset_col")
-            self.assertIsNotNone(merged)
+            assert merged is not None
             self.assertEqual(merged.created_at, "2024-06-01T10:00:00+00:00")
         finally:
             os.unlink(tmp.name)
@@ -498,7 +501,7 @@ class TestDBMerge(BaseDBTest):
             result = db_merge(self.session, tmp.name)
             self.assertNotIn("error", result)
             merged = Collection.get_by_name(self.session, "null_col")
-            self.assertIsNotNone(merged)
+            assert merged is not None
             self.assertEqual(timestamp_normalize(merged.created_at), merged.created_at)
         finally:
             os.unlink(tmp.name)
@@ -598,7 +601,7 @@ class TestDBMerge(BaseDBTest):
             result = db_merge(self.session, source_path)
             self.assertEqual(result["updated"], 1)
             checksum = string_checksum("MOV EAX, 1")
-            s = snippet_get(self.session, checksum)
+            s = require_value(snippet_get(self.session, checksum))
             self.assertIn("original_name", s.name_list)
             self.assertIn("alias_name", s.name_list)
         finally:
@@ -623,7 +626,7 @@ class TestDBMerge(BaseDBTest):
         try:
             result = db_merge(self.session, source_path)
             self.assertEqual(result["updated"], 1)
-            s = snippet_get(self.session, string_checksum("MOV EAX, 2"))
+            s = require_value(snippet_get(self.session, string_checksum("MOV EAX, 2")))
             self.assertEqual(s.name_list[0], "zeta_primary")
             self.assertEqual(s.name_list[1:], ["alpha_alias", "beta_alias"])
         finally:
@@ -640,7 +643,7 @@ class TestDBMerge(BaseDBTest):
         try:
             result = db_merge(self.session, source_path)
             self.assertEqual(result["updated"], 1)
-            s = snippet_get(self.session, snippet.checksum)
+            s = require_value(snippet_get(self.session, require_value(snippet).checksum))
             self.assertIn("new_tag", s.tag_list)
         finally:
             os.unlink(source_path)
@@ -704,7 +707,7 @@ class TestDBMerge(BaseDBTest):
         try:
             src_engine = create_engine(f"sqlite:///{source_path}")
             with Session(src_engine) as ss:
-                row = ss.exec(select(Snippet)).first()
+                row = require_value(ss.exec(select(Snippet)).first())
                 row.minhash = b"corrupt-blob"
                 corrupted_checksum = row.checksum
                 ss.add(row)
@@ -715,7 +718,7 @@ class TestDBMerge(BaseDBTest):
             self.assertEqual(result["added"], 3)  # every row imported
             self.assertEqual(result["skipped"], 0)
             healed = Snippet.get_by_checksum(self.session, corrupted_checksum)
-            self.assertIsNotNone(healed)
+            assert healed is not None
             self.assertTrue(healed.minhash.startswith(b"RMLH"))
         finally:
             os.unlink(source_path)
@@ -729,7 +732,7 @@ class TestDBMerge(BaseDBTest):
         try:
             db_merge(self.session, source_path)
             col = Collection.get_by_name(self.session, "imported_col")
-            self.assertIsNotNone(col)
+            assert col is not None
             self.assertEqual(col.description, "From source DB")
         finally:
             os.unlink(source_path)
@@ -743,13 +746,13 @@ class TestVersioning(BaseDBTest):
 
     def test_version_list_empty(self):
         """A snippet with no versions should return empty list."""
-        snippet = snippet_add(self.session, "func", "RET")
+        snippet = require_value(snippet_add(self.session, "func", "RET"))
         versions = snippet_version_list(self.session, snippet.checksum)
         self.assertEqual(len(versions), 0)
 
     def test_version_list_after_manual_insert(self):
         """Manually inserted versions should be retrievable."""
-        snippet = snippet_add(self.session, "func", "RET")
+        snippet = require_value(snippet_add(self.session, "func", "RET"))
         v = SnippetVersion(
             id=1,
             snippet_checksum=snippet.checksum,
@@ -807,7 +810,7 @@ class TestModelMethods(BaseDBTest):
 
     def test_snippet_get_by_name(self):
         """Snippet.get_by_name should find snippets by their alias."""
-        added = snippet_add(self.session, "my_function", "PUSH EBP; MOV EBP, ESP")
+        added = require_value(snippet_add(self.session, "my_function", "PUSH EBP; MOV EBP, ESP"))
         found = Snippet.get_by_name(self.session, "my_function")
         self.assertIsNotNone(found)
         assert found is not None
@@ -822,7 +825,7 @@ class TestModelMethods(BaseDBTest):
         not widen the SQL pattern.
         """
         for name in ('quote"name', "back\\slash", "percent%name", "under_score"):
-            added = snippet_add(self.session, name, f"NOP  # {name}")
+            added = require_value(snippet_add(self.session, name, f"NOP  # {name}"))
             found = Snippet.get_by_name(self.session, name)
             self.assertIsNotNone(found, name)
             assert found is not None, name
@@ -842,7 +845,7 @@ class TestModelMethods(BaseDBTest):
 
     def test_snippet_version_get_by_checksum(self):
         """SnippetVersion.get_by_checksum should return versions newest first."""
-        snippet = snippet_add(self.session, "func", "NOP")
+        snippet = require_value(snippet_add(self.session, "func", "NOP"))
         v1 = SnippetVersion(
             id=1,
             snippet_checksum=snippet.checksum,
@@ -939,7 +942,7 @@ class TestDBMergeFailure(unittest.TestCase):
             self.assertIn("error", result)
             # The first chunk (merge_flush_size rows) was committed before
             # the failure; it must still be readable through this session.
-            count = self.session.exec(select(func.count(Snippet.checksum))).one()
+            count = self.session.exec(select(func.count(col(Snippet.checksum)))).one()
             self.assertEqual(count, 5000)
             # Rows landed, so the stamps must have been cleared: the next
             # find reindexes once over the partial merge.

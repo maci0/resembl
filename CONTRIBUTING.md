@@ -55,7 +55,7 @@ Every contributor gets the same environment from the lockfile:
     uv sync --locked --extra dev
     uv run --frozen --extra dev pre-commit install
     ```
-    `uv sync --locked` creates `.venv` itself, so `uv venv` beforehand is not needed. Every locked artifact is hash-pinned, so the install is reproducible and verified, matching what CI runs. The pre-commit hooks run `black`, `ruff`, `mypy` and `pylint` on each commit, so a hook failure is a fix-and-commit-again, not a surprise at review time.
+    `uv sync --locked` creates `.venv` itself, so `uv venv` beforehand is not needed. Every locked artifact is hash-pinned, so the install is reproducible and verified, matching what CI runs. The pre-commit hooks run `black`, `ruff`, `ty` and `pylint` on each commit, so a hook failure is a fix-and-commit-again, not a surprise at review time.
  
 
 ## Part 3: The Development Lifecycle
@@ -145,7 +145,7 @@ resembl is developed test-first.
     make fuzz FUZZER=fuzz_code_tokenize.py FUZZ_SECONDS=300
     ```
 
-- **Code Style and Quality:** As configured during setup, our pre-commit hooks will automatically run `black` for formatting, `ruff` and `pylint` for linting, and `mypy` for static type checking before each commit. You do not need to run these tools manually. If a hook fails, the commit will be aborted, and you will see an error message indicating what needs to be fixed. Simply correct the issue and attempt the commit again.  
+- **Code Style and Quality:** As configured during setup, our pre-commit hooks will automatically run `black` for formatting, `ruff` and `pylint` for linting, and `ty` for static type checking before each commit. You do not need to run these tools manually. If a hook fails, the commit will be aborted, and you will see an error message indicating what needs to be fixed. Simply correct the issue and attempt the commit again.  
 
 ### Commit Your Changes
 Once your code and tests are ready, stage your changes and commit them. This action will trigger the pre-commit hooks.
@@ -267,7 +267,7 @@ This final part walks you through the process of getting your work reviewed and 
 ### Preparing Your Pull Request
 Before opening a pull request, run through this checklist.
 
-1.  **Run Everything CI Runs:** `make check` runs the file-hygiene checks the pre-commit hooks enforce, then mypy, ruff, black, pylint, and the test suite. That covers the pull request pipeline and the commit gate, so a green run means the commit will not be refused and the checks will not fail after the push.
+1.  **Run Everything CI Runs:** `make check` runs the file-hygiene checks the pre-commit hooks enforce, then ty, ruff, black, pylint, and the test suite. That covers the pull request pipeline and the commit gate, so a green run means the commit will not be refused and the checks will not fail after the push.
     ```bash
     make check
     ```

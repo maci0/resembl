@@ -9,7 +9,7 @@ import math
 import os
 import tempfile
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import NamedTuple
 
 import tomli_w
@@ -245,7 +245,7 @@ class ConfigError(OSError):
 
 
 @contextlib.contextmanager
-def _config_file_lock() -> Iterator[None]:
+def _config_file_lock() -> Generator[None]:
     """Hold an exclusive cross-process lock around a config-file update.
 
     ``update_config`` and ``remove_config_key`` are read-modify-write cycles

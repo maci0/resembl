@@ -7,6 +7,7 @@
 import contextlib
 import io
 import json
+import json.scanner
 import os
 import shutil
 import subprocess
@@ -17,14 +18,16 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from email.message import Message
+from typing import cast
 from unittest.mock import patch
 
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, col, create_engine
 
 import resembl.models  # noqa: F401  (registers tables)
 from resembl.config import ResemblConfig
 from resembl.core import snippet_add_batch, snippet_find_matches, snippet_prepare
-from tests import process_stop, serve_stop_flags
+from tests import process_stop, require_value, serve_stop_flags
 
 #: Distinct ``call f<i>`` lines in the band-keys memory test.
 _DISTINCT_CALLS = 20_000
@@ -108,10 +111,10 @@ class _ServeTestCase(unittest.TestCase):
         self._session = Session(self._engine)
         self.addCleanup(self._session.close)
         items = [
-            snippet_prepare(f"f{i}", f"push ebx\nmov eax, {i}\npop ebx\nret", 3)
+            require_value(snippet_prepare(f"f{i}", f"push ebx\nmov eax, {i}\npop ebx\nret", 3))
             for i in range(self.snippet_count)
         ]
-        snippet_add_batch(self._session, [x for x in items if x])
+        snippet_add_batch(self._session, items)
         self._env = patch.dict(
             os.environ,
             {
@@ -958,7 +961,7 @@ class TestServerMode(_ServeTestCase):
                         "http://127.0.0.1/find",
                         400,
                         "Bad Request",
-                        {},
+                        Message(),
                         io.BytesIO(json.dumps({"error": "threshold 5.0 is not in range"}).encode()),
                     )
                 ),
@@ -1196,7 +1199,8 @@ class TestServerMode(_ServeTestCase):
         # Exercise the recursive stdlib decoder even on Python with an
         # iterative C decoder; supported Python builds can use either.
         decoder = json.JSONDecoder()
-        decoder.scan_once = json.scanner.py_make_scanner(decoder)
+        make_scanner = getattr(json.scanner, "py_make_scanner")  # noqa: B009
+        setattr(decoder, "scan_once", make_scanner(decoder))  # noqa: B010
         depth = sys.getrecursionlimit() * 2
         body = b'{"error":' + b"[" * depth + b"0" + b"]" * depth + b"}"
         for status in (200, 400):
@@ -1206,7 +1210,11 @@ class TestServerMode(_ServeTestCase):
                         (lambda request, timeout=5: io.BytesIO(body))
                         if status == 200
                         else urllib.error.HTTPError(
-                            "http://127.0.0.1/find", status, "Bad Request", {}, io.BytesIO(body)
+                            "http://127.0.0.1/find",
+                            status,
+                            "Bad Request",
+                            Message(),
+                            io.BytesIO(body),
                         )
                     )
                     stdout, stderr = io.StringIO(), io.StringIO()
@@ -2481,7 +2489,7 @@ class TestServerMode(_ServeTestCase):
 
         depth = sys.getrecursionlimit() * 4
         for body in (b"[" * depth + b"]" * depth, b'{"a":' * depth + b"}" * depth):
-            self.assertIsNone(_FindHandler._read_body(_Stub(body)))
+            self.assertIsNone(_FindHandler._read_body(cast("_FindHandler", _Stub(body))))
 
     def test_ensure_tables_once_survives_concurrent_first_finds(self):
         """Concurrent LSH facade construction serializes the one-time DDL.
@@ -3033,7 +3041,7 @@ class TestStatelessServe(unittest.TestCase):
                 break
         if "listening on" not in line:
             server.wait(timeout=10)
-            self.fail(f"serve --stateless did not start: {server.stderr.read()}")
+            self.fail(f"serve --stateless did not start: {require_value(server.stderr).read()}")
         port = int(line.strip().rsplit(":", 1)[1])
         reply = _post_json(port, "/score", {"source": "ret", "candidates": ["ret"]})
         self.assertEqual(reply["scores"], [100.0])
@@ -3638,7 +3646,7 @@ class TestResultCacheCoherence(unittest.TestCase):
         snippet_add_batch(
             self._session,
             [
-                snippet_prepare(f"f{i}", f"push ebx\nmov eax, {i}\npop ebx\nret", 3)
+                require_value(snippet_prepare(f"f{i}", f"push ebx\nmov eax, {i}\npop ebx\nret", 3))
                 for i in range(20)
             ],
         )
@@ -3844,7 +3852,7 @@ class TestCLIServerEndToEnd(unittest.TestCase):
             while not os.path.exists(port_file) and time.monotonic() < deadline:
                 time.sleep(0.1)
             if server.poll() is not None:
-                self.fail(f"serve exited early: {server.stderr.read()}")
+                self.fail(f"serve exited early: {require_value(server.stderr).read()}")
             if not os.path.exists(port_file):
                 entries = (
                     os.listdir(self._cache_dir)
@@ -4075,8 +4083,9 @@ class TestServerConcurrency(_ServeTestCase):
 
         meta = lsh_meta_get(self._session)
         self.assertIsNotNone(meta)
+        assert meta is not None
         bands, _r = banding_params(meta[0], meta[1])
-        num_snippets = self._session.exec(select(func.count(Snippet.checksum))).one()
+        num_snippets = self._session.exec(select(func.count(col(Snippet.checksum)))).one()
         # Every snippet contributes exactly one row per band, and the rows
         # are unique by (band, bucket, checksum) — so the count is exact.
         self.assertEqual(self._bucket_row_count(), bands * num_snippets)

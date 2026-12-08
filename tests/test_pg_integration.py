@@ -25,6 +25,7 @@ class TestPostgresIntegration(unittest.TestCase):
     def setUpClass(cls):
         from sqlmodel import Session, SQLModel, create_engine
 
+        assert RESEMBL_TEST_PG_URL is not None
         cls.engine = create_engine(RESEMBL_TEST_PG_URL)
         SQLModel.metadata.create_all(cls.engine)
         cls.session = Session(cls.engine)

@@ -26,6 +26,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, SQLModel, create_engine, select, text
 
 from resembl.cache import (
@@ -63,6 +64,7 @@ from resembl.models import (
     minhash_pack,
     minhash_unpack,
 )
+from tests import require_value
 from tests.lock_probe import ReachedLock
 
 ENGINE = create_engine("sqlite:///:memory:")
@@ -208,10 +210,12 @@ class TestMinHashStorage(BaseScalingTest):
 
     def test_snippet_add_stores_compact_format(self):
         snippet_add(self.session, "s", "MOV EAX, 1")
-        row = self.session.exec(select(Snippet)).first()
+        row = require_value(self.session.exec(select(Snippet)).first())
         self.assertTrue(row.minhash.startswith(b"RMLH"))
         self.assertEqual(len(row.minhash), 8 + 4 * NUM_PERMUTATIONS)
-        self.assertIsNotNone(snippet_get(self.session, row.checksum).get_minhash_obj())
+        self.assertIsNotNone(
+            require_value(snippet_get(self.session, row.checksum)).get_minhash_obj()
+        )
 
 
 class TestMinHashTemplateBound(BaseScalingTest):
@@ -286,14 +290,12 @@ class TestBatchConsistency(BaseScalingTest):
         shingle containing a rare instruction must therefore produce a
         different fingerprint than the same shingle unweighted.
         """
-        from datasketch import MinHash
-
         from resembl.models import minhash_new
 
         rare_shingle = ("CPUID", "REG", "RDTSC")
         common_shingle = ("MOV", "REG", "IMM")
 
-        def build(weighted: bool) -> MinHash:
+        def build(weighted: bool):
             m = minhash_new(NUM_PERMUTATIONS)
             inputs: list[bytes] = []
             for shingle in (rare_shingle, common_shingle):
@@ -312,11 +314,11 @@ class TestBatchConsistency(BaseScalingTest):
     def test_reindex_preserves_fingerprints(self):
         code = "push esi; mov esi, dword [esp+0CH]; push edi; mov edi, dword [esp+0CH]"
         snippet_add(self.session, "fn", code)
-        row = self.session.exec(select(Snippet)).first()
+        row = require_value(self.session.exec(select(Snippet)).first())
         before = row.get_minhash_obj()
         db_reindex(self.session)
         self.session.expire_all()
-        after = self.session.exec(select(Snippet)).first().get_minhash_obj()
+        after = require_value(self.session.exec(select(Snippet)).first()).get_minhash_obj()
         self.assertAlmostEqual(before.jaccard(after), 1.0, places=6)
 
     def test_parallel_reindex_matches_sequential(self):
@@ -365,7 +367,7 @@ class TestBatchConsistency(BaseScalingTest):
             "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
             "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
         )
-        self.session.execute(text(insert_sql), rows)
+        OrmSession.execute(self.session, text(insert_sql), rows)
         self.session.commit()
         return {cs: minhash_pack(code_create_minhash(code)) for cs, _name, code, _mh in prepared}
 
@@ -439,7 +441,8 @@ class TestBatchConsistency(BaseScalingTest):
         assert extra is not None
         cs, name, code, _mh = extra
         stale = minhash_pack(code_create_minhash(code + "\nNOP"))
-        self.session.execute(
+        OrmSession.execute(
+            self.session,
             text(
                 "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
                 "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
@@ -509,7 +512,7 @@ class TestSnippetAddBatch(BaseScalingTest):
         ]
         result = snippet_add_batch(self.session, items)
         self.assertEqual(result["added"], 1)
-        row = self.session.exec(select(Snippet)).first()
+        row = require_value(self.session.exec(select(Snippet)).first())
         self.assertIn("first", row.name_list)
         self.assertIn("second", row.name_list)
 
@@ -520,7 +523,7 @@ class TestSnippetAddBatch(BaseScalingTest):
         result = snippet_add_batch(self.session, items)
         self.assertEqual(result["added"], 0)
         self.assertEqual(result["aliased"], 1)
-        row = self.session.exec(select(Snippet)).first()
+        row = require_value(self.session.exec(select(Snippet)).first())
         self.assertIn("orig", row.name_list)
         self.assertIn("new_alias", row.name_list)
 
@@ -601,7 +604,7 @@ class TestCacheFormat(BaseScalingTest):
         self.assertIsNotNone(lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS))
         lsh_cache_save(self.session, 0.5)
         loaded = lsh_cache_load(self.session, 0.5)
-        self.assertIsNotNone(loaded)
+        assert loaded is not None
         # Empty database → query returns no candidates.
         self.assertEqual(loaded.query(code_create_minhash("nop")), [])
 
@@ -660,7 +663,7 @@ class TestFindScaling(BaseScalingTest):
         items = []
         for i in range(600):
             code = f"; comment {i}\npush ebx\nmov eax, dword [esp+0x{i:X}]\npop ebx\nret"
-            items.append(snippet_prepare(f"fn_{i}", code, 3))
+            items.append(require_value(snippet_prepare(f"fn_{i}", code, 3)))
         snippet_add_batch(self.session, items)
 
         num_candidates, matches = snippet_find_matches(
@@ -773,7 +776,7 @@ class TestIncrementalIndexSync(BaseScalingTest):
         self._add_batch(50, "pre")
         snippet_find_matches(self.session, "MOV EAX, 1", top_n=1)
         # pick any snippet by its checksum
-        row = self.session.exec(select(Snippet)).first()
+        row = require_value(self.session.exec(select(Snippet)).first())
         checksum = row.checksum
         snippet_delete(self.session, checksum)
         # Query with its code — it must not come back.
@@ -869,11 +872,12 @@ class TestIncrementalIndexSync(BaseScalingTest):
                     rows = session.exec(select(Snippet)).all()
                     late_rows = [row for row in rows if "late" in row.name_list]
                     self.assertEqual(len(late_rows), 1)
-                    bucket_rows = session.execute(
+                    bucket_rows = OrmSession.execute(
+                        session,
                         text("SELECT COUNT(*) FROM lsh_bucket WHERE checksum = :c"),
                         {"c": late_rows[0].checksum},
                     ).scalar()
-                    self.assertGreater(bucket_rows, 0)
+                    self.assertGreater(require_value(bucket_rows), 0)
             finally:
                 engine.dispose()
 
@@ -1139,18 +1143,19 @@ class TestIndexBuild(BaseScalingTest):
         self._add(30, "g")
         lsh = lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS)
         self.assertIsNotNone(lsh)
-        rows = self.session.execute(text("SELECT COUNT(*) FROM lsh_bucket")).one()[0]
+        rows = OrmSession.execute(self.session, text("SELECT COUNT(*) FROM lsh_bucket")).one()[0]
         self.assertEqual(rows, 30 * 25)  # b=25 bands @ threshold 0.5
-        index = self.session.execute(
+        index = OrmSession.execute(
+            self.session,
             text(
                 "SELECT name FROM sqlite_master "
                 "WHERE type='index' AND name='ix_lsh_bucket_checksum'"
-            )
+            ),
         ).one_or_none()
         self.assertIsNotNone(index)
         # A second build over the same data is idempotent (same row count).
         lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS)
-        rows = self.session.execute(text("SELECT COUNT(*) FROM lsh_bucket")).one()[0]
+        rows = OrmSession.execute(self.session, text("SELECT COUNT(*) FROM lsh_bucket")).one()[0]
         self.assertEqual(rows, 30 * 25)
 
     def test_build_skips_corrupt_fingerprint(self):
@@ -1159,7 +1164,8 @@ class TestIndexBuild(BaseScalingTest):
 
         self._add(20, "good")
         # Corrupt one snippet's stored fingerprint (e.g. disk rot).
-        corrupt = self.session.exec(select(SnippetModel)).first()
+        corrupt = require_value(self.session.exec(select(SnippetModel)).first())
+        assert corrupt is not None
         corrupt.minhash = b"corrupt-blob"
         self.session.add(corrupt)
         self.session.commit()
@@ -1167,7 +1173,7 @@ class TestIndexBuild(BaseScalingTest):
         # The build skips it; the other 19 index fine and find still works.
         lsh = lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS)
         self.assertIsNotNone(lsh)
-        rows = self.session.execute(text("SELECT COUNT(*) FROM lsh_bucket")).one()[0]
+        rows = OrmSession.execute(self.session, text("SELECT COUNT(*) FROM lsh_bucket")).one()[0]
         self.assertEqual(rows, 19 * 25)
         # The find's legacy-blob probe samples the corrupt row first, so it
         # triggers the healing reindex; afterwards every snippet (including
@@ -1181,11 +1187,11 @@ class TestIndexBuild(BaseScalingTest):
 
         # A reindex heals it (fingerprints are recomputed from the code).
         db_reindex(self.session, jobs=1)
-        healed = self.session.get(SnippetModel, corrupt.checksum)
+        healed = require_value(self.session.get(SnippetModel, corrupt.checksum))
         self.assertTrue(healed.minhash.startswith(b"RMLH"))
         # The rebuilt index covers all 20 again.
         lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS)
-        rows = self.session.execute(text("SELECT COUNT(*) FROM lsh_bucket")).one()[0]
+        rows = OrmSession.execute(self.session, text("SELECT COUNT(*) FROM lsh_bucket")).one()[0]
         self.assertEqual(rows, 20 * 25)
 
     def test_sample_key_is_reproducible_from_the_seed(self):
@@ -1371,6 +1377,7 @@ class TestIndexBuild(BaseScalingTest):
 
         self._add(30, "st")
         corrupt = self.session.exec(select(SnippetModel)).first()
+        assert corrupt is not None
         corrupt.minhash = b"corrupt-blob"
         self.session.add(corrupt)
         self.session.commit()
@@ -1477,7 +1484,7 @@ class TestIndexBuild(BaseScalingTest):
         # stored perm_5 blob).
         self.assertEqual(n, 20)
         self.assertEqual(m[0][0].name_list, ["perm_5"])
-        self.assertEqual(lsh_meta_get(self.session)[1], 64)
+        self.assertEqual(require_value(lsh_meta_get(self.session))[1], 64)
         # Stored blobs were reindexed at 64 (the migration reindexes on a
         # perm-count change), so the second find does not rebuild.
         n2, _m2 = snippet_find_matches(
@@ -1486,7 +1493,7 @@ class TestIndexBuild(BaseScalingTest):
             top_n=3,
             num_permutations=64,
         )
-        self.assertEqual(lsh_meta_get(self.session)[1], 64)
+        self.assertEqual(require_value(lsh_meta_get(self.session))[1], 64)
         self.assertEqual(n2, n)
 
     def test_ngram_change_reindexes_instead_of_silent_zero(self):
@@ -1531,7 +1538,7 @@ class TestIndexBuild(BaseScalingTest):
         from resembl.core import snippet_add
 
         snippet_add(self.session, "a", "MOV EAX, 1\nRET")
-        b = snippet_add(self.session, "b", "MOV EBX, 2\nRET")
+        b = require_value(snippet_add(self.session, "b", "MOV EBX, 2\nRET"))
         query = "MOV EAX, 1\nRET"
 
         _n0, m0 = snippet_find_matches(self.session, query, top_n=2, jaccard_weight=0.0)
@@ -1603,7 +1610,7 @@ class TestIndexBuild(BaseScalingTest):
 
         self.assertIsNotNone(lsh)
         self.assertEqual(raised["n"], 1)  # one lock failure, recovered
-        rows = self.session.execute(text("SELECT COUNT(*) FROM lsh_bucket")).one()[0]
+        rows = OrmSession.execute(self.session, text("SELECT COUNT(*) FROM lsh_bucket")).one()[0]
         self.assertEqual(rows, 20 * 25)
 
     def test_reindex_clear_retries_on_locked(self):
@@ -1748,14 +1755,14 @@ class TestFingerprintVersion(BaseScalingTest):
             top_n=3,
             num_permutations=64,
         )
-        self.assertEqual(lsh_meta_get(self.session)[1], 64)
+        self.assertEqual(require_value(lsh_meta_get(self.session))[1], 64)
 
         # Back at the default count: must reindex + rebuild, not crash.
         n, matches = snippet_find_matches(
             self.session, "push ebx\nmov eax, 5\npop ebx\nret", top_n=3
         )
         self.assertGreater(len(matches), 0)
-        self.assertEqual(lsh_meta_get(self.session)[1], NUM_PERMUTATIONS)
+        self.assertEqual(require_value(lsh_meta_get(self.session))[1], NUM_PERMUTATIONS)
         # And a second find at each count stays consistent (no crash loop).
         snippet_find_matches(
             self.session,
@@ -1784,7 +1791,7 @@ class TestFingerprintVersion(BaseScalingTest):
         # A partially emptied index (meta intact) is a real issue.
         from sqlmodel import text
 
-        self.session.execute(text("DELETE FROM lsh_bucket WHERE band = 0"))
+        OrmSession.execute(self.session, text("DELETE FROM lsh_bucket WHERE band = 0"))
         self.session.commit()
         report = db_verify(self.session)
         self.assertGreater(len(report["issues"]), 0)
@@ -1798,7 +1805,7 @@ class TestFingerprintVersion(BaseScalingTest):
         # Simulate the crash-window state: meta row present, table dropped.
         from sqlmodel import text
 
-        self.session.execute(text("DROP TABLE lsh_bucket"))
+        OrmSession.execute(self.session, text("DROP TABLE lsh_bucket"))
         self.session.commit()
         report = db_verify(self.session)
         self.assertEqual(report["num_buckets"], 0)
@@ -1899,7 +1906,7 @@ class TestFingerprintVersion(BaseScalingTest):
             self.assertNotIn("error", result)
             self.assertEqual(result["added"], 1)
             stored = snippet_get(self.session, checksum)
-            self.assertIsNotNone(stored)
+            assert stored is not None
             # The stored fingerprint was recomputed into the packed format.
             self.assertTrue(stored.minhash.startswith(b"RMLH"))
         finally:
@@ -2066,7 +2073,7 @@ class TestFingerprintPermStamp(BaseScalingTest):
 
     def _corrupt_last_blob_to_64_perms(self) -> str:
         """Rewrite one stored blob to a valid packed blob at 64 permutations."""
-        from datasketch import MinHash
+        from resembl.minhash import MinHash
 
         rows = list(self.session.exec(select(Snippet)).all())
         victim = rows[-1]
@@ -2088,7 +2095,7 @@ class TestFingerprintPermStamp(BaseScalingTest):
 
         lsh = lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS)
         self.assertIsNotNone(lsh)
-        rows = self.session.execute(text("SELECT COUNT(*) FROM lsh_bucket")).one()[0]
+        rows = OrmSession.execute(self.session, text("SELECT COUNT(*) FROM lsh_bucket")).one()[0]
         # Only the 3 healthy snippets contribute bucket rows (25 bands each).
         self.assertEqual(rows, 3 * 25)
         # The skipped snippet is still in the snippet table.

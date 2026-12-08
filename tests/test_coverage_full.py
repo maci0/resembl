@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import create_engine
 
 from resembl.cache import (
@@ -39,6 +40,7 @@ from resembl.core import (
 from resembl.database import db_create
 from resembl.diagnostics import db_calculate_average_similarity, db_stats
 from resembl.minhash import MinHash
+from tests import require_value
 from tests.test_collections_merge import BaseDBTest
 
 # Tag edge cases — covers lines 300-302, 307, 328
@@ -49,13 +51,13 @@ class TestTagEdgeCases(BaseDBTest):
 
     def test_tag_add_empty_string(self):
         """Adding an empty tag should return None (line 300-302)."""
-        snippet = snippet_add(self.session, "func", "NOP")
+        snippet = require_value(snippet_add(self.session, "func", "NOP"))
         result = snippet_tag_add(self.session, snippet.checksum, "")
         self.assertIsNone(result)
 
     def test_tag_add_whitespace_only(self):
         """Adding a whitespace-only tag should return None."""
-        snippet = snippet_add(self.session, "func", "NOP")
+        snippet = require_value(snippet_add(self.session, "func", "NOP"))
         result = snippet_tag_add(self.session, snippet.checksum, "   ")
         self.assertIsNone(result)
 
@@ -63,7 +65,7 @@ class TestTagEdgeCases(BaseDBTest):
         """Adding an empty tag in quiet mode should return None without logging."""
         snippet = snippet_add(self.session, "func", "NOP")
         with self.assertNoLogs("resembl.core", level="ERROR"):
-            result = snippet_tag_add(self.session, snippet.checksum, "", quiet=True)
+            result = snippet_tag_add(self.session, require_value(snippet).checksum, "", quiet=True)
         self.assertIsNone(result)
 
     def test_tag_add_nonexistent_not_quiet(self):
@@ -355,7 +357,9 @@ class TestCollectionErrorPaths(BaseDBTest):
         """Adding to a nonexistent collection with quiet=False should log (line 835)."""
         snippet = snippet_add(self.session, "func", "NOP")
         with self.assertLogs("resembl.core", level="ERROR"):
-            result = collection_add_snippet(self.session, "bad_col", snippet.checksum, quiet=False)
+            result = collection_add_snippet(
+                self.session, "bad_col", require_value(snippet).checksum, quiet=False
+            )
         self.assertIsNone(result)
 
     def test_collection_add_snippet_nonexistent_snippet_not_quiet(self):
@@ -380,9 +384,9 @@ class TestNameOperations(BaseDBTest):
 
     def test_name_add_duplicate(self):
         """Adding an existing name is a no-op returning the snippet."""
-        snippet = snippet_add(self.session, "original", "NOP")
+        snippet = require_value(snippet_add(self.session, "original", "NOP"))
         result = snippet_name_add(self.session, snippet.checksum, "original", quiet=True)
-        self.assertIsNotNone(result)
+        assert result is not None
         self.assertEqual(result.name_list, ["original"])
 
     def test_collection_create_empty_rejected(self):
@@ -395,22 +399,24 @@ class TestNameOperations(BaseDBTest):
 
     def test_name_add_empty_rejected(self):
         """Empty/whitespace alias must be rejected, leaving names unchanged."""
-        snippet = snippet_add(self.session, "original", "NOP")
+        snippet = require_value(snippet_add(self.session, "original", "NOP"))
         for bad in ("", "   "):
-            result = snippet_name_add(self.session, snippet.checksum, bad, quiet=True)
+            result = snippet_name_add(
+                self.session, require_value(snippet).checksum, bad, quiet=True
+            )
             self.assertIsNone(result)
         refreshed = snippet_get(self.session, snippet.checksum)
-        self.assertIsNotNone(refreshed)
+        assert refreshed is not None
         self.assertEqual(refreshed.name_list, ["original"])
 
     def test_name_remove_last_name(self):
         """Removing the last name must be refused, keeping the snippet named."""
-        snippet = snippet_add(self.session, "only_name", "NOP")
+        snippet = require_value(snippet_add(self.session, "only_name", "NOP"))
         result = snippet_name_remove(self.session, snippet.checksum, "only_name")
         # The removal is rejected (None) and the name survives.
         self.assertIsNone(result)
         refreshed = snippet_get(self.session, snippet.checksum)
-        self.assertIsNotNone(refreshed)
+        assert refreshed is not None
         self.assertEqual(refreshed.name_list, ["only_name"])
 
     def test_name_add_nonexistent_snippet(self):
@@ -432,7 +438,7 @@ class TestMergeEdgeCases(BaseDBTest):
 
     def test_merge_assigns_collection_to_existing(self):
         """Merging should assign source collection to existing snippet without one."""
-        snippet = snippet_add(self.session, "func", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "func", "MOV EAX, 1"))
         self.assertIsNone(snippet.collection)
 
         source_path = self._create_source_db(
@@ -441,7 +447,7 @@ class TestMergeEdgeCases(BaseDBTest):
         )
         try:
             db_merge(self.session, source_path)
-            s = snippet_get(self.session, snippet.checksum)
+            s = require_value(snippet_get(self.session, require_value(snippet).checksum))
             self.assertEqual(s.collection, "src_col")
         finally:
             os.unlink(source_path)
@@ -449,7 +455,7 @@ class TestMergeEdgeCases(BaseDBTest):
     def test_merge_does_not_overwrite_existing_collection(self):
         """Merging should NOT overwrite an existing snippet's collection."""
         collection_create(self.session, "my_col")
-        snippet = snippet_add(self.session, "func", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "func", "MOV EAX, 1"))
         collection_add_snippet(self.session, "my_col", snippet.checksum)
 
         source_path = self._create_source_db(
@@ -458,7 +464,7 @@ class TestMergeEdgeCases(BaseDBTest):
         )
         try:
             db_merge(self.session, source_path)
-            s = snippet_get(self.session, snippet.checksum)
+            s = require_value(snippet_get(self.session, require_value(snippet).checksum))
             self.assertEqual(s.collection, "my_col")  # Should keep original
         finally:
             os.unlink(source_path)
@@ -481,12 +487,12 @@ class TestCacheBuildCorruptFingerprints(BaseDBTest):
         """Corrupt blobs are skipped with a warning; good ones still index."""
         from resembl import cache as cache_mod
 
-        good = snippet_add(self.session, "good", "MOV EAX, 1")
-        bad = snippet_add(self.session, "bad", "XOR EBX, EBX")
+        good = require_value(snippet_add(self.session, "good", "MOV EAX, 1"))
+        bad = require_value(snippet_add(self.session, "bad", "XOR EBX, EBX"))
         bad.minhash = b"garbage"
         with self.assertLogs(cache_mod.logger, level="WARNING"):
             lsh = lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS)
-        self.assertIsNotNone(lsh)
+        assert lsh is not None
         keys = lsh.query(good.minhash)
         self.assertIn(good.checksum, keys)
         self.assertNotIn(bad.checksum, keys)
@@ -561,7 +567,7 @@ class TestSnippetDeleteEdge(BaseDBTest):
     def test_delete_with_collection(self):
         """Deleting a snippet assigned to a collection should succeed."""
         collection_create(self.session, "col")
-        snippet = snippet_add(self.session, "func", "NOP")
+        snippet = require_value(snippet_add(self.session, "func", "NOP"))
         collection_add_snippet(self.session, "col", snippet.checksum)
         result = snippet_delete(self.session, snippet.checksum)
         self.assertTrue(result)
@@ -576,10 +582,10 @@ class TestSnippetDeleteEdge(BaseDBTest):
         marks the index complete).
         """
         snippet = snippet_add(self.session, "func", "MOV EAX, 1; RET")
-        self.assertIsNotNone(snippet)
+        assert snippet is not None
         lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS)
         kept = snippet_add(self.session, "other", "XOR EBX, EBX")
-        self.assertIsNotNone(kept)
+        assert kept is not None
         self.assertTrue(self._bucket_count(snippet.checksum) > 0)
 
         self.assertTrue(snippet_delete(self.session, snippet.checksum))
@@ -595,13 +601,13 @@ class TestSnippetDeleteEdge(BaseDBTest):
         first, this left the snippet gone and its bucket rows behind.
         """
         snippet = snippet_add(self.session, "func", "MOV EAX, 1; RET")
-        self.assertIsNotNone(snippet)
+        assert snippet is not None
         lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS)
         self.assertTrue(self._bucket_count(snippet.checksum) > 0)
 
         with patch("resembl.core.lsh_index_purge", side_effect=RuntimeError("index gone")):
             with self.assertRaises(RuntimeError):
-                snippet_delete(self.session, snippet.checksum, quiet=True)
+                snippet_delete(self.session, require_value(snippet).checksum, quiet=True)
         self.session.rollback()
 
         self.assertIsNotNone(snippet_get(self.session, snippet.checksum))
@@ -609,7 +615,8 @@ class TestSnippetDeleteEdge(BaseDBTest):
 
     def _bucket_count(self, checksum: str) -> int:
         """Return how many ``lsh_bucket`` rows reference *checksum*."""
-        row = self.session.execute(
+        row = OrmSession.execute(
+            self.session,
             text("SELECT count(*) FROM lsh_bucket WHERE checksum = :checksum"),
             {"checksum": checksum},
         ).one()
@@ -624,10 +631,10 @@ class TestSnippetAddDedup(BaseDBTest):
 
     def test_add_duplicate_code(self):
         """Adding the same code should return existing snippet with merged names."""
-        s1 = snippet_add(self.session, "name_a", "MOV EAX, 1")
-        s2 = snippet_add(self.session, "name_b", "MOV EAX, 1")
+        s1 = require_value(snippet_add(self.session, "name_a", "MOV EAX, 1"))
+        s2 = require_value(snippet_add(self.session, "name_b", "MOV EAX, 1"))
         self.assertEqual(s1.checksum, s2.checksum)
-        refreshed = snippet_get(self.session, s1.checksum)
+        refreshed = require_value(snippet_get(self.session, s1.checksum))
         self.assertIn("name_a", refreshed.name_list)
         self.assertIn("name_b", refreshed.name_list)
 
@@ -649,7 +656,7 @@ class TestLSHCacheLifecycle(BaseDBTest):
         load at a different threshold misses, and no legacy pickle is
         written to the cache directory.
         """
-        snippet = snippet_add(self.session, "func", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "func", "MOV EAX, 1"))
         built = lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS)
         self.assertIsNotNone(built)
         assert built is not None  # narrow for the type checker
@@ -660,7 +667,9 @@ class TestLSHCacheLifecycle(BaseDBTest):
                 loaded = lsh_cache_load(self.session, 0.5)
                 self.assertIsNotNone(loaded)
                 assert loaded is not None  # narrow for the type checker
-                self.assertIn(snippet.checksum, loaded.query(snippet.minhash))
+                self.assertIn(
+                    require_value(snippet).checksum, loaded.query(require_value(snippet).minhash)
+                )
                 self.assertIsNone(lsh_cache_load(self.session, 0.75, NUM_PERMUTATIONS))
                 self.assertEqual(os.listdir(tmpdir), [])
 

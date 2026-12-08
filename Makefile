@@ -42,7 +42,7 @@ endif
 # .venv: a bare `uv run --frozen` from a clean clone (no .venv yet, or
 # after a `uv sync` without the extra) creates a runtime-only environment
 # and then fails cryptically (`--benchmark-disable` unrecognized, `Failed
-# to spawn: black`), because pytest/black/pylint/mypy/pre-commit all live
+# to spawn: black`), because pytest/black/pylint/ty/pre-commit all live
 # in the dev extra.  Naming the extra here makes `make test`, `make lint`
 # and `make format` work with no prior `make install`, and makes a prior
 # runtime-only sync self-heal on the next Makefile invocation instead of
@@ -127,9 +127,9 @@ lint:  ## Run ruff and pylint
 	$(UV_RUN) ruff check .
 	$(UV_RUN) pylint resembl/ tests/ fuzzers/ benchmarks/
 
-types:  ## Run mypy over resembl/, tests/, fuzzers/ and benchmarks/
+types:  ## Run ty over resembl/, tests/, fuzzers/ and benchmarks/
 	@$(UV_CHECK)
-	$(UV_RUN) mypy
+	$(UV_RUN) ty check
 
 # The text files the pre-commit hygiene hooks rewrite.  The pathspecs mirror
 # what the hooks see (files git tracks or would add), which is why they are
