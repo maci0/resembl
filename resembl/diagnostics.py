@@ -142,7 +142,10 @@ def _random_snippet_rows(
     over the 64-hex key space, so a contiguous run starting at a random key
     is a uniform sample, and the PK index makes it O(limit) regardless of
     table size (~0.6 ms measured).  Keys near the end of the key space wrap
-    around via a second indexed query.  The starting key comes from
+    around via a second indexed query.  A table of *n* rows has only *n*
+    such runs, each drawn with the probability of the key gap before its
+    first row, so two draws return the same run with probability about
+    ``2/n``.  The starting key comes from
     :func:`_sample_key`, so the sample is reproducible from a seed.
 
     Callers that need only a subset of columns pass *columns* (e.g.
