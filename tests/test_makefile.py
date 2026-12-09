@@ -224,7 +224,6 @@ class MakefileShellTests(unittest.TestCase):
             result = subprocess.run(
                 [make, "backup-drill", f"BACKUP_DIR={backup_dir}"],
                 cwd=root,
-                # verify-backup opens the configured database: the scratch one
                 env=env,
                 capture_output=True,
                 text=True,

@@ -1455,8 +1455,9 @@ def app_callback(
     except ValueError as e:
         err_console.print(f"[red]Error:[/red] {_display(str(e))}.")
         raise typer.Exit(code=2) from e
-    # serve opens the database itself, and not at all under --stateless.
-    if ctx.invoked_subcommand != "serve":
+    # serve opens the database itself, and not at all under --stateless; verify-backup reads only
+    # the backup, and opening the configured database would create the default one in the cwd.
+    if ctx.invoked_subcommand not in ("serve", "verify-backup"):
         _db_open()
 
 
@@ -2571,7 +2572,7 @@ def verify_backup_cmd(
     if not os.path.isfile(backup_path):
         err_console.print(f"[red]Error:[/red] File not found: {_display(backup_path)}")
         raise typer.Exit(code=1)
-    result = db_verify_backup(state.session, backup_path, max_age_days=max_age_days)
+    result = db_verify_backup(None, backup_path, max_age_days=max_age_days)
     if state.format in ("json", "csv"):
         _echo_format(result)
     else:

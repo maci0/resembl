@@ -8,6 +8,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- F16-resembl-001. `resembl verify-backup` reads only the backup file. It
+  opened the configured database first, so `make backup-drill` with no
+  `RESEMBL_DATABASE_URL` or `DATABASE_URL` set created an empty `assembly.db`
+  in the working directory.
+
 - D-engines10-527. The test suite no longer writes into the directory it runs
   in. The CLI tests run each test in its own scratch directory, so `rm`,
   `clean`, `merge` and `collection delete` put their default

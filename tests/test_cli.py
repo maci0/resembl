@@ -337,6 +337,25 @@ class TestCLICommands(BaseCLITest):
                     os.unlink(os.path.join(backup_dir, name))
                 os.rmdir(backup_dir)
 
+    def test_verify_backup_leaves_the_configured_database_unopened(self):
+        """``verify-backup`` reads only the backup file.
+
+        It opened the configured database first, so with no database
+        configured ``make backup-drill`` created ``assembly.db`` in the
+        working directory.
+        """
+        from resembl.core import db_backup
+
+        backup_dir = os.path.join(os.path.dirname(self.db_name), "backups")
+        with Session(self.engine) as session:
+            backup = db_backup(session, backup_dir)["backup"]
+        absent = os.path.join(os.path.dirname(self.db_name), "absent.db")
+        result = self.run_process(
+            f"verify-backup {backup}", extra_env={"DATABASE_URL": f"sqlite:///{absent}"}
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(os.path.exists(absent))
+
     def test_rm_no_backup_writes_no_backup(self):
         """``rm --no-backup`` skips the pre-delete backup entirely."""
         with Session(self.engine) as session:
