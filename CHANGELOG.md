@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- D-engines10-528. `test_result_cache_computes_a_missed_key_once` releases the
+  first find only after all eight racers have joined the key's compute lock.
+  It released at the first racer's entry, so a racer arriving after the first
+  find finished read the result cache, and the test passed with no
+  single-flight at all. Test only.
+
 ## [7.0.1] - 2026-12-09
 
 ### Changed

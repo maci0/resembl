@@ -2166,6 +2166,19 @@ class TestServerMode(_ServeTestCase):
             for t in threads:
                 t.start()
             first_entered.acquire(timeout=10)
+            # Every racer joins the key's compute lock (holding it or queued
+            # on it) before the first find may finish, so none can reach the
+            # result cache after it and pass without the lock.
+            deadline = time.monotonic() + 10
+            while True:
+                with server_mod._INFLIGHT_LOCK:
+                    joined = sum(entry.users for entry in _INFLIGHT.values())
+                if joined == workers:
+                    break
+                self.assertLess(
+                    time.monotonic(), deadline, f"{joined} of {workers} racers reached the key"
+                )
+                time.sleep(0.001)
             release.set()
             for t in threads:
                 t.join(timeout=30)
