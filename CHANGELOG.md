@@ -8,6 +8,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- D-engines10-527. The test suite no longer writes into the directory it runs
+  in. The CLI tests run each test in its own scratch directory, so `rm`,
+  `clean`, `merge` and `collection delete` put their default
+  `.resembl-pre-delete-backups/` there; and the two backup drill tests run
+  `make` with their scratch database, so `verify-backup` no longer creates
+  `assembly.db` in the checkout. Test only.
 - D-engines10-528. `test_result_cache_computes_a_missed_key_once` releases the
   first find only after all eight racers have joined the key's compute lock.
   It released at the first racer's entry, so a racer arriving after the first

@@ -21,7 +21,7 @@ from sqlmodel import Session
 
 from resembl.core import collection_create, snippet_add, string_checksum
 from tests import process_stop, require_value, serve_stop_flags
-from tests.test_cli import BaseCLITest
+from tests.test_cli import REPO_ROOT, BaseCLITest
 
 #: Checksums the code at ``975156c^`` (after 3.12.0, the last before 4.0.0 collapsed
 #: whitespace) gives the two merge-test listings, computed by that code itself.
@@ -1146,7 +1146,7 @@ class TestCLIServeLifecycle(BaseCLITest):
     def _serve_env(self, cache_dir):
         return {
             **os.environ,
-            "PYTHONPATH": os.path.join(os.getcwd(), "."),
+            "PYTHONPATH": REPO_ROOT,
             "DATABASE_URL": f"sqlite:///{self.db_name}",
             "RESEMBL_CACHE_DIR": cache_dir,
         }

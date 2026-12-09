@@ -32,6 +32,9 @@ from resembl.models import Snippet
 from resembl.paths import terminal_text_clean
 from tests import require_value
 
+#: The checkout, for the child interpreter's import path: tests run in scratch directories.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 
 class BaseCLITest(unittest.TestCase):
     """Base class for CLI tests with common setup and helper methods."""
@@ -40,6 +43,10 @@ class BaseCLITest(unittest.TestCase):
         """Set up a clean database for each test."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        # Default paths a command writes (the pre-delete backup directory)
+        # are relative to the working directory: keep them out of the checkout.
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(tmp.name)
         self.db_name = os.path.join(tmp.name, "test.db")
         self.cli_command = get_command(cli.app)
         self.engine = create_engine(f"sqlite:///{self.db_name}")
@@ -83,7 +90,7 @@ class BaseCLITest(unittest.TestCase):
         """Run a fresh interpreter for startup, colour and process lifecycle checks."""
         env = {
             **os.environ,
-            "PYTHONPATH": os.path.join(os.getcwd(), "."),
+            "PYTHONPATH": REPO_ROOT,
             "DATABASE_URL": f"sqlite:///{self.db_name}",
         }
         if extra_env:
