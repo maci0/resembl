@@ -6,6 +6,16 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `POST /score` bounds the work of one request, not only each text. A `source` or
+  candidate is at most 256 KiB as UTF-8 (`resembl.server.MAX_SCORE_TEXT_BYTES`, was 1 MiB), and a
+  request whose `source` bytes times its candidates' total bytes is over 2^36
+  (`resembl.server.MAX_SCORE_WORK`) answers `400` naming both numbers. One request could carry
+  many 1 MiB candidates at 25 s of CPU each in a handler thread that goes on after the caller
+  gives up; a request at the new bound took 1.5 s. Split the candidates across requests.
+  (D-engines10-002)
+
 ### Fixed
 
 - F16-resembl-001. `resembl verify-backup` reads only the backup file. It

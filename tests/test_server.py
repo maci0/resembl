@@ -39,6 +39,9 @@ _DRAIN_LINES = 6_000
 #: Peak traced bytes that test allows: measured 25.7 MB (180.5 MB before passes).
 _BAND_KEYS_PEAK_CEILING = 64 * 1024 * 1024
 
+#: CPU seconds a /score request at MAX_SCORE_WORK may take: measured 1.5 s (a 1 MiB pair was 25 s).
+_SCORE_CPU_BUDGET_SECONDS = 10.0
+
 
 def _post_json(port: int, path: str, payload: dict, timeout: int = 10) -> dict:
     """POST *payload* as JSON to the server on *port* and decode the reply."""
@@ -2843,6 +2846,37 @@ class TestScoreEndpoints(_ServeTestCase):
         at_bound = _post_json(
             port, "/score", {"source": "a" * MAX_SCORE_TEXT_BYTES, "candidates": ["a"]}
         )
+        self.assertEqual(len(at_bound["scores"]), 1)
+
+    def test_score_bounds_the_work_of_one_request(self):
+        """``/score`` refuses source bytes times total candidate bytes over its bound.
+
+        A per-text bound alone let one request carry many maximal candidates
+        (D-engines10-002). At the bound, two listings that differ on every line
+        took 1.5 s of CPU on the 2026-12-09 probe; the budget leaves room for a
+        slower runner.
+        """
+        import time
+
+        from resembl.server import MAX_SCORE_TEXT_BYTES, MAX_SCORE_WORK
+
+        def listing(register: str) -> str:
+            # Lines of at least 16 bytes, so this many is past the bound before the cut.
+            count = MAX_SCORE_TEXT_BYTES // 16
+            lines = (f"mov {register}, dword ptr [ebp+{i:#x}]\n" for i in range(count))
+            return "".join(lines)[:MAX_SCORE_TEXT_BYTES]
+
+        self.assertEqual(MAX_SCORE_TEXT_BYTES * MAX_SCORE_TEXT_BYTES, MAX_SCORE_WORK)
+        port = self._start_server()
+        source = listing("eax")
+        status, reply = _post_json_status(
+            port, "/score", {"source": source, "candidates": [listing("ecx"), "ret"]}
+        )
+        self.assertEqual(status, 400)
+        self.assertIn(str(MAX_SCORE_WORK), reply["error"])
+        start = time.process_time()
+        at_bound = _post_json(port, "/score", {"source": source, "candidates": [listing("ecx")]})
+        self.assertLess(time.process_time() - start, _SCORE_CPU_BUDGET_SECONDS)
         self.assertEqual(len(at_bound["scores"]), 1)
 
     def test_score_and_band_keys_are_post_only_and_counted(self):

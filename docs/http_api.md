@@ -214,14 +214,18 @@ request, not from the database, so a caller can rank its own corpus.
 
 | Field | Type | Constraint |
 | ----- | ---- | ---------- |
-| `source` | string | required, not blank, at most 1 MiB (1,048,576 bytes) as UTF-8 |
-| `candidates` | list of string | required, at most 1000 entries, each at most 1 MiB as UTF-8 |
-
-A text over the bound (`resembl.server.MAX_SCORE_TEXT_BYTES`) answers `400`
-naming it (`source`, or `candidates[i]` by request position). The text ratio is
-quadratic in length, so the bound is per text, not only the 8 MiB body: two
-80,000-line listings took 15.6 s of CPU in one handler thread.
+| `source` | string | required, not blank, at most 256 KiB (262,144 bytes) as UTF-8 |
+| `candidates` | list of string | required, at most 1000 entries, each at most 256 KiB as UTF-8 |
 | `jaccard_floor` | number | `0.0` to `1.0`, default `0.0` |
+
+The text ratio's CPU is proportional to the product of the two texts' lengths,
+and its handler thread goes on after the caller gives up, so the work is bounded
+and not only the 8 MiB body. A text over 256 KiB (`resembl.server.MAX_SCORE_TEXT_BYTES`)
+answers `400` naming it (`source`, or `candidates[i]` by request position). A
+request whose `source` UTF-8 bytes times its candidates' total UTF-8 bytes is over
+2^36 (`resembl.server.MAX_SCORE_WORK`, one pair at the text bound) answers `400`
+naming both numbers; split the candidates across requests. A request at the work
+bound took 1.5 s of CPU on the 2026-12-09 probe; a 1 MiB pair took 25 s.
 
 The `/find` parameters `normalize`, `ngram_size`, `num_permutations` and
 `jaccard_weight` apply with the same rules and defaults; the others are

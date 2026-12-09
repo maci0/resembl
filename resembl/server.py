@@ -786,10 +786,17 @@ _MAX_BODY_BYTES = 8 * 1024 * 1024
 MAX_BATCH_QUERIES = 1000
 
 #: Largest ``/score`` ``source`` or candidate, in UTF-8 bytes.  The text ratio
-#: is quadratic in length (two 80,000-line listings took 15.6 s of CPU in one
-#: handler thread, which goes on after the caller gives up), so the bound is
-#: on each text, not only on the body.  Public for callers that split input.
-MAX_SCORE_TEXT_BYTES = 1024 * 1024
+#: is quadratic in length and its handler thread goes on after the caller gives
+#: up, so the bound is on each text, not only on the body.  At this size one pair
+#: is :data:`MAX_SCORE_WORK`.  Public for callers that split input.
+MAX_SCORE_TEXT_BYTES = 256 * 1024
+
+#: Largest ``/score`` request work: ``source`` UTF-8 bytes times the candidates'
+#: total UTF-8 bytes.  ``fuzz.ratio`` CPU is proportional to that product, about
+#: 0.024 s per 2**30 on the 2026-12-09 probe (two listings that differ on every
+#: line), so a request at the bound is about 1.5 s of CPU; a 1 MiB pair was 25 s.
+#: Public for callers that split candidates across requests.
+MAX_SCORE_WORK = 1 << 36
 
 #: Largest ``top_n`` one request may ask for.  Every other find parameter is
 #: range-checked, and without this one ``POST /find`` answers the whole corpus:
@@ -1021,12 +1028,21 @@ def _score_payload(body: dict, params: ResemblConfig) -> dict:
     if _has_lone_surrogate(source):
         raise BadRequestError("source input is not valid UTF-8")
     candidates = _texts_field(body, "candidates")
+    sizes = []
     for field, text in (
         ("source", source),
         *((f"candidates[{i}]", c) for i, c in enumerate(candidates)),
     ):
-        if len(text.encode("utf-8")) > MAX_SCORE_TEXT_BYTES:
+        size = len(text.encode("utf-8"))
+        if size > MAX_SCORE_TEXT_BYTES:
             raise BadRequestError(f"{field} must be at most {MAX_SCORE_TEXT_BYTES} UTF-8 bytes")
+        sizes.append(size)
+    work = sizes[0] * sum(sizes[1:])
+    if work > MAX_SCORE_WORK:
+        raise BadRequestError(
+            f"source bytes times total candidate bytes is {work}, over {MAX_SCORE_WORK}:"
+            " split the candidates across requests"
+        )
     floor = body.get("jaccard_floor")
     if floor is None:
         floor = 0.0
