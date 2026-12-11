@@ -1363,7 +1363,12 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                     try:
                         with counts_lock:
                             worker.start()
-                            blocked = not finished.wait(0.3)
+                            # Blocked probe waits out the lock: a short
+                            # window proves blocking (an unlocked path
+                            # finishes at once) without paying a long
+                            # fixed wait per operation -- 13 operations
+                            # at 0.3s dominated this test's wall time.
+                            blocked = not finished.wait(0.05)
                         self.assertTrue(
                             blocked,
                             f"{name} bypassed counts_lock while the listener could increment",
