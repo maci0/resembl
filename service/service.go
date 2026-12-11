@@ -64,6 +64,20 @@ type Service struct {
 	timeout   time.Duration
 	custody   atomic.Pointer[custodyHolder]
 	metrics   *serviceMetrics
+	// logger is the standard logger when set at construction, nil
+	// meaning the package default (log.Printf). Tests inject a
+	// per-service logger instead of swapping the process-global
+	// log.SetOutput, which races any other goroutine still logging
+	// through the standard logger and captures unrelated tests' lines.
+	logger *log.Logger
+}
+
+func (s *Service) logf(format string, args ...any) {
+	if s != nil && s.logger != nil {
+		s.logger.Printf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
 }
 
 type custodyHolder struct {
@@ -1504,9 +1518,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.metrics.recordDuration(r.URL.Path, status, elapsed)
 		}
 		if status >= 500 {
-			log.Printf("[%s] %s %s -> %d in %v", reqID, safeLogPath(r.Method), safeLogPath(r.URL.Path), status, elapsed)
+			s.logf("[%s] %s %s -> %d in %v", reqID, safeLogPath(r.Method), safeLogPath(r.URL.Path), status, elapsed)
 		} else if elapsed >= time.Second {
-			log.Printf("[%s] slow %s %s -> %d in %v", reqID, safeLogPath(r.Method), safeLogPath(r.URL.Path), status, elapsed)
+			s.logf("[%s] slow %s %s -> %d in %v", reqID, safeLogPath(r.Method), safeLogPath(r.URL.Path), status, elapsed)
 		}
 	}()
 	w = rec
@@ -1569,18 +1583,18 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		metricsCtx, metricsCancel := context.WithTimeout(r.Context(), s.timeout)
 		defer metricsCancel()
 		if authority == nil {
-			log.Printf("[%s] authority unavailable: no authority configured", reqID)
+			s.logf("[%s] authority unavailable: no authority configured", reqID)
 			writeError(w, http.StatusServiceUnavailable, "authority unavailable", reqID)
 			return
 		}
 		allowed, err := authority.Allow(metricsCtx, r.Header.Get("Authorization"), resource, "query")
 		if err != nil {
-			log.Printf("[%s] authority unavailable: %s", reqID, safeLogPath(fmt.Sprint(err)))
+			s.logf("[%s] authority unavailable: %s", reqID, safeLogPath(fmt.Sprint(err)))
 			writeError(w, http.StatusServiceUnavailable, "authority unavailable", reqID)
 			return
 		}
 		if !allowed {
-			log.Printf("[%s] %s %s forbidden", reqID, safeLogPath(r.Method), safeLogPath(r.URL.Path))
+			s.logf("[%s] %s %s forbidden", reqID, safeLogPath(r.Method), safeLogPath(r.URL.Path))
 			writeError(w, http.StatusForbidden, "forbidden", reqID)
 			return
 		}
@@ -1638,24 +1652,24 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(&requestIDContext{Context: r.Context(), id: reqID}, s.timeout)
 	defer cancel()
 	if authority == nil {
-		log.Printf("[%s] authority unavailable: no authority configured", reqID)
+		s.logf("[%s] authority unavailable: no authority configured", reqID)
 		writeError(w, http.StatusServiceUnavailable, "authority unavailable", reqID)
 		return
 	}
 	allowed, err := authority.Allow(ctx, r.Header.Get("Authorization"), resource, "query")
 	if err != nil {
-		log.Printf("[%s] authority unavailable: %s", reqID, safeLogPath(fmt.Sprint(err)))
+		s.logf("[%s] authority unavailable: %s", reqID, safeLogPath(fmt.Sprint(err)))
 		writeError(w, http.StatusServiceUnavailable, "authority unavailable", reqID)
 		return
 	}
 	if !allowed {
-		log.Printf("[%s] %s %s forbidden", reqID, safeLogPath(r.Method), safeLogPath(r.URL.Path))
+		s.logf("[%s] %s %s forbidden", reqID, safeLogPath(r.Method), safeLogPath(r.URL.Path))
 		writeError(w, http.StatusForbidden, "forbidden", reqID)
 		return
 	}
 	custody := s.getCustody()
 	if custody == nil {
-		log.Printf("[%s] custody unavailable", reqID)
+		s.logf("[%s] custody unavailable", reqID)
 		writeError(w, http.StatusServiceUnavailable, "custody unavailable", reqID)
 		return
 	}
@@ -1685,7 +1699,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// answer 429 and tell the caller when to retry instead of the
 		// 503 the unavailable-engine paths use; nothing was dispatched
 		// for this request, so a retry against a later slot is safe.
-		log.Printf("[%s] busy: concurrency slots exhausted", reqID)
+		s.logf("[%s] busy: concurrency slots exhausted", reqID)
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusTooManyRequests, "busy", reqID)
 		return
@@ -1693,7 +1707,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
 	if err != nil {
 		if ctx.Err() != nil {
-			log.Printf("[%s] request timed out", reqID)
+			s.logf("[%s] request timed out", reqID)
 			writeError(w, http.StatusServiceUnavailable, "request timed out", reqID)
 			return
 		}
@@ -1715,7 +1729,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if custody != nil {
 		release, err = custody.Claim()
 		if err != nil {
-			log.Printf("[%s] capacity unavailable: %s", reqID, safeLogPath(fmt.Sprint(err)))
+			s.logf("[%s] capacity unavailable: %s", reqID, safeLogPath(fmt.Sprint(err)))
 			writeError(w, http.StatusServiceUnavailable, "capacity unavailable", reqID)
 			return
 		}
@@ -1726,7 +1740,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// its failure still changes the status. Here the response is
 			// already decided; a failed release is logged, not swallowed.
 			if err := release(); err != nil {
-				log.Printf("[%s] capacity release failed: %s", reqID, safeLogPath(fmt.Sprint(err)))
+				s.logf("[%s] capacity release failed: %s", reqID, safeLogPath(fmt.Sprint(err)))
 			}
 		}
 	}()
@@ -1737,7 +1751,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// already ran; the defer releases it because dispatched stays
 		// false, so no capacity leaks on this path.
 		if engine == nil {
-			log.Printf("[%s] engine unavailable: no engine configured", reqID)
+			s.logf("[%s] engine unavailable: no engine configured", reqID)
 			writeError(w, http.StatusServiceUnavailable, "engine unavailable", reqID)
 			return
 		}
@@ -1827,21 +1841,21 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if msg == "" {
 					msg = "engine rejected request"
 				}
-				log.Printf("[%s] engine rejected request: status=%d", reqID, engErr.Status)
+				s.logf("[%s] engine rejected request: status=%d", reqID, engErr.Status)
 				writeError(w, engErr.Status, msg, reqID)
 				return
 			}
-			log.Printf("[%s] engine unavailable: %s", reqID, safeLogPath(fmt.Sprint(err)))
+			s.logf("[%s] engine unavailable: %s", reqID, safeLogPath(fmt.Sprint(err)))
 			writeError(w, http.StatusServiceUnavailable, "engine unavailable", reqID)
 			return
 		}
-		log.Printf("[%s] engine unavailable: %s", reqID, safeLogPath(fmt.Sprint(err)))
+		s.logf("[%s] engine unavailable: %s", reqID, safeLogPath(fmt.Sprint(err)))
 		writeError(w, http.StatusServiceUnavailable, "engine unavailable", reqID)
 		return
 	}
 	completed = true
 	if !utf8.Valid(result) || !json.Valid(result) {
-		log.Printf("[%s] invalid engine response", reqID)
+		s.logf("[%s] invalid engine response", reqID)
 		writeError(w, http.StatusBadGateway, "invalid engine response", reqID)
 		return
 	}
@@ -1851,14 +1865,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		err := release()
 		release = nil
 		if err != nil {
-			log.Printf("[%s] capacity release failed: %s", reqID, safeLogPath(fmt.Sprint(err)))
+			s.logf("[%s] capacity release failed: %s", reqID, safeLogPath(fmt.Sprint(err)))
 			writeError(w, http.StatusServiceUnavailable, "capacity release failed", reqID)
 			return
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if _, err := w.Write(result); err != nil {
-		log.Printf("[%s] response write failed: %s", reqID, safeLogPath(fmt.Sprint(err)))
+		s.logf("[%s] response write failed: %s", reqID, safeLogPath(fmt.Sprint(err)))
 		// Response may be truncated on the wire; the claim is already
 		// released, so the client must retry against fresh capacity.
 		// Headers/status are already committed by the partial write;

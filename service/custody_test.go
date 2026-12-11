@@ -435,6 +435,17 @@ func TestPinnedBatchLaterWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 	wave2Arrived := 0
 	wave2Gate := make(chan struct{})
 	wave2GateClosed := false
+	// wave2Turn[idx] is closed when idx may record its completion:
+	// the last wave-2 query first, each completion releasing the next
+	// lower idx. A sleep-based reverse order only usually reverses
+	// under load (a late-scheduled goroutine can still record early),
+	// letting the disorder assertion pass or flake on timing instead
+	// of proving the fan-out. Closing per-query channels cannot lose
+	// a token the way a shared token channel can.
+	wave2Turn := make(map[int]chan struct{}, maxBatchFanOut)
+	for idx := maxBatchFanOut; idx < 2*maxBatchFanOut; idx++ {
+		wave2Turn[idx] = make(chan struct{})
+	}
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Query string `json:"query"`
@@ -451,7 +462,6 @@ func TestPinnedBatchLaterWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 			return
 		}
 		inWave2 := idx >= maxBatchFanOut && idx < 2*maxBatchFanOut
-		var gate chan struct{}
 		if inWave2 {
 			mu.Lock()
 			perQuery[body.Query]++
@@ -459,13 +469,31 @@ func TestPinnedBatchLaterWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 			if wave2Arrived == maxBatchFanOut && !wave2GateClosed {
 				wave2GateClosed = true
 				close(wave2Gate)
+				// Seed the reverse chain: the last wave-2 query goes first.
+				close(wave2Turn[2*maxBatchFanOut-1])
 			}
-			gate = wave2Gate
 			mu.Unlock()
-			<-gate
-			// Earlier wave-2 queries reply last: reverse delivery
-			// even if a goroutine is scheduled late after the gate.
-			time.Sleep(time.Duration(2*maxBatchFanOut-idx) * 2 * time.Millisecond)
+			// Bounded waits: an unbounded <-wave2Gate deadlocks the
+			// whole test binary (backend handlers never return, so
+			// Close blocks) if the fan-out stops dispatching a wave
+			// it already counted, and a deadlock reports no failure.
+			select {
+			case <-wave2Gate:
+			case <-time.After(30 * time.Second):
+				mu.Lock()
+				arrived := wave2Arrived
+				mu.Unlock()
+				t.Errorf("wave-2 gate never opened after %d arrivals", arrived)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			select {
+			case <-wave2Turn[idx]:
+			case <-time.After(30 * time.Second):
+				t.Errorf("wave-2 turn for idx %d never opened", idx)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 		} else {
 			mu.Lock()
 			perQuery[body.Query]++
@@ -473,6 +501,12 @@ func TestPinnedBatchLaterWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 		}
 		mu.Lock()
 		completionOrder = append(completionOrder, idx)
+		if inWave2 && idx > maxBatchFanOut {
+			// Release the next lower wave-2 query now that this
+			// completion is recorded, keeping completionOrder
+			// strictly reverse within wave 2.
+			close(wave2Turn[idx-1])
+		}
 		mu.Unlock()
 		quoted, _ := json.Marshal(body.Query)
 		w.Header().Set("Content-Type", "application/json")

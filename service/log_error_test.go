@@ -52,9 +52,12 @@ func TestEngineErrorsCannotForgeLogRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	var captured logCapture
-	previous := log.Writer()
-	log.SetOutput(&captured)
-	defer log.SetOutput(previous)
+	// Inject a per-service logger instead of swapping the process-global
+	// log output: log.SetOutput races every other goroutine still logging
+	// through the standard logger (and captures unrelated tests' lines),
+	// while handler.logger is read-only after construction, so this
+	// capture is scoped to exactly this handler's goroutines.
+	handler.logger = log.New(&captured, "", 0)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/find", strings.NewReader(`{"query":"ret"}`)))
 	if response.Code != http.StatusServiceUnavailable {
