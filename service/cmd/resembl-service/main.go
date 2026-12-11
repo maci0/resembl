@@ -64,11 +64,17 @@ func main() {
 		// blocked in Shutdown (or about to call CloseIdleConnections),
 		// and log.Fatal's os.Exit would orphan it mid-drain. Stop
 		// first so a signal landing after this failure cannot start
-		// a drain nobody is left to join. The goroutine only waits
-		// on ctx (already cancelled by stop, or cancelled by the
-		// signal that woke it) and then Shutdown on the now-closed
-		// server, so the join cannot hang.
+		// a drain nobody is left to join. Close the server before
+		// joining: a failure after serving started can leave an
+		// in-flight handler behind, and Shutdown alone would wait
+		// out the whole drain timeout (the operator's -timeout,
+		// floored at 30s) with that handler blocked -- the join
+		// would hang instead of reaching the fatal log. Close
+		// retires those connections at once, so Shutdown returns
+		// and the join completes; the failure path exits anyway,
+		// so no drain is lost by closing here.
 		stop()
+		_ = server.Close()
 		<-shutdownDone
 		engine.CloseIdleConnections()
 		log.Fatal(err)
