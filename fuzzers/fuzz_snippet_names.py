@@ -236,6 +236,15 @@ def test_one_input(data):
 
 def _run_stored_case(fdp, stored: str, names: list[str]) -> None:
     """Run one stored-row case; caller holds ``_ENGINE_LOCK``."""
+    # ``ck_snippet_names`` (``length(names) > 0``) refuses an empty
+    # spelling and no writer stores one, so an empty draw (a
+    # zero-length raw-junk document) cannot be inserted -- the pure
+    # reader lane above already covered that shape.  Inserting it
+    # would crash the harness on the schema, not on the readers.
+    # SQLite ``length`` stops at the first NUL, so a NUL-first value
+    # (``"\x00..."``) is empty to the constraint for the same reason.
+    if stored.split("\x00", 1)[0] == "":
+        return
     with Session(_ENGINE) as session:
         # Drop the previous input's row, if any: the reused database
         # must hold exactly this input's row.  The row is removed

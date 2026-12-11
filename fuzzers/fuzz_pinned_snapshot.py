@@ -91,17 +91,25 @@ def _value(fdp: atheris.FuzzedDataProvider) -> object:
 
 
 def _blob_value(fdp: atheris.FuzzedDataProvider) -> bytes:
-    """Return one fuzzer-chosen BLOB value (never NULL, per the schema)."""
+    """Return one fuzzer-chosen BLOB value (never NULL or empty, per the schema)."""
     value = _value(fdp)
     if value is None:
-        return b""
+        return b"x"
     if isinstance(value, bytes):
-        return value
-    if isinstance(value, str):
-        return value.encode("utf-8", errors="replace")
-    if isinstance(value, float):
-        return repr(value).encode()
-    return str(value).encode()
+        blob = value
+    elif isinstance(value, str):
+        blob = value.encode("utf-8", errors="replace")
+    elif isinstance(value, float):
+        blob = repr(value).encode()
+    else:
+        blob = str(value).encode()
+    # ``ck_snippet_minhash`` requires ``octet_length(minhash) > 0`` and
+    # an empty fingerprint is unreachable by every writer, so an empty
+    # draw (``None`` above, ``b""``, ``""``, a zero-length draw) would
+    # fail at INSERT -- a harness crash, not a digest verdict (the
+    # ``_code_value`` pattern).  The corrupt-file shape is covered by
+    # the pure-row checks, which never insert.
+    return blob or b"x"
 
 
 def _text_value(fdp: atheris.FuzzedDataProvider) -> str:
@@ -114,6 +122,21 @@ def _text_value(fdp: atheris.FuzzedDataProvider) -> str:
     if isinstance(value, float) and not math.isfinite(value):
         return "[]"
     return str(value)
+
+
+def _nonempty_text_value(fdp: atheris.FuzzedDataProvider) -> str:
+    """Return a TEXT value ``length(...) > 0`` accepts (names/tags columns).
+
+    ``ck_snippet_names``/``ck_snippet_tags`` refuse an empty string and
+    every writer stores a non-empty spelling, so an empty draw would
+    fail at INSERT -- a harness crash, not a digest verdict (the
+    ``_code_value`` pattern).  SQLite ``length`` stops at the first
+    NUL, so a NUL-first draw is empty to the constraint too.
+    """
+    value = _text_value(fdp)
+    if value.split("\x00", 1)[0] == "":
+        return "x" + value
+    return value
 
 
 def _code_value(fdp: atheris.FuzzedDataProvider) -> str:
@@ -142,10 +165,10 @@ def _build_rows(fdp: atheris.FuzzedDataProvider) -> list[tuple]:
         rows.append(
             (
                 f"checksum-{len(rows)}",
-                _text_value(fdp),
+                _nonempty_text_value(fdp),
                 _code_value(fdp),
                 _blob_value(fdp),
-                _text_value(fdp),
+                _nonempty_text_value(fdp),
                 _text_value(fdp) if fdp.ConsumeBool() else None,
             )
         )
@@ -531,7 +554,11 @@ def _test_digest_locked(fdp: atheris.FuzzedDataProvider) -> None:
             "fuzz-checksum",
             "[]",
             "ret",
-            fdp.ConsumeBytes(fdp.ConsumeIntInRange(0, 32)),
+            # Length floor 1, plus the ``or`` guard: an exhausted
+            # provider returns fewer bytes than asked, and
+            # ``ck_snippet_minhash`` refuses an empty fingerprint,
+            # unreachable by every writer (see ``_blob_value``).
+            fdp.ConsumeBytes(fdp.ConsumeIntInRange(1, 32)) or b"x",
             "[]",
             None,
         ),

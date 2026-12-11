@@ -123,6 +123,19 @@ def _reset_engine():
     return _ENGINE
 
 
+class _SkipCaseErrorError(Exception):
+    """The fuzzed fixture cannot prove this lane; skip the case.
+
+    Raised by the find helpers when the fuzzed codes' Jaccard lanes
+    are too collapsed to prove bit parity (near-identical listings
+    quantize to a handful of lanes at 128 permutations).  The
+    per-input lane pass catches it and moves on -- the shape is a
+    legitimate fuzz draw, not a production verdict -- while the
+    fixed control (``_check_controls``) does not catch it, so a
+    vacuous control still fails loudly.
+    """
+
+
 def _float_bits(values: list[float]) -> list[bytes]:
     """Raw big-endian float64 bits per lane, sign of zero included."""
     return [struct.pack(">d", value) for value in values]
@@ -238,11 +251,11 @@ def _check_normalized_find(codes: list[str]) -> None:
             expected_by_key[row.checksum] = minhash_jaccard(query_packed, row.minhash)
         expected = [expected_by_key[key] for key in expected_keys]
         assert len(expected) == len(codes) - 2, "drop fixture shrank the wrong rows"
-        assert any(0.0 < value < 1.0 for value in expected), "no interior expected lane"
+        if not any(0.0 < value < 1.0 for value in expected):
+            raise _SkipCaseErrorError("no interior expected lane")
         assert 1.0 in expected, "exact-text lane missing; check would be vacuous"
-        assert (
-            len({expected_by_key[key] for key in expected_keys}) >= 5
-        ), "expected lanes collapsed below 5 distinct counts; bit parity would be weak"
+        if len({expected_by_key[key] for key in expected_keys}) < 5:
+            raise _SkipCaseErrorError("expected lanes collapsed below 5 distinct counts")
         # ``expected`` is loop-invariant: pack its bits once, not per chunk size.
         expected_bits = _float_bits(expected)
         original: int = _core_module._FIND_CANDIDATE_CHUNK  # pylint: disable=protected-access
@@ -295,9 +308,8 @@ def _check_raw_find(codes: list[str]) -> None:
             stored = minhash_pack(code_create_minhash(row.code, False, ngram_size=3, num_perm=128))
             expected_by_checksum[row.checksum] = minhash_jaccard(query_packed, stored)
         expected = [expected_by_checksum[key] for key in candidates]
-        assert any(
-            0.0 < value < 1.0 for value in expected
-        ), "no interior expected lane; raw parity would be vacuous"
+        if not any(0.0 < value < 1.0 for value in expected):
+            raise _SkipCaseErrorError("no interior expected lane")
         assert 1.0 in expected, "exact-text lane missing; raw parity would be vacuous"
         # ``expected`` is loop-invariant: pack its bits once, not per chunk size.
         expected_bits = _float_bits(expected)
@@ -712,8 +724,16 @@ def _test_one_input_locked(data) -> None:
     codes = _fuzzed_codes(fdp, row_count)
     # Distinctness is built in per row (trailing ``extra_<row>`` line),
     # so the byte compares below cannot pass over collapsed rows.
-    _check_normalized_find(codes)
-    _check_raw_find(codes)
+    # A collapsed-lane fixture skips only this input's find lanes
+    # (see ``_SkipCaseError``); the banded/pooled lanes below still run.
+    try:
+        _check_normalized_find(codes)
+    except _SkipCaseErrorError:
+        pass
+    try:
+        _check_raw_find(codes)
+    except _SkipCaseErrorError:
+        pass
     # Odd shapes over the fuzzed row count: a short final batch and
     # fewer rows than bands, both with noise-filled destinations.
     _check_banded_reindex(codes, batch_size=5, jobs=2)
