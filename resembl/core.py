@@ -758,12 +758,13 @@ def snippet_tag_remove(
     return snippet
 
 
-def _snippet_lex_tokens(code: str) -> tuple[str, list[str], list] | None:
-    """Lex *code* once; return ``(checksum, tokens, raw_token_stream)``.
+def _snippet_lex_tokens(code: str) -> tuple[str, list[str], list, str] | None:
+    """Lex *code* once; return ``(checksum, tokens, raw_token_stream, normalized_code)``.
 
     The raw stream is kept so a caller that also needs the pre-4.0.0
     checksum (merge row validation) derives it from the same lexing
-    instead of lexing the snippet a second time.
+    instead of lexing the snippet a second time.  The normalized code is
+    returned so a caller storing it does not normalize a second time.
     """
     # NFC first: the checksum is the snippet's primary key, so the same string
     # in two composition forms would have to be stored twice and neither
@@ -779,7 +780,7 @@ def _snippet_lex_tokens(code: str) -> tuple[str, list[str], list] | None:
     tokens = list(get_lexer().get_tokens(normalized_code))
     token_list, normalized = code_tokenize_normalize_lexed(tokens)
     checksum = hashlib.sha256(normalized.encode("utf-8", errors="surrogatepass")).hexdigest()
-    return checksum, token_list, tokens
+    return checksum, token_list, tokens, normalized_code
 
 
 def snippet_lex(code: str) -> tuple[str, list[str]] | None:
@@ -815,16 +816,18 @@ def snippet_prepare(
     yield one alias rather than two.
     """
     name = name_normalize(name)
-    lexed = snippet_lex(code)
+    # ``_snippet_lex_tokens`` already NFC-normalized *code* for the checksum;
+    # reuse that exact string for storage instead of normalizing a second
+    # time (``normalize_unicode`` of an already-normalized string is the
+    # identity, BOM/whitespace cases included, so stored bytes are unchanged).
+    lexed = _snippet_lex_tokens(code)
     if lexed is None:
         return None
-    checksum, token_list = lexed
-    # Stored in the same form the checksum was taken over, so what the
-    # database holds is exactly what was hashed.
+    checksum, token_list, _raw_stream, normalized_code = lexed
     return (
         checksum,
-        normalize_unicode(name),
-        normalize_unicode(code),
+        name,
+        normalized_code,
         minhash_pack(minhash_from_tokens(token_list, ngram_size, num_perm=num_perm)),
     )
 
@@ -1252,12 +1255,13 @@ def snippet_add(
     # new snippet needs the fingerprint.  Calling ``string_checksum`` and
     # ``code_create_minhash`` separately lexed the same code twice, doubling
     # the add path's dominant cost.
-    lexed = snippet_lex(code)
+    # ``_snippet_lex_tokens`` already NFC-normalized both inputs for the
+    # checksum (name via ``name_normalize`` above, code inside it); reuse
+    # those strings instead of normalizing a second, identical time.
+    lexed = _snippet_lex_tokens(code)
     if lexed is None:
         return None
-    checksum, token_list = lexed
-    name = normalize_unicode(name)
-    code = normalize_unicode(code)
+    checksum, token_list, _raw_stream, code = lexed
     # The new-row path below must not commit while an index rebuild is
     # scanning: the rebuild has already passed this checksum, and its
     # ``lsh_meta_set`` would then stamp a complete index that lacks this

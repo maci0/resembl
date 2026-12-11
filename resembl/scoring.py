@@ -834,7 +834,10 @@ def cfg_extract(code: str) -> dict:
     - ``adj``: adjacency list (block index → list of successor indices)
     """
     code = normalize_unicode(code)
-    lines = [line.strip() for line in code.splitlines() if line.strip()]
+    # ``line.strip()`` in the filter already empties whitespace-only lines; the
+    # listcomp's own ``.strip()`` result is the stripped line the loop reads, so
+    # reuse it instead of stripping twice (walrus keeps output byte-identical).
+    lines = [s for line in code.splitlines() if (s := line.strip())]
     if not lines:
         return {"num_blocks": 0, "num_edges": 0, "block_sizes": [], "adj": {}}
 
@@ -856,7 +859,9 @@ def cfg_extract(code: str) -> dict:
         if not line:
             continue
 
-        stripped = line.lstrip()
+        # ``lines`` entries are already stripped (see above) and the comment
+        # cut re-strips, so ``line`` never has leading whitespace here.
+        stripped = line
         first_word = stripped.split(None, 1)[0] if stripped else ""
         # A NASM label is an identifier at the start of the line immediately
         # followed by ':'.  Checking the leading word alone keeps memory
@@ -876,11 +881,13 @@ def cfg_extract(code: str) -> dict:
 
         current_block.append(stripped)
 
-        words = stripped.split()
         # ASCII-fold only: ``str.upper`` maps the long s (U+017F) to S, so
         # U+017F in mnemonic would read as the JS mnemonic and split a block it never
-        # terminated.  NASM mnemonics are ASCII.
-        mnemonic = words[0].translate(_ASCII_UPPER_TABLE) if words else ""
+        # terminated.  NASM mnemonics are ASCII.  ``stripped`` is non-empty
+        # (checked above / label remainder), so ``split(None, 1)[0]`` is the
+        # same first word ``split()`` returned as ``words[0]`` without
+        # materializing the whole word list per line.
+        mnemonic = stripped.split(None, 1)[0].translate(_ASCII_UPPER_TABLE)
         if mnemonic in BRANCH_INSTRUCTIONS:
             blocks.append(current_block)
             current_block = []
@@ -901,22 +908,29 @@ def cfg_extract(code: str) -> dict:
     adj: dict[int, list[int]] = {i: [] for i in range(len(blocks))}
     for i, block in enumerate(blocks):
         last_line = block[-1]
-        words = last_line.split()
-        mnemonic = words[0].translate(_ASCII_UPPER_TABLE) if words else ""
+        # Block lines are non-empty stripped lines, so the first word is
+        # ``split(None, 1)[0]`` and the last word (the branch target) is
+        # ``rsplit(None, 1)[-1]``; both equal the corresponding ``split()``
+        # entries without materializing every word of the line.  A split
+        # word carries no whitespace, so the old ``.strip()`` on it was a
+        # no-op.  The target is read only on branch lines that carry one.
+        parts = last_line.split(None, 1)
+        mnemonic = parts[0].translate(_ASCII_UPPER_TABLE)
+        target_word = last_line.rsplit(None, 1)[-1] if len(parts) > 1 else ""
 
         if mnemonic in {"RET", "RETN", "RETF"}:
             pass
         elif mnemonic == "JMP":
-            if len(words) > 1:
-                target_block = _resolve(words[-1].strip())
+            if target_word:
+                target_block = _resolve(target_word)
                 if target_block is not None:
                     adj[i].append(target_block)
             # No fallthrough for unconditional jumps
         elif mnemonic in BRANCH_INSTRUCTIONS:
             if i + 1 < len(blocks):
                 adj[i].append(i + 1)
-            if len(words) > 1:
-                target_block = _resolve(words[-1].strip())
+            if target_word:
+                target_block = _resolve(target_word)
                 # A branch to the fallthrough block is the same edge, not a
                 # second one: recording both inflated ``num_edges`` (and
                 # skewed ``cfg_similarity``'s edge ratio) for ``jz foo``

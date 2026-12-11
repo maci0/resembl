@@ -220,10 +220,17 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
 
     # Keep only blobs matching the first blob's permutation count; a
     # well-formed blob at a different count is stale for this sample.
+    # ``minhash_ensure_packed`` has already validated every header above,
+    # and the compact format's length is exactly ``8 + 4 * num_perm``, so
+    # length alone reports the count — the same rejection without
+    # re-parsing each header (the find path's ``_candidate_blobs_scorable``
+    # makes the same cut).  The first blob's count still comes from its
+    # header, so a malformed first blob raises exactly as before.
     num_perm = minhash_num_perm(blobs[0][1])
+    expected_len = 8 + 4 * num_perm
     packed_blobs: list[bytes] = []
     for checksum, blob in blobs:
-        if minhash_num_perm(blob) != num_perm:
+        if len(blob) != expected_len:
             logger.warning(
                 "Skipping snippet %s in the similarity sample: "
                 "fingerprint permutation count does not match %d.",
