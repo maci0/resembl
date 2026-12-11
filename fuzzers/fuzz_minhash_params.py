@@ -268,7 +268,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         text = "mov eax, 1\nret"
         digest = code_create_minhash(text, normalize=True, ngram_size=2, num_perm=16).digest()
         assert len(digest) == 16, f"control digest length drifted: {len(digest)}"
@@ -293,6 +292,7 @@ def _check_control() -> None:
         # pass with the template lanes unexamined.
         for control_perm in _TEMPLATE_CONTROL_PERMS:
             _check_template_lanes([b"", b"\xff" * 32, b"MOV EAX, 1", b"cpuid"], control_perm)
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

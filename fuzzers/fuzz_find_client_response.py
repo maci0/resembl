@@ -423,7 +423,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         with _FILE_LOCK:
             path = _config_path()
             with open(path, "wb") as fh:
@@ -439,6 +438,7 @@ def _check_control() -> None:
         assert (
             _cfg_number({"lsh_threshold": 0.7}, "lsh_threshold", float) == 0.7
         ), "control threshold coercion drifted"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

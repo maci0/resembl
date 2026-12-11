@@ -295,10 +295,10 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         assert _yara_string_escape('a"b\\c\nd') == 'a\\"b\\\\c\\nd', "control YARA escape drifted"
         assert _export_safe_filename("../evil") == "__evil", "control filename sanitization drifted"
         assert _export_safe_filename("ret") == "ret", "control safe filename was rewritten"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

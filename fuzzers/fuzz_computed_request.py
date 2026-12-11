@@ -188,7 +188,6 @@ def _check_controls() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         scored = _score_payload(
             {"source": "mov eax, 1", "candidates": ["mov eax, 1"]}, ResemblConfig()
         )
@@ -200,6 +199,7 @@ def _check_controls() -> None:
             len(keyed["keys"]) == 1 and len(keyed["keys"][0]) == 4
         ), f"control /band-keys drifted: {keyed!r}"
         assert all(len(key) == 40 for key in keyed["keys"][0]), "control band keys are short"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

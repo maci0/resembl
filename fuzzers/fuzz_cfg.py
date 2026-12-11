@@ -145,7 +145,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         assert cfg_extract("") == {
             "num_blocks": 0,
             "num_edges": 0,
@@ -170,6 +169,7 @@ def _check_control() -> None:
             math.isfinite(similarity) and 0.0 < similarity < 1.0
         ), f"control similarity drifted: {similarity!r}"
         assert cfg_similarity(other, graph) == similarity, "control similarity is not symmetric"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

@@ -279,12 +279,12 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         assert _csv_safe("plain") == "plain", "control safe cell was altered"
         assert _csv_safe("=1+1") == "'=1+1", "control formula cell was not guarded"
         assert terminal_text_clean("plain text") == "plain text", "control terminal text drifted"
         assert _display("plain") == "plain", "control display text drifted"
         assert _display("[bold]x[/]") == "\\[bold]x\\[/]", "control markup was not escaped"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

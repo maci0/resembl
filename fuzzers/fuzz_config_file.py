@@ -267,7 +267,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         _test_bytes(b'top_n = 7\nlsh_threshold = 0.7\nformat = "csv"\n')
         with _FILE_LOCK:
             path = _config_path()
@@ -281,6 +280,7 @@ def _check_control() -> None:
             "lsh_threshold": 0.7,
             "format": "csv",
         }, f"control config was not read back: {config!r}"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

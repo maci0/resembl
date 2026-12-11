@@ -426,7 +426,6 @@ def _check_control() -> None:
     global _CONTROL_PID  # pylint: disable=global-statement
     if os.getpid() == _CONTROL_PID:
         return
-    _CONTROL_PID = os.getpid()
     with tempfile.TemporaryDirectory() as tmp:
         _warm_imports()
         digests = _real_digests(tmp)
@@ -447,6 +446,7 @@ def _check_control() -> None:
         finally:
             sys.modules.clear()
             sys.modules.update(saved_modules)
+    _CONTROL_PID = os.getpid()
 
 
 def _run_case(fdp: atheris.FuzzedDataProvider) -> None:

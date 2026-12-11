@@ -185,7 +185,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         control = Snippet(
             checksum="fuzz-checksum", code="ret", names='["ret"]', minhash=b"", tags="[]"
         )
@@ -198,6 +197,7 @@ def _check_control() -> None:
         assert _check_snippet_names(stored) == [
             "ret"
         ], "control name_list refused a well-formed row"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

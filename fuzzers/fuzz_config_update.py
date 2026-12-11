@@ -154,7 +154,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         cfg = ResemblConfig()
         cfg.update(
             {
@@ -174,6 +173,7 @@ def _check_control() -> None:
             "jaccard_weight": 0.9,
             "format": "csv",
         }, f"control update was not applied: {cfg.to_dict()!r}"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

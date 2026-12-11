@@ -208,7 +208,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         num_perm = _CONTROL_NUM_PERM
         assert len(_CONTROL) == 8 + 4 * num_perm, "control blob header disagrees with its length"
         assert (
@@ -217,6 +216,7 @@ def _check_control() -> None:
         _check_odd_width_lanes_fixed()
         _check_tied_lanes_fixed()
         _check_pairwise_average()
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

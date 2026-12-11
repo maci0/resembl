@@ -171,7 +171,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         assert _string_list_or_none('["ret"]') == ["ret"], "control names column was refused"
         assert _check_list('["ret"]') == ["ret"], "control list was refused"
 
@@ -191,6 +190,7 @@ def _check_control() -> None:
             ["tag"],
         ), "control paired read was refused"
         assert _source_lists_or_none(_ClassRow()) == (["ret"], ["416"]), "control pair was refused"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

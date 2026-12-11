@@ -577,7 +577,6 @@ def _check_controls() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         _check_normalized_find(_distinct_codes(23))
         _check_raw_find(
             [f"MOV EAX, {i}\nMOV EBX, 2\nADD EAX, EBX\nRET" for i in range(22)]
@@ -587,6 +586,7 @@ def _check_controls() -> None:
         _check_banded_reindex(_distinct_codes(3), batch_size=2, jobs=8)
         _check_pooled_import(_distinct_codes(23), jobs=4)
         _check_pooled_import(_distinct_codes(3), jobs=8)
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

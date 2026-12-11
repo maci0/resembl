@@ -221,7 +221,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         keys = band_buckets(_CONTROL, 128, 4, 5)
         assert len(keys) == 4 and all(
             len(key) == 40 for key in keys
@@ -233,6 +232,7 @@ def _check_control() -> None:
         assert keys == [
             struct.pack(">5I", *control_lanes[i * 5 : (i + 1) * 5]).hex() for i in range(4)
         ], f"control band keys disagree with scalar lane slicing: {keys!r}"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

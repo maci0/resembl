@@ -242,7 +242,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         answers, searched = _answer({"queries": ["mov eax, 1\nret", "ret"]})
         assert len(answers) == 1 and answers[0][0] == 200, f"control batch refused: {answers!r}"
         assert searched == ["mov eax, 1\nret", "ret"], f"control batch not searched: {searched!r}"
@@ -251,6 +250,7 @@ def _check_control() -> None:
         assert (
             answers[0][0] == 400 and not searched
         ), f"control over-long batch searched: {answers!r}"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

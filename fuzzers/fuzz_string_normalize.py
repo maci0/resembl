@@ -12,9 +12,9 @@ behavior for every string, including the empty one, so no accepted
 input is skipped.  Tokenizer disagreement is covered by
 ``fuzz_code_tokenize.py`` and ``fuzz_minhash_params.py``.
 
-Only ``UnicodeDecodeError`` from ``ConsumeUnicode`` is expected
-(non-UTF-8 input); any other exception escaping the normalizer
-itself is a bug the fuzzer can see.
+Any exception escaping the normalizer is a bug the fuzzer can
+see: ``ConsumeUnicode`` replaces invalid bytes and never raises,
+so the decode happens outside the guarded call below.
 """
 
 import os
@@ -41,10 +41,9 @@ _CONTROL_LOCK = threading.Lock()
 def _check_control() -> None:
     """Assert fixed text normalizes as documented, every run.
 
-    ``ConsumeUnicode`` can raise ``UnicodeDecodeError`` before any
-    normalize assert runs; without this control a normalizer that
-    answered ``""`` for every text would pass the fixed-point
-    assert on its own output and on empty inputs alone.
+    Without this control a normalizer that answered ``""`` for every
+    text would pass the fixed-point assert on its own output and on
+    empty inputs alone.
     """
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
@@ -52,27 +51,23 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         assert string_normalize("mov eax, 1") == "mov eax , 1", "control normalization drifted"
         assert string_normalize("MOV EAX, 1") == "MOV EAX , 1", "control normalize drifted"
         # The fixed-point identity the per-input check used to carry:
         # normalizing an already-normalized value changes nothing.
         assert string_normalize("mov eax , 1") == "mov eax , 1", "control fixed point drifted"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):
     _check_control()
-    try:
-        fdp = atheris.FuzzedDataProvider(data)
-        string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
-        normalized = string_normalize(string_data)
-        assert isinstance(normalized, str), f"string_normalize returned non-str: {type(normalized)}"
-        # Fixed point is proven once per process on a survivor text
-        # (see ``_check_control``); re-normalizing every fuzzed input
-        # re-ran the same identity on values the control already covers.
-    except UnicodeDecodeError:
-        # Expected on non-UTF-8 input; not a finding.
-        pass
+    fdp = atheris.FuzzedDataProvider(data)
+    string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
+    normalized = string_normalize(string_data)
+    assert isinstance(normalized, str), f"string_normalize returned non-str: {type(normalized)}"
+    # Fixed point is proven once per process on a survivor text
+    # (see ``_check_control``); re-normalizing every fuzzed input
+    # re-ran the same identity on values the control already covers.
 
 
 def main():

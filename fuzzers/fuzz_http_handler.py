@@ -475,7 +475,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         body = json.dumps({"source": "mov eax, 1", "candidates": ["mov eax, 1"]}).encode()
         assert _is_parseable_request("POST", "/score"), "control parseable request refused"
         assert not _is_parseable_request("BAD METHOD", "/score"), "control unparseable accepted"
@@ -495,6 +494,7 @@ def _check_control() -> None:
         assert not _request_is_complete(
             "HEAD", "/score", "application/json", "127.0.0.1:1", "abc-123", body, "0"
         ), "control truncated HEAD request classified complete"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

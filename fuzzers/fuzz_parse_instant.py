@@ -116,7 +116,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
 
         parsed = parse_instant("2024-06-01T10:00:00+05:30")
         assert parsed is not None, "control instant was refused"
@@ -127,6 +126,7 @@ def _check_control() -> None:
             normalized == "2024-06-01T04:30:00+00:00"
         ), "control instant normalized to a different moment"
         assert parse_instant("2024-06-01") is None, "control non-instant was accepted"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

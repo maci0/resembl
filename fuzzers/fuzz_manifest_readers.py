@@ -307,8 +307,11 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_DONE_PID:
             return
-        _CONTROL_DONE_PID = os.getpid()
         _check_control_locked()
+        # Stamped only after the body passes: a stamp before would
+        # credit a failing control as proved for every later input
+        # in this process.
+        _CONTROL_DONE_PID = os.getpid()
 
 
 def _check_control_locked() -> None:

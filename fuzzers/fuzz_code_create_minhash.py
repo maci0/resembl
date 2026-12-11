@@ -12,9 +12,9 @@ every string, including the empty one (whose fingerprint is the
 documented joined-token fallback digest).  Parameter edges live in
 ``fuzz_minhash_params.py``.
 
-Only ``UnicodeDecodeError`` from ``ConsumeUnicode`` is expected
-(non-UTF-8 input); any other exception escaping the construction
-itself is a bug the fuzzer can see.
+Any exception escaping the construction is a bug the fuzzer can
+see: ``ConsumeUnicode`` replaces invalid bytes and never raises,
+so the decode happens outside the guarded call below.
 """
 
 import os
@@ -41,12 +41,10 @@ _CONTROL_LOCK = threading.Lock()
 def _check_control() -> None:
     """Assert fixed text fingerprints distinctly per branch, every run.
 
-    ``ConsumeUnicode`` can raise ``UnicodeDecodeError`` before any
-    digest assert runs; without this control a construction that
-    answered an empty/short digest for an ordinary text would pass
-    on inputs that never reach the length check, and length alone
-    passes for a construction that hashed nothing: the two branches
-    must also disagree on this text.
+    Without this control a construction that answered an empty/short
+    digest for an ordinary text would pass on inputs that never reach
+    the length check, and length alone passes for a construction that
+    hashed nothing: the two branches must also disagree on this text.
     """
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
@@ -54,7 +52,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         normalized = code_create_minhash("mov eax, 1", normalize=True).digest()
         plain = code_create_minhash("mov eax, 1", normalize=False).digest()
         assert len(normalized) == NUM_PERMUTATIONS, "control digest drifted"
@@ -62,28 +59,25 @@ def _check_control() -> None:
             len(code_create_minhash("mov eax, 1").digest()) == NUM_PERMUTATIONS
         ), "control digest drifted"
         assert not (normalized == plain).all(), "control branches collapsed to one fingerprint"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):
     _check_control()
-    try:
-        fdp = atheris.FuzzedDataProvider(data)
-        string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
-        # Both normalization branches must accept arbitrary input and
-        # answer a full-size, deterministic digest.
-        normalized = code_create_minhash(string_data, normalize=True).digest()
-        plain = code_create_minhash(string_data, normalize=False).digest()
-        for digest in (normalized, plain):
-            assert (
-                len(digest) == NUM_PERMUTATIONS
-            ), f"digest length {len(digest)} disagrees with NUM_PERMUTATIONS {NUM_PERMUTATIONS}"
-        # The default branch is the normalized one.
+    fdp = atheris.FuzzedDataProvider(data)
+    string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
+    # Both normalization branches must accept arbitrary input and
+    # answer a full-size, deterministic digest.
+    normalized = code_create_minhash(string_data, normalize=True).digest()
+    plain = code_create_minhash(string_data, normalize=False).digest()
+    for digest in (normalized, plain):
         assert (
-            code_create_minhash(string_data).digest() == normalized
-        ).all(), "default branch is not normalize=True"
-    except UnicodeDecodeError:
-        # Expected on non-UTF-8 input; not a finding.
-        pass
+            len(digest) == NUM_PERMUTATIONS
+        ), f"digest length {len(digest)} disagrees with NUM_PERMUTATIONS {NUM_PERMUTATIONS}"
+    # The default branch is the normalized one.
+    assert (
+        code_create_minhash(string_data).digest() == normalized
+    ).all(), "default branch is not normalize=True"
 
 
 def main():

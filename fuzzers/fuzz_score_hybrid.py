@@ -120,12 +120,12 @@ def _check_controls() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         assert score_hybrid(1.0, 100.0, 0.4) == 100.0
         assert score_hybrid(0.0, 0.0, 0.4) == 0.0
         assert score_hybrid(0.5, 40.0, 0.4) == 44.0
         assert score_hybrid(0.5, 40.0, 0.0) == 40.0
         assert score_hybrid(0.5, 40.0, 1.0) == 50.0
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):

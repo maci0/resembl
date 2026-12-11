@@ -485,9 +485,9 @@ def _check_control() -> None:
         with _CONNECTION_LOCK:
             if os.getpid() == _CONTROL_PID:
                 return
-            _CONTROL_PID = os.getpid()
             for value in (1, 1.5, "ret", b"ab", None, True):
                 _check_encoded(value, _snapshot_value(value))
+            _CONTROL_PID = os.getpid()
 
 
 def _test_value(fdp: atheris.FuzzedDataProvider) -> None:

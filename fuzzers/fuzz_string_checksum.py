@@ -12,9 +12,9 @@ definition checked against the real entry point (the normalized
 form is recomputed through ``string_normalize``, the documented
 input), so they hold for every string, including the empty one.
 
-Only ``UnicodeDecodeError`` from ``ConsumeUnicode`` is expected
-(non-UTF-8 input); any other exception escaping the checksum
-itself is a bug the fuzzer can see.
+Any exception escaping the checksum is a bug the fuzzer can
+see: ``ConsumeUnicode`` replaces invalid bytes and never raises,
+so the decode happens outside the guarded call below.
 """
 
 import hashlib
@@ -44,10 +44,9 @@ _CONTROL_LOCK = threading.Lock()
 def _check_control() -> None:
     """Assert fixed text checksums as documented, every run.
 
-    ``ConsumeUnicode`` can raise ``UnicodeDecodeError`` before any
-    checksum assert runs; without this control a checksum that
-    answered a fixed digest for every text would pass on inputs
-    that never reach the definition check.
+    Without this control a checksum that answered a fixed digest for
+    every text would pass on inputs that never reach the definition
+    check.
     """
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
@@ -55,7 +54,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         assert (
             string_checksum("ret")
             == hashlib.sha256(
@@ -65,33 +63,30 @@ def _check_control() -> None:
         assert (
             string_checksum("") == hashlib.sha256(b"").hexdigest()
         ), "control empty checksum drifted"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):
     _check_control()
-    try:
-        fdp = atheris.FuzzedDataProvider(data)
-        string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
-        digest = string_checksum(string_data)
-        assert isinstance(digest, str), f"string_checksum returned non-str: {type(digest)}"
-        # One C-level ``translate`` where the Python
-        # ``all(c in hexdigits ...)`` loop scanned 64 characters:
-        # deleting every lowercase hex digit must leave nothing.
-        # ``int(..., 16)`` alone would also accept a sign, whitespace
-        # and uppercase, so it cannot carry this verdict by itself.
-        assert len(digest) == 64 and not digest.translate(
-            _HEX_DELETE
-        ), f"checksum is not a lowercase hex digest: {digest!r}"
-        # The documented definition, recomputed from the real
-        # normalizer: SHA-256 of the normalized string's UTF-8
-        # (surrogatepass, so a lone surrogate key survives).
-        expected = hashlib.sha256(
-            string_normalize(string_data).encode("utf-8", errors="surrogatepass")
-        ).hexdigest()
-        assert digest == expected, "checksum is not the SHA-256 of the normalized string"
-    except UnicodeDecodeError:
-        # Expected on non-UTF-8 input; not a finding.
-        pass
+    fdp = atheris.FuzzedDataProvider(data)
+    string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
+    digest = string_checksum(string_data)
+    assert isinstance(digest, str), f"string_checksum returned non-str: {type(digest)}"
+    # One C-level ``translate`` where the Python
+    # ``all(c in hexdigits ...)`` loop scanned 64 characters:
+    # deleting every lowercase hex digit must leave nothing.
+    # ``int(..., 16)`` alone would also accept a sign, whitespace
+    # and uppercase, so it cannot carry this verdict by itself.
+    assert len(digest) == 64 and not digest.translate(
+        _HEX_DELETE
+    ), f"checksum is not a lowercase hex digest: {digest!r}"
+    # The documented definition, recomputed from the real
+    # normalizer: SHA-256 of the normalized string's UTF-8
+    # (surrogatepass, so a lone surrogate key survives).
+    expected = hashlib.sha256(
+        string_normalize(string_data).encode("utf-8", errors="surrogatepass")
+    ).hexdigest()
+    assert digest == expected, "checksum is not the SHA-256 of the normalized string"
 
 
 def main():

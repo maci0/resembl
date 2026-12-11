@@ -273,7 +273,6 @@ def _check_control() -> None:
     global _CONTROL_PID  # pylint: disable=global-statement
     if os.getpid() == _CONTROL_PID:
         return
-    _CONTROL_PID = os.getpid()
     artifact = "a" * 64
     good = {
         "artifact_sha256": artifact,
@@ -289,6 +288,7 @@ def _check_control() -> None:
     answers, verified = _answer(good)
     assert answers == [(503, {"error": "runtime identity unavailable"})], answers
     assert not verified
+    _CONTROL_PID = os.getpid()
 
 
 def _run_case(body: dict[str, Any], manifest: str | None) -> None:

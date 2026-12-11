@@ -13,9 +13,9 @@ the asserts below close those holes by construction — they hold on
 the documented behavior for every string, including token-empty
 ones, so no accepted input is skipped.
 
-Only ``UnicodeDecodeError`` from ``ConsumeUnicode`` is expected
-(non-UTF-8 input); any other exception escaping the tokenizer
-itself is a bug the fuzzer can see.
+Any exception escaping the tokenizer is a bug the fuzzer can
+see: ``ConsumeUnicode`` replaces invalid bytes and never raises,
+so the decode happens outside the guarded call below.
 """
 
 import os
@@ -42,10 +42,9 @@ _CONTROL_LOCK = threading.Lock()
 def _check_control() -> None:
     """Assert fixed text tokenizes as documented, every run.
 
-    ``ConsumeUnicode`` can raise ``UnicodeDecodeError`` before any
-    tokenize assert runs; without this control a tokenizer that
-    answered ``[]`` for every text would pass on token-empty fuzzed
-    text and genuinely empty inputs alone.
+    Without this control a tokenizer that answered ``[]`` for every
+    text would pass on token-empty fuzzed text and genuinely empty
+    inputs alone.
     """
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
@@ -53,7 +52,6 @@ def _check_control() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         assert code_tokenize("mov eax, 1", normalize=False) == [
             "MOV",
             "EAX",
@@ -65,26 +63,23 @@ def _check_control() -> None:
             "IMM",
         ], "control normalized tokenization drifted"
         assert code_tokenize("mov eax, 1") == ["MOV", "REG", "IMM"], "control tokenize drifted"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):
     _check_control()
-    try:
-        fdp = atheris.FuzzedDataProvider(data)
-        # Bounded: without the cap a large corpus input spends the run
-        # tokenizing one huge string instead of covering branches.
-        string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
-        normalized = code_tokenize(string_data, normalize=True)
-        plain = code_tokenize(string_data, normalize=False)
-        # The documented default is the normalized branch.
-        assert code_tokenize(string_data) == normalized, "default branch is not normalize=True"
-        for tokens in (normalized, plain):
-            assert isinstance(tokens, list), f"code_tokenize returned non-list: {type(tokens)}"
-            for token in tokens:
-                assert isinstance(token, str), f"non-string token: {token!r}"
-    except UnicodeDecodeError:
-        # Expected on non-UTF-8 input; not a finding.
-        pass
+    fdp = atheris.FuzzedDataProvider(data)
+    # Bounded: without the cap a large corpus input spends the run
+    # tokenizing one huge string instead of covering branches.
+    string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
+    normalized = code_tokenize(string_data, normalize=True)
+    plain = code_tokenize(string_data, normalize=False)
+    # The documented default is the normalized branch.
+    assert code_tokenize(string_data) == normalized, "default branch is not normalize=True"
+    for tokens in (normalized, plain):
+        assert isinstance(tokens, list), f"code_tokenize returned non-list: {type(tokens)}"
+        for token in tokens:
+            assert isinstance(token, str), f"non-string token: {token!r}"
 
 
 def main():

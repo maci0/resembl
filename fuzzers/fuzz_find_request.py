@@ -156,7 +156,6 @@ def _check_controls() -> None:
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
-        _CONTROL_PID = os.getpid()
         good = json.dumps({"query": "mov eax, 1"}).encode()
         parsed = _FindHandler._read_body(  # pylint: disable=protected-access
             cast("_FindHandler", _StubHandler(str(len(good)), good))
@@ -164,6 +163,7 @@ def _check_controls() -> None:
         assert parsed == {"query": "mov eax, 1"}, f"control body was refused: {parsed!r}"
         request = _parse_find_request(parsed, ResemblConfig())
         assert request.top_n == 5, f"control request drifted: {request!r}"
+        _CONTROL_PID = os.getpid()
 
 
 def test_one_input(data):
