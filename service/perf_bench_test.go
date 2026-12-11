@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -130,99 +133,151 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 	// Scan every _test.go file in the package, not only this one: a
 	// benchmark added to a sibling test file must carry the same
 	// level-naming verdict, or it times an unnamed level while the
-	// figures spoken for the shipped level stand beside it.
+	// figures spoken for the shipped level stand beside it. The
+	// scan parses each file (parser.ParseComments off) and credits
+	// only real calls: the old bytes.Contains scan over raw source
+	// credited a credit named in a comment or a string literal, so
+	// a planted empty timed loop carrying "// benchLevel() eng.calls
+	// benchSink" passed this gate while naming nothing and sinking
+	// nothing. Comments and strings carry no calls, so an AST scan
+	// cannot credit them.
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One pass over each _test.go at a time rather than concatenating
-	// the whole package into one string first: the check only needs
-	// "func Benchmark" bodies, so holding every test file in memory
-	// (plus the Builder's copy and the Split's slice of substrings
-	// sharing it) was pure retained allocation for a per-file scan.
-	// SawBenchmark carries the vacuity guard the whole-src Contains
-	// gave: a package with no Benchmark at all still fails here.
-	benchSep := []byte("\nfunc Benchmark")
-	nextFuncSep := []byte("\nfunc ")
-	parenSep := []byte("(")
-	// Only a call that actually emits benchLevel()'s ISA naming
-	// counts: benchMode( alone credits a benchmark whose figure
-	// never names its level (buildinfo.String names mode, never
-	// GOAMD64/GOARM64 on the shipped lane), so a benchMode-only
-	// benchmark passed this test while its figure read as a
-	// known level it never named. benchSvcLog( emits the level;
-	// benchLevel() emits it directly.
-	lvlCall := []byte("benchLevel()")
-	svcLogCall := []byte("benchSvcLog(")
-	// A benchmark body must also sink its result or count its work:
-	// a loop whose call returns into nothing lets the compiler delete
-	// it as dead code and times an empty loop under the bench name.
-	// benchSinkBytes contains benchSink, so the byte sink credits too.
-	sinkCall := []byte("benchSink")
-	engCall := []byte("eng.calls")
-	hitsCall := []byte("hits.Load")
-	snapshotCall := []byte("snapshot(")
 	sawBenchmark := false
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
 			continue
 		}
-		raw, readErr := os.ReadFile(entry.Name())
-		if readErr != nil {
-			t.Fatal(readErr)
+		fset := token.NewFileSet()
+		file, parseErr := parser.ParseFile(fset, entry.Name(), nil, 0)
+		if parseErr != nil {
+			t.Fatal(parseErr)
 		}
-		// bytes.Index scan over raw directly instead of bytes.Split:
-		// Split allocated a [][]byte slice (one header per chunk)
-		// for every scanned file in the package sweep, including
-		// files with no Benchmark at all, just to walk the chunks.
-		// The Index loop allocates nothing and visits the same
-		// chunks in the same order; name is materialised as a string
-		// only for the (rare) Errorf.
-		for rest := raw; ; {
-			idx := bytes.Index(rest, benchSep)
-			if idx < 0 {
-				break
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Benchmark") {
+				continue
 			}
-			// Each hit is one Benchmark body, exactly as the old
-			// bodies[1:] loop read the concatenated package source:
-			// the chunk before the first separator is skipped by
-			// starting the walk at the first hit.
-			body := rest[idx+len(benchSep):]
-			rest = body
 			sawBenchmark = true
-			end := bytes.Index(body, parenSep)
-			nameBytes := body
-			if end >= 0 {
-				nameBytes = body[:end]
+			// Level naming: only a real call counts. benchMode
+			// alone never names GOAMD64/GOARM64 (buildinfo.String
+			// names mode only on the shipped lane), so it does
+			// not credit; benchSvcLog emits the level, as does
+			// benchLevel directly.
+			namesLevel := false
+			// Sink/work proof must land inside the timed loop:
+			// a post-loop eng.calls.Load() proves the count
+			// after the clock stopped but does not keep the
+			// timed call observable, and ServeHTTP benches sink
+			// per iteration through w.Body/w.Code instead. So
+			// require, inside a `for ... b.N ...` loop body, one
+			// of: a write to benchSink/benchSinkBytes, a
+			// .Body.Bytes()/.Body.String() read, a snapshot(
+			// call, or a hits.Load/eng.calls load. A benchmark
+			// with no b.N loop or none of those reads timed an
+			// empty path under its name.
+			sinksInLoop := false
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, isCall := n.(*ast.CallExpr)
+				if !isCall {
+					return true
+				}
+				switch fun := call.Fun.(type) {
+				case *ast.Ident:
+					if fun.Name == "benchLevel" || fun.Name == "benchSvcLog" {
+						namesLevel = true
+					}
+				case *ast.SelectorExpr:
+					if fun.Sel.Name == "snapshot" {
+						// Credited only when the call sits
+						// inside the timed loop (checked
+						// below via loop-body membership);
+						// record the candidate here and
+						// let the loop walk confirm.
+						sinksInLoop = sinksInLoop || benchesSnapshotInLoop(fn, call)
+					}
+				}
+				return true
+			})
+			// Walk timed loops for sink writes and body reads.
+			if !sinksInLoop {
+				sinksInLoop = benchSinksInTimedLoop(fn)
 			}
-			// Bound the chunk to this benchmark's own body: a split
-			// chunk runs to the end of the file, so a naming call in a
-			// later benchmark (or a helper defined after an unnamed
-			// one) credited every earlier benchmark with naming its
-			// level -- an unnamed benchmark then passed this test
-			// while its figure read as the shipped level's. Cut at
-			// the next top-level func: the next "\nfunc " (a benchmark
-			// or any later declaration) ends this body. Nested func
-			// literals are "func(" without a leading newline, so
-			// they stay inside the body.
-			if next := bytes.Index(body, nextFuncSep); next >= 0 {
-				body = body[:next]
+			if !namesLevel {
+				t.Errorf("Benchmark%s never names its ISA level (no benchLevel/benchSvcLog call)", fn.Name.Name[len("Benchmark"):])
 			}
-			if !bytes.Contains(body, lvlCall) &&
-				!bytes.Contains(body, svcLogCall) {
-				t.Errorf("Benchmark%s never names its ISA level (no benchLevel/benchSvcLog)", string(nameBytes))
-			}
-			if !bytes.Contains(body, sinkCall) &&
-				!bytes.Contains(body, engCall) &&
-				!bytes.Contains(body, hitsCall) &&
-				!bytes.Contains(body, snapshotCall) {
-				t.Errorf("Benchmark%s has no result sink or work counter (no benchSink/eng.calls/hits.Load/snapshot): compiler may delete the timed call", string(nameBytes))
+			if !sinksInLoop {
+				t.Errorf("Benchmark%s has no result sink or work counter inside its timed (b.N) loop (no benchSink write, Body.Bytes/String read, snapshot, hits.Load or eng.calls): compiler may delete the timed call", fn.Name.Name[len("Benchmark"):])
 			}
 		}
 	}
 	if !sawBenchmark {
 		t.Fatal("no Benchmark found; level-naming coverage is vacuous")
 	}
+}
+
+// benchesSnapshotInLoop reports whether fn sinks inside its timed
+// loop via a snapshot( call; it delegates to benchSinksInTimedLoop
+// so the level-naming scan credits snapshot only as in-loop work
+// proof, never as a post-loop count check.
+func benchesSnapshotInLoop(fn *ast.FuncDecl, _ *ast.CallExpr) bool {
+	return benchSinksInTimedLoop(fn)
+}
+
+// benchSinksInTimedLoop reports whether fn's body contains, inside
+// a for loop bounded by b.N, a sink write (benchSink/benchSinkBytes),
+// a Body.Bytes()/Body.String() read, a snapshot( call, or a
+// hits.Load/eng.calls load. Post-loop counter reads do not count:
+// they prove a total after the clock stopped, not that the timed
+// call stayed observable every iteration.
+func benchSinksInTimedLoop(fn *ast.FuncDecl) bool {
+	found := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		loop, isLoop := n.(*ast.ForStmt)
+		if !isLoop || loop.Body == nil {
+			return true
+		}
+		timed := false
+		if loop.Cond != nil {
+			ast.Inspect(loop.Cond, func(c ast.Node) bool {
+				if sel, ok := c.(*ast.SelectorExpr); ok && sel.Sel.Name == "N" {
+					timed = true
+				}
+				return !timed
+			})
+		}
+		if !timed {
+			return true
+		}
+		ast.Inspect(loop.Body, func(c ast.Node) bool {
+			if found {
+				return false
+			}
+			switch node := c.(type) {
+			case *ast.AssignStmt:
+				for _, lhs := range node.Lhs {
+					if id, ok := lhs.(*ast.Ident); ok && (id.Name == "benchSink" || id.Name == "benchSinkBytes") {
+						found = true
+					}
+				}
+			case *ast.CallExpr:
+				if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+					switch sel.Sel.Name {
+					case "snapshot", "Load", "Bytes", "String":
+						found = true
+					}
+				}
+			}
+			return !found
+		})
+		return !found
+	})
+	return found
 }
 
 func benchSvcLog(b *testing.B) (*Service, *benchEngine) {
@@ -489,9 +544,8 @@ func BenchmarkMetricsRecord(b *testing.B) {
 }
 
 // BenchmarkFindPinnedSingle measures one pinned dispatch against a stub
-// backend. The batch fan-out stays sequential by design: every pinned
-// query runs under the engine's BEGIN IMMEDIATE writer fence, so
-// concurrent dispatches would serialize (or collide) server-side anyway.
+// backend. (The batch fan-out runs concurrent waves; this single-item
+// figure prices one dispatch, not the fan-out.)
 func BenchmarkFindPinnedSingle(b *testing.B) {
 	b.Log("bench level: " + benchLevel())
 	benchMode(b)
