@@ -21,14 +21,19 @@ func TestTokenAuthorityRequiresExactCredentialAndScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Hoisted out of the case table below: the correct credential is
+	// loop-invariant, so concatenating it per case re-paid the same
+	// allocation for the three cases that use it (as in
+	// TestTokenAuthorityProtectsHTTPQueries).
+	bearerToken := "Bearer " + token
 	for _, tc := range []struct {
 		credential, resource, verb string
 		want                       bool
 	}{
-		{"Bearer " + token, "index-A", "query", true},
+		{bearerToken, "index-A", "query", true},
 		{"Bearer " + strings.Repeat("a2", 32), "index-A", "query", false},
-		{"Bearer " + token, "index-B", "query", false},
-		{"Bearer " + token, "index-A", "write", false},
+		{bearerToken, "index-B", "query", false},
+		{bearerToken, "index-A", "write", false},
 		{"bearer " + token, "index-A", "query", true},
 		{"BEARER " + token, "index-A", "query", true},
 		{"bEaReR " + token, "index-A", "query", true},

@@ -197,6 +197,12 @@ def generate_control_flow_block(
     lines = ["; --- Control Flow Block ---"]
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     operand = get_random_operand
+    # ``len(function_names)`` taken once: the caller builds this list
+    # once per file and this block never mutates it, so the length is
+    # a per-file constant (as ``_LEN_*`` above) -- but the ``call``
+    # branch below read it twice (truthiness, then the draw bound).
+    # Same value, same ``_randbelow`` draw, byte-identical output.
+    num_function_names = len(function_names)
     op = TEST_OPS[randbelow(_LEN_TEST_OPS)]
     lines.append(f"    {op} {operand(rng=rng)}, {operand(rng=rng)}")
     jump_op = CONDITIONAL_JUMPS[randbelow(_LEN_CONDITIONAL_JUMPS)]
@@ -204,8 +210,8 @@ def generate_control_flow_block(
 
     lines.extend(generate_arithmetic_block(1 + randbelow(2), rng))
 
-    if rng.random() < 0.5 and function_names:
-        lines.append(f"    call {function_names[randbelow(len(function_names))]}")
+    if rng.random() < 0.5 and num_function_names:
+        lines.append(f"    call {function_names[randbelow(num_function_names)]}")
     else:
         lines.append(f"    jmp .end_{label_id}")
 
