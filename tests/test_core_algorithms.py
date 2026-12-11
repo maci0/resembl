@@ -1,7 +1,9 @@
 """Tests for the core algorithm improvements: weighted shingling, hybrid scoring, CFG similarity."""
 
 import os
+import random
 import re
+import struct
 import unittest
 from typing import Any, cast
 
@@ -639,6 +641,73 @@ class TestSnippetMatchesPayload(unittest.TestCase):
         """An empty result set keeps the keys, so clients can render it."""
         payload = snippet_matches_payload(0, [])
         self.assertEqual(payload, {"lsh_candidates": 0, "matches": []})
+
+
+class TestBatchJaccardBitParity(unittest.TestCase):
+    """Vectorized batch Jaccard keeps the scalar bits on every lane.
+
+    The stored-fingerprint contract is exact (``minhash_jaccard_batch``
+    documents bit-for-bit identity with repeated ``minhash_jaccard``),
+    so a lane is compared as raw float64 bits, not ``==``: a signed
+    zero or last-bit drift must fail, not hide behind a forgiving
+    fraction.  Synthetic packed blobs give interior lanes at odd
+    permutation widths the corpus rarely reaches; chunk sizes that do
+    not divide the candidate count leave a short final batch, so a
+    spare-lane store/append or a dropped tail row fails here.
+    """
+
+    def test_batch_matches_scalar_bits_across_widths_and_chunks(self):
+        """Batch count/divide equals scalar per blob, bit for bit.
+
+        Non-vacuity: the expected lanes must include an interior
+        value, a zero and the self-match, so a collapsed candidate
+        set cannot pass on identical sentinel blobs.
+        """
+        from resembl.models import minhash_jaccard, minhash_jaccard_batch
+        from resembl.scoring import MINHASH_MAGIC
+
+        def pack(values: list[int]) -> bytes:
+            return (
+                MINHASH_MAGIC
+                + struct.pack(">I", len(values))
+                + struct.pack(">" + "I" * len(values), *values)
+            )
+
+        rng = random.Random(20261211)
+        for num_perm in (3, 7, 127, 129):
+            with self.subTest(num_perm=num_perm):
+                query_values = [rng.randrange(1 << 32) for _ in range(num_perm)]
+                query = pack(query_values)
+                candidates = [query, pack([0xFFFFFFFF] * num_perm)]
+                for flips in range(10):
+                    values = list(query_values)
+                    for _ in range(flips * 3):
+                        values[rng.randrange(num_perm)] = rng.randrange(1 << 32)
+                    candidates.append(pack(values))
+                candidates.append(query)
+                expected = [minhash_jaccard(query, blob) for blob in candidates]
+                self.assertEqual(expected[0], 1.0)
+                self.assertTrue(
+                    any(0.0 < value < 1.0 for value in expected),
+                    "no interior expected lane; batch parity would be vacuous",
+                )
+                self.assertTrue(
+                    any(value == 0.0 for value in expected),
+                    "no zero expected lane; the zero lane is untested",
+                )
+                expected_bits = [struct.pack(">d", value) for value in expected]
+                for chunk_size in (1, 2, 3, 7, 50_000):
+                    with self.subTest(num_perm=num_perm, chunk_size=chunk_size):
+                        batch = minhash_jaccard_batch(query, candidates, chunk_size=chunk_size)
+                        self.assertEqual(len(batch), len(candidates))
+                        self.assertEqual(
+                            [struct.pack(">d", value) for value in batch], expected_bits
+                        )
+                self.assertEqual(minhash_jaccard_batch(query, []), [])
+                self.assertEqual(
+                    [struct.pack(">d", value) for value in minhash_jaccard_batch(query, [query])],
+                    [struct.pack(">d", 1.0)],
+                )
 
 
 class TestDbUrlMask(unittest.TestCase):
