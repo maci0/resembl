@@ -412,11 +412,15 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	// a negative duration sum. Saturate at MaxInt64 instead, the same
 	// cap recordSample applies to accumulated totals and the Python
 	// server applies to its float ceiling. The float-to-ns cast
-	// truncates sub-nanosecond remainders; render rounding is
-	// appendDurationSeconds' half-even step.
+	// rounds half-even instead of truncating: truncating dropped
+	// every sub-nanosecond remainder, so a series of sub-ns samples
+	// (1112 x 0.9ns) accumulated zero in sumsNs and rendered
+	// 0.000000 while the float lane and the Python mirror
+	// (Fraction total, f"{total:.6f}") render 0.000001. Rounding
+	// per sample matches the render's half-even step.
 	ns := int64(0)
 	if seconds > 0 {
-		if scaled := seconds * 1e9; scaled >= 9223372036854775807.0 {
+		if scaled := math.RoundToEven(seconds * 1e9); scaled >= 9223372036854775807.0 {
 			ns = math.MaxInt64
 		} else {
 			ns = int64(scaled)

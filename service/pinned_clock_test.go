@@ -9,6 +9,27 @@ import (
 	"time"
 )
 
+// TestRecordFloatSubNanosecondSamplesRoundHalfEven pins the float-to-ns
+// conversion in record: a truncating cast dropped every sub-nanosecond
+// remainder, so 1112 samples of 0.9ns accumulated zero in sumsNs and
+// rendered 0.000000 while the float lane and the Python mirror render
+// 0.000001 for the same series. Rounding half-even per sample keeps
+// the rendered total the measurement the samples made.
+func TestRecordFloatSubNanosecondSamplesRoundHalfEven(t *testing.T) {
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	for i := 0; i < 1112; i++ {
+		m.record("/v1/find", 200, 0.9e-9)
+	}
+	if out := m.render(); !strings.Contains(out, "} 0.000001\n") {
+		t.Fatalf("1112 x 0.9ns must render 0.000001:\n%s", out)
+	}
+}
+
 // TestPinnedClockLatenciesDecideNothing pins the refusal rule the
 // Python server already applies in record_request: under
 // RESEMBL_NOW every elapsed is 0 by construction, so bucketing it
