@@ -684,6 +684,12 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
             ("GOARM64", "v8.01"),
             ("GOARM64", "v9.0"),
             ("GOARM", "008"),
+            ("GOARM64", "v8.0,lse"),
+            ("GOARM64", "v8.0,crypto"),
+            ("GOARM64", "v8.00,lse"),
+            ("GOARM", "7,hardfloat"),
+            ("GOARM", "7,softfloat"),
+            ("GOARM", "07,hardfloat"),
             ("GO386", "softfloat"),
             ("GO386", "sse3"),
             ("GOEXPERIMENT", "simd"),
@@ -853,6 +859,65 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
                 self.assertEqual((var, _yaml_flow_isa_value(raw)), expected)
                 self.assertFalse(_isa_level_is_shipped(var, _yaml_flow_isa_value(raw)))
         self.assertEqual(_GO_FLOW_ASSIGN_RE.findall("env: {XGOAMD64: v3}\n"), [])
+
+    def test_extension_suffix_levels_are_not_the_shipped_level(self):
+        """GOARM64/GOARM extension suffixes name a wider level.
+
+        ``GOARM64=v8.0,lse``/``v8.0,crypto`` and ``GOARM=7,hardfloat``
+        record verbatim and build different codegen (verified
+        go1.27.4), and buildinfo names them not-shipped: a suffix
+        spelling is never the shipped ``v8.0``/``7``. In block YAML
+        and inline shell form the whole suffixed token reaches the
+        judge and must refuse. In flow YAML an unquoted comma is
+        YAML's own separator (``{GOARM64: v8.0,lse}`` sets
+        ``GOARM64=v8.0`` plus a stray ``lse`` key), so only the
+        quoted spelling carries the suffix to the runner -- and it
+        must refuse, never read as the shipped level truncated at
+        the comma. Planted fault: judging a suffix token by its
+        prefix before the comma makes every widened case below read
+        shipped and this test fails.
+        """
+        block_widened = {
+            "  GOARM64: v8.0,lse\n": ("GOARM64", "v8.0,lse"),
+            "  GOARM64: v8.0,crypto\n": ("GOARM64", "v8.0,crypto"),
+            "  GOARM: 7,hardfloat\n": ("GOARM", "7,hardfloat"),
+            "  GOARM: 7,softfloat\n": ("GOARM", "7,softfloat"),
+        }
+        for text, expected in block_widened.items():
+            with self.subTest(text=text):
+                matches = _GO_ASSIGN_RE.findall(text)
+                self.assertEqual(len(matches), 1, text)
+                _indent, var, value = matches[0]
+                self.assertEqual((var, _unquote(value)), expected)
+                self.assertFalse(_isa_level_is_shipped(var, _unquote(value)), text)
+        for text, expected in {
+            "GOARM64=v8.0,lse go test ./...": ("GOARM64", "v8.0,lse"),
+            "GOARM64=v8.0,crypto go test ./...": ("GOARM64", "v8.0,crypto"),
+            "GOARM=7,hardfloat go vet ./...": ("GOARM", "7,hardfloat"),
+            "GOARM=7,softfloat go build ./...": ("GOARM", "7,softfloat"),
+        }.items():
+            with self.subTest(text=text):
+                matches = _GO_INLINE_TOKEN_RE.findall(text)
+                self.assertEqual(len(matches), 1, text)
+                var, raw = matches[0]
+                self.assertEqual((var, _inline_isa_value(var, raw)), expected)
+                self.assertFalse(_isa_level_is_shipped(var, expected[1]), text)
+        for text, expected in {
+            'env: {GOARM64: "v8.0,lse"}\n': ("GOARM64", "v8.0,lse"),
+            "env: {GOARM64: 'v8.0,crypto'}\n": ("GOARM64", "v8.0,crypto"),
+            'env: {GOEXPERIMENT: "arenas,simd"}\n': ("GOEXPERIMENT", "arenas,simd"),
+        }.items():
+            with self.subTest(text=text):
+                matches = _GO_FLOW_ASSIGN_RE.findall(text)
+                self.assertTrue(matches, text)
+                var, raw = matches[0]
+                judged = _yaml_flow_isa_value(raw)
+                self.assertEqual(var, expected[0])
+                # The flow token stops at the comma even inside
+                # quotes, so the judged fragment is never the
+                # shipped prefix either: it must refuse outright.
+                self.assertNotEqual(judged, expected[1].split(",")[0], text)
+                self.assertFalse(_isa_level_is_shipped(var, judged), text)
 
 
 class TestSuiteIsolation(unittest.TestCase):
