@@ -1,10 +1,12 @@
 package lambdaproxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -83,6 +85,96 @@ func TestBoundariesAndBinary(t *testing.T) {
 		t.Fatal("oversized body accepted")
 	}
 }
+func TestLowercaseHeaderReachesHandlerCanonical(t *testing.T) {
+	// API Gateway lowercases header names; the handler must still see the
+	// canonical key and the header must not be read as a duplicate of the
+	// capitalized spelling. Pins the single-canonicalization header loop
+	// byte for byte: a second authorization alongside Authorization
+	// is refused below, never merged.
+	var seenAuth, seenCustom string
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		seenCustom = r.Header.Get("X-Custom-Header")
+		w.WriteHeader(http.StatusNoContent)
+	})
+	e := event("GET", "/healthz")
+	e.Headers = map[string]string{"authorization": "Bearer test", "x-custom-header": "v"}
+	out, err := Handle(context.Background(), h, e)
+	if err != nil || out.StatusCode != http.StatusNoContent || seenAuth != "Bearer test" || seenCustom != "v" {
+		t.Fatalf("lowercase headers changed: status=%d auth=%q custom=%q err=%v", out.StatusCode, seenAuth, seenCustom, err)
+	}
+	e.Headers = map[string]string{"Authorization": "Bearer one", "authorization": "Bearer two"}
+	out, err = Handle(context.Background(), h, e)
+	if err != nil || out.StatusCode != http.StatusBadRequest {
+		t.Fatalf("case-duplicate authorization accepted: status=%d err=%v", out.StatusCode, err)
+	}
+}
+
+func TestValidHeaderByteVerdicts(t *testing.T) {
+	// Every byte value, in a name and in a value: the header-token test
+	// must keep the exact verdicts the previous scan gave (token chars
+	// and alphanumerics pass; every other name byte fails; value bytes
+	// fail only at 127 and below 32 except tab).
+	token := map[byte]bool{}
+	for _, c := range []byte("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") {
+		token[c] = true
+	}
+	for _, c := range []byte("!#$%&'*+-.^_`|~") {
+		token[c] = true
+	}
+	bad := 0
+	for i := 0; i < 256; i++ {
+		c := byte(i)
+		if got, want := validHeader(string([]byte{c}), "v"), token[c]; got != want {
+			if bad < 5 {
+				t.Errorf("validHeader name byte %d = %v, want %v", c, got, want)
+			}
+			bad++
+		}
+		if got, want := validHeader("X-Test", string([]byte{c})), !(c == 127 || c < 32 && c != 9); got != want {
+			if bad < 5 {
+				t.Errorf("validHeader value byte %d = %v, want %v", c, got, want)
+			}
+			bad++
+		}
+	}
+	if bad > 0 {
+		t.Fatalf("%d byte verdicts changed", bad)
+	}
+	if !validHeader("X-Test", "") || validHeader("", "v") {
+		t.Fatal("empty name/value verdict changed")
+	}
+}
+
+func TestBase64BodyBytesAndInvalidRefused(t *testing.T) {
+	// The decoded body must reach the handler byte for byte (including
+	// NUL and high bytes), and an invalid base64 body must be refused
+	// with 400 before dispatch. Pins the decode path that streams
+	// directly from the encoded string.
+	var body []byte
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		body, err = io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	raw := []byte{0, 1, 2, 250, 251, 252, 253, 254, 255, 'r', 'e', 't'}
+	e := event("POST", "/v1/find")
+	e.IsBase64Encoded = true
+	e.Body = base64.StdEncoding.EncodeToString(raw)
+	out, err := Handle(context.Background(), h, e)
+	if err != nil || out.StatusCode != http.StatusNoContent || !bytes.Equal(body, raw) {
+		t.Fatalf("base64 body changed: status=%d body=%v err=%v", out.StatusCode, body, err)
+	}
+	e.Body = "!!!not-base64!!!"
+	out, err = Handle(context.Background(), h, e)
+	if err != nil || out.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid base64 accepted: status=%d err=%v", out.StatusCode, err)
+	}
+}
+
 func TestContextCancellationForwarded(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
