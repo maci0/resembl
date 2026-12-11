@@ -84,7 +84,12 @@ func benchMode(b *testing.B) {
 func benchLevel() string {
 	level := map[string]string{"amd64": "GOAMD64", "arm64": "GOARM64"}[runtime.GOARCH]
 	if level == "" {
-		return "arch " + runtime.GOARCH + " (no shipped level named); " + buildinfo.String()
+		// An arch with no named shipped level (s390x/loong64/wasm
+		// record no level key at all) must not read as shipped:
+		// buildinfo can claim the shipped mode while naming no
+		// level, so say plainly that this figure decides nothing.
+		// Mirrors tests/test_bench.py's unavailable-level fallback.
+		return "arch " + runtime.GOARCH + " (no shipped level named; decides nothing); " + buildinfo.String()
 	}
 	ship := "v1"
 	if level == "GOARM64" {
@@ -126,8 +131,8 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 			t.Fatalf("benchLevel must name GOARM64 beside shipped v8.0: %q", got)
 		}
 	default:
-		if !strings.Contains(got, runtime.GOARCH) {
-			t.Fatalf("benchLevel must name its arch %q: %q", runtime.GOARCH, got)
+		if !strings.Contains(got, runtime.GOARCH) || !strings.Contains(got, "decides nothing") {
+			t.Fatalf("benchLevel on an unmapped arch must name its arch %q and state it decides nothing: %q", runtime.GOARCH, got)
 		}
 	}
 	// Scan every _test.go file in the package, not only this one: a
@@ -169,6 +174,19 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 			if end >= 0 {
 				name = body[:end]
 			}
+			// Bound the chunk to this benchmark's own body: a split
+			// chunk runs to the end of the file, so a naming call in a
+			// later benchmark (or a helper defined after an unnamed
+			// one) credited every earlier benchmark with naming its
+			// level -- an unnamed benchmark then passed this test
+			// while its figure read as the shipped level's. Cut at
+			// the next top-level func: the next "\nfunc " (a benchmark
+			// or any later declaration) ends this body. Nested func
+			// literals are "func(" without a leading newline, so
+			// they stay inside the body.
+			if next := strings.Index(body, "\nfunc "); next >= 0 {
+				body = body[:next]
+			}
 			if !strings.Contains(body, "benchLevel()") &&
 				!strings.Contains(body, "benchSvcLog(") &&
 				!strings.Contains(body, "benchMode(") {
@@ -192,6 +210,14 @@ func BenchmarkServeFind(b *testing.B) {
 	body := `{"query":"ret"}`
 	wantBody := []byte(`{"matches":[]}`)
 	b.ReportAllocs()
+	// One-time setup (benchSvcLog built the Service) sits before the
+	// timer reset: without it the build cost lands in the first
+	// calibration run, so a short bound reports mostly setup against
+	// the same handler at a longer bound -- the figure moves with
+	// the requested benchtime, not the code. MetricsRender and
+	// FindPinnedSingle already reset after their setup; this bench
+	// was the odd one out.
+	b.ResetTimer()
 	var w *httptest.ResponseRecorder
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest("POST", "/v1/find", strings.NewReader(body))
@@ -224,6 +250,7 @@ func BenchmarkServeFind(b *testing.B) {
 func BenchmarkServeHealthz(b *testing.B) {
 	s, eng := benchSvcLog(b)
 	b.ReportAllocs()
+	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest("GET", "/healthz", nil)
 		w := httptest.NewRecorder()
@@ -241,6 +268,7 @@ func BenchmarkServeUnknownPath(b *testing.B) {
 	s, eng := benchSvcLog(b)
 	wantEcho := []byte("unknown path: /nopeevil")
 	b.ReportAllocs()
+	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req, _ := http.NewRequest("GET", "http://x/nope", nil)
 		req.URL.Path = "/nope\x01evil"
@@ -302,6 +330,7 @@ func BenchmarkNewRequestIDUnseeded(b *testing.B) {
 	b.Setenv("RESEMBL_SEED", "")
 	benchMode(b)
 	b.ReportAllocs()
+	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		benchSink = newRequestID()
 		// The draw's proof is its shape, not its non-emptiness: both
@@ -323,6 +352,7 @@ func BenchmarkNewRequestIDSeeded(b *testing.B) {
 	b.Setenv("RESEMBL_SEED", "42")
 	benchMode(b)
 	b.ReportAllocs()
+	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		benchSink = newRequestID()
 		if len(benchSink) != 16 {
@@ -364,6 +394,7 @@ func BenchmarkMetricsRender(b *testing.B) {
 func BenchmarkMetricsRecord(b *testing.B) {
 	s, _ := benchSvcLog(b)
 	b.ReportAllocs()
+	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		s.metrics.record("/v1/find", 200, 0.001)
 	}
