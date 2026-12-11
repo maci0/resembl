@@ -637,15 +637,18 @@ class TestSnippetLex(unittest.TestCase):
         # sys.modules lookup and binding nine times for one name.
         from resembl.models import minhash_unpack
 
-        for ngram in (2, 3, 5):
-            for code in self._sample():
+        for code in self._sample():
+            # The checksum does not depend on ``ngram``: lex it once per
+            # code instead of once per (ngram, code) pair.
+            expected_checksum = string_checksum(code)
+            for ngram in (2, 3, 5):
                 with self.subTest(ngram=ngram, code=code):
                     prepared = snippet_prepare("fn", code, ngram)
                     expected = code_create_minhash(code, ngram_size=ngram)
                     self.assertIsNotNone(prepared)
                     assert prepared is not None  # narrow for the type checker
 
-                    self.assertEqual(prepared[0], string_checksum(code))
+                    self.assertEqual(prepared[0], expected_checksum)
                     # Same fingerprint, same positions: count/perm is
                     # perm/perm = 1.0 exactly, so places=6 would hide
                     # a one-position drift (127/128 = 0.9921875 would

@@ -139,7 +139,9 @@ class TestPropertyChecksum(unittest.TestCase):
         expected = hashlib.sha256(
             string_normalize(code).encode("utf-8", errors="surrogatepass")
         ).hexdigest()
-        self.assertEqual(string_checksum(code), expected)
+        # One call, judged against the oracle: a second identical call
+        # re-lexes the snippet to re-prove a value the oracle equality
+        # already pins (see docstring: not ``c1 == c2``).
         self.assertEqual(string_checksum(code), expected)
 
     @given(code=asm_text)
@@ -430,8 +432,18 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         blobs = []
         for _ in range(n):
             m = minhash_new(perm)
-            for token in rng.sample(range(10_000), rng.randint(1, 60)):
-                m.update(str(token).encode("utf-8"))
+            # One ``update_batch`` per blob instead of a scalar ``update``
+            # per token: both fold the same items to the same digest
+            # (pinned in TestPropertyUpdateBatch), and these blobs are
+            # fixtures for the batch-vs-scalar Jaccard parity below, not
+            # a second scalar-update oracle. Same ``rng`` draws in the
+            # same order, so the fixtures are byte-identical.
+            m.update_batch(
+                [
+                    str(token).encode("utf-8")
+                    for token in rng.sample(range(10_000), rng.randint(1, 60))
+                ]
+            )
             blobs.append(minhash_pack(m))
         # A byte-identical duplicate exercises the memcmp fast path.
         blobs.append(blobs[0])
@@ -889,15 +901,18 @@ class TestPropertyPackedStorage(unittest.TestCase):
 
         m = code_create_minhash(code)
         raw = minhash_pack(m)
+        # One digest copy for the three pins below instead of three:
+        # ``m`` is not mutated between them, so the lanes are identical.
+        digest = m.digest()
         self.assertTrue(raw.startswith(MINHASH_MAGIC))
-        num_perm = m.digest().shape[0]
+        num_perm = digest.shape[0]
         self.assertEqual(raw[4:8], struct.pack(">I", num_perm))
         self.assertEqual(len(raw), 8 + 4 * num_perm)
-        self.assertEqual(raw[8:], m.digest().astype(">u4").tobytes())
+        self.assertEqual(raw[8:], digest.astype(">u4").tobytes())
         restored = minhash_unpack(raw)
         self.assertEqual(restored.num_perm, num_perm)
         self.assertEqual(restored.seed, MINHASH_SEED)
-        self.assertEqual(restored.digest().tolist(), m.digest().tolist())
+        self.assertEqual(restored.digest().tolist(), digest.tolist())
         self.assertEqual(m.jaccard(restored), 1.0)
         # Packed Jaccard agrees with the object-based Jaccard.
         from resembl.models import minhash_jaccard
