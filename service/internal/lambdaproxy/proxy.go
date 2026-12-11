@@ -214,9 +214,11 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// are unchanged (StdEncoding decoder, invalid input still refused
 	// as 400 -- see TestBase64BodyBytesAndInvalidRefused), only the
 	// allocation and copy are gone. The plain-text branch wraps the
-	// event string directly: strings.NewReader needs no copy, and the
-	// length is already bounded above by the EncodedLen guard (a plain
-	// body is at most maxBody bytes when its length passes it).
+	// event string directly: strings.NewReader needs no copy. Its
+	// bound is maxBody, checked just below -- the EncodedLen guard
+	// above passes plain bodies up to maxEncodedBody, so a plain
+	// body between maxBody+1 and maxEncodedBody passes that guard
+	// and is refused only by the maxBody check here.
 	var bodyReader io.Reader
 	if event.IsBase64Encoded {
 		bodyReader = &base64BodyReader{src: event.Body, dec: base64.NewDecoder(base64.StdEncoding, strings.NewReader(event.Body))}

@@ -386,8 +386,8 @@ func externalLink(ldflags string) bool {
 				}
 				continue
 			}
-			if i+1 < len(fields) && fields[i+1] != "internal" {
-				return true
+			if i+1 < len(fields) && fields[i+1] == "internal" {
+				continue
 			}
 			return true
 		case "-extld", "-extldflags":
