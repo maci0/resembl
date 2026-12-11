@@ -156,6 +156,27 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                 generate_files(data_dir=os.path.join(work, "pooled"), num_files=4, jobs=2, seed=3)
         self.assertEqual(submitted_fns, [_generate_one])
 
+    def test_seed_streams_do_not_overlap(self) -> None:
+        """(seed, index) pairs never share a stream: seed+index collided.
+
+        ``seed + index`` mapped (seed=-1, i=1) and (seed=0, i=0) to the
+        same ``Random``, so those two corpora were identical modulo the
+        embedded function name and labels.  Require the streams apart.
+        """
+        import re
+
+        def normalized(name: str, index: int, seed: int) -> str:
+            with tempfile.TemporaryDirectory() as work:
+                _generate_one((name, index, 10, work, seed))
+                text = open(os.path.join(work, f"{name}.asm"), encoding="utf-8").read()
+            text = text.replace(name, "X")
+            return re.sub(r"\.(label|end)_\d+_", r".\1_X_", text)
+
+        self.assertNotEqual(
+            normalized("generated_func_0001", 1, -1),
+            normalized("generated_func_0000", 0, 0),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

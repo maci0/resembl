@@ -45,7 +45,7 @@ def get_random_operand(size: int = 32, rng: random.Random | None = None) -> str:
     module RNG is shared mutable state with no lock, and random.Random
     draws are not atomic, so two builders racing it produce files no
     seed can reproduce and, when a seed is set, files whose content
-    depends on scheduling instead of on seed + index.
+    depends on scheduling instead of on (seed, index).
     """
     if rng is None:
         # Unseeded direct callers keep the historical module-RNG stream;
@@ -180,8 +180,8 @@ def _generate_one(args: tuple[str, int, int, str, int | None]) -> None:
     """Worker: generate and write a single function file.
 
     Pure function (no shared state) so it can run in a process pool.  With a
-    fixed seed, the global RNG is re-seeded per file (``seed + index``), so
-    the output is deterministic regardless of pool scheduling.
+    fixed seed, the global RNG is re-seeded per file from ``(seed, index)``,
+    so the output is deterministic regardless of pool scheduling.
     """
     name, i, num_files, data_dir, seed = args
     # Per-file generator, not ``random.seed`` on the module RNG: pool
@@ -192,7 +192,11 @@ def _generate_one(args: tuple[str, int, int, str, int | None]) -> None:
     # calls in threads).  The block helpers below draw from the module
     # ``random`` functions, so they must draw from this private stream
     # instead while this file is built.
-    rng = random.Random(seed + i) if seed is not None else random.Random()
+    # ``seed + i`` is not injective: (seed=-1, i=1) and (seed=0, i=0) draw
+    # the identical stream, so two differently-seeded corpora silently
+    # share files shifted by one.  A string seed keeps the pair distinct
+    # for every (seed, index), including negative seeds.
+    rng = random.Random(f"{seed}:{i}") if seed is not None else random.Random()
     _generate_one_rng(rng, name, i, num_files, data_dir)
 
 
@@ -362,7 +366,7 @@ def _generate_files_body(
     process pool is used by default.  Pass ``jobs=1`` to force a single
     process (e.g. inside a fork-sensitive environment).  A fixed *seed*
     makes the output deterministic (reproducible benchmarks): each file
-    derives its randomness from ``seed + index``, so the pool order never
+    derives its randomness from ``(seed, index)``, so the pool order never
     matters.
     """
     import multiprocessing as _mp

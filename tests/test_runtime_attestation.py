@@ -121,11 +121,24 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
         found = version.stdout.strip()
         parts = found.split()
         token = next((part for part in parts if part.startswith("go1.")), "")
-        minor = token[2:].split(".")
+
+        # Leading digit run of each component, as the Makefile's sed gate
+        # extracts it: ``go1.26rc1`` is 1.26 (too old), not unparseable --
+        # requiring the whole component to be digits let an rc toolchain
+        # through to a hard ``go test`` failure instead of this skip.
+        def _leading_digits(component: str) -> str:
+            digits = []
+            for ch in component:
+                if not ("0" <= ch <= "9"):
+                    break
+                digits.append(ch)
+            return "".join(digits)
+
+        minor = [_leading_digits(c) for c in token[2:].split(".")[:2]]
         too_old = (
             len(minor) >= 2
-            and minor[0].isdigit()
-            and minor[1].isdigit()
+            and minor[0] != ""
+            and minor[1] != ""
             and (int(minor[0]), int(minor[1])) < (1, 27)
         )
         if too_old:
