@@ -13,6 +13,7 @@ import os
 import unittest
 
 import resembl.models  # noqa: F401  (registers all tables with SQLModel.metadata)
+from tests import require_value
 
 RESEMBL_TEST_PG_URL = os.environ.get("RESEMBL_TEST_PG_URL")
 
@@ -49,15 +50,35 @@ class TestPostgresIntegration(unittest.TestCase):
         items = [
             snippet_prepare(f"f{i}", f"push ebx\nmov eax, {i}\npop ebx\nret", 3) for i in range(50)
         ]
+        # Refuse a run that never reached the compared work: filtering
+        # ``None`` prepares away would let a lexer change that empties
+        # every snippet pass if the counts below still lined up, and a
+        # duplicate checksum would collapse two cases into one row.
+        self.assertEqual(len(items), 50)
+        self.assertTrue(
+            all(item is not None for item in items),
+            "snippet_prepare returned None; refusing a cycle over fewer than 50 cases",
+        )
+        checksums = [require_value(item)[0] for item in items]
+        self.assertEqual(len(set(checksums)), 50, "duplicate checksum collapsed two cases into one")
         result = snippet_add_batch(self.session, [x for x in items if x])
         self.assertEqual(result["added"], 50)
 
         # The build runs with the PG dialect (single commit, no sqlite pragma).
+        # ``top_n=5`` caps the result, so ``len(matches) == 5`` alone only
+        # proves at least five candidates survived scoring; require the
+        # exact-match snippet (f5, score 100) first, that every score is
+        # in range, and that the kept rows are distinct snippets -- a
+        # duplicated top row would still read as five matches.
         num_candidates, matches = snippet_find_matches(
             self.session, "push ebx\nmov eax, 5\npop ebx\nret", top_n=5
         )
         self.assertGreater(num_candidates, 0)
         self.assertEqual(len(matches), 5)
+        self.assertEqual(matches[0][0].name_list, ["f5"])
+        self.assertEqual(matches[0][1], 100.0)
+        self.assertEqual(len({m[0].checksum for m in matches}), 5)
+        self.assertTrue(all(0.0 <= score <= 100.0 for _s, score in matches))
         self.assertIsNotNone(lsh_meta_get(self.session))
 
     def test_parallel_reindex_matches_sequential(self):
@@ -86,8 +107,18 @@ class TestPostgresIntegration(unittest.TestCase):
         from resembl.models import minhash_pack
 
         codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(31)]
-        prepared = [p for p in (snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)) if p]
+        # Same refusal as the cycle test: a dropped prepare must fail
+        # here, not shrink the batch and still satisfy the tail guard.
+        raw_prepared = [snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)]
+        self.assertTrue(
+            all(p is not None for p in raw_prepared),
+            "snippet_prepare returned None; refusing a reindex over fewer than 31 cases",
+        )
+        prepared = [p for p in raw_prepared if p]
         self.assertEqual(len(prepared), 31)
+        self.assertEqual(
+            len({p[0] for p in prepared}), 31, "duplicate checksum collapsed reindex cases"
+        )
         # Deliberately stale fingerprints: identical recomputation is a
         # no-op a dropped batch could hide behind.
         _OrmSession.execute(
@@ -160,14 +191,21 @@ class TestPostgresIntegration(unittest.TestCase):
         self.assertEqual(len(submitted), 4, "parallel path must submit every batch")
         self.assertEqual(result["num_reindexed"], 31)
         self.session.expire_all()
-        stored = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
+        stored_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
+        # ``dict(...)`` would collapse a duplicated checksum row into
+        # one entry, so a dropped row beside a duplicated one could
+        # still compare equal; count the rows first.
+        self.assertEqual(len(stored_rows), 31, "stored row count != submitted cases")
+        stored = dict(stored_rows)
         self.assertEqual(stored, expected)
 
         # One-thread bytes must be identical: recompute sequentially and
         # compare every blob (the banded output contract is exact).
         db_reindex(self.session, ngram_size=3, batch_size=10, jobs=1)
         self.session.expire_all()
-        sequential = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
+        sequential_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
+        self.assertEqual(len(sequential_rows), 31)
+        sequential = dict(sequential_rows)
         self.assertEqual(sequential, stored)
 
 

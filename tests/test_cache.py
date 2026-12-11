@@ -176,21 +176,33 @@ class TestCache(unittest.TestCase):
                 with open(canary, "wb") as f:
                     f.write(b"x")
                 os.chmod(tmpdir, stat.S_IRUSR | stat.S_IXUSR)
-                denied = True
                 try:
-                    os.remove(canary)
-                    denied = False
-                except OSError:
-                    pass
-                if not denied:
+                    try:
+                        os.remove(canary)
+                    except OSError:
+                        denied = True
+                    else:
+                        denied = False
+                    # A shown capability may skip (root/Windows ignore the
+                    # bit); anything else must run the real call below.
+                finally:
                     os.chmod(tmpdir, stat.S_IRWXU)
-                    self.skipTest("filesystem does not enforce directory write permissions")
+                if not denied:
+                    self.skipTest(
+                        "filesystem does not enforce directory write permissions "
+                        "(canary removed under read-only directory)"
+                    )
+                # cache_file was written before the chmod, so it persists;
+                # re-chmod only for the removal attempt.
+                self.assertTrue(os.path.exists(canary), "canary vanished despite denied probe")
+                os.chmod(tmpdir, stat.S_IRUSR | stat.S_IXUSR)
                 try:
                     with self.assertLogs("resembl.cache", level="WARNING"):
                         lsh_pickle_cache_remove(0.5)  # must not raise
                 finally:
                     os.chmod(tmpdir, stat.S_IRWXU)
                 self.assertTrue(os.path.exists(cache_file))
+                self.assertTrue(os.path.exists(canary), "canary must survive the denied removal")
 
     def test_lsh_index_build_invalid_params(self):
         """Test that building LSH with invalid params returns None.

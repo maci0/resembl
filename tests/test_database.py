@@ -55,12 +55,28 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
         )
 
     def test_index_already_as_wanted_is_not_an_error(self):
-        """1061 (key name exists) and 1091 (nothing to drop) are MySQL's IF [NOT] EXISTS."""
+        """1061 (key name exists) and 1091 (nothing to drop) are MySQL's IF [NOT] EXISTS.
+
+        The recorder fails every statement with *code*, so exact text and
+        order are pinned here, not just a count: ``len(sent) == 5`` alone
+        passes a migration that drops the indexes before creating them,
+        or swaps a create for a drop, as long as five statements run.
+        """
+        expected = [
+            (
+                "CREATE INDEX ix_snippetversion_checksum_created "
+                "ON snippetversion (snippet_checksum, created_at(32))"
+            ),
+            "CREATE INDEX ix_snippet_collection_checksum ON snippet (collection, checksum)",
+            "CREATE INDEX ix_lsh_bucket_checksum ON lsh_bucket (checksum)",
+            "DROP INDEX ix_snippet_collection ON snippet",
+            "DROP INDEX ix_snippetversion_snippet_checksum ON snippetversion",
+        ]
         for code in (1061, 1091):
             with self.subTest(code=code):
                 engine = _MySQLRecorder(fail_with=code)
                 _ensure_indexes(cast("Engine", engine))
-                self.assertEqual(len(engine.sent), 5)
+                self.assertEqual(engine.sent, expected)
         with self.assertRaises(OperationalError):
             _ensure_indexes(cast("Engine", _MySQLRecorder(fail_with=1146)))  # no such table
 

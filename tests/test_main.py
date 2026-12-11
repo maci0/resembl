@@ -71,7 +71,9 @@ class TestParallelImportMatchesSequential(unittest.TestCase):
                 body = f"MOV EAX, {i}\n" + ("NOP\n" * (i * 37)) + "RET\n"
                 (src / f"s{i:02d}.asm").write_text(body, encoding="utf-8")
 
-            def import_with(jobs: int, db_name: str) -> list[tuple[tuple[str, ...], str]]:
+            def import_with(
+                jobs: int, db_name: str, *, parallel: bool = False
+            ) -> list[tuple[tuple[str, ...], str]]:
                 db_path = os.path.join(tmp, db_name)
                 env = {
                     **os.environ,
@@ -102,15 +104,47 @@ class TestParallelImportMatchesSequential(unittest.TestCase):
                     timeout=180,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout)["num_imported"], 12)
-                return self._rows(db_path)
+                # A pool failure falls back to in-process preparation
+                # (``Parallel import preparation failed ... falling back``,
+                # exit 0, identical rows), so row equality alone cannot
+                # prove the pool ran -- it would compare sequential code
+                # with itself. Refuse a parallel run whose stderr names
+                # the fallback.
+                if parallel:
+                    self.assertNotIn(
+                        "falling back to in-process preparation",
+                        result.stderr,
+                        "parallel import fell back to sequential; pool verdict is void",
+                    )
+                    self.assertNotIn("Parallel import preparation failed", result.stderr)
+                payload = json.loads(result.stdout)
+                self.assertEqual(payload["num_imported"], 12)
+                # Fewer result lines than cases is a refused run, not a
+                # pass: every file must have produced exactly one row.
+                rows = self._rows(db_path)
+                self.assertEqual(len(rows), 12, f"expected 12 rows, got {len(rows)}")
+                return rows
 
             sequential = import_with(0, "seq.db")
             expected_names = [(f"s{i:02d}",) for i in range(12)]
             self.assertEqual([names for names, _ in sequential], expected_names)
+            self.assertEqual(len(sequential), 12)
+            # A runner that denies POSIX semaphores cannot spawn the
+            # pool at all (the CLI then falls back and rows still match,
+            # which is exactly the silent pass this test must refuse).
+            # Probe the capability the child needs: where it is shown
+            # missing, skip loudly; where it is present, a fallback is a
+            # failure, asserted in ``import_with``.
+            import multiprocessing
+
+            try:
+                with multiprocessing.get_context("spawn").Lock():
+                    pass
+            except OSError as exc:
+                self.skipTest(f"spawn semaphore unavailable on this runner: {exc!r}")
             for attempt in range(2):
                 with self.subTest(attempt=attempt):
-                    self.assertEqual(import_with(4, f"par{attempt}.db"), sequential)
+                    self.assertEqual(import_with(4, f"par{attempt}.db", parallel=True), sequential)
 
 
 if __name__ == "__main__":

@@ -25,10 +25,20 @@ func TestPinnedClockZeroesLatency(t *testing.T) {
 		}
 		// Under RESEMBL_NOW the request latency must be 0, like Python
 		// monotonic_now; a wall-clock elapsed would be >0 and non-reproducible.
-		for label, sum := range s.metrics.sums {
-			if sum != 0 {
-				t.Fatalf("pinned latency for %s = %v, want 0", label, sum)
-			}
+		// Read through snapshot() (the maps are written under mu by
+		// record()) and require a recording: ranging an empty sums map
+		// passes vacuously if the latency record ever vanished, so the
+		// old loop could pass on zero items. Count must grow with i.
+		key := [2]string{"/v1/find", "2xx"}
+		sum, n, recorded := s.metrics.snapshot(key)
+		if !recorded {
+			t.Fatal("no /v1/find 2xx latency recorded: pinned-clock record vanished instead of zeroing")
+		}
+		if n != int64(i+1) {
+			t.Fatalf("/v1/find 2xx count = %d, want %d", n, i+1)
+		}
+		if sum != 0 {
+			t.Fatalf("pinned latency for %v = %v, want 0", key, sum)
 		}
 	}
 	out := s.metrics.render()
