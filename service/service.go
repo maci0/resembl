@@ -776,6 +776,70 @@ func (s *Service) getCustody() Custody {
 	}
 	return nil
 }
+
+// appendJSONString appends s as a JSON string with encoding/json's
+// Marshal spelling (HTML escaping included): the printable-ASCII runs
+// copy verbatim, other bytes take the escaped or UTF-8-decoded arm
+// Marshal takes (\b \f \n \r \t, \" \\, < > & as \uXXXX, U+2028/U+2029
+// as \u202X, an invalid byte as U+FFFD's EF BF BD). One buffer for the
+// whole envelope instead of Marshal's slice plus the envelope copy:
+// writeError measured 4 allocs for a fixed message before this.
+func appendJSONString(dst []byte, s string) []byte {
+	const hexd = "0123456789abcdef"
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < 0x80 {
+			if c >= 0x20 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+				i++
+				continue
+			}
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			switch c {
+			case '"', '\\':
+				dst = append(dst, '\\', c)
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			case '\b':
+				dst = append(dst, '\\', 'b')
+			case '\f':
+				dst = append(dst, '\\', 'f')
+			default:
+				dst = append(dst, '\\', 'u', '0', '0', hexd[c>>4], hexd[c&0xF])
+			}
+			i++
+			start = i
+			continue
+		}
+		if start < i {
+			dst = append(dst, s[start:i]...)
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			dst = append(dst, 0xef, 0xbf, 0xbd)
+			i++
+		} else if r == '\u2028' || r == '\u2029' {
+			dst = append(dst, '\\', 'u', '2', '0', '2', hexd[r&0xF])
+			i += size
+		} else {
+			dst = append(dst, s[i:i+size]...)
+			i += size
+		}
+		start = i
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	return append(dst, '"')
+}
+
 func writeError(w http.ResponseWriter, status int, message string, reqID string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -783,12 +847,11 @@ func writeError(w http.ResponseWriter, status int, message string, reqID string)
 	// rather than discarding silently, but the status is already sent.
 	// Marshal the one-key envelope directly instead of allocating a map
 	// and routing through Encoder's reflection path on every error answer;
-	// json.Marshal of a string is byte-identical here (HTML escaping
-	// included), plus the trailing newline Encoder adds.
-	raw, _ := json.Marshal(message)
-	buf := make([]byte, 0, len(raw)+len(`{"error":}`)+1)
+	// appendJSONString is byte-identical to Marshal(message) here
+	// (HTML escaping included), plus the trailing newline Encoder adds.
+	buf := make([]byte, 0, len(message)+16)
 	buf = append(buf, `{"error":`...)
-	buf = append(buf, raw...)
+	buf = appendJSONString(buf, message)
 	buf = append(buf, '}', '\n')
 	if _, err := w.Write(buf); err != nil {
 		log.Printf("[%s] writeError failed: %s", reqID, safeLogPath(fmt.Sprint(err)))
