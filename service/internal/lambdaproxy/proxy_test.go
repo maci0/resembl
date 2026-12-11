@@ -173,6 +173,40 @@ func TestBase64BodyBytesAndInvalidRefused(t *testing.T) {
 	if err != nil || out.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid base64 accepted: status=%d err=%v", out.StatusCode, err)
 	}
+	// Over-limit precedence, pinned at the reachable boundary: a
+	// cleanly decoding body one byte over maxBody is 413 (its
+	// encoding is exactly maxEncodedBody significant chars, so it
+	// passes the size guard and the drain-check's byte count
+	// refuses it); the same encoding with its final char corrupted
+	// is 400 (the decode error surfaces inside the limit-bounded
+	// drain, before the size verdict). Neither may dispatch. A
+	// body past maxEncodedBody significant chars never reaches the
+	// drain at all: the guard above refuses it 413 whatever its
+	// tail holds, corrupt or not.
+	calls := 0
+	h2 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusNoContent)
+	})
+	over := base64.StdEncoding.EncodeToString(make([]byte, maxBody+1))
+	if len(over) != maxEncodedBody {
+		t.Fatalf("fixture: encoded maxBody+1 is %d chars, want maxEncodedBody %d at this boundary", len(over), maxEncodedBody)
+	}
+	e.Body = over
+	out, err = Handle(context.Background(), h2, e)
+	if err != nil || out.StatusCode != http.StatusRequestEntityTooLarge || calls != 0 {
+		t.Fatalf("clean over-limit base64: status=%d calls=%d err=%v, want refused 413 undispatched", out.StatusCode, calls, err)
+	}
+	e.Body = over[:len(over)-1] + "!"
+	out, err = Handle(context.Background(), h2, e)
+	if err != nil || out.StatusCode != http.StatusBadRequest || calls != 0 {
+		t.Fatalf("over-limit base64 with corrupt final char: status=%d calls=%d err=%v, want refused 400 undispatched", out.StatusCode, calls, err)
+	}
+	e.Body = over + "!!!!"
+	out, err = Handle(context.Background(), h2, e)
+	if err != nil || out.StatusCode != http.StatusRequestEntityTooLarge || calls != 0 {
+		t.Fatalf("base64 past the encoded bound: status=%d calls=%d err=%v, want guard-refused 413 undispatched", out.StatusCode, calls, err)
+	}
 }
 
 func TestContextCancellationForwarded(t *testing.T) {

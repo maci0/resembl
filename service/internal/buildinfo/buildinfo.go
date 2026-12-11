@@ -22,7 +22,14 @@
 // an experiment such as simd is codegen this tree never shipped)
 // is named "not the shipped mode … timings are not comparable"; an
 // empty settings list is "unknown mode", also not comparable. Only a
-// recorded clean build may claim "optimized (shipped mode …)".
+// recorded clean build may claim "optimized (shipped mode …)". A
+// recorded -pgo, -asmflags or DefaultGODEBUG is named too: a
+// profile-guided build lays out hot code differently, assembler
+// flags can pick different asm, and a go.mod godebug directive
+// changes runtime behavior (verified go1.27.4: a -pgo build, an
+// -asmflags build and a go.mod `godebug` line each record their
+// key; a default build records none of them, and -pgo=off likewise
+// records nothing).
 // debug.ReadBuildInfo reports ok=true with an empty Settings slice
 // for a binary built without recorded build settings, so ok alone
 // never proves the shipped mode.
@@ -439,8 +446,14 @@ func externalLink(ldflags string) bool {
 // comparable. A recorded -compiler other than "gc" is a different
 // compiler. A recorded -ldflags naming an external link
 // (-linkmode=external, -extld/…) is a different link; a shipped
-// "-s -w" / -X value is not. Every other setting (-trimpath, …)
-// leaves codegen unchanged and is ignored.
+// "-s -w" / -X value is not. A recorded "-pgo" names a
+// profile-guided build (hot layout/inlining chosen from a profile
+// the shipped builds never apply), a recorded "-asmflags" passed
+// flags to the assembler, and a recorded "DefaultGODEBUG" carries
+// go.mod godebug directives that change runtime behavior the
+// shipped go.mod does not set (verified go1.27.4; see the package
+// doc). Every other setting (-trimpath, …) leaves codegen
+// unchanged and is ignored.
 func nonShippedReason(key, value string) (string, bool) {
 	switch key {
 	case "-gcflags":
@@ -516,6 +529,20 @@ func nonShippedReason(key, value string) (string, bool) {
 	case "-ldflags":
 		if externalLink(value) {
 			return fmt.Sprintf("external-link build (-ldflags %s)", value), true
+		}
+	case "-pgo":
+		// Recorded only when a profile was applied ("-pgo=off" and
+		// auto-with-no-default.pgo record nothing), so presence is
+		// the verdict, value included only as the name.
+		return fmt.Sprintf("profile-guided build (-pgo %s; shipped builds pass none)", value), true
+	case "-asmflags":
+		// Recorded only when flags were passed to the assembler;
+		// the shipped builds pass none, and assembler flags can
+		// select different asm, so presence names it not-shipped.
+		return fmt.Sprintf("assembler-flag build (-asmflags %s; shipped builds pass none)", value), true
+	case "DefaultGODEBUG":
+		if value != "" {
+			return fmt.Sprintf("godebug build (DefaultGODEBUG=%s; shipped go.mod sets none)", value), true
 		}
 	}
 	return "", false

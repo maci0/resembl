@@ -175,6 +175,12 @@ func TestNonShippedReasonPinsFailClosedModeNaming(t *testing.T) {
 		{"compiler empty named", "-compiler", "", true},
 		{"cgo disabled is shipped", "CGO_ENABLED", "0", false},
 		{"cgo enabled is not shipped", "CGO_ENABLED", "1", true},
+		{"pgo profile applied is not shipped", "-pgo", "/build/prof.out", true},
+		{"pgo recorded empty fails closed", "-pgo", "", true},
+		{"asmflags recorded is not shipped", "-asmflags", "all=-S", true},
+		{"asmflags recorded empty fails closed", "-asmflags", "", true},
+		{"godebug directive recorded is not shipped", "DefaultGODEBUG", "http2client=0", true},
+		{"godebug recorded empty is not a directive", "DefaultGODEBUG", "", false},
 	}
 	for _, tc := range cases {
 		if _, got := nonShippedReason(tc.key, tc.val); got != tc.want {
