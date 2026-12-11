@@ -690,26 +690,40 @@ def _lexed_pass(
         if is_whitespace:
             continue
 
+        # ``upper`` reuses the normalize branch's fold for the tail, or
+        # ``None`` when no pre-fold was paid for.  That branch probes
+        # ``lower = upper.translate(lower table)``, which equals the
+        # direct lower fold (the tables are inverses on ASCII letters
+        # and identities elsewhere), so a surviving token is translated
+        # once at the tail instead of twice.
+        upper: str | None = None
         if normalize:
             if flags & _TT_REGISTER:
                 append("REG")
                 continue
             # Number/label classes read only the flags, so they decide
             # before the fold below is built: a number or label token
-            # never paid for a ``lower`` string no branch would read.
+            # never paid for a fold no branch would read.
             # The register and mem-size checks keep their relative order.
+            # Punctuation skips the fold too: the tail drops every punct
+            # token, and whether it could read as a register spelling --
+            # some MIPS names carry ``$`` -- goes through the raw value,
+            # not the fold.
             if flags & _TT_NUMBER:
                 append("IMM")
                 continue
             if flags & _TT_LABEL or (flags & _TT_NAME and value.endswith(":")):
                 append("LABEL")
                 continue
+            if flags & _TT_PUNCT:
+                continue
             # Pygments already classifies registers; the string check covers
             # register spellings the lexer misses.  Registers are ASCII; the
             # fold is ASCII-only, not ``casefold``: ``casefold`` maps a
             # non-ASCII spelling *into* the set (KELVIN SIGN U+212A -> "k",
             # LONG S U+017F -> "s"), so U+212A would read as the k register.
-            lower = value.translate(_ASCII_LOWER_TABLE)
+            upper = value.translate(_ASCII_UPPER_TABLE)
+            lower = upper.translate(_ASCII_LOWER_TABLE)
             if lower in ALL_REGISTERS:
                 append("REG")
                 continue
@@ -731,7 +745,7 @@ def _lexed_pass(
         # building the stripped copy the tail then discards.  The empty
         # string is not space, so it still needs the ``value`` conjunct.
         if not (flags & _TT_PUNCT) and value and not value.isspace():
-            append(value.translate(_ASCII_UPPER_TABLE))
+            append(upper if upper is not None else value.translate(_ASCII_UPPER_TABLE))
 
     normalized = "".join(normalized_parts).strip() if want_normalized else ""
     return output_tokens, normalized
