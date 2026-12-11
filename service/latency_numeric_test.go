@@ -2,6 +2,7 @@ package service
 
 import (
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -23,6 +24,10 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 		{"-Inf", math.Inf(-1)},
 		{"negative", -3},
 		{"max finite", math.MaxFloat64},
+		// Negative zero is not < 0, so record's clamp leaves it;
+		// adding it to the zero sum must still render
+		// "0.000000", never "-0.000000".
+		{"negative zero", math.Copysign(0, -1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &serviceMetrics{
@@ -49,10 +54,16 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 				t.Fatalf("NaN in exposition:\n%s", out)
 			}
 			// The sum line must be a finite decimal, never +Inf/-Inf/NaN.
+			// Parse it: a prefix check alone would miss a value like
+			// "1e999" rendered for a poisoned sum, and ParseFloat
+			// rejects +Inf spellings only via range error wrapping --
+			// so check finiteness on the parsed value itself.  The
+			// signbit check catches -0.000000, which compares >= 0.
 			for _, line := range strings.Split(out, "\n") {
 				if strings.HasPrefix(line, "resembl_service_request_duration_seconds_sum") {
 					val := line[strings.LastIndex(line, " ")+1:]
-					if val == "+Inf" || val == "-Inf" || val == "NaN" || strings.HasPrefix(val, "-") {
+					parsed, err := strconv.ParseFloat(val, 64)
+					if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || math.Signbit(parsed) {
 						t.Fatalf("bad sum rendered: %s", line)
 					}
 				}

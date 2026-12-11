@@ -351,9 +351,14 @@ class TestServerMode(_ServeTestCase):
             [m["checksum"] for m in payload["matches"]],
             [s.checksum for s, _ in matches],
         )
+        # Exact, not round(..., 6): the server encodes floats with
+        # json.dumps, whose repr round-trips doubles bit-for-bit, and
+        # the payload carries the score float unmodified.  Rounding
+        # both sides to 6 places would pass a score drifted by up to
+        # 5e-7 (e.g. a float32 hop) as if the wire matched in-process.
         self.assertEqual(
-            [round(m["score"], 6) for m in payload["matches"]],
-            [round(score, 6) for _, score in matches],
+            [m["score"] for m in payload["matches"]],
+            [score for _, score in matches],
         )
 
     def test_server_rejects_unbuildable_threshold(self):
@@ -2738,8 +2743,11 @@ class TestScoreEndpoints(_ServeTestCase):
         compared = snippet_compare(self._session, first.checksum, second.checksum)
         assert compared is not None
         self.assertEqual(len(reply["scores"]), 3)
-        self.assertAlmostEqual(reply["scores"][0], compared["comparison"]["hybrid_score"])
-        self.assertAlmostEqual(reply["scores"][1], 100.0)
+        # Exact: both paths run score_hybrid over the same jaccard and
+        # fuzz.ratio floats, and json repr round-trips them bit-for-bit;
+        # the identical candidate pins the clamped 100.0 exactly.
+        self.assertEqual(reply["scores"][0], compared["comparison"]["hybrid_score"])
+        self.assertEqual(reply["scores"][1], 100.0)
         self.assertLess(reply["scores"][2], reply["scores"][0])
 
     def test_score_prunes_candidates_below_the_jaccard_floor(self):
@@ -2750,7 +2758,7 @@ class TestScoreEndpoints(_ServeTestCase):
             port, "/score", {"source": source, "candidates": [other, source], "jaccard_floor": 0.9}
         )
         self.assertIsNone(reply["scores"][0])
-        self.assertAlmostEqual(reply["scores"][1], 100.0)
+        self.assertEqual(reply["scores"][1], 100.0)
 
     def test_score_honours_the_jaccard_weight(self):
         port = self._start_server()
@@ -2761,7 +2769,10 @@ class TestScoreEndpoints(_ServeTestCase):
         )
         from rapidfuzz import fuzz
 
-        self.assertAlmostEqual(text_only["scores"][0], fuzz.ratio(source, other))
+        # Weight 0.0 makes score_hybrid return float(fuzz.ratio(...))
+        # unmodified (lev*1.0 + jaccard term *0.0, clamped), and JSON
+        # repr round-trips it, so equality is exact, not to 7 places.
+        self.assertEqual(text_only["scores"][0], float(fuzz.ratio(source, other)))
 
     def test_score_scores_a_blank_candidate_zero_or_prunes_it(self):
         port = self._start_server()

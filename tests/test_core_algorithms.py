@@ -109,12 +109,15 @@ class TestScoreHybrid(unittest.TestCase):
 
     def test_default_weight(self):
         """Default weight (0.4 Jaccard, 0.6 Levenshtein)."""
-        # Jaccard=1.0 (100%), Levenshtein=100 → 0.4*100 + 0.6*100 = 100
-        self.assertAlmostEqual(score_hybrid(1.0, 100.0), 100.0)
+        # Jaccard=1.0 (100%), Levenshtein=100 → 0.4*100 + 0.6*100 = 100.
+        # Exact, not AlmostEqual: the products are exact in binary here
+        # (40.0 + 60.0 after the clamp's inputs), so a places=7 tolerance
+        # would pass a drifted score a hair off 100.
+        self.assertEqual(score_hybrid(1.0, 100.0), 100.0)
 
     def test_zero_scores(self):
         """Both scores zero gives zero."""
-        self.assertAlmostEqual(score_hybrid(0.0, 0.0), 0.0)
+        self.assertEqual(score_hybrid(0.0, 0.0), 0.0)
 
     def test_perfect_match_never_exceeds_100(self):
         """Binary rounding must not push a perfect match past the 0-100 cap.
@@ -131,7 +134,7 @@ class TestScoreHybrid(unittest.TestCase):
 
     def test_pure_jaccard(self):
         """Weight 1.0 should give pure Jaccard (scaled to 100)."""
-        self.assertAlmostEqual(score_hybrid(0.8, 50.0, jaccard_weight=1.0), 80.0)
+        self.assertEqual(score_hybrid(0.8, 50.0, jaccard_weight=1.0), 80.0)
 
     def test_integral_int_inputs_score_like_floats(self):
         """``score_hybrid(1, 100)`` is the float perfect match, exactly.
@@ -145,13 +148,13 @@ class TestScoreHybrid(unittest.TestCase):
 
     def test_pure_levenshtein(self):
         """Weight 0.0 should give pure Levenshtein."""
-        self.assertAlmostEqual(score_hybrid(0.8, 50.0, jaccard_weight=0.0), 50.0)
+        self.assertEqual(score_hybrid(0.8, 50.0, jaccard_weight=0.0), 50.0)
 
     def test_custom_weight(self):
         """Custom weight 0.5/0.5."""
-        # Jaccard=0.6 → 60, Levenshtein=80
-        # 0.5 * 60 + 0.5 * 80 = 70
-        self.assertAlmostEqual(score_hybrid(0.6, 80.0, jaccard_weight=0.5), 70.0)
+        # Jaccard=0.6 → 60, Levenshtein=80; 0.5 and the products are
+        # exact in binary, so 0.5 * 60 + 0.5 * 80 = 70 exactly.
+        self.assertEqual(score_hybrid(0.6, 80.0, jaccard_weight=0.5), 70.0)
 
     def test_out_of_domain_rejected(self):
         """Out-of-range / non-finite inputs must raise, not silently score."""
@@ -171,8 +174,10 @@ class TestScoreHybrid(unittest.TestCase):
 
     def test_asymmetric_scores(self):
         """Jaccard high, Levenshtein low."""
-        # Jaccard=0.9 → 90 * 0.4 = 36, Levenshtein=20 * 0.6 = 12 → 48
-        self.assertAlmostEqual(score_hybrid(0.9, 20.0), 48.0)
+        # Jaccard=0.9 → 90 * 0.4 = 36, Levenshtein=20 * 0.6 = 12 → 48.
+        # The binary roundings cancel to exactly 48.0 (verified), so
+        # pin it exactly rather than with a 1e-7 absolute tolerance.
+        self.assertEqual(score_hybrid(0.9, 20.0), 48.0)
 
     def test_bool_and_non_numeric_rejected(self):
         """bool and non-numeric inputs raise ValueError, not silent score/TypeError.
@@ -373,27 +378,27 @@ class TestCfgSimilarity(unittest.TestCase):
     """Tests for cfg_similarity()."""
 
     def test_identical_cfgs(self):
-        """Identical CFGs should return 1.0."""
+        """Identical CFGs should return 1.0, exactly (clamped)."""
         cfg = {"num_blocks": 3, "num_edges": 4, "block_sizes": [2, 3, 1], "adj": {}}
-        self.assertAlmostEqual(cfg_similarity(cfg, cfg), 1.0)
+        self.assertEqual(cfg_similarity(cfg, cfg), 1.0)
 
     def test_both_empty(self):
-        """Two empty CFGs should return 1.0."""
+        """Two empty CFGs should return 1.0, exactly."""
         empty = {"num_blocks": 0, "num_edges": 0, "block_sizes": [], "adj": {}}
-        self.assertAlmostEqual(cfg_similarity(empty, empty), 1.0)
+        self.assertEqual(cfg_similarity(empty, empty), 1.0)
 
     def test_one_empty(self):
-        """One empty CFG should return 0.0."""
+        """One empty CFG should return 0.0, exactly."""
         empty = {"num_blocks": 0, "num_edges": 0, "block_sizes": [], "adj": {}}
         full = {"num_blocks": 3, "num_edges": 2, "block_sizes": [2, 3, 1], "adj": {}}
-        self.assertAlmostEqual(cfg_similarity(empty, full), 0.0)
-        self.assertAlmostEqual(cfg_similarity(full, empty), 0.0)
+        self.assertEqual(cfg_similarity(empty, full), 0.0)
+        self.assertEqual(cfg_similarity(full, empty), 0.0)
 
     def test_similar_cfgs(self):
         """Similar CFGs should return a score close to 1.0."""
         cfg1 = {"num_blocks": 4, "num_edges": 5, "block_sizes": [3, 2, 4, 1], "adj": {}}
         cfg2 = {"num_blocks": 4, "num_edges": 5, "block_sizes": [3, 2, 4, 1], "adj": {}}
-        self.assertAlmostEqual(cfg_similarity(cfg1, cfg2), 1.0)
+        self.assertEqual(cfg_similarity(cfg1, cfg2), 1.0)
 
     def test_different_cfgs(self):
         """Very different CFGs should return a low score."""
@@ -401,8 +406,10 @@ class TestCfgSimilarity(unittest.TestCase):
         cfg2 = {"num_blocks": 10, "num_edges": 15, "block_sizes": [1] * 10, "adj": {}}
         sim = cfg_similarity(cfg1, cfg2)
         # Exact: a bare < 0.5 also passed 0.0 (every dissimilar pair
-        # scoring zero regardless of how close they are).
-        self.assertAlmostEqual(sim, 1.0 / 30.0)
+        # scoring zero regardless of how close they are), and the
+        # correctly rounded int/int divisions land bit-exactly on
+        # 1.0 / 30.0, so a 1e-7 tolerance would only hide drift.
+        self.assertEqual(sim, 1.0 / 30.0)
 
     def test_symmetry(self):
         """cfg_similarity(a, b) should equal cfg_similarity(b, a)."""
@@ -415,22 +422,24 @@ class TestCfgSimilarity(unittest.TestCase):
             "adj": {},
         }
         forward = cfg_similarity(cfg1, cfg2)
-        # Swapping the two dicts is what the test asserts.
+        # Swapping the two dicts is what the test asserts.  Exact: the
+        # formula is symmetric in exact arithmetic and both orders
+        # round through the same int/int divisions here.
         reverse = cfg_similarity(cfg2, cfg1)  # pylint: disable=arguments-out-of-order
-        self.assertAlmostEqual(forward, reverse)
+        self.assertEqual(forward, reverse)
 
     def test_no_edges(self):
         """CFGs with blocks but no edges — edge ratio should be 1.0."""
         cfg1 = {"num_blocks": 3, "num_edges": 0, "block_sizes": [2, 2, 2], "adj": {}}
         cfg2 = {"num_blocks": 3, "num_edges": 0, "block_sizes": [2, 2, 2], "adj": {}}
-        self.assertAlmostEqual(cfg_similarity(cfg1, cfg2), 1.0)
+        self.assertEqual(cfg_similarity(cfg1, cfg2), 1.0)
 
     def test_real_code_similarity(self):
         """Compare CFGs extracted from real code — same code = 1.0."""
         code = "MOV EAX, 1\nCMP EAX, 0\nJZ done\nMOV EBX, 2\ndone:\nRET"
         cfg1 = cfg_extract(code)
         cfg2 = cfg_extract(code)
-        self.assertAlmostEqual(cfg_similarity(cfg1, cfg2), 1.0)
+        self.assertEqual(cfg_similarity(cfg1, cfg2), 1.0)
 
     def test_negative_block_size_rejected(self):
         """A negative block size raises instead of wrapping the histogram."""
@@ -443,7 +452,9 @@ class TestCfgSimilarity(unittest.TestCase):
         """One huge block does not allocate a histogram of that size."""
         cfg1 = {"num_blocks": 1, "num_edges": 0, "block_sizes": [1], "adj": {}}
         cfg2 = {"num_blocks": 1, "num_edges": 0, "block_sizes": [10**8], "adj": {}}
-        self.assertAlmostEqual(cfg_similarity(cfg1, cfg2), 2.0 / 3.0)
+        # (1 + 1 + 0) / 3 is one correctly rounded int/int-style
+        # division, so the result is bit-equal to 2.0 / 3.0.
+        self.assertEqual(cfg_similarity(cfg1, cfg2), 2.0 / 3.0)
 
     def test_non_integer_counts_rejected(self):
         """NaN/inf/bool/float counts and sizes raise instead of yielding NaN."""
@@ -511,8 +522,18 @@ class TestSnippetCompareNewMetrics(unittest.TestCase):
         assert result is not None  # narrow for the type checker
         comp = result["comparison"]
         self.assertEqual(comp["jaccard_similarity"], 1.0)
-        self.assertAlmostEqual(comp["levenshtein_score"], 600.0 / 7.0)
-        self.assertAlmostEqual(comp["hybrid_score"], 640.0 / 7.0)
+        # levenshtein_score is fuzz.ratio, whose (len-dist)/len formula
+        # rounds 1 ulp above the literal 600.0/7.0 int/int division;
+        # hybrid_score nevertheless lands bit-exactly on 640.0/7.0.
+        # Pin the hybrid exactly (drift fails) and the ratio against
+        # the same fuzz.ratio oracle the production path calls.
+        from rapidfuzz import fuzz
+
+        self.assertEqual(
+            comp["levenshtein_score"],
+            float(fuzz.ratio("MOV EAX, 1\nRET", "MOV EBX, 2\nRET")),
+        )
+        self.assertEqual(comp["hybrid_score"], 640.0 / 7.0)
         self.assertEqual(comp["cfg_similarity"], 1.0)
         self.assertEqual(comp["shared_normalized_tokens"], 4)
 
@@ -576,9 +597,12 @@ class TestSnippetLex(unittest.TestCase):
                     from resembl.models import minhash_unpack
 
                     self.assertEqual(prepared[0], string_checksum(code))
-                    self.assertAlmostEqual(
-                        minhash_unpack(prepared[3]).jaccard(expected), 1.0, places=6
-                    )
+                    # Same fingerprint, same positions: count/perm is
+                    # perm/perm = 1.0 exactly, so places=6 would hide
+                    # a one-position drift (127/128 = 0.9921875 would
+                    # fail, but a wider signature rounding would not
+                    # be caught either) -- pin exact identity.
+                    self.assertEqual(minhash_unpack(prepared[3]).jaccard(expected), 1.0)
 
 
 class TestSnippetMatchesPayload(unittest.TestCase):
