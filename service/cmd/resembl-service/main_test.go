@@ -21,17 +21,31 @@ import (
 // instrumented build then reads as not-shipped and fails the
 // shipped-side assertion loudly instead of passing as the shipped
 // mode's timing.
+//
+// The filtered environment is computed once: the parallel version
+// tests call this from five build workers, and os.Environ() plus the
+// per-entry Cut/scan was paid per worker for an identical result.
+// Callers append to the returned slice, so each call returns a copy
+// (append into shared spare capacity would let one worker's GOFLAGS
+// overwrite another's tail).
+var scrubbedBuildEnvValue []string
+
 func scrubbedBuildEnv() []string {
-	env := os.Environ()
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		key, _, _ := strings.Cut(kv, "=")
-		switch key {
-		case "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS", "CGO_ENABLED":
-			continue
+	if scrubbedBuildEnvValue == nil {
+		env := os.Environ()
+		out := make([]string, 0, len(env))
+		for _, kv := range env {
+			key, _, _ := strings.Cut(kv, "=")
+			switch key {
+			case "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS", "CGO_ENABLED":
+				continue
+			}
+			out = append(out, kv)
 		}
-		out = append(out, kv)
+		scrubbedBuildEnvValue = out
 	}
+	out := make([]string, len(scrubbedBuildEnvValue))
+	copy(out, scrubbedBuildEnvValue)
 	return out
 }
 

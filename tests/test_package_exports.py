@@ -7,6 +7,7 @@ when ``resembl-find``'s hand-copied find defaults drift from
 ``ResemblConfig``.
 """
 
+import math
 import unittest
 from pathlib import Path
 
@@ -110,6 +111,8 @@ class TestFindClientDefaults(unittest.TestCase):
         ``VALUE_BOUNDS`` would silently let out-of-range values leave the
         client (or be refused there while the server accepts them).
         """
+        # ``math`` at module scope of the test: importing it inside the
+        # per-key loop re-bound the same stdlib module for every bound.
         from resembl.config import VALUE_BOUNDS
         from resembl.find_client import _within_bounds
 
@@ -122,7 +125,6 @@ class TestFindClientDefaults(unittest.TestCase):
                 # threshold 0.985. One ulp is the tightest outside value
                 # at every magnitude (at 4096 an ulp is ~9e-13, far below
                 # 1e-9, so 4096 + 1e-9 would not be "just outside").
-                import math
 
                 # Just inside low and just inside high must pass.
                 self.assertTrue(_within_bounds(key, bounds.low))

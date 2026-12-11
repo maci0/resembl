@@ -97,8 +97,12 @@ class BaseDBTest(unittest.TestCase):
         source_engine = create_engine(f"sqlite:///{tmp.name}")
         SQLModel.metadata.create_all(source_engine)
         with Session(source_engine) as src_session:
+            # One commit for the fixture: per-collection commits paid a
+            # transaction (and, on a file DB, an fsync) per row for rows
+            # no reader observes until the whole source is built.
             for name, desc in collections or []:
                 src_session.add(Collection(name=name, description=desc))
+            if collections:
                 src_session.commit()
             for name, code, tags, col in snippets:
                 s = snippet_add(src_session, name, code)
@@ -412,13 +416,16 @@ class TestReindexWrites(BaseDBTest):
         prepared = [require_value(snippet_prepare(f"fn_{i}", c, 3)) for i, c in enumerate(codes)]
         expected = {cs: minhash_pack(code_create_minhash(code)) for cs, _n, code, _mh in prepared}
         noise = dict.fromkeys(expected, b"noise-not-a-fingerprint")
+        # One compiled statement reused for every row: constructing the
+        # SQL text inside the loop re-parsed the same literal per row.
+        _insert_noise = _sql_text(
+            "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+            "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+        )
         for cs, name, code, _mh in prepared:
             _OrmSession.execute(
                 self.session,
-                _sql_text(
-                    "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
-                    "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
-                ),
+                _insert_noise,
                 {
                     "checksum": cs,
                     "names": json.dumps([name]),
@@ -437,10 +444,13 @@ class TestReindexWrites(BaseDBTest):
         self.assertEqual(sequential, expected)
 
         # Re-seed the noise so the banded run has to write every row again.
+        _update_noise = _sql_text(
+            "UPDATE snippet SET minhash = :minhash WHERE checksum = :checksum"
+        )
         for cs in expected:
             _OrmSession.execute(
                 self.session,
-                _sql_text("UPDATE snippet SET minhash = :minhash WHERE checksum = :checksum"),
+                _update_noise,
                 {"checksum": cs, "minhash": noise[cs]},
             )
         self.session.commit()
@@ -606,13 +616,14 @@ class TestReindexWrites(BaseDBTest):
         prepared = [require_value(snippet_prepare(f"fn_{i}", c, 3)) for i, c in enumerate(codes)]
         expected = {cs: minhash_pack(code_create_minhash(code)) for cs, _n, code, _mh in prepared}
         noise = dict.fromkeys(expected, b"noise-not-a-fingerprint")
+        _insert_noise = _sql_text(
+            "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+            "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+        )
         for cs, name, code, _mh in prepared:
             _OrmSession.execute(
                 self.session,
-                _sql_text(
-                    "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
-                    "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
-                ),
+                _insert_noise,
                 {
                     "checksum": cs,
                     "names": json.dumps([name]),
@@ -629,10 +640,13 @@ class TestReindexWrites(BaseDBTest):
         sequential = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
         self.assertEqual(sequential, expected)
 
+        _update_noise = _sql_text(
+            "UPDATE snippet SET minhash = :minhash WHERE checksum = :checksum"
+        )
         for cs in expected:
             _OrmSession.execute(
                 self.session,
-                _sql_text("UPDATE snippet SET minhash = :minhash WHERE checksum = :checksum"),
+                _update_noise,
                 {"checksum": cs, "minhash": noise[cs]},
             )
         self.session.commit()

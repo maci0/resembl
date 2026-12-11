@@ -22,18 +22,27 @@ import (
 // scrubbedBuildEnv mirrors the helper in resembl-service's tests:
 // strip inherited GOAMD64/GOARM64/GOEXPERIMENT/GOFLAGS so the plain
 // build timed here cannot silently be a wide-level or instrumented
-// build read as the shipped mode.
+// build read as the shipped mode. The filtered environment is
+// computed once and copied per call, so appends by concurrent
+// command setup cannot overwrite one another's spare capacity.
+var scrubbedBuildEnvValue []string
+
 func scrubbedBuildEnv() []string {
-	env := os.Environ()
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		key, _, _ := strings.Cut(kv, "=")
-		switch key {
-		case "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS", "CGO_ENABLED":
-			continue
+	if scrubbedBuildEnvValue == nil {
+		env := os.Environ()
+		out := make([]string, 0, len(env))
+		for _, kv := range env {
+			key, _, _ := strings.Cut(kv, "=")
+			switch key {
+			case "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS", "CGO_ENABLED":
+				continue
+			}
+			out = append(out, kv)
 		}
-		out = append(out, kv)
+		scrubbedBuildEnvValue = out
 	}
+	out := make([]string, len(scrubbedBuildEnvValue))
+	copy(out, scrubbedBuildEnvValue)
 	return out
 }
 

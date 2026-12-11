@@ -595,6 +595,10 @@ class TestSnippetLex(unittest.TestCase):
 
     def test_prepare_agrees_with_standalone_fingerprint(self):
         """The batch-import path must fingerprint what ``code_create_minhash`` does."""
+        # Hoisted out of the 9-case loop: re-importing per case paid a
+        # sys.modules lookup and binding nine times for one name.
+        from resembl.models import minhash_unpack
+
         for ngram in (2, 3, 5):
             for code in self._sample():
                 with self.subTest(ngram=ngram, code=code):
@@ -602,7 +606,6 @@ class TestSnippetLex(unittest.TestCase):
                     expected = code_create_minhash(code, ngram_size=ngram)
                     self.assertIsNotNone(prepared)
                     assert prepared is not None  # narrow for the type checker
-                    from resembl.models import minhash_unpack
 
                     self.assertEqual(prepared[0], string_checksum(code))
                     # Same fingerprint, same positions: count/perm is

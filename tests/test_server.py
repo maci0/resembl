@@ -246,8 +246,11 @@ class TestServerMode(_ServeTestCase):
         mock_build.assert_called_once()
         build_session, threshold, num_perm = mock_build.call_args.args
         self.assertIsInstance(build_session, Session)
-        self.assertEqual(threshold, ResemblConfig().lsh_threshold)
-        self.assertEqual(num_perm, ResemblConfig().num_permutations)
+        # One config serves both fields: two constructions re-ran the
+        # defaults path twice for two scalar reads.
+        defaults = ResemblConfig()
+        self.assertEqual(threshold, defaults.lsh_threshold)
+        self.assertEqual(num_perm, defaults.num_permutations)
         self.assertEqual(mock_build.call_args.kwargs, {})
 
     def test_startup_fails_when_index_build_fails(self):
@@ -3001,8 +3004,13 @@ class TestScoreEndpoints(_ServeTestCase):
         self.assertEqual(MAX_SCORE_TEXT_BYTES * MAX_SCORE_TEXT_BYTES, MAX_SCORE_WORK)
         port = self._start_server()
         source = listing("eax")
+        # Build each listing once and reuse it: listing() re-joins ~16k
+        # lines per call, and the over-bound request and the warm-up
+        # below carry the same candidate, so a second build paid that
+        # client-side join again for identical bytes.
+        candidate = listing("ecx")
         status, reply = _post_json_status(
-            port, "/score", {"source": source, "candidates": [listing("ecx"), "ret"]}
+            port, "/score", {"source": source, "candidates": [candidate, "ret"]}
         )
         self.assertEqual(status, 400)
         self.assertIn(str(MAX_SCORE_WORK), reply["error"])
@@ -3012,11 +3020,6 @@ class TestScoreEndpoints(_ServeTestCase):
         # tests ran before this one. The budget below is unchanged;
         # the warm request is checked to have reached the scorer, so
         # it cannot pass vacuously.
-        # Build the candidate listing once: listing() re-joins 16k lines per
-        # call, and the wire payload (source + candidates) is identical for
-        # the warm-up and the timed request, so the clock below times the
-        # server's scorer, not a second client-side rebuild.
-        candidate = listing("ecx")
         warmed = _post_json(port, "/score", {"source": source, "candidates": [candidate]})
         self.assertEqual(len(warmed["scores"]), 1)
         start = time.perf_counter()
@@ -4157,7 +4160,12 @@ class TestCLIServerEndToEnd(unittest.TestCase):
                 )
                 self.fail(f"serve did not start; cache dir: {entries}; port_file: {port_file}")
 
-            query_file = os.path.join("tests", "test_data", min(os.listdir("tests/test_data")))
+            # ``min`` of one directory scan: materialising the 690-entry
+            # listing to pick its smallest name paid a full sort-free
+            # list allocation per run for a single path.
+            query_file = os.path.join(
+                "tests", "test_data", min(os.scandir("tests/test_data"), key=lambda e: e.name).name
+            )
             result = subprocess.run(
                 [
                     sys.executable,
