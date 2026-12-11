@@ -366,6 +366,50 @@ class TestPropertyJaccardBatch(unittest.TestCase):
                 f"perm={perm}",
             )
 
+    def test_batch_bit_parity_at_odd_perm_counts(self):
+        """Bit-identical at odd perm counts (5, 7, 33, 127, 129).
+
+        The other parity guards here use even or round widths (2, 3,
+        32/64/128, 4096, 4-lane hand packs), so a lane form whose
+        reshape or strided header drop assumed an even row width --
+        dropping or duplicating the last lane of every row -- would
+        pass them all while mis-scoring every odd-width fingerprint
+        in production.  Candidates cover every lane matching (1.0),
+        exactly one matching (``1/perm``, a non-terminating binary
+        fraction at these widths, so the float64 division must land
+        on the scalar's correctly-rounded bits), none matching
+        (0.0), and a short final batch (``chunk_size=2`` over 3
+        blobs).  Every lane is compared as raw float64 bits.
+        """
+        import struct as _struct
+
+        from resembl.models import minhash_jaccard, minhash_jaccard_batch
+
+        def packed(values):
+            return (
+                b"RMLH"
+                + _struct.pack(">I", len(values))
+                + _struct.pack(f">{len(values)}I", *values)
+            )
+
+        def bits(values):
+            return [_struct.pack(">d", v) for v in values]
+
+        for perm in (5, 7, 33, 127, 129):
+            with self.subTest(perm=perm):
+                query = packed(list(range(perm)))
+                blobs = [
+                    query,  # every lane matches: 1.0
+                    packed([999] * perm),  # no lane matches: 0.0
+                    packed([0] + [999] * (perm - 1)),  # first lane only: 1/perm
+                ]
+                expected = [minhash_jaccard(query, b) for b in blobs]
+                self.assertEqual(expected, [1.0, 0.0, 1.0 / perm])
+                for chunk_size in (2, 50_000):
+                    batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
+                    self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
+                    self.assertEqual(bits(batch), bits(expected), f"chunk_size={chunk_size}")
+
     def test_batch_bit_identical_at_packed_minimum_perm(self):
         """Bit-identical at perm 2, the smallest count the packed form accepts.
 
