@@ -193,7 +193,7 @@ def main() -> None:
                 # A stale or planted port file names a port no serve binds;
                 # accepting it would time the thin client's refusal (or a
                 # dial to a foreign service) as a warm find.
-            except OSError, ValueError:
+            except (OSError, ValueError):
                 pass
             if serve_proc.poll() is not None:
                 raise RuntimeError(

@@ -4,7 +4,6 @@ import argparse
 import os
 import random
 import sys
-import textwrap
 
 # --- Configuration ---
 DEFAULT_NUM_FILES = 1000
@@ -22,6 +21,14 @@ CONDITIONAL_JUMPS = ["je", "jne", "jg", "jl", "jge", "jle", "jz", "jnz"]
 TEST_OPS = ["test", "cmp"]
 
 ALL_REGISTERS = REGISTERS_32 + REGISTERS_8
+
+#: Arithmetic ops taking no second operand.  A tuple keeps the per-instruction
+#: membership test off a list built for ``random.choice``.
+_UNARY_OPS = ("inc", "dec", "neg")
+
+#: Block generators ``_generate_one`` chooses from per block; assigned after
+#: the generator definitions below so the list is built once, not per file.
+_block_generators: list = []
 
 
 def get_random_operand(size: int = 32) -> str:
@@ -44,41 +51,54 @@ def get_random_operand(size: int = 32) -> str:
 def generate_arithmetic_block(num_instructions: int) -> list[str]:
     """Generates a block of random arithmetic operations."""
     lines = ["; --- Arithmetic Block ---"]
+    append = lines.append
+    choice = random.choice
+    operand = get_random_operand
     for _ in range(num_instructions):
-        op = random.choice(ARITHMETIC_OPS)
-        if op in ["inc", "dec", "neg"]:
-            lines.append(f"    {op} {get_random_operand()}")
+        op = choice(ARITHMETIC_OPS)
+        if op in _UNARY_OPS:
+            append(f"    {op} {operand()}")
         else:
-            lines.append(f"    {op} {get_random_operand()}, {get_random_operand()}")
+            append(f"    {op} {operand()}, {operand()}")
     return lines
 
 
 def generate_bitwise_block(num_instructions: int) -> list[str]:
     """Generates a block of random bitwise shift/rotate operations."""
     lines = ["; --- Bitwise Block ---"]
+    append = lines.append
+    choice = random.choice
+    randint = random.randint
+    operand = get_random_operand
     for _ in range(num_instructions):
-        op = random.choice(BITWISE_OPS)
-        reg = get_random_operand()
-        amount = random.choice([str(random.randint(1, 7)), "cl"])
-        lines.append(f"    {op} {reg}, {amount}")
+        op = choice(BITWISE_OPS)
+        reg = operand()
+        amount = choice([str(randint(1, 7)), "cl"])
+        append(f"    {op} {reg}, {amount}")
     return lines
 
 
 def generate_stack_block(num_instructions: int) -> list[str]:
     """Generates a block of random stack operations."""
     lines = ["; --- Stack Manipulation ---"]
+    append = lines.append
+    choice = random.choice
+    operand = get_random_operand
     for _ in range(num_instructions):
-        op = random.choice(STACK_OPS)
-        lines.append(f"    {op} {get_random_operand()}")
+        op = choice(STACK_OPS)
+        append(f"    {op} {operand()}")
     return lines
 
 
 def generate_data_block(num_instructions: int) -> list[str]:
     """Generates a block of random data movement operations."""
     lines = ["; --- Data Movement ---"]
+    append = lines.append
+    choice = random.choice
+    operand = get_random_operand
     for _ in range(num_instructions):
-        op = random.choice(DATA_OPS)
-        lines.append(f"    {op} {get_random_operand()}, {get_random_operand()}")
+        op = choice(DATA_OPS)
+        append(f"    {op} {operand()}, {operand()}")
     return lines
 
 
@@ -103,6 +123,14 @@ def generate_control_flow_block(label_id: str, function_names: list[str]) -> lis
     return lines
 
 
+_block_generators = [
+    generate_arithmetic_block,
+    generate_stack_block,
+    generate_data_block,
+    generate_bitwise_block,
+]
+
+
 # --- Main Generation Logic ---
 
 
@@ -120,21 +148,18 @@ def _generate_one(args: tuple[str, int, int, str, int | None]) -> None:
 
     # --- Build the function body ---
     body = []
+    append = body.append
+    extend = body.extend
+    choice = random.choice
     num_blocks = random.randint(3, 8)
-    block_generators = [
-        generate_arithmetic_block,
-        generate_stack_block,
-        generate_data_block,
-        generate_bitwise_block,
-    ]
 
     for j in range(num_blocks):
         if random.random() < 0.3:  # 30% chance of a control flow block
-            body.extend(generate_control_flow_block(f"{i}_{j}", function_names_sample))
+            extend(generate_control_flow_block(f"{i}_{j}", function_names_sample))
         else:
-            generator = random.choice(block_generators)
-            body.extend(generator(random.randint(1, 3)))
-        body.append("")
+            generator = choice(_block_generators)
+            extend(generator(random.randint(1, 3)))
+        append("")
 
     # --- Assemble the final file content ---
     content = [
@@ -153,8 +178,14 @@ def _generate_one(args: tuple[str, int, int, str, int | None]) -> None:
     ]
 
     file_path = os.path.join(data_dir, f"{name}.asm")
+    # ``textwrap.indent(line, "    ")`` on a line with no line-break
+    # characters yields "    " + line unless the line is empty or all
+    # whitespace -- the predicate ``textwrap.indent`` applies per split
+    # line (``"".isspace()`` is False, so emptiness is tested separately).
+    # ``content`` holds single lines only, so the per-line test is exact.
+    indented = ["    " + line if line and not line.isspace() else line for line in content]
     with open(file_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(textwrap.indent(line, "    ") for line in content))
+        f.write("\n".join(indented))
 
 
 def generate_files(
