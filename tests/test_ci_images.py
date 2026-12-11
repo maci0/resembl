@@ -387,6 +387,13 @@ class CiImagePinTests(unittest.TestCase):
         for line in text.splitlines():
             self.assertNotIn("--require-build-hashes", line.lstrip("#"), line.strip())
         self.assertIn("--hash=sha256:", text, "artifact requirement carries its digest")
+        # The sdist install builds through the build backend, which is not
+        # in uv.lock: its bytes must be checked against build-constraints.txt
+        # (the publisher's digests `make dist` verifies), or the smoke test
+        # runs on whatever the index serves that day for the pinned version.
+        self.assertIn("--build-constraints build-constraints.txt", text)
+        sdist_block = text.rsplit("- name: Install the sdist", 1)[-1]
+        self.assertIn("--build-constraints build-constraints.txt", sdist_block)
 
     def test_default_python_matches_the_pinned_matrix_python(self) -> None:
         """`.python-version` names the same patch the workflows pin.

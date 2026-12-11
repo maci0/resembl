@@ -91,9 +91,10 @@ jobs:
           set -euo pipefail
           uv venv --python 3.15.2 dist/sdist-venv
           # Same hashed requirements, with the sdist as the hashed artifact.
-          # The build backend is left to its pyproject.toml version pin
-          # (setuptools==84.2.1): it is not in uv.lock, so the export
-          # carries no trusted hash for it yet.
+          # The build backend is not in uv.lock, so the export carries no
+          # hash for it; build-constraints.txt (--build-constraints) carries
+          # the publisher's digests for the pinned setuptools, the same file
+          # `make dist` verifies its build backend against.
           : > "$RUNNER_TEMP/sdist-constraints.txt"
           grep -v '^resembl @ file://' "$RUNNER_TEMP/constraints.txt" \
             > "$RUNNER_TEMP/sdist-constraints.txt" || true
@@ -103,6 +104,7 @@ jobs:
             >> "$RUNNER_TEMP/sdist-constraints.txt"
           uv pip install --python dist/sdist-venv/bin/python \
             --require-hashes \
+            --build-constraints build-constraints.txt \
             -r "$RUNNER_TEMP/sdist-constraints.txt"
           dist/sdist-venv/bin/resembl --help
           dist/sdist-venv/bin/resembl-find --help

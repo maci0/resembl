@@ -499,6 +499,46 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn(r"ni.create_system = 3\n", text)
         self.assertNotIn(r"ni.create_system = i.create_system", text)
 
+    def test_dist_refuses_a_tree_that_differs_from_head(self) -> None:
+        """`make dist` builds the commit, never the working tree.
+
+        setuptools packages whatever files are present, so an untracked
+        module under resembl/, an untracked (or gitignored) file under
+        the sdist's grafted docs/ and tests/test_data/ trees, or an
+        uncommitted edit to a shipped module all rode into the release
+        artifacts verbatim -- while `dist` claimed two runs of one
+        commit yield identical sums, and dist-verify, rebuilding the
+        same dirty tree, could not tell. The recipe refuses any such
+        tree, naming the paths that differ, before it builds.
+        """
+        text = _makefile_text()
+        for needle in (
+            "git diff --quiet HEAD --",
+            "git ls-files --others --exclude-standard --",
+            "git ls-files --others --ignored --exclude-standard --",
+            "make dist builds the committed tree",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+        dist_block = text.split("\ndist:")[1].split("\ndist-verify:")[0]
+        self.assertIn("git archive", dist_block)
+        self.assertIn("tar -xf -", dist_block)
+
+    def test_dist_verify_second_build_runs_elsewhere(self) -> None:
+        """The comparison build comes from a different absolute path.
+
+        A second build from the same directory can only catch a build
+        that reads its own leftovers; an absolute build path baked into
+        an artifact (bytecode ``co_filename`` is the known carrier)
+        survives it, because both builds bake the same path. dist-verify
+        rebuilds the committed tree under a second scratch root, so a
+        path leak changes the bytes the comparison refuses.
+        """
+        text = _makefile_text()
+        dist_verify = text.split("\ndist-verify:")[1].split("\nsbom:")[0]
+        self.assertIn("git archive", dist_verify)
+        self.assertIn("--no-print-directory -C", dist_verify)
+
     def test_backup_names_missing_backup_dir(self) -> None:
         """Without BACKUP_DIR, backup fails loud instead of backing up nowhere."""
         make = _which("make")
@@ -1242,7 +1282,10 @@ class MakefileShellTests(unittest.TestCase):
             check=False,
             timeout=60,
         ).stdout.splitlines()
-        binaries = {".ico", ".png", ".jpg", ".jpeg", ".gif", ".pdf", ".db", ".sqlite3", ".whl"}
+        binaries = {
+            ".ico", ".png", ".jpg", ".jpeg", ".gif", ".pdf", ".db", ".sqlite3", ".whl",
+            ".db-shm", ".db-wal",
+        }
         missing = [
             name
             for name in tracked

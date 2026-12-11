@@ -27,6 +27,17 @@ project follows [Semantic Versioning](https://semver.org/).
   silently blessed. The snippetversion history index also gains the
   `id` tiebreak column both history readers order by, so equal
   timestamps no longer force a sort.
+- `make dist` and `make dist-verify` now build the committed tree, not the
+  working tree: an untracked module, a gitignored database under a grafted
+  `docs/` file, or an uncommitted edit to a shipped module no longer rides
+  the release artifacts verbatim, and the build refuses such a tree,
+  naming the paths that differ from HEAD. The second `dist-verify` build
+  runs from a different absolute path, so a build path baked into an
+  artifact changes the bytes it refuses. The `Build` workflow's sdist
+  smoke install likewise hashes its build backend against
+  `build-constraints.txt` instead of trusting the index. Migration: none
+  for consumers; a release now starts from a clean tree (`git stash` or
+  commit the packaging inputs first).
 
 - Existing PostgreSQL and MySQL databases now receive the foreign keys
   (`snippet.collection`, `snippetversion`/`lsh_bucket` cascades) and the

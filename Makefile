@@ -624,23 +624,66 @@ check: sync  ## Run every check CI runs, plus the commit-gate file checks
 # The tar normalization below pins all four (reproducible-builds.org), so
 # `make dist` twice from the same commit yields identical sha256 sums.
 #
-# `build/lib`, `build/bdist.*` and `resembl.egg-info/` go first because
-# setuptools stages the wheel in `build/lib` and would otherwise zip whatever
-# an earlier build left there: a module deleted from the source tree survives
-# in the artifact until someone cleans the directory by hand.  Only the
-# staged-wheel rows go: `build/` also holds the sbom and coverage reports
-# (`sbom`, `coverage`), which a dist run must not delete.  All three are
-# gitignored build output, and uv build rewrites them.  The sdist is unpacked
-# under `.scratch/` rather than `mktemp -d`'s default, which is a tmpfs on
-# Linux: the normalization of a full source tree then costs page cache, not RAM.
+# The build runs in a snapshot of the committed tree, never the working
+# tree: setuptools packages whatever files are present, so an untracked
+# module under resembl/, an untracked (or gitignored) file under the
+# sdist's grafted docs/ and tests/test_data/ trees, or an uncommitted
+# edit to a shipped module all rode into the artifacts verbatim while
+# the claim above said "same commit, same sums". The recipe refuses any
+# such tree, naming the paths that differ, then builds the `git archive`
+# of HEAD in a scratch directory, so the artifact is a function of the
+# commit alone: not of leftover build output, not of a test run's
+# bytecode, not of the builder's untracked files. `dist` is the only
+# target that does this: a checkpointed local build of uncommitted work
+# is a legitimate development loop, but a release artifact that pretends
+# to be a commit must actually be one.
+#
+# The pathspec bias is deliberate: everything the wheel or the sdist can
+# carry is checked, in both directions -- tracked edits and deletions
+# (`git diff ... HEAD`), untracked files git would add, and ignored
+# files a graft would still take. Files outside the pathspec (an
+# untracked note at the root) cannot enter either artifact, so they do
+# not block a release. Files the sdist needs but the pathspec does not
+# name would fail closed here as "differs from HEAD", which the message
+# spells out.
+DIST_PATHSPEC := pyproject.toml build-constraints.txt MANIFEST.in README.md LICENSE NOTICE resembl docs tests
+#
+# `build/lib`, `build/bdist.*` and `resembl.egg-info/` in the snapshot go
+# first because setuptools stages the wheel in `build/lib` and would
+# otherwise zip whatever an earlier build left there: a module deleted
+# from the source tree survives in the artifact until someone cleans the
+# directory by hand. Only the staged-wheel rows go: the snapshot holds
+# nothing else of the builder's. The sdist is unpacked under `.scratch/`
+# rather than `mktemp -d`'s default, which is a tmpfs on Linux: the
+# normalization of a full source tree then costs page cache, not RAM.
 dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 	@tar --sort=name --help >/dev/null 2>&1 || { \
 		echo "make dist needs GNU tar (--sort=name); on macOS install gnu-tar"; exit 1; }
+	@set -e; \
+	if ! git rev-parse --verify HEAD >/dev/null 2>&1; then \
+		echo "make dist needs a git checkout with a HEAD commit to build from"; exit 1; \
+	fi; \
+	differ=$$( { git diff --quiet HEAD -- $(DIST_PATHSPEC) || git diff --name-only HEAD -- $(DIST_PATHSPEC); \
+		git ls-files --others --exclude-standard -- $(DIST_PATHSPEC); \
+		git ls-files --others --ignored --exclude-standard -- $(DIST_PATHSPEC); } \
+		| grep -v '__pycache__/' | grep -v '\.py[co]$$' || true); \
+	if [ -n "$$differ" ]; then \
+		echo "make dist builds the committed tree. These paths differ from HEAD"; \
+		echo "(edited, untracked, or ignored files the artifacts would carry):"; \
+		echo "$$differ"; \
+		echo "Commit, stash, or remove them, then re-run 'make dist'."; exit 1; \
+	fi
 	rm -rf dist
-	rm -rf build/lib build/bdist.* resembl.egg-info
+	@set -e; mkdir -p .scratch; \
+	snap=$$(mktemp -d .scratch/dist-snap-XXXXXX); \
+	trap 'rm -rf "$$snap"' EXIT; \
+	umask 022; git archive HEAD -- $(DIST_PATHSPEC) | tar -xf - -C "$$snap"; \
+	abs_snap=$$(cd "$$snap" && pwd); \
+	cd "$$snap" && rm -rf build/lib build/bdist.* resembl.egg-info dist && \
 	umask 022; \
-	SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" LC_ALL=C TZ=UTC PYTHONHASHSEED=0 uv build --python 3.15.2 --build-constraints build-constraints.txt --require-hashes --out-dir dist
-	@set -e; mkdir -p .scratch; for sdist in dist/*.tar.gz; do \
+	SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" LC_ALL=C TZ=UTC PYTHONHASHSEED=0 uv build --python 3.15.2 --build-constraints build-constraints.txt --require-hashes --out-dir dist; \
+	cd "$(CURDIR)"; \
+	for sdist in "$$abs_snap"/dist/*.tar.gz; do \
 		unpack=$$(mktemp -d .scratch/sdist-XXXXXX); \
 		tar --extract --file "$$sdist" --directory "$$unpack"; \
 		root=$$(ls "$$unpack"); \
@@ -651,19 +694,24 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 			--directory "$$unpack" --file - "$$root" | gzip -n -9 > "$$sdist.tmp"; \
 		mv "$$sdist.tmp" "$$sdist"; \
 		rm -rf "$$unpack"; \
-	done
-	@set -e; for whl in dist/*.whl; do \
+	done; \
+	for whl in "$$snap"/dist/*.whl; do \
 		tmp=$${whl}.tmp; \
 		$(UV_RUN) python -c "import sys, zipfile; src, dst = sys.argv[1], sys.argv[2]; zi = zipfile.ZipFile(src); zo = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=9); [exec('ni = zipfile.ZipInfo(i.filename, i.date_time)\nni.compress_type = i.compress_type\nni.create_system = 3\nni.create_version = i.create_version\nni.extract_version = i.extract_version\nni.internal_attr = i.internal_attr\nni.external_attr = (0o100644 << 16)\nni.flag_bits = 0\nzo.writestr(ni, zi.read(i.filename))') for i in sorted(zi.infolist(), key=lambda i: i.filename)]; zo.close(); zi.close()" "$$whl" "$$tmp"; \
 		mv "$$tmp" "$$whl"; \
-	done
+	done; \
+	mkdir -p dist; \
+	mv "$$snap"/dist/*.whl "$$snap"/dist/*.tar.gz dist/
 
 # Proves the claim above instead of asserting it: build twice, compare.  The
 # second build gets no help from the first: `uv build` keeps no artifact cache
 # and `dist` removes the output directory, so nothing but the source tree
-# carries over, which is exactly what the comparison has to measure.  Touching
-# `pyproject.toml` moves its mtime so the second build cannot be served by
-# anything that keys on it.  `sha256sum` is coreutils; macOS ships
+# carries over, which is exactly what the comparison has to measure.  It
+# builds the committed tree under a second scratch root, at a different
+# absolute path than the first: a build path baked into an artifact
+# (bytecode `co_filename` is the known carrier) changes the bytes only
+# when the path changes, so the same-directory rebuild this replaces
+# could never see one.  `sha256sum` is coreutils; macOS ships
 # `shasum -a 256` instead.  Each recipe line is its own shell, so the choice is
 # repeated rather than exported.  The sums sit under `.scratch/`, the
 # repository's scratch directory, so a failed comparison leaves nothing behind
@@ -682,8 +730,17 @@ dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set ag
 	else \
 		shasum -a 256 dist/* > .scratch/dist-first.sha256; \
 	fi
-	@touch pyproject.toml
-	@$(MAKE) --no-print-directory dist
+	@set -e; mkdir -p .scratch; \
+	second=$$(mktemp -d .scratch/dist-second-XXXXXX); \
+	trap 'rm -rf "$$second"' EXIT; \
+	git archive HEAD | tar -xf - -C "$$second"; \
+	if [ -n "$(strip $(findstring n,$(filter-out --%,$(MAKEFLAGS))))" ]; then \
+		echo "make -n dist-verify: second build at $$second (dry run, not built)"; \
+	else \
+		$(MAKE) --no-print-directory -C "$$second" dist; \
+		cp "$$second"/dist/*.whl "$$second"/dist/*.tar.gz dist/; \
+	fi; \
+	rm -rf "$$second"; trap - EXIT
 	@if command -v sha256sum >/dev/null 2>&1; then \
 		sha256sum --check .scratch/dist-first.sha256; \
 	else \
