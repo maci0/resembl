@@ -289,8 +289,27 @@ def _version_upsert_sql(session: _BoundSession) -> str:
 
 
 def table_ensure(session: Session) -> None:
-    """Create the LSH tables if they do not exist yet (idempotent)."""
-    SQLModel.metadata.create_all(session.get_bind())
+    """Create the LSH tables if they do not exist yet (idempotent).
+
+    Also backfills the model's indexes on pre-existing tables:
+    ``create_all`` is check-first and never adds an index declared after
+    a table's creation, so a database opened only through this fallback
+    (``serve``, embedded callers — never a CLI ``db_create``) kept the
+    old full scans on ``collection`` / ``snippet_checksum`` / bucket
+    ``checksum`` deletes indefinitely.
+    """
+    from sqlalchemy import Engine
+
+    from .database import _ensure_indexes
+
+    bind = session.get_bind()
+    # ``get_bind`` types as Engine | Connection; ``create_all`` and
+    # ``_ensure_indexes`` both need the engine (a Connection bind would
+    # need the statements on that connection instead).
+    engine: Engine = bind if isinstance(bind, Engine) else bind.engine
+    session.commit()
+    SQLModel.metadata.create_all(engine)
+    _ensure_indexes(engine)
 
 
 #: Process-wide guard: the CLI creates all tables at startup (``db_create``),
@@ -893,8 +912,13 @@ def lsh_index_clear(session: Session) -> None:
     # Ending the transaction first lets the exclusive lock wait via the busy
     # timeout, so the loser blocks on the winner instead of crashing.
     session.commit()
-    table_ensure(session)
+    # Clear the metadata before dropping the buckets: between the drop
+    # and the recreate, a crash (or a concurrent reader) would otherwise
+    # see ``lsh_meta`` still advertising a complete index over an empty
+    # or missing ``lsh_bucket`` — ``find`` then trusts it and silently
+    # returns no matches instead of rebuilding.  Meta-first makes every
+    # crash point in the window read as "no index", which rebuilds.
+    lsh_meta_clear(session)
     OrmSession.execute(session, text("DROP TABLE IF EXISTS lsh_bucket"))
     session.commit()
     table_ensure(session)  # recreate the (now empty) table
-    lsh_meta_clear(session)

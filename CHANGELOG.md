@@ -77,6 +77,15 @@ project follows [Semantic Versioning](https://semver.org/).
   opened the configured database first, so `make backup-drill` with no
   `RESEMBL_DATABASE_URL` or `DATABASE_URL` set created an empty `assembly.db`
   in the working directory.
+- Opening a pre-existing database through `serve` (or any caller that goes
+  through `table_ensure` rather than the CLI's `db_create`) now applies the
+  same index backfill as `db_create`, so indexes declared after the
+  database was created reach it instead of leaving collection, version
+  history, and bucket-delete queries on full scans. Clearing the LSH
+  index likewise drops its metadata before its bucket table: a crash
+  between the drop and the recreate no longer leaves metadata advertising
+  a complete index over an empty table, which `find` mistook for a valid
+  index and answered with no matches.
 
 - D-engines10-527. The test suite no longer writes into the directory it runs
   in. The CLI tests run each test in its own scratch directory, so `rm`,

@@ -65,5 +65,103 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             _ensure_indexes(cast("Engine", _MySQLRecorder(fail_with=1146)))  # no such table
 
 
+class TestTableEnsureBackfillsIndexes(unittest.TestCase):
+    """The serve-path fallback must apply the same index migration as ``db_create``.
+
+    ``create_all`` is check-first: on a database created before an index
+    existed it creates missing tables but never the missing index, so
+    opening such a database only through ``table_ensure`` (``serve``)
+    left ``get_by_collection`` a full scan indefinitely.
+    """
+
+    def test_table_ensure_creates_indexes_on_existing_database(self):
+        import tempfile
+
+        from sqlmodel import Session, text
+
+        from resembl.database import create_db_engine
+        from resembl.lsh import table_ensure
+
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = create_db_engine(f"sqlite:///{tmp}/old.db")
+            # Old-schema database: tables exist, the model's indexes do not.
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "CREATE TABLE snippet (checksum VARCHAR(64) NOT NULL, "
+                        "names TEXT NOT NULL, code TEXT NOT NULL, minhash BLOB NOT NULL, "
+                        "tags TEXT NOT NULL, collection VARCHAR(128), "
+                        "PRIMARY KEY (checksum), "
+                        "FOREIGN KEY(collection) REFERENCES collection (name))"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE TABLE collection (name VARCHAR(128) NOT NULL, "
+                        "description TEXT NOT NULL, created_at TEXT NOT NULL, "
+                        "PRIMARY KEY (name))"
+                    )
+                )
+            with Session(engine) as session:
+                table_ensure(session)
+                indexes = {
+                    row[0]
+                    for row in session.connection()
+                    .execute(
+                        text(
+                            "SELECT name FROM sqlite_master WHERE type='index' "
+                            "AND tbl_name='snippet'"
+                        )
+                    )
+                    .all()
+                }
+                self.assertIn("ix_snippet_collection_checksum", indexes)
+                plan = " ".join(
+                    row[-1]
+                    for row in session.connection()
+                    .execute(
+                        text(
+                            "EXPLAIN QUERY PLAN SELECT * FROM snippet "
+                            "WHERE collection = 'c1' ORDER BY checksum"
+                        )
+                    )
+                    .all()
+                )
+                self.assertIn("SEARCH snippet USING INDEX ix_snippet_collection_checksum", plan)
+            engine.dispose()
+
+    def test_index_clear_removes_meta_before_dropping_buckets(self):
+        """A crash mid-clear must not leave meta claiming a complete index.
+
+        Crashing at the recreate step (``table_ensure`` raising stands in
+        for the process dying there) must already have cleared the meta
+        row: with meta cleared last instead, the crash left ``lsh_meta``
+        advertising a complete index over a dropped ``lsh_bucket``, and
+        ``find`` trusted it and silently returned no matches.
+        """
+        import tempfile
+        from unittest.mock import patch
+
+        from sqlmodel import Session, SQLModel
+
+        from resembl.database import create_db_engine
+        from resembl.lsh import lsh_index_clear, lsh_meta_get, lsh_meta_set
+
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = create_db_engine(f"sqlite:///{tmp}/idx.db")
+            with Session(engine) as session:
+                SQLModel.metadata.create_all(engine)
+                lsh_meta_set(session, 0.7, 128)
+                self.assertIsNotNone(lsh_meta_get(session))
+                with patch(
+                    "resembl.lsh.table_ensure", side_effect=RuntimeError("crash at recreate")
+                ):
+                    with self.assertRaises(RuntimeError):
+                        lsh_index_clear(session)
+                session.rollback()
+                self.assertIsNone(lsh_meta_get(session))
+            engine.dispose()
+
+
 if __name__ == "__main__":
     unittest.main()
