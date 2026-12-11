@@ -17,10 +17,20 @@ _SHIPPED_TEST = "tests/test_cli.py::TestCLICommands::test_add_command"
 
 
 def _held_open(path: str) -> bool:
-    """Whether this process has *path* open (read from ``/proc``; False elsewhere)."""
+    """Whether this process has *path* open.
+
+    Reads ``/proc/self/fd`` where it exists. Where it does not (macOS,
+    Windows), the check cannot run, so it *raises* instead of returning
+    False: a vacuous False passed the leak verdict on platforms that
+    cannot measure it, i.e. silently decided nothing. Failing closed
+    with a named skip-worthy error makes the unmeasured platform
+    visible in the verdict. The caller below converts this to a skip
+    only where the platform truly has no /proc; on Linux the check
+    itself runs.
+    """
     fds = "/proc/self/fd"
     if not os.path.isdir(fds):
-        return False
+        raise RuntimeError(f"cannot check open handles: {fds} unavailable on this platform")
     target = os.path.realpath(path)
     for fd in os.listdir(fds):
         try:
@@ -74,9 +84,16 @@ class TestSuiteIsolation(unittest.TestCase):
                 names = [row[0] for row in connection.execute("SELECT names FROM snippet")]
             self.assertEqual(names, ['["users_own_routine"]'])
             self.assertFalse(os.path.exists(user_config))
-            # Windows cannot delete a file a handle holds open, so the
-            # directory cleanup below fails if this test leaks one.
-            self.assertFalse(_held_open(user_db), "user.db is still open")
+            # The handle check itself must run: where /proc/self/fd is
+            # unavailable it raises rather than vacuously passing, and
+            # this test skips only that sub-verdict (named), never the
+            # isolation assertions above. On Linux it runs and fails
+            # closed on a leaked handle.
+            try:
+                held = _held_open(user_db)
+            except RuntimeError as exc:
+                self.skipTest(f"open-handle check unavailable: {exc}")
+            self.assertFalse(held, "user.db is still open")
 
 
 if __name__ == "__main__":

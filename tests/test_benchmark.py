@@ -39,14 +39,21 @@ def _timing_seconds(pattern: re.Pattern[str] | str, output: str, label: str) -> 
 
     A printed ``0.000`` (or a figure missing entirely) is a run that did
     no timed work; passing it as a measurement would let a dead path
-    stand in for a fast one.
+    stand in for a fast one. Exactly one figure must be present: a
+    second match means the output is not one run (a repeated/imported
+    heading, a concatenated log), and taking the first silently times
+    whichever run happened to print first.
     """
-    match = (
-        pattern.search(output) if isinstance(pattern, re.Pattern) else re.search(pattern, output)
+    matches = (
+        pattern.findall(output) if isinstance(pattern, re.Pattern) else re.findall(pattern, output)
     )
-    if match is None:
+    if not matches:
         raise AssertionError(f"benchmark printed no {label} timing:\n{output}")
-    seconds = float(match.group(1))
+    if len(matches) != 1:
+        raise AssertionError(
+            f"benchmark printed {len(matches)} {label} timings, want exactly 1:\n{output}"
+        )
+    seconds = float(matches[0])
     # The pattern only matches decimal digits, so a printed ``0.000``
     # (a sub-0.5ms run rounded away by the ``%.3f``/``%.4f`` format, or
     # no work at all) parses to exactly 0.0; NaN cannot reach here from
@@ -55,6 +62,27 @@ def _timing_seconds(pattern: re.Pattern[str] | str, output: str, label: str) -> 
     if seconds <= 0 or not math.isfinite(seconds):
         raise AssertionError(f"benchmark {label} timing is not positive: {seconds}")
     return seconds
+
+
+class TestTimingSecondsRefusesAmbiguousOutput(unittest.TestCase):
+    """The verdict helper itself: no figure, a dead figure, and two
+    figures from two runs are all refusals, never a measurement."""
+
+    def test_missing_zero_and_duplicate_are_refused(self):
+        for output, why in (
+            ("no timing here", "absent"),
+            ("Import took: 0.0000 seconds", "dead (0.0000 rounds a no-work run)"),
+            ("Import took: 1.0000 seconds\nImport took: 2.0000 seconds", "two runs"),
+        ):
+            with self.subTest(why=why):
+                with self.assertRaises(AssertionError):
+                    _timing_seconds(_IMPORT_TIMING_RE, output, "import")
+
+    def test_single_positive_figure_passes(self):
+        self.assertEqual(
+            _timing_seconds(_IMPORT_TIMING_RE, "Import took: 1.2500 seconds", "import"),
+            1.25,
+        )
 
 
 class TestBenchmarkModeLine(unittest.TestCase):
@@ -180,6 +208,9 @@ class TestBenchmarkScaleScript(unittest.TestCase):
             # a scale result.
             for pattern, label in _SCALE_TIMING_RES:
                 _timing_seconds(pattern, result.stdout, label)
+            # Exactly one thin-client figure: zero means the timed loop
+            # never ran, two means the output is not one run -- both
+            # refused (see _timing_seconds).
             # ``avg_ms`` prints with ``%.1f``: a genuine sub-0.05ms amortized
             # figure rounds to ``0.0`` and is refused here exactly like a
             # dead path, which is the intent (no measurable work). Route

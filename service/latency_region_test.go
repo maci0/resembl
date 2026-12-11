@@ -17,6 +17,7 @@ import (
 type stepClock struct {
 	mu   sync.Mutex
 	t    time.Time
+	base time.Time
 	step time.Duration
 }
 
@@ -28,25 +29,59 @@ func (c *stepClock) now() time.Time {
 	return r
 }
 
-// slowDrainBody sleeps in Read, so the handler's bounded body-drain
-// cleanup runs after handler return and a post-drain clock read
-// would include it.
-type slowDrainBody struct{ r io.Reader }
+// advance moves the clock by one step without a read, so work that
+// happens between clock reads (the post-return body drain) still
+// shows up in the next read's elapsed.
+func (c *stepClock) advance() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(c.step)
+}
+
+func (c *stepClock) ticks() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return int64(c.t.Sub(c.base) / c.step)
+}
+
+// slowDrainBody sleeps in Read and advances the step clock a full
+// step per drained chunk, so the handler's bounded body-drain
+// cleanup (after handler return) is visible to a post-drain clock
+// read. The advance is what the step clock alone cannot give: its
+// ticks happen only on reads and the drain never reads the clock,
+// so a sleep-only body let a post-drain record pass with the same
+// figure as the handler-return capture (planting that fault stayed
+// green). Advancing inside Read makes drain time visible to any
+// later read, whatever the wall time.
+type slowDrainBody struct {
+	r       io.Reader
+	clock   *stepClock
+	drained *int64
+}
 
 func (b *slowDrainBody) Read(p []byte) (int, error) {
 	time.Sleep(50 * time.Millisecond)
-	return b.r.Read(p)
+	if b.clock != nil {
+		b.clock.advance()
+	}
+	n, err := b.r.Read(p)
+	if b.drained != nil {
+		*b.drained += int64(n)
+	}
+	return n, err
 }
 
 func (b *slowDrainBody) Close() error { return nil }
 
 // TestLatencyExcludesBodyDrainCleanup pins the timed region: the
 // latency recorded for a request must be the handler's work, not the
-// post-return drain of an unread body. The step clock advances 5s
-// per read, so a record that reads the clock only after the drain
-// records at least two extra steps (>=10s) over the capture at
-// handler return; the recorded sum must stay at the handler-return
-// figure (<5s identifies exactly one extra step: started + capture).
+// post-return drain of an unread body. Every drained chunk advances
+// the clock a full step, so a record that reads the clock only after
+// the drain records at least one extra step over the capture at
+// handler return; the recorded sum must stay below two steps, the
+// handler-return figure (started + capture). The drained count and final tick prove the
+// drain (and its clock advance) actually ran before the verdict, so
+// the test cannot pass over a never-drained path.
 func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 	s, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second)
 	if err != nil {
@@ -55,11 +90,13 @@ func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 	if err := s.SetCustody(testCustody{}); err != nil {
 		t.Fatal(err)
 	}
-	clock := &stepClock{t: time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC), step: 5 * time.Second}
+	base := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
+	clock := &stepClock{t: base, base: base, step: 5 * time.Second}
 	s.metrics.now = clock.now // started already read the real clock at New; re-pin for the request
 	// Re-pin started so the request's started and captures share the step clock.
 	s.metrics.started = clock.now()
-	req := httptest.NewRequest("GET", "/healthz", &slowDrainBody{r: strings.NewReader("left-unread")})
+	var drained int64
+	req := httptest.NewRequest("GET", "/healthz", &slowDrainBody{r: strings.NewReader("left-unread"), clock: clock, drained: &drained})
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, req)
 	if w.Code != 204 {
@@ -69,6 +106,16 @@ func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 	sum, n, ok := s.metrics.snapshot(key)
 	if !ok {
 		t.Fatal("no /healthz latency recorded: the region vanished instead of being bounded")
+	}
+	// The drain must have run for this verdict to mean anything:
+	// every byte of the unread body consumed, and the clock advanced
+	// at least one step past the handler-return capture (started +
+	// capture = 2 ticks, plus >=1 advance per drained chunk).
+	if drained != int64(len("left-unread")) {
+		t.Fatalf("cleanup drain consumed %d bytes, want %d (work never reached the drain)", drained, len("left-unread"))
+	}
+	if clock.ticks() < 3 {
+		t.Fatalf("step clock advanced only %d ticks; drain advance never landed", clock.ticks())
 	}
 	if sum >= 10 {
 		t.Fatalf("recorded latency %vs includes post-return drain cleanup, want handler-return capture (<10s)", sum)
