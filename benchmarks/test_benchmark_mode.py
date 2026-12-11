@@ -1,8 +1,8 @@
 """``benchmark_mode_line`` names the ISA level beside every figure.
 
 The script figures are wall times over numpy batch lanes (dispatched
-at runtime by the wheel); without the arch and the enabled SIMD
-extensions named, a figure timed on AVX-512 reads as the shipped
+at runtime by the wheel); without the arch and the dispatched SIMD
+targets named, a figure timed on AVX-512 reads as the shipped
 level's. ``tests/test_bench.py`` names them for the pytest-benchmark
 figures; the bulk scripts (``benchmark.py`` / ``benchmark_scale.py``)
 publish theirs through ``benchmark_mode_line``, so it has to name
@@ -60,16 +60,36 @@ class TestBenchmarkModeLine(unittest.TestCase):
                         benchmark_mode_line(),
                     )
 
-    def test_enabled_features_sorted_and_empty_is_none(self) -> None:
-        """Enabled extensions ride sorted; none enabled reads ``none``."""
+    def test_dispatched_targets_named_not_host_features(self) -> None:
+        """Baseline + dispatched targets ride; raw host features do not.
+
+        Mirrors ``tests/test_bench.py``: ``AVX2``/``AVX512F`` host
+        features in no dispatch target must not read as the lanes
+        timed, and an empty dispatch names only the baseline. A
+        reshaped dict (missing baseline/dispatch) degrades to the
+        named unavailable fallback, never ``none``.
+        """
         cases = (
-            ({"SSE2": True, "AVX2": True, "AVX512F": False}, "AVX2,SSE2"),
-            ({"SSE2": False}, "none"),
-            ({}, "none"),
+            (
+                ["X86_V2"],
+                ["X86_V3", "X86_V4", "AVX512_SPR"],
+                {
+                    "X86_V3": True,
+                    "X86_V4": True,
+                    "AVX512_SPR": False,
+                    "AVX2": True,
+                    "AVX512F": True,
+                },
+                "X86_V2+X86_V3+X86_V4",
+            ),
+            (["X86_V2"], [], {}, "X86_V2"),
+            ([], [], {}, "none"),
         )
-        for features, want in cases:
-            with self.subTest(features=features):
+        for baseline, dispatch, features, want in cases:
+            with self.subTest(want=want):
                 fake_umath = types.ModuleType("numpy._core._multiarray_umath")
+                fake_umath.__cpu_baseline__ = baseline  # ty: ignore[missing-attribute]
+                fake_umath.__cpu_dispatch__ = dispatch  # ty: ignore[missing-attribute]
                 fake_umath.__cpu_features__ = features  # ty: ignore[missing-attribute]
                 fake_core = types.ModuleType("numpy._core")
                 # pylint: disable=protected-access  # fake mirrors numpy's private path
@@ -84,6 +104,36 @@ class TestBenchmarkModeLine(unittest.TestCase):
                 }
                 with patch.dict(sys.modules, modules):
                     self.assertEqual(_numpy_simd_extensions(), want)
+        # Missing baseline/dispatch (reshaped runtime module) -> fallback.
+        fake_umath = types.ModuleType("numpy._core._multiarray_umath")
+        fake_umath.__cpu_features__ = {"AVX2": True}  # ty: ignore[missing-attribute]
+        with patch.dict(sys.modules, {"numpy._core._multiarray_umath": fake_umath}):
+            self.assertEqual(_numpy_simd_extensions(), "unavailable (numpy import failed)")
+
+    def test_disabled_features_named_beside_dispatched(self) -> None:
+        """``NPY_DISABLE_CPU_FEATURES`` rides beside the dispatched targets.
+
+        The variable leaves ``__cpu_features__`` reading True while
+        the wide loops stop, so the dict alone overclaims wide lanes:
+        a figure saved there must name the disabled set, matching
+        ``tests/test_bench.py``.
+        """
+        import os as _os
+
+        fake_umath = types.ModuleType("numpy._core._multiarray_umath")
+        fake_umath.__cpu_baseline__ = ["X86_V2"]  # ty: ignore[missing-attribute]
+        fake_umath.__cpu_dispatch__ = ["X86_V3", "X86_V4"]  # ty: ignore[missing-attribute]
+        fake_umath.__cpu_features__ = {  # ty: ignore[missing-attribute]
+            "X86_V3": True,
+            "X86_V4": True,
+            "AVX512F": True,
+        }
+        with (
+            patch.dict(sys.modules, {"numpy._core._multiarray_umath": fake_umath}),
+            patch.dict(_os.environ, {"NPY_DISABLE_CPU_FEATURES": "AVX512F"}),
+        ):
+            self.assertEqual(_numpy_simd_extensions(), "X86_V2+X86_V3+X86_V4 (disabled: AVX512F)")
+            self.assertIn("(disabled: AVX512F)", benchmark_mode_line())
 
 
 if __name__ == "__main__":

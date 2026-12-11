@@ -22,7 +22,9 @@ Optional flags:
                      an existing one is refused
     --db-url URL     Full DATABASE_URL override (DuckDB, PostgreSQL, ...);
                      SQLite-only metrics are skipped for non-SQLite backends
-    --jobs N         Worker processes for import (default: CPU count)
+    --jobs N         Worker processes for import (default: the import
+                     command's adaptive count: one worker per ~100
+                     files, capped at the CPUs this process may use)
     --keep           Do not clean up generated files / database afterwards
 """
 

@@ -61,28 +61,46 @@ _CLI_ARGV_PREFIX = [sys.executable, *interpreter_mode_args(), "-m", "resembl.cli
 
 
 def _numpy_simd_extensions() -> str:
-    """Name numpy runtime SIMD extensions this figure ran on.
+    """Name the numpy SIMD targets this figure ran on.
 
     Vector work here is numpy's (the batch Jaccard lanes); the wheel
-    dispatches at runtime, so the enabled-extension list names the
-    lanes timed. Import failure names itself rather than reading as
-    "no vectorization". Mirrors ``tests/test_bench.py``.
+    dispatches at runtime, so the dispatched targets name the lanes
+    timed: the baseline plus every ``__cpu_dispatch__`` entry whose
+    ``__cpu_features__`` entry is set. ``__cpu_features__`` alone does
+    not settle a target the operator disabled by feature name:
+    ``NPY_DISABLE_CPU_FEATURES=AVX512F`` leaves every dispatch target
+    reading True while the wide loops no longer run, so a figure saved
+    there would read as wide-lane timing it never took. The disabled
+    set is therefore named beside the dispatched targets whenever
+    the variable is present. Import failure names itself rather than
+    reading as "no vectorization"; a reshaped dict degrades to that
+    same named fallback instead of crashing. Mirrors
+    ``tests/test_bench.py``.
     """
     try:
-        # ty: ignore[import-not-found] -- numpy exposes no stub for this
-        # private runtime module; mirrors tests/test_bench.py.
-        from numpy._core._multiarray_umath import __cpu_features__
-    except Exception:
+        # Private numpy runtime dicts (no public stub); the fallback
+        # below is the contract when numpy is absent or reshapes them.
+        from numpy._core._multiarray_umath import (  # ty: ignore[import-not-found]
+            __cpu_baseline__,
+            __cpu_dispatch__,
+            __cpu_features__,
+        )
+    except Exception:  # pylint: disable=broad-exception-caught
         return "unavailable (numpy import failed)"
     try:
-        enabled = sorted(k for k, v in __cpu_features__.items() if v)
+        dispatched = [f for f in __cpu_dispatch__ if __cpu_features__.get(f)]
+        named = [*__cpu_baseline__, *dispatched]
+        text = "+".join(named) if named else "none"
     except Exception:  # pylint: disable=broad-exception-caught
-        # A reshaped ``__cpu_features__`` (None, a non-mapping) must name
-        # itself like an import failure, not crash ``benchmark_mode_line``
+        # A reshaped runtime dict (None, a non-mapping) must name itself
+        # like an import failure, not crash ``benchmark_mode_line``
         # before any figure prints: the mode line is the shipped-level
         # naming every figure rides on, so losing it loses the level.
         return "unavailable (numpy import failed)"
-    return ",".join(enabled) if enabled else "none"
+    disabled = os.environ.get("NPY_DISABLE_CPU_FEATURES", "").split()
+    if disabled:
+        text = f"{text} (disabled: {' '.join(disabled)})"
+    return text
 
 
 def benchmark_mode_line() -> str:
