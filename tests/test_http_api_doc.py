@@ -71,9 +71,21 @@ class TestHttpApiDoc(unittest.TestCase):
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 # Split from the argument checks: one boolean chain here
                 # held seven expressions (pylint R0916/ruff PLR0916 cap 5).
-                if node.func.attr != "_respond" or not node.args:
+                if node.func.attr != "_respond":
                     continue
-                first = node.args[0]
+                # The status may ride positionally or as ``status=`` (the
+                # parameter name on ``_respond``): a keyword call such as
+                # ``_respond(status=599, ...)`` carries no positional
+                # arg, so skipping arg-less calls left that spelling
+                # unscanned and an undocumented 599 passed the equality
+                # below.  Resolve the keyword form onto the same checks.
+                status_kw = next((kw.value for kw in node.keywords if kw.arg == "status"), None)
+                if node.args:
+                    first = node.args[0]
+                elif status_kw is not None:
+                    first = status_kw
+                else:
+                    continue
                 if isinstance(first, ast.Constant):
                     # Exact int only: bool is an int subclass, and a float
                     # such as 599.9 would vanish from this scan while the
@@ -105,15 +117,21 @@ class TestHttpApiDoc(unittest.TestCase):
         # ``code`` through, so renaming or hard-coding it fails here
         # instead of silently uncoupling.
         self.assertEqual(len(send_error_bodies), 1, "send_error override missing or duplicated")
-        forwards_code = any(
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "_respond"
-            and node.args
-            and isinstance(node.args[0], ast.Name)
-            and node.args[0].id == "code"
-            for node in ast.walk(send_error_bodies[0])
-        )
+
+        def _forwards_code(node: ast.AST) -> bool:
+            """Whether *node* is a ``_respond`` call passing ``code`` as status."""
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "_respond"
+            ):
+                return False
+            status_node = node.args[0] if node.args else None
+            if status_node is None:
+                status_node = next((kw.value for kw in node.keywords if kw.arg == "status"), None)
+            return isinstance(status_node, ast.Name) and status_node.id == "code"
+
+        forwards_code = any(_forwards_code(node) for node in ast.walk(send_error_bodies[0]))
         self.assertTrue(forwards_code, "send_error must forward its code argument to _respond")
         self.assertEqual(
             non_int_statuses,

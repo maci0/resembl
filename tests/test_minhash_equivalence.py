@@ -818,6 +818,24 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
         node_list = nodes.tolist()
         weight_list = weights.tolist()
 
+        def _weight_as_float(value, label):
+            # Mirror production's boundary: a huge int weight (10**400)
+            # overflows ``float()`` with ``OverflowError``, and NaN would
+            # make ``max`` order-dependent (max(nan, 1) is nan, max(1, nan)
+            # is 1) -- both are the ``ValueError`` refusals
+            # ``optimal_param`` raises, so the reference must raise the
+            # same instead of leaking a different exception or silently
+            # normalizing by whichever operand happened to sort last.
+            try:
+                converted = float(value)
+            except OverflowError as exc:
+                raise ValueError(
+                    f"{label} must be a finite non-negative number, got {value!r}"
+                ) from exc
+            if not math.isfinite(converted) or converted < 0.0:
+                raise ValueError(f"{label} must be a finite non-negative number, got {value!r}")
+            return converted
+
         def scalar_best(threshold, num_perm, w_fp, w_fn):
             # Hoisted verbatim (same float ops, same order): s_pos/s_neg depend
             # only on the node, the per-node weights only on threshold/node,
@@ -829,10 +847,12 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
             # to 0.0, so this reference would tie-break to (1, 1) where
             # production correctly bands by ratio -- e.g. (5e-324, 5e-324)
             # bands (25, 5) and (0.0, 5e-324) bands (54, 1) at (0.5, 128).
-            weight_scale = max(float(w_fp), float(w_fn))
+            w_fp = _weight_as_float(w_fp, "false_positive_weight")
+            w_fn = _weight_as_float(w_fn, "false_negative_weight")
+            weight_scale = max(w_fp, w_fn)
             if weight_scale > 0.0:
-                w_fp = float(w_fp) / weight_scale
-                w_fn = float(w_fn) / weight_scale
+                w_fp = w_fp / weight_scale
+                w_fn = w_fn / weight_scale
             else:
                 w_fp = 0.0
                 w_fn = 0.0
@@ -910,6 +930,18 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
         self.assertEqual(
             judged, 11, f"judged {judged} scalar-reference cases, want 11 (table truncated?)"
         )
+        # The reference shares production's float() boundary: a huge-int
+        # or NaN weight raises the same ValueError there instead of an
+        # OverflowError from ``float(10**400)`` or an order-dependent
+        # ``max(nan, ...)`` normalization.
+        for bad_fp, bad_fn in (
+            (10**400, 0.5),
+            (0.5, 10**400),
+            (float("nan"), 0.5),
+            (0.5, float("nan")),
+        ):
+            with self.subTest(bad_fp=bad_fp, bad_fn=bad_fn), self.assertRaises(ValueError):
+                scalar_best(0.5, 128, bad_fp, bad_fn)
         # The documented near-tie flip itself: thresholds 9e-7 apart band
         # differently, and each side must keep its own winner.
         self.assertEqual(optimal_param(0.1406, 128, 0.5, 0.5), (59, 2))
