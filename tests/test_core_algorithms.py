@@ -2419,8 +2419,13 @@ class TestBatchJaccardMalformedRefusal(unittest.TestCase):
 
         candidates = [genuine, genuine, long_blob, genuine]
         # Non-vacuity: the bad lane is genuinely in chunk 2, and the
-        # genuine lanes are interior (0.25, neither 0.0 nor 1.0).
-        self.assertEqual(len(candidates) // 2, 2, "fixture has no second chunk; vacuous")
+        # genuine lanes are interior (0.25, neither 0.0 nor 1.0).  The
+        # chunk boundary is ``chunk_size`` (2) itself: deriving it as
+        # ``len(candidates) // 2`` coincides only for this 4-lane
+        # shape -- at ``chunk_size=3`` the guard still passes while
+        # the bad lane sits in chunk 1, and at 6 lanes it fails while
+        # the bad lane is still in chunk 2.
+        self.assertEqual(candidates.index(long_blob), 2, "bad lane does not open chunk 2; vacuous")
         self.assertEqual(
             struct.pack(">d", minhash_jaccard(query, genuine)),
             struct.pack(">d", 0.25),
