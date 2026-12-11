@@ -38,14 +38,14 @@ type FileCustody struct {
 	// snapshot unlocked, so concurrent claims fsync in parallel
 	// instead of serializing on dirMu for the whole disk flush
 	// (the old held-across-Sync form made Claim latency the sum
-	// of every queued fsync). A snapshot racing Close may surface
-	// a closed-file error from that one sync (Close is shutdown,
-	// not the steady state, and the next claim takes the per-call
-	// open fallback); it can never sync an unrelated file, because
-	// Go's os.File keeps the descriptor pinned until its last
-	// in-flight call returns -- Close only prevents new calls.
-	// Close takes dirMu, closes once, and nils dirFile so later
-	// claims take syncDirFile's per-call open fallback.
+	// of every queued fsync). A snapshot racing Close takes
+	// syncHeldDir's per-call open fallback on the resulting
+	// ErrClosed (see syncHeldDir), so the racing claim never
+	// fails on the close alone; it can never sync an unrelated
+	// file, because Go's os.File keeps the descriptor pinned
+	// until its last in-flight call returns -- Close only
+	// prevents new calls. Close takes dirMu, closes once, and
+	// nils dirFile so later claims take the per-call fallback.
 	dirMu sync.Mutex
 	// slots holds the precomputed slot-%02d paths, one per capacity
 	// index, so Claim does not re-Join and re-format the same strings
@@ -208,7 +208,22 @@ func (f *FileCustody) syncHeldDir() error {
 	file := f.dirFile
 	dir := f.directory
 	f.dirMu.Unlock()
-	return syncDirFile(file, dir)
+	err := syncDirFile(file, dir)
+	// Close can land between the snapshot above and its Stat/Sync:
+	// the unlocked sync then fails with ErrClosed on the very
+	// handle this call snapshotted, even though Close's contract
+	// is that Claim/release stay usable afterwards via the
+	// per-call fallback (see Close). Retry once through that
+	// fallback when the failure is exactly the racing close, so
+	// a shutdown-time Close never surfaces as a spurious claim
+	// refusal or a release error for a slot already removed.
+	// Any other error (permission verdict, genuine sync failure)
+	// is the snapshot's own and stands unchanged. One retry only:
+	// the fallback opens per call and cannot race a second Close.
+	if file != nil && errors.Is(err, os.ErrClosed) {
+		return syncDirFile(nil, dir)
+	}
+	return err
 }
 
 func (f *FileCustody) Claim() (func() error, error) {

@@ -656,6 +656,49 @@ func TestCustodyConcurrentCloseWithClaim(t *testing.T) {
 	}
 }
 
+// TestCustodySyncHeldDirCloseRaceRetriesFallback pins the
+// snapshot/Close interleave syncHeldDir must survive: Close lands
+// between the dirMu snapshot and the unlocked Stat/Sync, so the
+// snapshot sync fails with ErrClosed on the handle this call took.
+// Close's contract is that Claim/release stay usable via the
+// per-call fallback, so the racing sync must retry through it and
+// succeed, never surfacing ErrClosed as a claim refusal. The
+// interleave is staged deterministically: snapshotting exactly as
+// syncHeldDir does, closing via the public Close, then restoring
+// the closed handle as the snapshot syncHeldDir would see.
+func TestCustodySyncHeldDirCloseRaceRetriesFallback(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewFileCustody(dir, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.dirMu.Lock()
+	snapshot := c.dirFile
+	c.dirMu.Unlock()
+	if snapshot == nil {
+		t.Skip("no held dirFile on this platform (per-call fallback from construction)")
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.dirMu.Lock()
+	c.dirFile = snapshot
+	c.dirMu.Unlock()
+	if err := c.syncHeldDir(); err != nil {
+		t.Fatalf("syncHeldDir after racing Close: %v, want nil via per-call fallback", err)
+	}
+	rel, err := c.Claim()
+	if err != nil {
+		t.Fatalf("claim racing closed snapshot: %v", err)
+	}
+	if err := rel(); err != nil {
+		t.Fatalf("release racing closed snapshot: %v", err)
+	}
+}
+
 // TestHintTargetsPinsWrapBoundaries pins the exact advance
 // arithmetic hintTargets hands advanceHint, including probe counts
 // k > 0 at the wrap. The integration pins above land their claims
