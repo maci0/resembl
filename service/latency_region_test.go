@@ -42,7 +42,16 @@ func (c *stepClock) advance() {
 func (c *stepClock) ticks() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return int64(c.t.Sub(c.base) / c.step)
+	// Floor division, not Go's truncating Duration division: a
+	// backwards step (negative elapsed) must read negative, not
+	// collapse toward zero (e.g. -1ns/5s truncates to 0, hiding a
+	// clock that moved backwards by less than one step).
+	elapsed := c.t.Sub(c.base)
+	q := elapsed / c.step
+	if elapsed%c.step != 0 && (elapsed < 0) != (c.step < 0) {
+		q--
+	}
+	return int64(q)
 }
 
 // slowDrainBody advances the step clock a full step per drained
@@ -139,7 +148,13 @@ func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 	// A literal 10 here silently stops testing the exclusion if the
 	// step size above ever changes (step 6s: a drain-charged record
 	// sums 12s and this literal still passes it).
-	if sum < float64(clock.step)/float64(time.Second) || sum >= 2*float64(clock.step)/float64(time.Second) {
+	// Negated containment, not `sum < lo || sum >= hi`: every
+	// comparison against NaN is false, so the disjunction passed a
+	// NaN sum vacuously (a poisoned latency rendering as NaN would
+	// have passed this gate). `!(lo <= sum < hi)` is true for NaN.
+	lo := float64(clock.step) / float64(time.Second)
+	hi := 2 * lo
+	if !(sum >= lo && sum < hi) {
 		t.Fatalf("recorded latency %vs includes post-return drain cleanup, want handler-return capture (>=%s, <%s)", sum, clock.step, 2*clock.step)
 	}
 	if n != 1 {

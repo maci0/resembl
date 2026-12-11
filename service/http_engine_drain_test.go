@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,26 +14,81 @@ import (
 	"time"
 )
 
+// countingTransport wraps the first engine response body in a
+// read counter, so the error-path read plus the deferred drain
+// must consume the whole oversize body exactly: a
+// connection-count verdict alone passes a short drain when the
+// transport slurps the small remainder itself to reuse the conn.
+type countingTransport struct {
+	base  http.RoundTripper
+	n     *atomic.Int64
+	first atomic.Bool
+}
+
+func (c *countingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := c.base.RoundTrip(req)
+	if err != nil {
+		return resp, err
+	}
+	// Count only the first (oversize error) response: the second
+	// request's small success body would otherwise inflate the
+	// exact-bytes verdict by its own length.
+	if c.first.CompareAndSwap(false, true) {
+		resp.Body = &countingReadCloser{r: resp.Body, n: c.n}
+	}
+	return resp, nil
+}
+
+type countingReadCloser struct {
+	r io.ReadCloser
+	n *atomic.Int64
+}
+
+func (c *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+func (c *countingReadCloser) Close() error { return c.r.Close() }
+
 func TestEngineErrorBodyDrainedForReuse(t *testing.T) {
 	// httptest serves each request on its own goroutine, so the
 	// handler-side counter must be atomic: a plain int incremented
 	// there races with the increment for the next request and with
 	// the final read below.
 	//
-	// The first reply's body is 2 MiB: past the error path's own
-	// 1 MiB+1 read cap, so only the deferred drain (1 MiB) decides
-	// whether the remainder is consumed and the connection reused.
-	// A small error body was fully read by the error path itself, so
-	// a test over it passed with the drain deleted outright -- the
-	// transport just dialed a second connection and request counting
-	// never noticed. The verdict is therefore the connection count
-	// over an oversize body, not the call count.
+	// Size the first reply from the production bounds it must
+	// straddle, named instead of a hand-inlined 2<<20: the error
+	// path reads at most 1 MiB+1 (http_engine.go's LimitReader)
+	// and the deferred drain at most 1 MiB, so only the drain
+	// decides whether the remainder past the error read is
+	// consumed and the connection reused. A small error body was
+	// fully read by the error path itself, so a test over it
+	// passed with the drain deleted outright -- the transport
+	// just dialed a second connection and request counting never
+	// noticed. The verdicts are therefore the connection count
+	// and the exact drained byte count over an oversize body,
+	// not the call count.
+	const drainBound = 1 << 20          // mirrors http_engine.go deferred drain LimitReader
+	const errorReadCap = drainBound + 1 // mirrors http_engine.go error-path LimitReader
+	// One byte short of cap+bound, deliberately: with exactly
+	// cap+bound bytes the drain's LimitReader exhausts at the body
+	// end without ever reading the transport's EOF, and connection
+	// reuse becomes a race against the transport's read loop
+	// (observed flaky) rather than a property of the drain. The
+	// spare byte lets io.Copy observe a real EOF through the drain,
+	// so reuse is deterministic; the exact byte counter below still
+	// pins the drain to consuming every remaining byte, which a
+	// bound regressed by more than that spare byte fails.
+	const bodySize = errorReadCap + drainBound - 1
 	var calls atomic.Int64
 	var conns atomic.Int64
+	var drained atomic.Int64
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
 			w.WriteHeader(http.StatusBadGateway)
-			fmt.Fprint(w, strings.Repeat("e", 2<<20))
+			fmt.Fprint(w, strings.Repeat("e", bodySize))
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -50,6 +106,7 @@ func TestEngineErrorBodyDrainedForReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer engine.CloseIdleConnections()
+	engine.client.Transport = &countingTransport{base: engine.client.Transport, n: &drained}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if _, err := engine.Find(ctx, json.RawMessage(`{"query":"x"}`)); err == nil {
@@ -67,5 +124,14 @@ func TestEngineErrorBodyDrainedForReuse(t *testing.T) {
 	}
 	if n := conns.Load(); n != 1 {
 		t.Fatalf("engine opened %d connections for 2 requests, want 1 (oversize error body not drained for reuse)", n)
+	}
+	// Exact bytes, not merely reused: the error read consumes
+	// errorReadCap and the drain the rest, so the counter must
+	// see the whole body. A drain short by any byte leaves the
+	// counter below bodySize even when the transport slurps the
+	// tail (below this wrapper) and the connection count above
+	// still passes.
+	if got := drained.Load(); got != bodySize {
+		t.Fatalf("engine read %d bytes of %d-byte error body, want exactly %d (error cap %d + drain %d)", got, bodySize, bodySize, errorReadCap, drainBound)
 	}
 }
