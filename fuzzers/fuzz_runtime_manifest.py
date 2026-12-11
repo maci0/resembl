@@ -81,6 +81,21 @@ _SCRATCH_DIGEST: str | None = None
 _STATIC_PATHS: dict[str, str] = {}
 _STATIC_PID = -1
 
+#: Rebuilt manifest digests per scratch path, computed once: the
+#: scratch module is rewritten with identical bytes per input, the
+#: interpreter and warm-module files are never written, and the
+#: tamper proof restores the module it touches, so the dict cannot
+#: change between inputs in one process.  Keyed by pid via a
+#: single reset in ``_real_digests`` (a forked child re-derives it);
+#: a dict is a snapshot, callers copy it before mutating.
+_DIGESTS_CACHE: dict[str, dict[str, str]] = {}
+_DIGESTS_PID = -1
+
+#: The scratch module's bytes, written once: rewriting identical
+#: bytes per input spent the run on open/write/close instead of on
+#: the verifier, and ``_drive`` reads the file as-is.
+_SCRATCH_MODULE_BYTES = b"value = 1\n"
+
 #: Serializes the digest cache (a racing pair would both hash the
 #: interpreter, hundreds of MiB, twice) and the ``_MUST_ACCEPT`` flag
 #: (written by ``_build_document``, read inside ``_drive``): an
@@ -156,34 +171,47 @@ def _static_paths() -> tuple[str, list[str]]:
 
 
 def _real_digests(tmp: str) -> dict[str, str]:
-    """Return digests for the interpreter, warm modules, scratch module."""
+    """Return digests for the interpreter, warm modules, scratch module.
+
+    The scratch file is (re)written with ``_SCRATCH_MODULE_BYTES``
+    before the digest is first derived for *tmp*; later inputs in
+    this process reuse the cached dict and the existing file, so a
+    steady-state input pays neither the rewrite nor the resolve.
+    The tamper proof restores the file's original bytes, so the
+    cached digest and the file on disk agree after every case.
+    """
+    global _DIGESTS_PID  # pylint: disable=global-statement
+    pid = os.getpid()
+    if pid != _DIGESTS_PID:
+        _DIGESTS_CACHE.clear()
+        _DIGESTS_PID = pid
+    cached = _DIGESTS_CACHE.get(tmp)
+    if cached is not None:
+        return dict(cached)
     module = os.path.join(tmp, "module.py")
-    with open(module, "w", encoding="utf-8") as fh:
-        fh.write("value = 1\n")
+    Path(module).write_bytes(_SCRATCH_MODULE_BYTES)
     interpreter, warm_paths = _static_paths()
-    # The scratch module path is per-input (tmp differs), resolve fresh.
+    # The scratch module path is per-scratch-dir, resolve fresh here.
     files = [str(Path(module).resolve()), *warm_paths]
     digests = {interpreter: _cached_digest(interpreter)}
     for path in dict.fromkeys(files):
         # A warm module may be the interpreter binary itself on some
         # builds; the cached digest already covers that path.  The
-        # scratch module is rewritten above with identical bytes on
-        # every call, so its digest is constant and cached under its
-        # content: keying by path would miss per tmpdir, keying by
-        # content hits every input.  Tamper proofs rewrite the
-        # scratch file and restore it, never changing this content.
+        # scratch module carries constant bytes, so its digest is
+        # constant and cached under its content (``_content_digest``).
         if path not in digests:
             digests[path] = _cached_digest(path) if path != files[0] else _content_digest(path)
-    return digests
+    _DIGESTS_CACHE[tmp] = digests
+    return dict(digests)
 
 
 def _content_digest(path: str) -> str:
     """Return the scratch module digest, computed from *path* once.
 
-    The harness rewrites the scratch file with identical bytes on
-    every call, so hashing it on first use and caching the result
-    is exact; later calls reuse it without re-reading a file whose
-    content cannot have changed.  Tamper proofs restore the file.
+    The harness writes the scratch file once with identical bytes,
+    so hashing it on first use and caching the result is exact;
+    later calls reuse it without re-reading a file whose content
+    cannot have changed.  Tamper proofs restore the file.
     """
     global _SCRATCH_DIGEST  # pylint: disable=global-statement
     if _SCRATCH_DIGEST is not None:

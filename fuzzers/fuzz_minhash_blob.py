@@ -167,6 +167,15 @@ _DOUBLE_PACK = struct.Struct(">d").pack
 #: ``packed`` call re-parsed ``">97I"`` per blob.
 _LANES_97_PACK = struct.Struct(">97I").pack
 
+#: Pre-parsed ``">I"`` packer for header counts: ``struct.pack``
+#: re-parsed the format on every candidate the harness built, and
+#: the header is built per input on the mode-2/3/4 draws.
+_COUNT_PACK = struct.Struct(">I").pack
+
+#: Fixed 97-lane header (magic + count): the odd-width and tied-lane
+#: checks build it per call from a constant width.
+_HEADER_97 = MINHASH_MAGIC + _COUNT_PACK(97)
+
 
 def _payload(fdp: atheris.FuzzedDataProvider, length: int) -> bytes:
     """Return *length* fuzzer-chosen hash-value bytes."""
@@ -195,14 +204,14 @@ def _build_candidate(fdp: atheris.FuzzedDataProvider) -> bytes:
         # payload is ever materialized.
         return (
             MINHASH_MAGIC
-            + struct.pack(">I", _OVERSIZED_COUNT)
+            + _COUNT_PACK(_OVERSIZED_COUNT)
             + fdp.ConsumeBytes(fdp.ConsumeIntInRange(0, 32))
         )
     num_perm = _INTERESTING_COUNTS[fdp.ConsumeIntInRange(0, len(_INTERESTING_COUNTS) - 1)]
     payload = _payload(fdp, 4 * num_perm)
     if mode == 2:
         # Length matches the encoded count: this is an acceptable blob.
-        return MINHASH_MAGIC + struct.pack(">I", num_perm) + payload
+        return MINHASH_MAGIC + _COUNT_PACK(num_perm) + payload
     if mode == 3:
         # Length contradicts the encoded count, in both directions.
         # A positive delta must append bytes: slicing past the end
@@ -212,14 +221,14 @@ def _build_candidate(fdp: atheris.FuzzedDataProvider) -> bytes:
         sized = payload[: max(0, len(payload) + delta)]
         if delta > 0:
             sized += b"\x00" * (len(payload) + delta - len(sized))
-        return MINHASH_MAGIC + struct.pack(">I", num_perm) + sized
+        return MINHASH_MAGIC + _COUNT_PACK(num_perm) + sized
     # Valid header, a real blob's hash values, near-miss magic or count.
     # Slice by the payload length the count names, not ``[-4 * n:]``:
     # at n == 0 that is ``[0:]`` — the whole payload under a zero
     # header, the opposite of the empty payload the count describes —
     # and past the payload's end it silently stops growing.  Naming
     # the length keeps every count's shape what its header claims.
-    return MINHASH_MAGIC + struct.pack(">I", num_perm) + _CONTROL[8:][: 4 * num_perm]
+    return MINHASH_MAGIC + _COUNT_PACK(num_perm) + _CONTROL[8:][: 4 * num_perm]
 
 
 def _documented_blob_refusal(candidate: bytes) -> bool:
@@ -437,8 +446,9 @@ def _check_odd_width_lanes(query_lanes: tuple[int, ...]) -> None:
     """
     width = 97
     # Header carries the fixed width; the lane packer is the
-    # module-level pre-parsed ``>97I`` (see ``_LANES_97_PACK``).
-    header = MINHASH_MAGIC + struct.pack(">I", width)
+    # module-level pre-parsed ``>97I`` (see ``_LANES_97_PACK``) and
+    # the header itself is the module-level ``_HEADER_97``.
+    header = _HEADER_97
 
     def packed(lanes: tuple[int, ...]) -> bytes:
         """Return a packed blob carrying *lanes* at the odd width."""
@@ -527,8 +537,9 @@ def _check_tied_lanes(query_lanes: tuple[int, ...], candidates: list[tuple[int, 
 
     width = len(query_lanes)
     # Callers pass 97-wide lanes; the lane packer is the
-    # module-level pre-parsed ``>97I`` (see ``_LANES_97_PACK``).
-    header = MINHASH_MAGIC + struct.pack(">I", width)
+    # module-level pre-parsed ``>97I`` (see ``_LANES_97_PACK``) and
+    # the header itself is the module-level ``_HEADER_97``.
+    header = _HEADER_97
 
     def packed(lanes: tuple[int, ...]) -> bytes:
         """Return a packed blob carrying *lanes* at the odd width."""

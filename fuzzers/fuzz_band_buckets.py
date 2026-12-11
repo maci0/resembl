@@ -68,6 +68,10 @@ _INTERESTING_COUNTS = (0, 1, 2, 3, 4, 8, 16, 64, 127, 128, 129, 1024, 4096, 4097
 #: per-character Python generator over ``8 * r`` characters per key.
 _HEX_KEY_RE = re.compile(r"[0-9a-f]*")
 
+#: Pre-parsed ``">I"`` packer for header counts: ``struct.pack``
+#: re-parsed the format on every candidate this harness built.
+_COUNT_PACK = struct.Struct(">I").pack
+
 #: Permutation count of ``_CONTROL``, read through the production header
 #: parser: ``(len - 8) // 4`` would silently truncate a payload whose
 #: length is not a multiple of 4, and the ``or 128`` fallback would invent
@@ -131,7 +135,7 @@ def _build_blob(fdp: atheris.FuzzedDataProvider) -> bytes:
         sized = payload[: max(0, len(payload) + delta)]
         if delta > 0:
             sized += b"\x00" * (len(payload) + delta - len(sized))
-        return MINHASH_MAGIC + struct.pack(">I", num_perm) + sized
+        return MINHASH_MAGIC + _COUNT_PACK(num_perm) + sized
     if mode == 2:
         # No magic, or a near-miss magic: refused by the header check.
         return fdp.ConsumeBytes(fdp.ConsumeIntInRange(0, 600))
@@ -139,11 +143,11 @@ def _build_blob(fdp: atheris.FuzzedDataProvider) -> bytes:
         # A plausible header and a well-formed payload but an
         # implausible count: refused by the range check.
         num_perm = _INTERESTING_COUNTS[fdp.ConsumeIntInRange(0, len(_INTERESTING_COUNTS) - 1)]
-        return MINHASH_MAGIC + struct.pack(">I", num_perm) + fdp.ConsumeBytes(4 * num_perm)
+        return MINHASH_MAGIC + _COUNT_PACK(num_perm) + fdp.ConsumeBytes(4 * num_perm)
     # A valid fingerprint whose count was rewritten: the header
     # count disagrees with the number the caller passes below.
     num_perm = _CONTROL_NUM_PERM
-    return MINHASH_MAGIC + struct.pack(">I", num_perm + fdp.ConsumeIntInRange(-4, 4)) + _CONTROL[8:]
+    return MINHASH_MAGIC + _COUNT_PACK(num_perm + fdp.ConsumeIntInRange(-4, 4)) + _CONTROL[8:]
 
 
 def _documented_refusal(blob: bytes, num_perm: int, b_value: int, r_value: int) -> bool:
