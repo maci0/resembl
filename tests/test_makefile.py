@@ -24,7 +24,7 @@ _BENCH_SERVE_FIND_RE = re.compile(
 )
 _PASSED_SUMMARY_RE = re.compile(r"^6 passed in [0-9.]+s$")
 _DIST_PATHSPEC_RE = re.compile(r"(?m)^DIST_PATHSPEC := (.+)$")
-_DIST_ARCHIVE_RE = re.compile(r"git archive HEAD -- \$\(DIST_PATHSPEC\)")
+_DIST_ARCHIVE_RE = re.compile(r"git \$\(GIT_DIR_ARG\) archive HEAD -- \$\(DIST_PATHSPEC\)")
 
 
 @cache
@@ -661,15 +661,15 @@ class MakefileShellTests(unittest.TestCase):
         """
         text = _makefile_text()
         for needle in (
-            "git diff --quiet HEAD --",
-            "git ls-files --others --exclude-standard --",
-            "git ls-files --others --ignored --exclude-standard --",
+            "git $(GIT_DIR_ARG) diff --quiet HEAD --",
+            "git $(GIT_DIR_ARG) ls-files --others --exclude-standard --",
+            "git $(GIT_DIR_ARG) ls-files --others --ignored --exclude-standard --",
             "make dist builds the committed tree",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
         dist_block = text.split("\ndist:")[1].split("\ndist-verify:")[0]
-        self.assertIn("git archive", dist_block)
+        self.assertIn("git $(GIT_DIR_ARG) archive", dist_block)
         self.assertIn("tar -xf -", dist_block)
 
     def test_dist_guards_the_build_inputs_the_snapshot_executes(self) -> None:
@@ -724,7 +724,7 @@ class MakefileShellTests(unittest.TestCase):
         """
         text = _makefile_text()
         dist_verify = text.split("\ndist-verify:")[1].split("\nsbom:")[0]
-        self.assertIn("git archive", dist_verify)
+        self.assertIn("git $(GIT_DIR_ARG) archive", dist_verify)
         self.assertIn("--no-print-directory -C", dist_verify)
 
     def test_dist_verify_second_build_keeps_git_discovery_out(self) -> None:
@@ -815,6 +815,125 @@ class MakefileShellTests(unittest.TestCase):
             )
             self.assertEqual(undiscovered.returncode, 0, undiscovered.stderr)
             self.assertEqual(Path(undiscovered.stdout.strip()).resolve(), work.resolve())
+
+    def test_dist_second_build_names_its_repository(self) -> None:
+        """The exported second build guards against its own commit, not an ancestor's.
+
+        dist-verify's second build runs ``make dist`` in a ``git archive``
+        export, which carries no ``.git``. git resolves the repository by
+        ancestor walk there, so the guard read whatever checkout encloses
+        the scratch root (every shipped file reported as differing from
+        HEAD and the comparison build refused before rebuilding), or no
+        repository at all outside a checkout. ``dist-verify`` now names
+        its own repository through ``DIST_GIT_DIR`` and ``dist`` runs its
+        guard and archive against that git dir with the tree being built
+        as the work tree, so the second build snapshots and guards the
+        same commit the first build did.
+        """
+        text = _makefile_text()
+        self.assertIn("DIST_GIT_DIR ?=", text)
+        self.assertIn("--git-dir=$(DIST_GIT_DIR) --work-tree=$(CURDIR)", text)
+        self.assertIn("git $(GIT_DIR_ARG) rev-parse --verify HEAD", text)
+        self.assertIn("git $(GIT_DIR_ARG) diff --quiet HEAD --", text)
+        self.assertIn("git $(GIT_DIR_ARG) archive HEAD -- $(DIST_PATHSPEC)", text)
+        dist_verify = text.split("\ndist-verify:")[1].split("\nsbom:")[0]
+        self.assertIn("git $(GIT_DIR_ARG) archive HEAD", dist_verify)
+        self.assertIn("rev-parse --absolute-git-dir", dist_verify)
+        self.assertIn('dist DIST_GIT_DIR="$$second_git_dir"', dist_verify)
+
+    @unittest.skipIf(os.name == "nt", "the exported tree is a POSIX checkout")
+    def test_dist_guard_reads_the_exported_tree(self) -> None:
+        """`make dist DIST_GIT_DIR=...` in an exported tree guards that tree.
+
+        Drives the real target in a ``git archive`` export with no
+        ``.git``: a clean export passes the guard (and proceeds to the
+        archive/`uv build`, which a stub ``uv`` ends successfully), and
+        an edited export is refused naming the edited path. Without the
+        named git dir the same export, nested under this checkout, read
+        the enclosing repository and refused every file as untracked.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        git_dir = subprocess.run(
+            ["git", "rev-parse", "--absolute-git-dir"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        self.assertTrue(git_dir, "git rev-parse --absolute-git-dir")
+        with tempfile.TemporaryDirectory() as scratch:
+            export = Path(scratch) / "export"
+            export.mkdir()
+            archive = subprocess.run(
+                ["git", "archive", "HEAD"],
+                cwd=root,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(archive.returncode, 0, archive.stderr.decode("utf-8", "replace"))
+            tar = subprocess.run(
+                ["tar", "-xf", "-", "-C", str(export)],
+                input=archive.stdout,
+                check=False,
+            )
+            self.assertEqual(tar.returncode, 0)
+            # The export is HEAD's tree, but the DIST_GIT_DIR plumbing
+            # under test is not committed yet, so the export carries no
+            # Makefile that knows the variable. Overlay only that file:
+            # the guard still diffs the exported pyproject.toml against
+            # the named repo's HEAD, so HEAD's own tree stays clean and
+            # the probe edit below is what the guard must catch. The
+            # Makefile itself differs from HEAD, and `dist` guards it,
+            # so the clean run names exactly it; the dirty run must name
+            # the probe edit alongside it.
+            (export / "Makefile").write_text(
+                (root / "Makefile").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            # A stub uv ends the guard-pass path at the build: guard and
+            # archive are the behavior under test, not the packaging.
+            bin_dir = Path(scratch) / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "uv").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (bin_dir / "uv").chmod(0o755)
+            env = dict(os.environ)
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+            env["GIT_CEILING_DIRECTORIES"] = str(export)
+            args = [
+                make,
+                "--no-print-directory",
+                "-C",
+                str(export),
+                "dist",
+                f"DIST_GIT_DIR={git_dir}",
+                "sync",
+            ]
+            clean = subprocess.run(
+                args, cwd=root, env=env, capture_output=True, text=True, check=False, timeout=120
+            )
+            clean_out = clean.stdout + clean.stderr
+            self.assertNotEqual(clean.returncode, 0, clean_out)
+            self.assertIn("These paths differ from HEAD", clean_out)
+            # The overlaid Makefile differs from the snapshot's HEAD by
+            # construction; nothing else in the snapshot does, so the
+            # clean run names exactly the overlay and no source path.
+            listed = clean_out.split("These paths differ from HEAD")[1].splitlines()
+            listed = [line.strip() for line in listed if line.strip().startswith("Makefile")]
+            self.assertEqual(listed, ["Makefile"], clean_out)
+            self.assertNotIn("pyproject.toml", clean_out)
+            (export / "pyproject.toml").write_text(
+                (export / "pyproject.toml").read_text(encoding="utf-8") + "\n# probe edit\n",
+                encoding="utf-8",
+            )
+            dirty = subprocess.run(
+                args, cwd=root, env=env, capture_output=True, text=True, check=False, timeout=120
+            )
+            out = dirty.stdout + dirty.stderr
+            self.assertNotEqual(dirty.returncode, 0, out)
+            self.assertIn("These paths differ from HEAD", out)
+            self.assertIn("pyproject.toml", out)
 
     def test_backup_names_missing_backup_dir(self) -> None:
         """Without BACKUP_DIR, backup fails loud instead of backing up nowhere."""

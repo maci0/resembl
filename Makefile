@@ -172,9 +172,25 @@ export PYTHONHASHSEED := 0
 # commit time, so the same commit yields different bytes in the two places.
 # An explicit operator value still wins; only the injected 0 falls through
 # to the commit time.
-SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
+# The repository `dist` archives and guards against. Normally unset: git
+# resolves .git from the working tree. `dist-verify` exports it (as the
+# `.git` directory of the tree it invoked from) for its second build,
+# which runs in an exported tree with no .git: resolving git by
+# ancestor-walk there finds a parent repository (a worktree checkout
+# nested in another tree, a checkout under .scratch/) and reads the
+# wrong tree, or finds none at all outside a checkout. With it set, the
+# guard still diffs the tree being built (`--work-tree=$(CURDIR)`) and
+# the archive still snapshots the named repo's HEAD at the same paths.
+# GIT_DIR/GIT_WORK_TREE are not accepted instead: a named variable is
+# the reviewed spelling, an ambient pair from the caller's shell is not.
+DIST_GIT_DIR ?=
+GIT_DIR_ARG =
+ifneq ($(DIST_GIT_DIR),)
+GIT_DIR_ARG := --git-dir=$(DIST_GIT_DIR) --work-tree=$(CURDIR)
+endif
+SOURCE_DATE_EPOCH ?= $(shell git $(GIT_DIR_ARG) log -1 --format=%ct 2>/dev/null || echo 0)
 ifeq ($(SOURCE_DATE_EPOCH),0)
-SOURCE_DATE_EPOCH := $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
+SOURCE_DATE_EPOCH := $(shell git $(GIT_DIR_ARG) log -1 --format=%ct 2>/dev/null || echo 0)
 endif
 
 # The PostgreSQL and MySQL integration modules skip themselves unless
@@ -792,12 +808,18 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 	if [ -n "$${RESEMBL_DIST_SNAPSHOT:-}" ]; then \
 		echo "note: RESEMBL_DIST_SNAPSHOT is set, so this dist build packs the tree in place (the dist-verify snapshot contract)"; \
 		differ=; \
-	elif ! git rev-parse --verify HEAD >/dev/null 2>&1; then \
+	elif ! git $(GIT_DIR_ARG) rev-parse --verify HEAD >/dev/null 2>&1; then \
 		echo "make dist needs a git checkout with a HEAD commit to build from"; exit 1; \
 	else \
 		differ=$$( { git diff --quiet HEAD -- $(DIST_PATHSPEC) || git diff --name-only HEAD -- $(DIST_PATHSPEC); \
 			git ls-files --others --exclude-standard -- $(DIST_PATHSPEC); \
 			git ls-files --others --ignored --exclude-standard -- $(DIST_PATHSPEC); } \
+			| grep -v '__pycache__/' | grep -v '\.py[co]$$' || true); \
+	fi; \
+	if [ -z "$${RESEMBL_DIST_SNAPSHOT:-}" ]; then \
+		differ=$$( { git $(GIT_DIR_ARG) diff --quiet HEAD -- $(DIST_PATHSPEC) || git $(GIT_DIR_ARG) diff --name-only HEAD -- $(DIST_PATHSPEC); \
+			git $(GIT_DIR_ARG) ls-files --others --exclude-standard -- $(DIST_PATHSPEC); \
+			git $(GIT_DIR_ARG) ls-files --others --ignored --exclude-standard -- $(DIST_PATHSPEC); } \
 			| grep -v '__pycache__/' | grep -v '\.py[co]$$' || true); \
 	fi; \
 	if [ -n "$$differ" ]; then \
@@ -812,7 +834,7 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 		snap=.; \
 	else \
 		snap=$$(mktemp -d .scratch/dist-snap-XXXXXX); \
-		umask 022; git archive HEAD -- $(DIST_PATHSPEC) | tar -xf - -C "$$snap"; \
+		umask 022; git $(GIT_DIR_ARG) archive HEAD -- $(DIST_PATHSPEC) | tar -xf - -C "$$snap"; \
 	fi; \
 	trap 'if [ "$$snap" != "." ]; then rm -rf "$$snap"; fi' EXIT; \
 	abs_snap=$$(cd "$$snap" && pwd); \
@@ -865,7 +887,12 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 # snapshot. The marker tells `dist` to pack the tree in place, and the
 # ceiling keeps the epoch derivation honest (no parent HEAD to borrow);
 # dist-verify passes SOURCE_DATE_EPOCH explicitly so the stamps match
-# the first build's.
+# the first build's. It also names this tree's repository through
+# DIST_GIT_DIR (resolved below as the `--git-dir` of the first tree), so
+# its `dist` guards and archives against the commit it archived -- the
+# tree being built as the work tree -- not against whatever repository
+# an ancestor walk finds (none, outside a checkout; a parent
+# checkout's, inside one).
 dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set against the declared deliverables
 	@$(UV_CHECK)
 	@$(MAKE) --no-print-directory dist
@@ -884,11 +911,12 @@ dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set ag
 	@set -e; mkdir -p .scratch; \
 	second=$$(mktemp -d .scratch/dist-second-XXXXXX); \
 	trap 'rm -rf "$$second"' EXIT; \
-	git archive HEAD | tar -xf - -C "$$second"; \
+	second_git_dir=$$(git rev-parse --absolute-git-dir) || { echo "dist-verify needs a git checkout to name for its second build"; exit 1; }; \
+	git $(GIT_DIR_ARG) archive HEAD | tar -xf - -C "$$second"; \
 	if [ -n "$(strip $(findstring n,$(filter-out --%,$(MAKEFLAGS))))" ]; then \
 		echo "make -n dist-verify: second build at $$second (dry run, not built)"; \
 	else \
-		RESEMBL_DIST_SNAPSHOT=1 GIT_CEILING_DIRECTORIES="$$(dirname "$$(cd "$$second" && pwd)")" $(MAKE) --no-print-directory -C "$$second" dist SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)"; \
+			RESEMBL_DIST_SNAPSHOT=1 GIT_CEILING_DIRECTORIES="$$(dirname "$$(cd "$$second" && pwd)")" $(MAKE) --no-print-directory -C "$$second" dist DIST_GIT_DIR="$$second_git_dir" SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)"; \
 		cp "$$second"/dist/*.whl "$$second"/dist/*.tar.gz dist/; \
 	fi; \
 	rm -rf "$$second"; trap - EXIT
