@@ -47,6 +47,12 @@ _RESOLVING_UV_RE = re.compile(
     r"\buv\s+(run|export|sync|lock)\b(?!\s+--frozen(?:\s+--extra\s+dev)?\b)"
 )
 _JOB_SPLIT_RE = re.compile(r"\n  (?=[a-z][a-z0-9_-]*:\n)")
+_WIDE_LEVEL_RE = re.compile(
+    r"GOAMD64\s*[:=]\s*[\"']?v[234]\b"
+    r"|GOARM64\s*[:=]\s*[\"']?v(?:8\.[1-9]\d*|9)\b"
+    r"|march=native|mcpu=native|target-cpu=native"
+)
+_RESOLVING_RUN_RE = re.compile(r"uv run\b[^`\n]*--locked\b")
 
 #: Memoized ``read_text`` for the checkout's small config/docs files.
 #: Many tests in this module read the same workflow/Makefile files; the
@@ -211,11 +217,7 @@ class CiImagePinTests(unittest.TestCase):
         # uses. ``GOARM64`` above the shipped ``v8.0`` is the same fault
         # on ARM (buildinfo names ``v8.5``/``v9`` not-shipped), so it is
         # judged here too, not only the amd64 levels.
-        wide_level = re.compile(
-            r"GOAMD64\s*[:=]\s*[\"']?v[234]\b"
-            r"|GOARM64\s*[:=]\s*[\"']?v(?:8\.[1-9]\d*|9)\b"
-            r"|march=native|mcpu=native|target-cpu=native"
-        )
+        wide_level = _WIDE_LEVEL_RE
         for name, text in texts.items():
             with self.subTest(file=name):
                 self.assertIsNone(wide_level.search(text), f"{name} widens the shipped ISA level")
@@ -437,7 +439,7 @@ class CiImagePinTests(unittest.TestCase):
         # in the fuzz examples), so the ban is a regex over the whole
         # invocation, not the adjacent substring: the adjacent form passed
         # while CONTRIBUTING taught exactly the resolving call.
-        resolving_run = re.compile(r"uv run\b[^`\n]*--locked\b")
+        resolving_run = _RESOLVING_RUN_RE
         for doc in ("README.md", "CONTRIBUTING.md"):
             text = _cached_text(_ROOT / doc)
             with self.subTest(doc=doc):
@@ -726,9 +728,7 @@ class CiImagePinTests(unittest.TestCase):
         # not just from the Dockerfile's: a minor-only image (no patch)
         # with pinned patch 1 would generate 0+1 == the pinned patch,
         # which agrees and falsely fails this test.
-        pinned_match = re.search(
-            r"go-version:\s*'(\d+\.\d+\.\d+)'", texts[".github/workflows/service.yml"]
-        )
+        pinned_match = _GO_PINNED_RE.search(texts[".github/workflows/service.yml"])
         pinned_patch = int(pinned_match.group(1).rsplit(".", 1)[1]) if pinned_match else -1
         other_patch = int(patch or 0) + 1
         if other_patch == pinned_patch:

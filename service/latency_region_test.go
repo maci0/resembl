@@ -45,15 +45,16 @@ func (c *stepClock) ticks() int64 {
 	return int64(c.t.Sub(c.base) / c.step)
 }
 
-// slowDrainBody sleeps in Read and advances the step clock a full
-// step per drained chunk, so the handler's bounded body-drain
-// cleanup (after handler return) is visible to a post-drain clock
-// read. The advance is what the step clock alone cannot give: its
-// ticks happen only on reads and the drain never reads the clock,
-// so a sleep-only body let a post-drain record pass with the same
-// figure as the handler-return capture (planting that fault stayed
-// green). Advancing inside Read makes drain time visible to any
-// later read, whatever the wall time.
+// slowDrainBody advances the step clock a full step per drained
+// chunk, so the handler's bounded body-drain cleanup (after handler
+// return) is visible to a post-drain clock read. The advance is what
+// the step clock alone cannot give: its ticks happen only on reads
+// and the drain never reads the clock, so a clock that only ticks on
+// reads let a post-drain record pass with the same figure as the
+// handler-return capture (planting that fault stayed green).
+// Advancing inside Read makes drain time visible to any later read,
+// whatever the wall time -- no sleep needed: the verdict is in step
+// units, and the sleep only added ~100ms of real time per run.
 type slowDrainBody struct {
 	r       io.Reader
 	clock   *stepClock
@@ -61,7 +62,6 @@ type slowDrainBody struct {
 }
 
 func (b *slowDrainBody) Read(p []byte) (int, error) {
-	time.Sleep(50 * time.Millisecond)
 	if b.clock != nil {
 		b.clock.advance()
 	}

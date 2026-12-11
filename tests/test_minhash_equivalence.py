@@ -124,22 +124,29 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
         """
         import threading
 
+        # Built once: every trial and the sequential oracle fold the same
+        # four batches, so re-encoding 12,000 items per fold was pure waste.
+        batches = [[f"t{n}-{i}".encode() for i in range(3000)] for n in range(4)]
         for _trial in range(8):
             shared = MinHash(num_perm=128)
             barrier = threading.Barrier(4)
 
-            def fold(n: int, target: MinHash = shared, gate: threading.Barrier = barrier) -> None:
+            def fold(
+                items: list[bytes],
+                target: MinHash = shared,
+                gate: threading.Barrier = barrier,
+            ) -> None:
                 gate.wait()
-                target.update_batch([f"t{n}-{i}".encode() for i in range(3000)])
+                target.update_batch(items)
 
-            threads = [threading.Thread(target=fold, args=(n,)) for n in range(4)]
+            threads = [threading.Thread(target=fold, args=(batch,)) for batch in batches]
             for thread in threads:
                 thread.start()
             for thread in threads:
                 thread.join()
             sequential = MinHash(num_perm=128)
-            for n in range(4):
-                sequential.update_batch([f"t{n}-{i}".encode() for i in range(3000)])
+            for batch in batches:
+                sequential.update_batch(batch)
             if np.any(shared.digest() < sequential.digest()):
                 self.fail("concurrent fold invented minima below the sequential digest")
 
