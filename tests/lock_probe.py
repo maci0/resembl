@@ -187,6 +187,20 @@ class ReachedLock:
             if self._state.holds <= 0:
                 self._state.holds = 0
                 self._state.holder = None
+                # Final release departs this thread, like a failed
+                # attempt does in ``_record_outcome``: keeping it in
+                # ``_seen`` forever left ``reached``/``all_reached``
+                # reporting a thread neither queued nor holding, so a
+                # finished thread inflated the distinct count and a
+                # second wait phase passed vacuously. A thread with
+                # another attempt still outstanding stays counted.
+                arriving = self._state.arriving
+                if arriving.get(current, 0) <= 0:
+                    self._seen.discard(current)
+                    if not self._seen:
+                        self.reached.clear()
+                    if len(self._seen) < self._threads:
+                        self.all_reached.clear()
 
     def wait_reached(self, timeout: float) -> bool:
         """Wait up to *timeout* seconds for the first arrival; return whether it came."""
