@@ -161,6 +161,20 @@ def _numpy_simd_extensions() -> str:
         # failure, instead of crashing ``_benchmark_mode`` and losing
         # the mode line every figure rides on.
         return "unavailable (numpy import failed)"
+    # A string shape iterates characters instead of raising
+    # (``"X86_V2"`` -> ``X+8+6+_+V+2``); a str ``__cpu_features__``
+    # with an empty dispatch reads baseline-only with no crash. Only
+    # a list/tuple of strings over a dict names a level; every other
+    # shape is the same unavailable fallback, never a garbled name a
+    # figure could be credited to. Mirrors ``benchmarks.benchmark``.
+    if (
+        not isinstance(__cpu_baseline__, (list, tuple))
+        or not isinstance(__cpu_dispatch__, (list, tuple))
+        or not all(isinstance(name, str) for name in __cpu_baseline__)
+        or not all(isinstance(name, str) for name in __cpu_dispatch__)
+        or not isinstance(__cpu_features__, dict)
+    ):
+        return "unavailable (numpy import failed)"
     disabled = os.environ.get("NPY_DISABLE_CPU_FEATURES", "").split()
     if disabled:
         text = f"{text} (disabled: {' '.join(disabled)})"
@@ -643,6 +657,33 @@ def _check_harness_pins() -> None:
         assert (
             _got == "X86_V2 (enabled: X86_V2)"
         ), f"enabled features must be named beside dispatched targets, got {_got!r}"
+    # String-shaped dicts iterate characters instead of raising
+    # (``"X86_V2"`` -> ``X+8+6+_+V+2``): a garbled ISA name a saved
+    # figure would be credited to. Only list/tuple-of-str over a dict
+    # names a level; every other shape is the unavailable fallback,
+    # mirroring ``benchmarks/test_benchmark_mode.py``.
+    for _baseline, _dispatch, _features in (
+        ("X86_V2", [], {}),
+        (["X86_V2"], [], "AVX2"),
+        (["X86_V2"], "X86_V3", {"X86_V3": True}),
+        (b"X86_V2", [], {}),
+        (["X86_V2"], [], None),
+        (None, [], {}),
+    ):
+        _shaped = types.ModuleType("numpy._core._multiarray_umath")
+        _shaped.__cpu_baseline__ = _baseline  # ty: ignore[missing-attribute]
+        _shaped.__cpu_dispatch__ = _dispatch  # ty: ignore[missing-attribute]
+        _shaped.__cpu_features__ = _features  # ty: ignore[missing-attribute]
+        with _mock.patch.dict(
+            sys.modules,
+            {"numpy._core._multiarray_umath": _shaped},
+            clear=False,
+        ):
+            _got = _numpy_simd_extensions()
+            assert _got == "unavailable (numpy import failed)", (
+                f"string/reshaped CPU dicts must name unavailable, got {_got!r} "
+                f"for baseline={_baseline!r} dispatch={_dispatch!r} features={_features!r}"
+            )
     fake = _FakeBenchmark(1)
     with pytest.raises(AssertionError, match="want at least"):
         _check_enabled(fake)
