@@ -2081,6 +2081,26 @@ class TestServerMode(_ServeTestCase):
         _result_cache_put(("big",), 1, big)
         self.assertEqual(len(_RESULT_CACHE), 1, "an oversized payload must not be stored")
 
+        # The bound is strict: a payload measuring exactly the cap is
+        # stored, one character over is not.  The 64-match payload above
+        # is ~2x over, so it cannot tell ``>`` from ``>=`` — and refusing
+        # an at-cap entry would silently cold-cache the largest payloads
+        # the cap was sized to hold.  One match measures checksum (64) +
+        # ``repr(1.0)`` (3) + the name, so this name length lands exactly
+        # on _RESULT_CACHE_MAX_CHARS.
+        from resembl.server import _payload_chars
+
+        at_cap_name = "n" * (_RESULT_CACHE_MAX_CHARS - 64 - len(repr(1.0)))
+        at_cap = payload(1, at_cap_name)
+        self.assertEqual(_payload_chars(at_cap), _RESULT_CACHE_MAX_CHARS)
+        _result_cache_put(("at_cap",), 1, at_cap)
+        self.assertEqual(len(_RESULT_CACHE), 2, "an at-cap payload must be stored")
+
+        over_cap = payload(1, at_cap_name + "n")
+        self.assertEqual(_payload_chars(over_cap), _RESULT_CACHE_MAX_CHARS + 1)
+        _result_cache_put(("over_cap",), 1, over_cap)
+        self.assertEqual(len(_RESULT_CACHE), 2, "a one-over-cap payload must not be stored")
+
     def test_result_cache_is_isolated_from_caller_mutation(self):
         """A caller mutating a payload must not rewrite the cached answer.
 
@@ -2939,6 +2959,15 @@ class TestScoreEndpoints(_ServeTestCase):
             port, "/score", {"source": "a" * MAX_SCORE_TEXT_BYTES, "candidates": ["a"]}
         )
         self.assertEqual(len(at_bound["scores"]), 1)
+        # A multibyte text measuring exactly the bound in UTF-8 bytes is
+        # likewise accepted: the bound counts bytes, not characters, in
+        # both directions (the ``wide`` case above pins the refusal).
+        wide_at_bound = "é" * (MAX_SCORE_TEXT_BYTES // 2)
+        self.assertEqual(len(wide_at_bound.encode("utf-8")), MAX_SCORE_TEXT_BYTES)
+        wide_bound_reply = _post_json(
+            port, "/score", {"source": wide_at_bound, "candidates": ["a"]}
+        )
+        self.assertEqual(len(wide_bound_reply["scores"]), 1)
 
     def test_score_bounds_the_work_of_one_request(self):
         """``/score`` refuses source bytes times total candidate bytes over its bound.
