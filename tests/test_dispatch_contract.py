@@ -23,6 +23,7 @@ from unittest.mock import patch
 from resembl.config import ResemblConfig
 
 FIXTURES = Path(__file__).parent / "fixtures" / "dispatch"
+_SHA256_RE = re.compile(r"SHA-256: ([0-9a-f]{64})")
 CONTRACT_BYTES = (FIXTURES / "resembl.schema.json").read_bytes()
 CONTRACT = json.loads(CONTRACT_BYTES)
 
@@ -163,7 +164,7 @@ class TestDispatchContract(unittest.TestCase):
 
     def test_the_copy_is_the_one_its_note_names(self) -> None:
         note = (FIXTURES / "NOTE.txt").read_text(encoding="utf-8")
-        named = re.search(r"SHA-256: ([0-9a-f]{64})", note)
+        named = _SHA256_RE.search(note)
         self.assertIsNotNone(named)
         assert named is not None
         self.assertEqual(hashlib.sha256(CONTRACT_BYTES).hexdigest(), named.group(1))

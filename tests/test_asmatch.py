@@ -23,6 +23,7 @@ from resembl.core import (
     db_reindex,
     score_hybrid,
     snippet_add,
+    snippet_add_batch,
     snippet_compare,
     snippet_delete,
     snippet_export,
@@ -32,6 +33,7 @@ from resembl.core import (
     snippet_name_add,
     snippet_name_remove,
     snippet_names_stream,
+    snippet_prepare,
     string_checksum,
 )
 from resembl.diagnostics import (
@@ -273,14 +275,24 @@ class TestResembl(unittest.TestCase):
         the early-exit path skip the Levenshtein computation for the low
         scorers; the returned top-n must still equal scoring every candidate.
         """
-        for i in range(60):
-            snippet_add(
-                self.session,
-                f"crowd_{i}",
-                f"mov eax, {i}\npush ebx\ncall 0x{i:x}\nadd eax, ebx\nret",
-            )
-        for i in range(50):
-            snippet_add(self.session, f"far_{i}", f"mov eax, {i}\nret")
+        # One batch insert, not 110 commits: the seed path is irrelevant to
+        # what this test pins (candidate ranking), and snippet_add per row
+        # dominated the suite's wall time for no coverage gain.
+        snippet_add_batch(
+            self.session,
+            [
+                require_value(
+                    snippet_prepare(
+                        f"crowd_{i}", f"mov eax, {i}\npush ebx\ncall 0x{i:x}\nadd eax, ebx\nret", 3
+                    )
+                )
+                for i in range(60)
+            ]
+            + [
+                require_value(snippet_prepare(f"far_{i}", f"mov eax, {i}\nret", 3))
+                for i in range(50)
+            ],
+        )
 
         query = "mov eax, 999\npush ebx\ncall 0x3e7\nadd eax, ebx\nret"
         num, matches = snippet_find_matches(self.session, query, top_n=5, threshold=0.0)
@@ -313,13 +325,21 @@ class TestResembl(unittest.TestCase):
         """
         from resembl import core as core_module
 
-        for i in range(40):
-            snippet_add(
-                self.session,
-                f"chunk_{i}",
-                f"mov eax, {i}\npush ebx\ncall 0x{i:x}\nadd eax, ebx\nret",
-            )
-            snippet_add(self.session, f"near_{i}", f"mov eax, {i}\npush ebx\nret")
+        snippet_add_batch(
+            self.session,
+            [
+                require_value(
+                    snippet_prepare(
+                        f"chunk_{i}", f"mov eax, {i}\npush ebx\ncall 0x{i:x}\nadd eax, ebx\nret", 3
+                    )
+                )
+                for i in range(40)
+            ]
+            + [
+                require_value(snippet_prepare(f"near_{i}", f"mov eax, {i}\npush ebx\nret", 3))
+                for i in range(40)
+            ],
+        )
 
         query = "mov eax, 999\npush ebx\ncall 0x3e7\nadd eax, ebx\nret"
         brute = []
@@ -354,12 +374,17 @@ class TestResembl(unittest.TestCase):
         from resembl import core as core_module
         from resembl.core import _find_candidate_jaccards
 
-        for i in range(60):
-            snippet_add(
-                self.session,
-                f"scored_{i}",
-                f"mov eax, {i}\npush ebx\ncall 0x{i:x}\nadd eax, ebx\nret",
-            )
+        snippet_add_batch(
+            self.session,
+            [
+                require_value(
+                    snippet_prepare(
+                        f"scored_{i}", f"mov eax, {i}\npush ebx\ncall 0x{i:x}\nadd eax, ebx\nret", 3
+                    )
+                )
+                for i in range(60)
+            ],
+        )
         query = "mov eax, 999\npush ebx\ncall 0x3e7\nadd eax, ebx\nret"
         packed = minhash_pack(code_create_minhash(query))
         candidates = [s.checksum for s in snippet_list(self.session)]
@@ -753,8 +778,10 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
 
     def test_snippet_names_stream(self):
         """snippet_names_stream yields (checksum, names) across batch boundaries."""
-        for i in range(2500):
-            snippet_add(self.session, f"n_{i}", f"MOV EAX, {i}")
+        snippet_add_batch(
+            self.session,
+            [require_value(snippet_prepare(f"n_{i}", f"MOV EAX, {i}", 3)) for i in range(2500)],
+        )
         batches = list(snippet_names_stream(self.session, batch_size=1000))
         self.assertEqual(len(batches), 3)  # 1000 + 1000 + 500
         self.assertEqual(sum(len(b) for b in batches), 2500)
@@ -774,13 +801,16 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
         )
 
         collection_create(self.session, "col")
-        for i in range(50):
-            checksum = require_value(
-                snippet_add(self.session, f"in_{i}", f"MOV R{ i }, {i}")
-            ).checksum
+        prepared = [
+            require_value(snippet_prepare(f"in_{i}", f"MOV R{i}, {i}", 3)) for i in range(50)
+        ]
+        snippet_add_batch(self.session, prepared)
+        for checksum, _name, _code, _minhash in prepared:
             collection_add_snippet(self.session, "col", checksum)
-        for i in range(20):
-            snippet_add(self.session, f"out_{i}", f"XOR R{i}, {i}")
+        snippet_add_batch(
+            self.session,
+            [require_value(snippet_prepare(f"out_{i}", f"XOR R{i}, {i}", 3)) for i in range(20)],
+        )
 
         batches = list(snippet_collection_names_stream(self.session, "col", batch_size=20))
         self.assertEqual(len(batches), 3)  # 20 + 20 + 10
@@ -813,8 +843,10 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
 
     def test_random_snippet_rows_returns_the_run_at_the_key(self):
         """A sample is the checksum-ordered run from the first key >= the drawn key, wrapping."""
-        for i in range(500):
-            snippet_add(self.session, f"r{i}", f"MOV EAX, {i}")
+        snippet_add_batch(
+            self.session,
+            [require_value(snippet_prepare(f"r{i}", f"MOV EAX, {i}", 3)) for i in range(500)],
+        )
         keys = list(self.session.exec(select(Snippet.checksum).order_by(Snippet.checksum)).all())
         drawn = [
             keys[200],

@@ -34,6 +34,12 @@ _CURRENT_RELEASE_RE = re.compile(r"The current release is (?P<version>\d+\.\d+\.
 #: One row of the SECURITY.md supported-versions table, e.g. ``| 2.x (...) | yes |``.
 _SUPPORTED_ROW_RE = re.compile(r"^\| (?P<major>\d+)\.x[^|]*\| yes \|\s*$", re.MULTILINE)
 
+#: The ``## [Unreleased]`` heading, searched once per helper below.
+_UNRELEASED_RE = re.compile(r"^## \[Unreleased\]\s*$", re.MULTILINE)
+
+#: A ``**Breaking**`` prefix on a bullet line, matched per line below.
+_BREAKING_LINE_RE = re.compile(r"^\s*-\s+\*?\*?Breaking")
+
 #: A phrase in a ``### Changed`` / ``### Fixed`` / ``### Removed`` note that
 #: means the note changes a contract an existing caller depends on: a process
 #: exit code, the stream a record is written to, a name that was dropped, a
@@ -112,7 +118,7 @@ def breaking_major_violations(sections: list[tuple[str, str, str]]) -> list[str]
 
 def unreleased_body(text: str) -> str:
     """Return the body of ``## [Unreleased]``, up to the next release heading."""
-    match = re.search(r"^## \[Unreleased\]\s*$", text, re.MULTILINE)
+    match = _UNRELEASED_RE.search(text)
     if match is None:
         return ""
     rest = text[match.end() :]
@@ -341,7 +347,7 @@ class TestChangelog(unittest.TestCase):
         breaking note has to be marked, or a consumer cannot tell what needs
         a migration step.
         """
-        match = re.search(r"^## \[Unreleased\]\s*$", self.text, re.MULTILINE)
+        match = _UNRELEASED_RE.search(self.text)
         if match is None:
             return
         rest = self.text[match.end() :]
@@ -354,7 +360,7 @@ class TestChangelog(unittest.TestCase):
         for line in lines:
             if line.startswith("### "):
                 self.assertRegex(line, _CATEGORY_RE)
-            if re.match(r"^\s*-\s+\*?\*?Breaking", line):
+            if _BREAKING_LINE_RE.match(line):
                 self.assertIn("**Breaking:**", line)
 
     def test_behavior_change_bullets_are_marked_breaking(self):

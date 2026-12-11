@@ -117,12 +117,9 @@ class TestDialectDispatch(unittest.TestCase):
 
         from resembl.core import code_create_minhash
         from resembl.lsh import band_buckets
-
-        m = code_create_minhash("push ebx; mov eax, 1; pop ebx; ret")
-        packed = m.digest().tobytes()  # 128 uint64s -> use pack instead
         from resembl.models import minhash_pack
 
-        packed = minhash_pack(m)
+        packed = minhash_pack(code_create_minhash("push ebx; mov eax, 1; pop ebx; ret"))
         keys = band_buckets(packed, 128, 25, 5)
         self.assertEqual(len(keys), 25)
         for key in keys:
