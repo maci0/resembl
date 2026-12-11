@@ -164,7 +164,9 @@ func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage
 		if json.Unmarshal(data, &probe) == nil && probe.Error != "" {
 			detail = probe.Error
 		} else if len(data) > 0 {
-			detail = strings.TrimSpace(string(data))
+			// Trim in place over the bytes (TrimSpace's byte twin):
+			// no string copy of the rejected body just to trim it.
+			detail = string(bytes.TrimSpace(data))
 		}
 		if detail != "" {
 			return nil, &EngineError{Status: resp.StatusCode, Message: detail}

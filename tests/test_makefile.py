@@ -16,6 +16,9 @@ _ROOT = Path(__file__).resolve().parents[1]
 # searches run per bench-mode assertion below.
 _PASSED_RE = re.compile(r"(\d+) passed")
 _BENCH_MODE_RE = re.compile(r"^resembl bench: python \S+; (\S+) ", re.MULTILINE)
+# Compiled once, like the patterns above: assertRegex re-parses a
+# string pattern on every call.
+_CONSTRAINTS_HASH_RE = re.compile(r"--hash=sha256:[0-9a-f]{64}")
 
 
 @cache
@@ -480,7 +483,7 @@ class MakefileShellTests(unittest.TestCase):
         pyproject = (_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('requires = ["setuptools==84.2.1"]', pyproject)
         self.assertIn("setuptools==84.2.1", constraints)
-        self.assertRegex(constraints, r"--hash=sha256:[0-9a-f]{64}")
+        self.assertRegex(constraints, _CONSTRAINTS_HASH_RE)
 
     def test_dist_wheel_rewrite_normalizes_create_system(self) -> None:
         """The wheel rewrite pins the creating OS, not the build host's.

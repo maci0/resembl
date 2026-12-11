@@ -22,6 +22,16 @@ type Custody interface{ Claim() (func() error, error) }
 // Orphaned slots require independently verified physical stop and operator repair.
 type FileCustody struct {
 	directory string
+	// dirFile is the custody directory held open at construction, so
+	// Claim/release sync it with one Sync instead of an open+Sync+close
+	// per call. Ceiling: it pins the inode seen at construction, so a
+	// directory removed and recreated under a running service would
+	// sync the old inode -- the directory is documented pre-created
+	// and persistent, and mkdir of a slot would fail against a removed
+	// directory anyway. Nil when the construction-time open failed
+	// (e.g. a 0300 directory): Claim then falls back to opening per
+	// call, preserving that failure surfacing at Claim, not here.
+	dirFile *os.File
 	// slots holds the precomputed slot-%02d paths, one per capacity
 	// index, so Claim does not re-Join and re-format the same strings
 	// on every request (capacity is fixed at construction). Its length
@@ -51,7 +61,16 @@ func NewFileCustody(directory string, capacity int) (*FileCustody, error) {
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("custody directory must be private and pre-created")
 	}
-	f := &FileCustody{directory: directory, slots: make([]string, capacity)}
+	// Hold the directory open once (errors ignored here on purpose):
+	// a 0300 directory must still surface its open failure at Claim
+	// via the per-call fallback in syncDirFile, not at construction.
+	// Windows sync is best effort and an open directory handle there
+	// can block TempDir cleanup, so it keeps the per-call open.
+	var dirFile *os.File
+	if runtime.GOOS != "windows" {
+		dirFile, _ = os.Open(directory)
+	}
+	f := &FileCustody{directory: directory, dirFile: dirFile, slots: make([]string, capacity)}
 	for i := range f.slots {
 		f.slots[i] = filepath.Join(directory, fmt.Sprintf("slot-%02d", i))
 	}
@@ -60,6 +79,29 @@ func NewFileCustody(directory string, capacity int) (*FileCustody, error) {
 
 // syncDir flushes directory entries; Windows directory sync remains best effort.
 func syncDir(dir string) error {
+	return syncDirFile(nil, dir)
+}
+
+// syncDirFile is syncDir against a directory held open at construction:
+// one Sync, no open/close per call. A nil file (construction-time open
+// failed) falls back to syncDir's open-per-call path so the failure
+// still surfaces here. Windows remains best effort either way.
+func syncDirFile(file *os.File, dir string) error {
+	if file != nil {
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		// An already-open fd ignores a later chmod, but the
+		// open-per-call form failed a sync whose directory had lost
+		// owner read (mode 0300) -- and custody_sync_test pins that
+		// failure surfacing, not silent success. One fstat restores
+		// the verdict for the private 0700 directory custody
+		// requires (owner access only) at a fraction of open+close.
+		if info, err := file.Stat(); err == nil && info.Mode().Perm()&0o400 == 0 {
+			return os.ErrPermission
+		}
+		return file.Sync()
+	}
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
@@ -78,6 +120,7 @@ func (f *FileCustody) Claim() (func() error, error) {
 	// locals keeps the loop and the release closure off repeated
 	// field loads through f.
 	directory := f.directory
+	dirFile := f.dirFile
 	slots := f.slots
 	n := uint64(len(slots))
 	// A zero-value FileCustody (never built via NewFileCustody, which
@@ -115,7 +158,7 @@ func (f *FileCustody) Claim() (func() error, error) {
 			}
 			return nil, err
 		}
-		if err := syncDir(directory); err != nil {
+		if err := syncDirFile(dirFile, directory); err != nil {
 			// The mkdir already published the slot durably enough
 			// that a later Claim must see it as occupied (same
 			// retention the sequential scan had); point the hint
@@ -132,7 +175,7 @@ func (f *FileCustody) Claim() (func() error, error) {
 					releaseErr = err
 					return
 				}
-				releaseErr = syncDir(directory)
+				releaseErr = syncDirFile(dirFile, directory)
 				// The freed slot is the only one whose occupancy
 				// just changed; fold the hint back to it so the
 				// next claim finds it on its first probe instead
