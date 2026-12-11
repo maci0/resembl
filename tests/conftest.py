@@ -73,7 +73,28 @@ def _benchmark_refusal(config: pytest.Config) -> str | None:
     # so the refusal still requires a timed mode to have been asked
     # (skip active, or enable asked) before it can fire: an untimed
     # ``-k test_bench_run_...`` run carries neither and passes.
-    if "test_bench.py" not in invoked and "test_bench_" not in invoked:
+    bench_named = "test_bench.py" in invoked or "test_bench_" in invoked
+    # Contradictory timed asks refuse even when no bench name rides
+    # along: ``-k`` spellings such as ``bench_tokenize`` or ``bench``
+    # select the bench tests without either substring above, so
+    # ``pytest tests/ -k bench_tokenize --benchmark-enable
+    # --benchmark-skip`` exited 0 with every selected bench test
+    # skipped and nothing timed -- a timed name on an untimed run.
+    # Enable beside skip can never time (skip wins in either order),
+    # so refusing it names no run that could have produced a figure;
+    # enable asked with disable parsed on and enable unparsed is the
+    # same shape (the enable text rode a non-option argument).
+    enable_asked_early = "--benchmark-enable" in invoked
+    if not bench_named and not (
+        enable_asked_early
+        and (
+            config.getoption("benchmark_skip", False)
+            or (
+                bool(config.getoption("benchmark_disable", False))
+                and not bool(config.getoption("benchmark_enable", False))
+            )
+        )
+    ):
         return None
     if config.getoption("benchmark_skip", False):
         return (
