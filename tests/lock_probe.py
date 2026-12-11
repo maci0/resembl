@@ -257,7 +257,7 @@ class ReachedLock:
                 seen = len(self._seen)
             raise AssertionError(
                 f"only {seen} distinct threads reached the lock "
-                f"within {budget:g}s; expected {self._threads}"
+                f"within {budget:g}s; expected {_named_timeout(self._threads)}"
             )
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:

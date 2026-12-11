@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
 
@@ -540,6 +541,22 @@ class TestLockProbeTimeoutNaming(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "got -1$"):
             _valid_timeout(-1)
         self.assertEqual(_valid_timeout(10**5000), 86_400.0)
+
+    def test_huge_positive_threads_verdict_is_named(self):
+        """A huge positive ``threads`` count names itself in the verdict.
+
+        ``ReachedLock(..., threads=10**5000)`` is a valid positive int,
+        so the constructor accepts it; ``require_all_reached`` then
+        spelled it into its failure message with ``{self._threads}``,
+        past CPython's 4300-digit conversion limit, raising a bare
+        ``ValueError`` instead of the ``AssertionError`` verdict --
+        the spelling crash the negative-huge refusal already names.
+        """
+        from tests.lock_probe import ReachedLock
+
+        probe = ReachedLock(threading.Lock(), threads=10**5000)
+        with self.assertRaisesRegex(AssertionError, "expected <16610-bit int>"):
+            probe.require_all_reached(timeout=0.01)
 
 
 if __name__ == "__main__":
