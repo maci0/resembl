@@ -398,6 +398,32 @@ def require_reindexed_count(extra_env, expected: int) -> None:
         )
 
 
+def require_no_built_index(extra_env) -> None:
+    """Refuse a 'cold' find over a database whose LSH index already exists.
+
+    ``find`` loads the DB-backed index whenever its metadata matches the
+    requested parameters and rebuilds only when it does not, so over a
+    pre-indexed database (a ``--db-url`` rerun against the same corpus:
+    ``import --force`` keeps the built index, and the stored-count check
+    still passes because the same files dedupe to the same rows) the
+    labelled cold figure times a warm load. The untimed ``verify``
+    document is the evidence: it reports ``expected_buckets is None``
+    exactly when no usable index metadata exists (the rebuild branch),
+    so any other shape refuses before the cold timing starts. A stale
+    index makes ``verify`` exit non-zero, which refuses here as well.
+    """
+    payload = run_json_command(["-o", "json", "verify"], extra_env=extra_env)
+    expected = payload.get("expected_buckets")
+    buckets = payload.get("num_buckets")
+    if expected is not None or not _is_exact_count(buckets, 0):
+        raise RuntimeError(
+            "benchmark 'cold' find refused: an LSH index is already built "
+            f"(verify expected_buckets={expected!r}, num_buckets={buckets!r}); "
+            "the timed find would load it instead of rebuilding -- "
+            "name a fresh database for the cold figure"
+        )
+
+
 def require_find_work(payload: dict, label: str, *, self_match: bool = True) -> None:
     """Refuse a find figure whose query reached no scoring work.
 
@@ -440,6 +466,11 @@ def main():
         # Every variable resembl reads: an exported RESEMBL_DATABASE_URL outranks DATABASE_URL.
         extra_env = dict.fromkeys(DB_URL_ENV_VARS, db_url)
 
+        # Name the workload beside the figures: backend and seed are
+        # fixed here (sqlite, seed 0), so a saved figure cannot be
+        # read as another backend's or seed's timing. The db path is a
+        # fresh temporary, not part of the workload identity.
+        print(f"Workload: {NUM_FILES} files; backend sqlite; seed 0")
         print(f"Generating {NUM_FILES} assembly files for the benchmark in {work}...")
         # Seeded corpus, matching the seeded query pick below: an
         # unseeded corpus makes the same named query file hold

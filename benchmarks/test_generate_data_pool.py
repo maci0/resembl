@@ -33,6 +33,7 @@ from unittest.mock import patch
 from benchmarks.benchmark import (
     require_find_work,
     require_imported_count,
+    require_no_built_index,
     require_reindexed_count,
     run_timed_json_command,
 )
@@ -161,6 +162,35 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             return_value={"num_reindexed": 5},
         ):
             require_reindexed_count({}, 5)
+
+    def test_cold_guard_refuses_a_preindexed_database(self):
+        # A --db-url rerun keeps the built index through import --force,
+        # so the labelled cold find would load it and print a warm time.
+        # verify reports expected_buckets=None only with no usable index
+        # metadata (the rebuild branch); every other shape refuses.
+        built = {"expected_buckets": 500, "num_buckets": 500, "num_snippets": 20}
+        for payload in (
+            built,
+            {"expected_buckets": 500, "num_buckets": 0},
+            {"num_buckets": 500},
+            {"expected_buckets": None, "num_buckets": 1},
+            {},
+        ):
+            with self.subTest(payload=payload):
+                with patch("benchmarks.benchmark.run_json_command", return_value=payload):
+                    with self.assertRaisesRegex(RuntimeError, "cold.*refused"):
+                        require_no_built_index({})
+        # Bool/float counts must not pass as the exact 0 either.
+        for payload in ({"expected_buckets": None, "num_buckets": True},):
+            with self.subTest(payload=payload):
+                with patch("benchmarks.benchmark.run_json_command", return_value=payload):
+                    with self.assertRaises(RuntimeError):
+                        require_no_built_index({})
+        with patch(
+            "benchmarks.benchmark.run_json_command",
+            return_value={"expected_buckets": None, "num_buckets": 0},
+        ):
+            require_no_built_index({})
 
     def test_timed_json_command_returns_its_own_payload(self):
         """The timed run's payload is its proof, not a later warm repeat's.

@@ -207,6 +207,7 @@ class TestBenchmarkScript(unittest.TestCase):
         self.assertIn("numpy SIMD runtime ", mode_lines[0])
         self.assertIn("shipped ISA level undeclared", mode_lines[0])
         self.assertIn("numpy wheel dispatch is runtime", mode_lines[0])
+        self.assertIn("Workload: 1000 files; backend sqlite; seed 0", result.stdout)
         self.assertIn("--- Benchmarking 'import'", result.stdout)
         self.assertIn("--- Benchmarking 'find'", result.stdout)
         self.assertIn("Cleanup complete", result.stdout)
@@ -254,6 +255,10 @@ class TestBenchmarkScaleScript(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("resembl bench: python ", result.stdout)
+            self.assertIn(
+                "Workload: 5 files; backend sqlite; seed 0; import jobs adaptive default",
+                result.stdout,
+            )
             self.assertIn("Done.", result.stdout)
             self.assertIn("ms amortized", result.stdout)
             # Every timed stage must print a positive figure over the

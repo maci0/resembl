@@ -51,6 +51,7 @@ from benchmarks.benchmark import (
     interpreter_mode_args,
     require_find_work,
     require_imported_count,
+    require_no_built_index,
     require_reindexed_count,
     run_json_command,
     run_timed_json_command,
@@ -281,6 +282,17 @@ def main() -> None:
         raise
 
     print(benchmark_mode_line())
+    # Name the workload beside the figures: the database names the
+    # backend timed (sqlite by default, the --db-url driver otherwise)
+    # and the seed + jobs name the corpus and import parallelism, so a
+    # saved figure from another seed, worker count or backend cannot
+    # be read as this run's. Read from the parsed args, never derived:
+    # ``jobs`` stays None when the import default applies.
+    backend = "sqlite" if is_sqlite else args.db_url.split("://", 1)[0]
+    print(
+        f"Workload: {num_files} files; backend {backend}; seed {args.seed}; "
+        f"import jobs {args.jobs if args.jobs is not None else 'adaptive default'}"
+    )
     print(f"Generating {num_files} assembly files...")
     generate_files(data_dir=args.data_dir, num_files=num_files, seed=args.seed)
 
@@ -330,6 +342,12 @@ def main() -> None:
         query_name = random.choice(sorted(f"generated_func_{i:04d}.asm" for i in range(num_files)))
     query_file = os.path.join(args.data_dir, query_name)
 
+    # Untimed cold proof: over a pre-indexed database (a --db-url
+    # rerun keeps the built index through import --force) the timed
+    # find below would load the index and print a warm time under the
+    # cold heading. Checked before the timed run, so a refused run
+    # prints no cold figure.
+    require_no_built_index(env)
     print("\n--- Find (cold cache: LSH rebuild + save) ---")
     # The timed run's own JSON is its work proof: an untimed second
     # run is warm by construction (it rebuilds whatever the timed
