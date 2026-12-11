@@ -448,7 +448,12 @@ func (m *serviceMetrics) recordSample(path string, status int, seconds float64, 
 	// Clamping to 0 (or counting only in +Inf) would ship a fake
 	// instant/huge latency beside genuine measurements. Counted in
 	// requests_total and latency_unknown only -- no bucket/sum/count.
-	if seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+	// A negative ns paired with a usable float is the same class of
+	// corrupt reading: both callers derive ns from the float's own
+	// duration, so a mismatch can only seed sumsNs negative (the
+	// saturation branch below covers ns > 0 overflow only), which
+	// the render then spells as a negative or garbage duration.
+	if seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) || (hasNs && ns < 0) {
 		m.latencyUnknown++
 		return
 	}
@@ -664,9 +669,16 @@ func (m *serviceMetrics) render() string {
 // whole = ns / 1e9, frac = ns % 1e9 zero-padded to six digits by
 // truncating past microseconds (the same 'f', 6 rendering the
 // float sum used, without binary rounding of the total).
-// Callers guarantee ns >= 0 (recordDuration refuses negatives;
-// uptime is clamped at zero in render).
+// Callers guarantee ns >= 0 (recordSample refuses a negative ns
+// alongside a negative float sample; render clamps uptime at zero
+// for the Ms sibling). The clamp below keeps that guarantee at
+// this boundary: Go's % and / truncate toward zero, so an
+// unguarded negative ns digit-renders garbage (ns=-1999999999
+// spelled garbage digits) instead of a duration.
 func appendDurationSeconds(buf []byte, ns int64) []byte {
+	if ns < 0 {
+		ns = 0
+	}
 	whole := ns / 1_000_000_000
 	fracMicros := (ns % 1_000_000_000) / 1_000
 	buf = strconv.AppendInt(buf, whole, 10)

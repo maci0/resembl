@@ -276,3 +276,40 @@ func TestRecordLargeFloatSaturatesNsSum(t *testing.T) {
 		t.Fatalf("refused samples seeded sumsNs: %v", got)
 	}
 }
+
+// TestRecordSampleRefusesNegativeNsWithUsableFloat pins the
+// seconds/ns pairing at the recordSample choke point: both
+// production callers derive ns from the same duration as the
+// float, so a negative ns beside a usable float is a corrupt
+// reading, refused as unknown like a negative float. Accepting
+// it seeded sumsNs negative, and Go's truncating % spelled a
+// negative sum as garbage digits. The render clamp is the
+// second line, pinned here through a planted sumsNs entry.
+func TestRecordSampleRefusesNegativeNsWithUsableFloat(t *testing.T) {
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	key := [2]string{"/v1/find", "2xx"}
+	m.recordSample("/v1/find", 200, 0.001, -1999999999, true)
+	if got, ok := m.snapshotNs(key); ok {
+		t.Fatalf("negative ns sample seeded sumsNs: %v", got)
+	}
+	if sum, n, recorded := m.snapshot(key); recorded || n != 0 || sum != 0 {
+		t.Fatalf("negative ns sample recorded sum=%v count=%d recorded=%v, want refused", sum, n, recorded)
+	}
+	if out := m.render(); !strings.Contains(out, "resembl_service_request_latency_unknown_total 1\n") {
+		t.Fatalf("negative ns sample not counted unknown:\n%s", out)
+	}
+	m.sumsNs = map[[2]string]int64{key: -1999999999}
+	m.counts[key] = 1
+	m.sums[key] = 0.001
+	if out := string(appendDurationSeconds(nil, -1999999999)); out != "0.000000" {
+		t.Fatalf("negative ns render = %q, want 0.000000", out)
+	}
+	if out := m.render(); !strings.Contains(out, "} 0.000000\n") {
+		t.Fatalf("planted negative sum must clamp, not digit-render garbage:\n%s", out)
+	}
+}
