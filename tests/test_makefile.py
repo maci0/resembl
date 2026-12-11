@@ -1048,6 +1048,11 @@ class MakefileShellTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("BenchmarkServeFind", result.stdout)
         self.assertIn("ns/op", result.stdout)
+        # The figure must be the named benchmark's, not any figure the
+        # run printed: a `Benchmark*` elsewhere in the output beside a
+        # figure for a different (or no) benchmark must not pass as
+        # timing the named one. The run line is `BenchmarkServeFind-<procs>`.
+        self.assertRegex(result.stdout, r"BenchmarkServeFind-\d+\s+\d+\s+\d+\s+ns/op")
         self.assertNotIn("not the shipped mode", result.stdout + result.stderr)
         # The bench log naming the shipped mode is in the output a
         # record reads beside the figure, not dropped by -test.v=0.

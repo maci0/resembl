@@ -123,15 +123,18 @@ func BenchmarkServeFind(b *testing.B) {
 		if w.Code != 200 {
 			b.Fatalf("status %d", w.Code)
 		}
+		// Every iteration, not only the last: a handler answering 200
+		// with a substituted body on earlier iterations (and the right
+		// body on the last) would otherwise time a shorter path and
+		// read as a speed-up under a post-loop check of w alone.
+		if got := w.Body.String(); got != `{"matches":[]}` {
+			b.Fatalf("iteration %d response body %q, want the engine result", i, got)
+		}
 	}
-	// The timed loop must have reached the engine once per iteration
-	// and returned its result byte-for-byte: a 200 answered without a
-	// dispatch (or with a substituted body) times a different path.
+	// The timed loop must have reached the engine once per iteration:
+	// a 200 answered without a dispatch times a different path.
 	if got := eng.calls.Load(); got != int64(b.N) {
 		b.Fatalf("engine reached %d times in %d iterations (timing a path that skips the engine)", got, b.N)
-	}
-	if body := w.Body.String(); body != `{"matches":[]}` {
-		b.Fatalf("timed response body %q, want the engine result", body)
 	}
 }
 
@@ -154,7 +157,6 @@ func BenchmarkServeHealthz(b *testing.B) {
 func BenchmarkServeUnknownPath(b *testing.B) {
 	s, eng := benchSvcLog(b)
 	b.ReportAllocs()
-	var lastBody string
 	for i := 0; i < b.N; i++ {
 		req, _ := http.NewRequest("GET", "http://x/nope", nil)
 		req.URL.Path = "/nope\x01evil"
@@ -163,16 +165,17 @@ func BenchmarkServeUnknownPath(b *testing.B) {
 		if w.Code != http.StatusNotFound {
 			b.Fatalf("status %d, want 404 (timing a wrong path, not the unknown-path echo)", w.Code)
 		}
-		lastBody = w.Body.String()
+		// The subject is the sanitized echo, not any 404: a path that
+		// echoed the control byte would time a different body while the
+		// status still reads 404. Check every iteration, not only the
+		// last, or an echo that sanitizes only when b.N is reached
+		// times the unsanitized path under the sanitized name.
+		if got := w.Body.String(); !strings.Contains(got, "unknown path: /nopeevil") {
+			b.Fatalf("iteration %d timed 404 body %q, want it to contain the sanitized echo", i, got)
+		}
 	}
 	if got := eng.calls.Load(); got != 0 {
 		b.Fatalf("unknown path dispatched to the engine %d times (timing find, not the echo)", got)
-	}
-	// The subject is the sanitized echo, not any 404: a path that
-	// echoed the control byte would time a different body while the
-	// status still reads 404.
-	if want := "unknown path: /nopeevil"; !strings.Contains(lastBody, want) {
-		b.Fatalf("timed 404 body %q, want it to contain %q (the sanitized echo)", lastBody, want)
 	}
 }
 
@@ -198,9 +201,9 @@ func BenchmarkNewRequestIDUnseeded(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		benchSink = newRequestID()
-	}
-	if benchSink == "" {
-		b.Fatal("newRequestID returned empty in every iteration (timing no draw)")
+		if benchSink == "" {
+			b.Fatalf("newRequestID returned empty at iteration %d (timing no draw)", i)
+		}
 	}
 }
 
@@ -211,9 +214,9 @@ func BenchmarkNewRequestIDSeeded(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		benchSink = newRequestID()
-	}
-	if benchSink == "" {
-		b.Fatal("seeded newRequestID returned empty in every iteration (timing no draw)")
+		if benchSink == "" {
+			b.Fatalf("seeded newRequestID returned empty at iteration %d (timing no draw)", i)
+		}
 	}
 }
 
@@ -225,9 +228,16 @@ func BenchmarkMetricsRender(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		benchSink = s.metrics.render()
-	}
-	if !strings.Contains(benchSink, "resembl_service_up 1\n") {
-		b.Fatalf("metrics render returned no exposition (timing an empty render): %q", benchSink)
+		// Every render, and the recorded series, not only the up
+		// gauge: a render returning the constant up line (or an
+		// empty exposition on earlier iterations) would time no
+		// recording work and read as a render speed-up. The 1000
+		// pre-loop records must appear in the count/sum lines.
+		if !strings.Contains(benchSink, "resembl_service_up 1\n") ||
+			!strings.Contains(benchSink, `resembl_service_request_duration_seconds_count{path="/v1/find",status_class="2xx"} 1000`) ||
+			!strings.Contains(benchSink, `resembl_service_request_duration_seconds_sum{path="/v1/find",status_class="2xx"} 1.000000`) {
+			b.Fatalf("iteration %d metrics render missing recorded exposition (timing an empty render)", i)
+		}
 	}
 }
 
@@ -282,6 +292,12 @@ func BenchmarkFindPinnedSingle(b *testing.B) {
 			b.Fatal(err)
 		}
 		benchSink = string(raw)
+		// Every iteration, not only the last sink value: a dispatch
+		// returning a substituted result on earlier iterations times
+		// a shorter path under the pinned name.
+		if benchSink != `{"matches":[]}` {
+			b.Fatalf("iteration %d timed result %q, want the backend result", i, benchSink)
+		}
 	}
 	// Warm-up plus one dispatch per timed iteration, each returning the
 	// backend's result: fewer hits (or a substituted result) times a
