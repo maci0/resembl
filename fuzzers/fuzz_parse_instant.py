@@ -200,11 +200,30 @@ def test_one_input(data):
             if second_raw_parsed.tzinfo is not None
             else second_raw_parsed.replace(tzinfo=UTC)
         )
+        # Both directions, always: a one-sided ``if first <= second``
+        # check skips the assert whenever the later instant is drawn
+        # first, so a normalizer that reversed stored order passed on
+        # half the draw orders.  Equal instants spelled differently
+        # must also normalize to equal strings, or two stored forms of
+        # one moment sort apart.
         if first_dt <= second_dt:
             assert first_norm <= second_norm, (
                 f"stored order disagrees with chronological order: "
                 f"{first_raw!r} -> {first_norm!r}, {second_raw!r} -> {second_norm!r}"
             )
+        if second_dt <= first_dt:
+            assert second_norm <= first_norm, (
+                f"stored order disagrees with chronological order: "
+                f"{first_raw!r} -> {first_norm!r}, {second_raw!r} -> {second_norm!r}"
+            )
+        # Equality must match in both directions: equal instants must
+        # store identically, and distinct instants must never merge
+        # onto one stored string (the ``<=`` checks above pass on a
+        # merge, since equal strings compare ``<=`` both ways).
+        assert (first_dt == second_dt) == (first_norm == second_norm), (
+            f"instant equality disagrees with stored equality: "
+            f"{first_raw!r} -> {first_norm!r}, {second_raw!r} -> {second_norm!r}"
+        )
 
 
 def main():
