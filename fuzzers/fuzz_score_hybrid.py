@@ -34,6 +34,7 @@ path would never be reached.
 """
 
 import math
+import os
 import sys
 
 import atheris
@@ -93,6 +94,11 @@ def _documented_refusal(jaccard: float, levenshtein: float, weight: float) -> bo
     return not (0.0 <= jaccard <= 1.0 and 0.0 <= levenshtein <= 100.0 and 0.0 <= weight <= 1.0)
 
 
+#: Pid of the process that has proved the fixed controls (a forked
+#: child has a new pid and re-proves them).
+_CONTROL_PID = -1
+
+
 def _check_controls() -> None:
     """Assert fixed in-domain inputs score as documented, every run.
 
@@ -101,6 +107,13 @@ def _check_controls() -> None:
     die -- every call refusing -- and no fuzzed input would fail.
     These calls hold on the documented definition for all inputs.
     """
+    # The fixed controls cannot change between inputs: prove them once
+    # per process (a forked child has a new pid and re-proves them),
+    # not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
     assert score_hybrid(1.0, 100.0, 0.4) == 100.0
     assert score_hybrid(0.0, 0.0, 0.4) == 0.0
     assert score_hybrid(0.5, 40.0, 0.4) == 44.0

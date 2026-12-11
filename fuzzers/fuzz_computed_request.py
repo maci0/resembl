@@ -37,6 +37,7 @@ would spend the run on one request instead of covering more shapes.
 
 import json
 import math
+import os
 import sys
 from typing import Any
 
@@ -160,6 +161,11 @@ def _check_scheme(payload: dict[str, Any]) -> None:
         assert name in scheme, f"scheme is missing {name}"
 
 
+#: Pid of the process that has proved the fixed controls (a forked
+#: child has a new pid and re-proves them).
+_CONTROL_PID = -1
+
+
 def _check_controls() -> None:
     """Assert both computed endpoints answer a fixed well-formed body.
 
@@ -169,6 +175,13 @@ def _check_controls() -> None:
     verdict.  The expected scores/keys are the documented shapes:
     identical texts score 100, and ``bands`` keys per text.
     """
+    # The fixed controls cannot change between inputs: prove them once
+    # per process (a forked child has a new pid and re-proves them),
+    # not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
     scored = _score_payload({"source": "mov eax, 1", "candidates": ["mov eax, 1"]}, ResemblConfig())
     assert scored["scores"] == [100.0], f"control /score drifted: {scored!r}"
     keyed = _band_keys_payload({"texts": ["mov eax, 1"], "bands": 4, "rows": 5}, ResemblConfig())

@@ -32,6 +32,7 @@ documents, truncation, and length/body disagreement.
 import io
 import json
 import math
+import os
 import sys
 from typing import Any, cast
 
@@ -128,6 +129,11 @@ def _build_body(fdp: atheris.FuzzedDataProvider) -> Any:
     return json.dumps(body).encode()
 
 
+#: Pid of the process that has proved the fixed controls (a forked
+#: child has a new pid and re-proves them).
+_CONTROL_PID = -1
+
+
 def _check_controls() -> None:
     """Assert the documented happy paths answer, every run.
 
@@ -137,6 +143,13 @@ def _check_controls() -> None:
     without this control a change that refused every well-formed
     request would pass without a verdict.
     """
+    # The fixed controls cannot change between inputs: prove them once
+    # per process (a forked child has a new pid and re-proves them),
+    # not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
     good = json.dumps({"query": "mov eax, 1"}).encode()
     parsed = _FindHandler._read_body(  # pylint: disable=protected-access
         cast("_FindHandler", _StubHandler(str(len(good)), good))
