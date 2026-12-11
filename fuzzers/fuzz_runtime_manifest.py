@@ -100,8 +100,10 @@ _SCRATCH_MODULE_BYTES = b"value = 1\n"
 #: interpreter, hundreds of MiB, twice) and the ``_MUST_ACCEPT`` flag
 #: (written by ``_build_document``, read inside ``_drive``): an
 #: interleaved case would carry one input's must-accept verdict into
-#: another's verify.
-_CACHE_LOCK = threading.Lock()
+#: another's verify.  An RLock because ``_real_digests`` holds it
+#: across the ``_static_paths``/``_cached_digest`` calls that take it
+#: again.
+_CACHE_LOCK = threading.RLock()
 _CASE_LOCK = threading.Lock()
 
 
@@ -117,7 +119,7 @@ _CASE_LOCK = threading.Lock()
 def _reset_locks_after_fork() -> None:
     """Replace the harness locks with fresh ones after fork."""
     global _CACHE_LOCK, _CASE_LOCK  # pylint: disable=global-statement
-    _CACHE_LOCK = threading.Lock()
+    _CACHE_LOCK = threading.RLock()
     _CASE_LOCK = threading.Lock()
 
 
@@ -181,28 +183,38 @@ def _real_digests(tmp: str) -> dict[str, str]:
     cached digest and the file on disk agree after every case.
     """
     global _DIGESTS_PID  # pylint: disable=global-statement
-    pid = os.getpid()
-    if pid != _DIGESTS_PID:
-        _DIGESTS_CACHE.clear()
-        _DIGESTS_PID = pid
-    cached = _DIGESTS_CACHE.get(tmp)
-    if cached is not None:
-        return dict(cached)
-    module = os.path.join(tmp, "module.py")
-    Path(module).write_bytes(_SCRATCH_MODULE_BYTES)
-    interpreter, warm_paths = _static_paths()
-    # The scratch module path is per-scratch-dir, resolve fresh here.
-    files = [str(Path(module).resolve()), *warm_paths]
-    digests = {interpreter: _cached_digest(interpreter)}
-    for path in dict.fromkeys(files):
-        # A warm module may be the interpreter binary itself on some
-        # builds; the cached digest already covers that path.  The
-        # scratch module carries constant bytes, so its digest is
-        # constant and cached under its content (``_content_digest``).
-        if path not in digests:
-            digests[path] = _cached_digest(path) if path != files[0] else _content_digest(path)
-    _DIGESTS_CACHE[tmp] = digests
-    return dict(digests)
+    # ``_CACHE_LOCK`` serializes the pid/cache check-then-act and the
+    # scratch write below it: callers hold only ``_CASE_LOCK``, which
+    # is a plain Lock held across whole cases, so without this guard
+    # racing threads both miss the cache, both rewrite ``module.py``
+    # and both hash the interpreter (hundreds of MiB) before either
+    # publishes a digest.  The lock is held across the digest build
+    # (not just the cache probe) because a probe-only lock would
+    # still let every racer build its own dict; the build is
+    # once-per-process work paid for under the lock exactly once.
+    with _CACHE_LOCK:
+        pid = os.getpid()
+        if pid != _DIGESTS_PID:
+            _DIGESTS_CACHE.clear()
+            _DIGESTS_PID = pid
+        cached = _DIGESTS_CACHE.get(tmp)
+        if cached is not None:
+            return dict(cached)
+        module = os.path.join(tmp, "module.py")
+        Path(module).write_bytes(_SCRATCH_MODULE_BYTES)
+        interpreter, warm_paths = _static_paths()
+        # The scratch module path is per-scratch-dir, resolve fresh here.
+        files = [str(Path(module).resolve()), *warm_paths]
+        digests = {interpreter: _cached_digest(interpreter)}
+        for path in dict.fromkeys(files):
+            # A warm module may be the interpreter binary itself on some
+            # builds; the cached digest already covers that path.  The
+            # scratch module carries constant bytes, so its digest is
+            # constant and cached under its content (``_content_digest``).
+            if path not in digests:
+                digests[path] = _cached_digest(path) if path != files[0] else _content_digest(path)
+        _DIGESTS_CACHE[tmp] = digests
+        return dict(digests)
 
 
 def _content_digest(path: str) -> str:
