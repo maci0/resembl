@@ -2901,6 +2901,28 @@ class _FindServer(
                 self._slot_releasers_by_id[id(request)] = (request, releaser)
         try:
             super().process_request(request, client_address)
+        except Exception:
+            # ``ThreadingMixIn.process_request`` only constructs and
+            # starts the handler thread, so an ``Exception`` here (e.g.
+            # ``Thread.start`` refusing a new thread) means no handler
+            # thread is running to pop the registry entry: unregister
+            # it too, or the strong ``by_id`` fallback pins the request
+            # (and its closed socket) for the life of the process, one
+            # entry per failed dispatch.  A ``BaseException`` is not
+            # unregistered: a shutdown interrupt can land after
+            # ``Thread.start`` returned, with the thread already owning
+            # the entry, and popping it here would make that thread fall
+            # through to a second, unguarded slot release.
+            with lock:
+                try:
+                    if self._slot_releasers.get(request) is releaser:
+                        del self._slot_releasers[request]
+                except TypeError:
+                    entry = self._slot_releasers_by_id.get(id(request))
+                    if entry is not None and entry[0] is request and entry[1] is releaser:
+                        del self._slot_releasers_by_id[id(request)]
+            releaser.release_once()
+            raise
         except BaseException:
             releaser.release_once()
             raise
