@@ -86,10 +86,20 @@ def db_size_mib(db_path: str) -> float:
 
 
 def minhash_bytes_per_snippet(db_path: str) -> float:
-    """Average stored MinHash byte size (compact format should be ~520 B)."""
+    """Average stored MinHash byte size (compact format should be ~520 B).
+
+    The denominator is ``COUNT(minhash)``, not ``COUNT(*)``: a row whose
+    ``minhash`` is NULL stores no blob, so counting it understates the
+    average (one 520 B blob beside one NULL read as 260.0) and an
+    all-NULL table made ``SUM`` NULL and crashed the division. With no
+    stored blob there is no average, reported as ``0.0`` like an empty
+    table.
+    """
     conn = sqlite3.connect(db_path)
     try:
-        total, count = conn.execute("SELECT SUM(LENGTH(minhash)), COUNT(*) FROM snippet").fetchone()
+        total, count = conn.execute(
+            "SELECT SUM(LENGTH(minhash)), COUNT(minhash) FROM snippet"
+        ).fetchone()
     finally:
         conn.close()
     return (total / count) if count else 0.0
