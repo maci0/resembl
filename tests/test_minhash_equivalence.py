@@ -787,6 +787,19 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
             # only on the node, the per-node weights only on threshold/node,
             # and (1 - s**r) only on r/node. Recomputing them per (b, r)
             # candidate was the loop's invariant work.
+            # Mirror production's weight normalization (``optimal_param``
+            # divides both weights by their max before scaling the sums):
+            # with raw subnormal weights every ``fsum * weight`` underflows
+            # to 0.0, so this reference would tie-break to (1, 1) where
+            # production correctly bands by ratio -- e.g. (5e-324, 5e-324)
+            # bands (25, 5) and (0.0, 5e-324) bands (54, 1) at (0.5, 128).
+            weight_scale = max(float(w_fp), float(w_fn))
+            if weight_scale > 0.0:
+                w_fp = float(w_fp) / weight_scale
+                w_fn = float(w_fn) / weight_scale
+            else:
+                w_fp = 0.0
+                w_fn = 0.0
             half_fp = threshold / 2.0
             half_fn = (1.0 - threshold) / 2.0
             s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list]
@@ -844,6 +857,11 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
             # production and the datasketch oracle, (128, 1) directly.
             (0.5, 128, 0.0, 1.0),
             (0.95, 128, 0.0, 1.0),
+            # Subnormal weights: the raw-weight reference underflows to
+            # (1, 1); the normalized reference must name production's
+            # ratio winner instead (see scalar_best).
+            (0.5, 128, 5e-324, 5e-324),
+            (0.5, 128, 0.0, 5e-324),
         ]
         for threshold, num_perm, w_fp, w_fn in cases:
             with self.subTest(threshold=threshold, num_perm=num_perm, w_fp=w_fp, w_fn=w_fn):
