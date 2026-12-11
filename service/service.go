@@ -573,6 +573,17 @@ func (m *serviceMetrics) snapshotNs(key [2]string) (int64, bool) {
 	return ns, ok
 }
 
+// pairLexLess orders [label, second] keys lexicographically. It
+// short-circuits: cmp.Or evaluated both cmp.Compare calls eagerly
+// per comparison, paying the second string compare even when the
+// first already decided the order on every scrape sort.
+func pairLexLess(a, b [2]string) int {
+	if c := cmp.Compare(a[0], b[0]); c != 0 {
+		return c
+	}
+	return cmp.Compare(a[1], b[1])
+}
+
 func (m *serviceMetrics) render() string {
 	// Read the clock before taking mu: m.now is a caller-supplied func
 	// and must not run under the lock (a callback re-entering record/
@@ -633,9 +644,7 @@ func (m *serviceMetrics) render() string {
 	}
 	// Status compared as its decimal spelling, exactly as the
 	// string-keyed map has always ordered it.
-	slices.SortFunc(requestKeys, func(a, b [2]string) int {
-		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
-	})
+	slices.SortFunc(requestKeys, pairLexLess)
 	for _, key := range requestKeys {
 		buf = append(buf, "resembl_service_requests_total{path="...)
 		buf = appendQuoted(buf, key[0])
@@ -650,9 +659,7 @@ func (m *serviceMetrics) render() string {
 	for key := range m.counts {
 		keys = append(keys, key)
 	}
-	slices.SortFunc(keys, func(a, b [2]string) int {
-		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
-	})
+	slices.SortFunc(keys, pairLexLess)
 	buf = append(buf, "# HELP resembl_service_request_latency_unknown_total Answers whose latency entered no duration bucket, sum, or count (pinned clock or non-finite/negative reading); counted in requests_total only.\n# TYPE resembl_service_request_latency_unknown_total counter\n"...)
 	buf = append(buf, "resembl_service_request_latency_unknown_total "...)
 	buf = strconv.AppendInt(buf, m.latencyUnknown, 10)
@@ -1975,18 +1982,21 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var query string
-		if _, present := body["query"]; !present {
+		rawQuery, present := body["query"]
+		if !present {
 			writeError(w, http.StatusBadRequest, "bad request: 'query' is required", reqID)
 			return
 		}
 		// A JSON null unmarshals into a Go string as "" without error,
 		// which would answer "must not be empty" instead of the Python
-		// server's "query must be a string" for the same body.
-		if string(body["query"]) == "null" {
+		// server's "query must be a string" for the same body. Compare
+		// the raw bytes directly: string(rawQuery) copied the value on
+		// every /v1/find.
+		if len(rawQuery) == 4 && rawQuery[0] == 'n' && rawQuery[1] == 'u' && rawQuery[2] == 'l' && rawQuery[3] == 'l' {
 			writeError(w, http.StatusBadRequest, "bad request: query must be a string", reqID)
 			return
 		}
-		if json.Unmarshal(body["query"], &query) != nil {
+		if json.Unmarshal(rawQuery, &query) != nil {
 			writeError(w, http.StatusBadRequest, "bad request: query must be a string", reqID)
 			return
 		}
@@ -2002,7 +2012,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotImplemented, "batch unavailable", reqID)
 			return
 		}
-		if _, present := body["queries"]; !present {
+		rawQueries, present := body["queries"]
+		if !present {
 			writeError(w, http.StatusBadRequest, "bad request: 'queries' is required", reqID)
 			return
 		}
@@ -2014,7 +2025,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// the same per-element copies the slice unmarshalling paid,
 		// once. body["queries"] comes from an already-validated
 		// document, so a decode failure here is the non-list case.
-		dec := json.NewDecoder(bytes.NewReader(body["queries"]))
+		dec := json.NewDecoder(bytes.NewReader(rawQueries))
 		if tok, derr := dec.Token(); derr != nil || tok != json.Delim('[') {
 			writeError(w, http.StatusBadRequest, "bad request: queries must be a list", reqID)
 			return
