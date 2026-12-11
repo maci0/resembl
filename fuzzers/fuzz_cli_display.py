@@ -172,8 +172,12 @@ def _spreadsheet_first(text: str) -> str:
     return stripped[:1]
 
 
-def _check_csv(text: str) -> None:
-    """Assert the CSV guard neutralizes every formula-shaped value."""
+def _check_csv(text: str) -> str:
+    """Assert the CSV guard neutralizes every formula-shaped value.
+
+    Returns the guarded output so the caller need not rebuild it for
+    the fixed-point recheck below.
+    """
     out = _csv_safe(text)
     assert isinstance(out, str), f"_csv_safe returned non-str: {type(out)}"
     first = _spreadsheet_first(out)
@@ -181,7 +185,7 @@ def _check_csv(text: str) -> None:
     # is the original value untouched.
     if out.startswith("'") and out != text:
         assert out[1:] == text, f"guard altered the value: {text!r} -> {out!r}"
-        return
+        return out
     assert first not in (
         "=",
         "+",
@@ -202,6 +206,7 @@ def _check_csv(text: str) -> None:
     buf.seek(0)
     row = next(csv.reader(buf))
     assert row and row[0] == out, f"CSV round-trip changed the cell: {out!r}"
+    return out
 
 
 def _check_tree(value: object) -> None:
@@ -229,20 +234,24 @@ def _check_tree(value: object) -> None:
         ), f"nested formula survived: {out!r}"
 
 
-#: Tab/newline, the only C0 controls either display check lets survive.
-_ALLOWED_CONTROLS = frozenset({0x09, 0x0A})
+#: Every forbidden code point as a character (C0 except tab/newline,
+#: DEL, C1): the display checks are one C set intersection instead of a
+#: per-character Python ``ord`` loop, with the same verdict per character
+#: (ESC is inside the C0 set, so no separate scan).  Built once.
+_FORBIDDEN_CONTROLS = frozenset(
+    chr(code)
+    for code in range(0xA0)
+    if code not in (0x09, 0x0A) and (code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F)
+)
 
 
 def _check_display(text: str) -> None:
     """Assert display output cannot inject ANSI or rich markup."""
     stripped = terminal_text_clean(text)
     assert isinstance(stripped, str)
-    for ch in stripped:
-        code = ord(ch)
-        assert code in _ALLOWED_CONTROLS or not (
-            code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F
-        ), f"control survived terminal_text_clean: {text!r} -> {stripped!r}"
-    assert "\x1b" not in stripped, f"ESC survived: {text!r}"
+    assert not (
+        _FORBIDDEN_CONTROLS & set(stripped)
+    ), f"control survived terminal_text_clean: {text!r} -> {stripped!r}"
     displayed = _display(text)
     assert isinstance(displayed, str)
     # Rich escapes every bracket that could open a style tag; a
@@ -252,11 +261,9 @@ def _check_display(text: str) -> None:
     # well-formed ``[tag]`` survives.
     _rendered = _rich_render(displayed)
     assert not _rendered.spans, f"rich markup survived _display: {text!r} -> {displayed!r}"
-    for ch in displayed:
-        code = ord(ch)
-        assert code in _ALLOWED_CONTROLS or not (
-            code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F
-        ), f"control survived _display: {text!r} -> {displayed!r}"
+    assert not (
+        _FORBIDDEN_CONTROLS & set(displayed)
+    ), f"control survived _display: {text!r} -> {displayed!r}"
 
 
 #: Pid of the process that has proved the fixed control (a forked child
@@ -315,7 +322,7 @@ def test_one_input(data):
     _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     text = _build_text(fdp)
-    _check_csv(text)
+    guarded = _check_csv(text)
     _check_display(text)
     # Non-strings and nested shapes the find-batch payload carries.
     assert _csv_safe(None) is None
@@ -324,8 +331,7 @@ def test_one_input(data):
     tree = {"query": text, "matches": [{"names": [text, "plain"], "score": 1.5}]}
     _check_tree(tree)
     # A value the guard accepted must not become live after a second
-    # pass, and a guarded value stays guarded.
-    guarded = _csv_safe(text)
+    # pass, and a guarded value stays guarded (the output above).
     assert _csv_safe(guarded) == guarded
 
 

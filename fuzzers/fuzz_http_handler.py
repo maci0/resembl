@@ -134,7 +134,9 @@ _REQUEST_IDS = (
     "bad\r\nid",
     "id with spaces",
 )
-_CONTROL_CHARS = frozenset([*range(0x20), 0x7F])
+#: Forbidden control code points, as characters: one C set intersection
+#: in place of a per-character ``ord`` scan, same verdict per character.
+_CONTROL_CHARS = frozenset(chr(code) for code in (*range(0x20), 0x7F))
 
 #: Canonical well-formed request the keep-alive probe re-sends.
 _PROBE_BODY = json.dumps({"source": "mov eax, 1", "candidates": ["mov eax, 1"]}).encode()
@@ -743,8 +745,8 @@ def test_one_input(data):
         if status >= 400 and method != "HEAD":
             assert "error" in payload, f"error answer without the envelope: {payload!r}"
             error_text = str(payload["error"])
-            assert not any(
-                ord(ch) in _CONTROL_CHARS for ch in error_text
+            assert not (
+                _CONTROL_CHARS & set(error_text)
             ), f"control character in error text: {error_text!r}"
         # A 2xx on the stateless endpoints carries a JSON payload;
         # /metrics is a pre-rendered string exception, asserted below.
@@ -755,9 +757,7 @@ def test_one_input(data):
         echoed = headers.get("x-request-id", "")
         if echoed:
             assert len(echoed) <= 64, f"echoed an over-long id: {len(echoed)}"
-            assert not any(
-                ord(ch) in _CONTROL_CHARS for ch in echoed
-            ), f"echoed a control-carrying id: {echoed!r}"
+            assert not (_CONTROL_CHARS & set(echoed)), f"echoed a control-carrying id: {echoed!r}"
         if not complete:
             # An incompletely framed request desyncs its own
             # keep-alive tail: the declared length swallowed (or
