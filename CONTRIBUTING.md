@@ -111,7 +111,7 @@ resembl is developed test-first.
     ```bash
     make bench
     ```
-    `make help` lists every target: `sync`, `install`, `format`, `lint`, `types`, `hygiene`, `test`, `test-one`, `bench`, `benchmarks`, `coverage`, `db-test`, `backup`, `backup-drill`, `backup-restore-drill`, `service-check`, `service-test-one`, `service-bench`, `service-fuzz`, `fuzz`, `check`, `dist`, `dist-verify`, `sbom`.
+    `make help` lists every target: `help`, `sync`, `install`, `format`, `lint`, `types`, `hygiene`, `test`, `test-one`, `bench`, `benchmarks`, `coverage`, `db-test`, `backup`, `backup-drill`, `backup-restore-drill`, `service-check`, `service-test-one`, `service-bench`, `service-fuzz`, `fuzz`, `check`, `dist`, `dist-verify`, `sbom`.
 
 - **Database Integration Tests:** `tests/test_pg_integration.py` and `tests/test_mysql_integration.py` skip themselves unless `RESEMBL_TEST_PG_URL` and `RESEMBL_TEST_MYSQL_URL` are set, so the suite is green without a database server. CI sets both and runs them, which means a local `uv run --frozen --extra dev pytest` covers strictly less than CI. If your change touches the PostgreSQL or MySQL dialects, point the variables at your own servers and run those two modules:
     ```bash
@@ -267,7 +267,7 @@ This final part walks you through the process of getting your work reviewed and 
 ### Preparing Your Pull Request
 Before opening a pull request, run through this checklist.
 
-1.  **Run Everything CI Runs:** `make check` runs the file-hygiene checks the pre-commit hooks enforce, then ty, ruff, black, pylint, and the test suite. That covers the pull request pipeline and the commit gate, so a green run means the commit will not be refused and the checks will not fail after the push.
+1.  **Run Everything CI Runs:** `make check` runs the file-hygiene checks the pre-commit hooks enforce, then ty, ruff, black, pylint, and the test suite. That covers the Python pull-request pipeline (`tests.yml`, `pylint.yml`) and the commit gate, so a green run means the commit will not be refused and the Python checks will not fail after the push. It does not run the Go gate (`make service-check`, below) or the artifact gate (`make dist-verify`, for packaging changes); those stay separate targets.
     ```bash
     make check
     ```

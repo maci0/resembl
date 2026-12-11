@@ -8,6 +8,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `make benchmarks SCRIPT=<name>` and `make fuzz FUZZER=<name>` now name
+  the missing script and the available ones before running anything,
+  instead of an interpreter file-not-found (for `fuzz`, after a full
+  `.venv-fuzz` sync). `make hygiene` without git on PATH likewise names
+  git instead of quoting `git: not found` three times, and
+  `make dist-verify` without uv names itself instead of the delegated
+  `make dist`. The `make check` help and CONTRIBUTING's checklist now
+  scope the claim to the Python pipeline, with the Go and artifact
+  gates named as the separate targets they are.
 - `make test` and `make coverage` now name the suites they skip (the
   PostgreSQL/MySQL and DuckDB integration tests, the Go half of the runtime
   attestation and the microbenchmarks) the way `make check` already did,

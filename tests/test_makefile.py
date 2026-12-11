@@ -1558,6 +1558,116 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("benchmarks/benchmark_scale.py", scaled.stdout)
         self.assertIn("--num-files 5000", scaled.stdout)
 
+    @unittest.skipIf(os.name == "nt", "the empty-PATH probes are POSIX shell runs")
+    def test_hygiene_names_missing_git(self) -> None:
+        """Without git on PATH, hygiene names git before quoting `git: not found`.
+
+        HYGIENE_FILES is a `$(shell git ls-files ...)` expansion, so a
+        git-less PATH cannot be guarded from inside the recipe alone:
+        make expands the variable while printing the recipe (and again
+        in the whitespace scan), so the shell's `git: not found` lines
+        precede any recipe guard however early it tests. The expansion
+        itself must stay silent on a missing git, leaving the guard's
+        named message as the only sentence that says what to install.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ)
+            env["PATH"] = directory
+            result = subprocess.run(
+                [make, "hygiene", f"SHELL={_which('sh')}"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, out)
+        self.assertIn("needs git", out)
+        self.assertNotIn("git: not found", out)
+
+    def test_benchmarks_names_missing_script(self) -> None:
+        """A SCRIPT naming no benchmarks/*.py fails by name, not Errno 2.
+
+        `python benchmarks/nope.py` read as a traceback from the
+        interpreter (`can't open file ... No such file`), with the
+        available scripts nowhere named, while `make fuzz` already
+        refused an empty FUZZERS list by name.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        result = subprocess.run(
+            [make, "benchmarks", "SCRIPT=nope.py", f"SHELL={_which('sh')}"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, out)
+        self.assertIn("benchmarks/nope.py", out)
+        self.assertIn("benchmark.py", out)
+        self.assertNotIn("can't open file", out)
+
+    def test_fuzz_names_missing_fuzzer_before_sync(self) -> None:
+        """A FUZZER naming no fuzzers/<name> fails before the .venv-fuzz sync.
+
+        The recipe synced the fuzz extra first and only then ran
+        `uv run ... ./fuzzers/nope.py`, so a typo cost a full extra
+        sync before the file-not-found, the same late failure the
+        empty-list guard exists to avoid.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        result = subprocess.run(
+            [make, "fuzz", "FUZZER=nope.py", "FUZZ_SECONDS=1", f"SHELL={_which('sh')}"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, out)
+        self.assertIn("fuzzers/nope.py", out)
+        self.assertNotIn("uv-sync", out)
+
+    @unittest.skipIf(os.name == "nt", "the empty-PATH probe is a POSIX shell run")
+    def test_dist_verify_names_itself_when_uv_missing(self) -> None:
+        """Without uv, dist-verify names dist-verify, not the delegated dist.
+
+        dist-verify delegates to `$(MAKE) dist`, whose sync prerequisite
+        printed `make dist needs uv ...`, so the contributor who ran
+        `make dist-verify` was told to re-run `make dist`.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ)
+            env["PATH"] = directory
+            result = subprocess.run(
+                [make, "dist-verify", f"SHELL={_which('sh')}"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, out)
+        self.assertIn("make dist-verify needs uv", out)
+
     def test_fuzz_names_empty_fuzzer_list(self) -> None:
         """With no fuzzers to run, `make fuzz` fails instead of passing vacuously.
 

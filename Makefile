@@ -1,6 +1,8 @@
 # Thin wrapper over the commands the project already uses.  Every target
 # runs a command documented in README.md / CONTRIBUTING.md and the same
-# command CI runs, so `make check` reproduces the pipeline locally.  It also
+# command CI runs, so `make check` reproduces the Python pipeline locally
+# (tests.yml's ty/ruff/black/pylint/pytest legs; the Go gate stays
+# `make service-check`, the artifact gate `make dist-verify`).  It also
 # runs the two file-hygiene checks the commit gate runs and CI does not (see
 # `hygiene`), so a green `make check` is a green commit.
 #
@@ -219,7 +221,7 @@ types:  ## Run ty over resembl/, tests/, fuzzers/ and benchmarks/
 # reaches the commit and still needs the check, while an ignored scratch
 # file a contributor never commits no longer fails a gate that claims to
 # reproduce the commit gate.
-HYGIENE_FILES = $(shell git ls-files --cached --others --exclude-standard '*.py' '*.md' '*.yml' '*.yaml' '*.toml' '*.cfg' '*.txt' '*.asm' '*.json' '*.go' '*.typed' '*.in' '*.lock' '*.sh' '*.mod' '*.sum' '*.example' '*Dockerfile*' '*dockerignore*' '*.version' 'LICENSE' 'NOTICE' 'brand-source.json' Makefile .pre-commit-config.yaml .gitattributes .gitignore .python-version)
+HYGIENE_FILES = $(shell git ls-files --cached --others --exclude-standard '*.py' '*.md' '*.yml' '*.yaml' '*.toml' '*.cfg' '*.txt' '*.asm' '*.json' '*.go' '*.typed' '*.in' '*.lock' '*.sh' '*.mod' '*.sum' '*.example' '*Dockerfile*' '*dockerignore*' '*.version' 'LICENSE' 'NOTICE' 'brand-source.json' Makefile .pre-commit-config.yaml .gitattributes .gitignore .python-version 2>/dev/null)
 
 # The pre-commit config runs trailing-whitespace and end-of-file-fixer over
 # every commit; no CI workflow runs them.  That leaves the commit gate and
@@ -233,7 +235,11 @@ HYGIENE_FILES = $(shell git ls-files --cached --others --exclude-standard '*.py'
 # The whitespace scan uses POSIX grep -E rather than ripgrep: `make check` is
 # the documented entry point on macOS, where ripgrep is not a system tool.
 hygiene:  ## Check the file hygiene the pre-commit hooks enforce (trailing whitespace, final newline)
-	@if [ -z "$(HYGIENE_FILES)" ]; then \
+	@if ! command -v git >/dev/null 2>&1; then \
+		echo "make hygiene needs git on PATH: the file list comes from"; \
+		echo "'git ls-files'. Install git and re-run 'make hygiene'."; exit 1; \
+	fi; \
+	if [ -z "$(HYGIENE_FILES)" ]; then \
 		echo "make hygiene needs git: 'git ls-files' returned nothing, so there is"; \
 		echo "nothing to check and the target would pass vacuously."; exit 1; \
 	fi; \
@@ -303,6 +309,11 @@ bench:  ## Run the microbenchmarks in tests/test_bench.py
 BENCH_ARGS ?=
 SCRIPT ?= benchmark.py
 benchmarks:  ## Run a benchmarks/ timing script (make benchmarks SCRIPT=benchmark_scale.py)
+	@if [ ! -f "benchmarks/$(SCRIPT)" ]; then \
+		echo "make benchmarks: benchmarks/$(SCRIPT) does not exist."; \
+		echo "Available scripts: $$(cd benchmarks && ls *.py 2>/dev/null | tr '\n' ' ')"; \
+		echo "Pass one as SCRIPT=<name>.py (default: benchmark.py)."; exit 1; \
+	fi
 	@$(UV_CHECK)
 	$(UV_RUN) python benchmarks/$(SCRIPT) $(BENCH_ARGS)
 
@@ -665,6 +676,11 @@ fuzz:  ## Fuzz every entry point for FUZZ_SECONDS, or one via FUZZER=<name> (ins
 		echo "make fuzz found no fuzzers to run (fuzzers/fuzz_*.py is empty"; \
 		echo "and FUZZER is unset), so it would pass having fuzzed nothing."; exit 1; \
 	fi
+	@if [ -n "$(FUZZER)" ] && [ ! -f "fuzzers/$(FUZZER)" ]; then \
+		echo "make fuzz: fuzzers/$(FUZZER) does not exist."; \
+		echo "Available fuzzers: $$(cd fuzzers && ls fuzz_*.py 2>/dev/null | tr '\n' ' ')"; \
+		echo "Pass one as FUZZER=<name>.py."; exit 1; \
+	fi
 	@$(UV_CHECK)
 	UV_PROJECT_ENVIRONMENT=.venv-fuzz $(UV_SYNC) --python 3.15.2 --locked --extra fuzz
 	@for f in $(if $(FUZZER),$(FUZZER),$(FUZZERS)); do \
@@ -675,7 +691,7 @@ fuzz:  ## Fuzz every entry point for FUZZ_SECONDS, or one via FUZZER=<name> (ins
 # The order mirrors .github/workflows/tests.yml and pylint.yml: the file
 # hygiene the commit gate enforces, then the static checks (cheap, fixable),
 # then the suite.
-check: sync  ## Run every check CI runs, plus the commit-gate file checks
+check: sync  ## Run the Python gate CI runs (hygiene, ty, ruff, black, pylint, pytest), plus the commit-gate file checks
 	@trap 'status=$$?; $(SKIP_NOTES); exit $$status' EXIT; \
 	$(MAKE) hygiene; \
 	$(MAKE) types; \
@@ -791,6 +807,7 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 # repository's scratch directory, so a failed comparison leaves nothing behind
 # in the tree a contributor would have to notice and delete.
 dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set against the declared deliverables
+	@$(UV_CHECK)
 	@$(MAKE) --no-print-directory dist
 	@# Declared deliverables, checked exactly (not a name pattern): the wheel
 	@# is resembl/ plus its dist-info metadata, nothing at any other top
