@@ -32,6 +32,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from unittest.mock import patch
 
 from benchmarks.benchmark import (
+    _require_measurable_elapsed,
     corpus_digest,
     require_find_work,
     require_imported_count,
@@ -348,7 +349,45 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
                 "num_buckets": 0,
                 "fingerprint_version": FINGERPRINT_VERSION,
                 "warnings": ["no LSH index — the next `find` builds it"],
+                "issues": [],
             },
+        ):
+            require_no_built_index({})
+
+    def test_cold_guard_refuses_nonstring_warnings_and_issues(self):
+        # Filtering warnings to strings let ``[123]`` pass as no
+        # unexpected warning, and ``issues`` was never read: a stale
+        # or unusable-banding document (expected_buckets=None,
+        # num_buckets=0, issues non-empty) passed as genuine cold, so
+        # the timed find would rebuild/load under the cold heading.
+        # Real ``verify`` always emits both keys (``db_verify``), so
+        # a missing/non-list ``issues`` refuses too.
+        base = {
+            "expected_buckets": None,
+            "num_buckets": 0,
+            "fingerprint_version": FINGERPRINT_VERSION,
+            "warnings": ["no LSH index — the next `find` builds it"],
+            "issues": [],
+        }
+        for payload in (
+            {**base, "warnings": [123]},
+            {**base, "warnings": [None]},
+            {**base, "issues": ["index may be stale"]},
+            {**base, "issues": None},
+            {key: value for key, value in base.items() if key != "issues"},
+            {**base, "warnings": [], "issues": ["stored LSH parameters have no usable banding"]},
+        ):
+            with self.subTest(payload=payload):
+                with patch("benchmarks.benchmark.run_json_command", return_value=payload):
+                    with self.assertRaisesRegex(RuntimeError, "cold.*refused"):
+                        require_no_built_index({})
+        # Genuine cold shapes still pass: the one expected warning
+        # with no issues, and no warnings at all with no issues.
+        with patch("benchmarks.benchmark.run_json_command", return_value=base):
+            require_no_built_index({})
+        with patch(
+            "benchmarks.benchmark.run_json_command",
+            return_value={**base, "warnings": []},
         ):
             require_no_built_index({})
 
@@ -362,6 +401,7 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             "num_buckets": 0,
             "fingerprint_version": FINGERPRINT_VERSION,
             "warnings": ["no LSH index — the next `find` builds it"],
+            "issues": [],
         }
         for payload in (
             {**base, "fingerprint_version": FINGERPRINT_VERSION - 1},
@@ -518,6 +558,24 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
                     ):
                         with self.assertRaisesRegex(RuntimeError, "not measurable"):
                             helper(["stats"], {})
+
+    def test_measurable_elapsed_refuses_bool_huge_and_nonnumeric(self):
+        """Bool/huge-int/non-numeric elapsed refuse by name.
+
+        ``True`` compared as ``1.0`` s and passed, ``math.isfinite``
+        on ``10**400`` raised ``OverflowError`` (and the percent
+        format print on that int raises the same), and a string
+        elapsed raised ``TypeError`` -- none of them the RuntimeError
+        verdict every other dead clock names. A measurable float
+        still passes.
+        """
+        for elapsed in (True, False, 10**400, "1", None):
+            with self.subTest(elapsed=elapsed):
+                with self.assertRaisesRegex(RuntimeError, "not measurable"):
+                    _require_measurable_elapsed(
+                        ["find"], elapsed
+                    )
+        _require_measurable_elapsed(["find"], 0.01)
 
     def test_minhash_footprint_refuses_no_stored_blob(self):
         """No stored blob means no average, never a printed ``0.0``.

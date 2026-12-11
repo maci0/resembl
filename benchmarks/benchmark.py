@@ -373,8 +373,23 @@ def _require_measurable_elapsed(command, elapsed) -> None:
     ``0.000s``, a figure a reader (and ``_timing_seconds``) must
     refuse as no measured work. Refusing at the helper, before any
     caller prints, keeps the dead figure from ever reaching output.
+    ``bool`` refuses by name (``True`` is ``1.0`` s, a caller bug
+    reading as a measured second), and the finiteness probe runs
+    only on floats: ``math.isfinite`` on a huge int raises
+    ``OverflowError`` where the verdict shape is this refusal.
     """
-    if elapsed <= 0 or not math.isfinite(elapsed) or elapsed < _MIN_MEASURABLE_ELAPSED_S:
+    measurable = (
+        not isinstance(elapsed, bool)
+        and isinstance(elapsed, (int, float))
+        and not (isinstance(elapsed, float) and not math.isfinite(elapsed))
+        # A huge int clears the floor exactly but no ``%.3f``/``%.4f``
+        # print can render it (OverflowError on conversion), so it is
+        # not a measurable figure either -- refuse by magnitude,
+        # never converting, as ``_import_rate_files_per_second`` does.
+        and not (isinstance(elapsed, int) and elapsed > 2**53)
+        and elapsed >= _MIN_MEASURABLE_ELAPSED_S
+    )
+    if not measurable:
         raise RuntimeError(f"'resembl {' '.join(command)}' timing is not measurable: {elapsed!r}s")
 
 
@@ -553,17 +568,26 @@ def require_no_built_index(extra_env) -> None:
 
     stored_version = payload.get("fingerprint_version")
     warnings = payload.get("warnings")
+    # A non-string warning is not the one expected ``no LSH index``
+    # string: filtering to strings only let ``[123]`` pass as no
+    # unexpected warning. ``issues`` decides the same way: verify
+    # exits 1 on a non-empty list, but ``run_json_command`` already
+    # raised there, so a document reaching here with issues names a
+    # stale/unusable index the cold figure must refuse, never pass.
     unexpected = (
-        [w for w in warnings if isinstance(w, str) and not w.startswith("no LSH index")]
+        [w for w in warnings if not (isinstance(w, str) and w.startswith("no LSH index"))]
         if isinstance(warnings, list)
         else ["<warnings missing or not a list>"]
     )
+    issues = payload.get("issues")
+    if not isinstance(issues, list) or issues:
+        unexpected = [*unexpected, f"<issues: {issues!r}>"]
     if not _is_exact_count(stored_version, FINGERPRINT_VERSION) or unexpected:
         raise RuntimeError(
             "benchmark 'cold' find refused: fingerprints need migration before "
             "the timed find "
             f"(verify fingerprint_version={stored_version!r}, "
-            f"expected {FINGERPRINT_VERSION}; warnings={warnings!r}); "
+            f"expected {FINGERPRINT_VERSION}; warnings={warnings!r}, issues={issues!r}); "
             "the timed find would reindex every row before rebuilding the "
             "index, so the cold figure would time a migration under the "
             "rebuild heading -- reindex or name a fresh database"
