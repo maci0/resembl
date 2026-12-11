@@ -275,13 +275,32 @@ def optimal_param(
     s_pos = threshold * (nodes + 1.0) / 2.0
     fp_weights = weights * (threshold / 2.0)
     match_prob = 1.0 - (1.0 - s_pos[:, None] ** rf[None, :]) ** bf[None, :]
-    fp = match_prob.T @ fp_weights
 
     # False negatives: similarity above threshold missing every band.
     s_neg = threshold + (1.0 - threshold) * (nodes + 1.0) / 2.0
     fn_weights = weights * ((1.0 - threshold) / 2.0)
     miss_prob = 1.0 - (1.0 - (1.0 - s_neg[:, None] ** rf[None, :]) ** bf[None, :])
-    fn = miss_prob.T @ fn_weights
 
-    best = int(np.argmin(fp * false_positive_weight + fn * false_negative_weight))
+    # Sum each candidate's terms with ``math.fsum`` instead of a BLAS
+    # matmul (``match_prob.T @ fp_weights``).  ``math.fsum`` returns the
+    # correctly rounded exact sum, so the comparison depends only on the
+    # terms, never on how a BLAS kernel or a SIMD reduction happened to
+    # reassociate them on this build.  The candidate order above is the
+    # documented tie order (b ascending, r ascending) and the winner is
+    # the first minimum, so a near-tie resolves identically on every
+    # build — the same drift ``minhash_jaccard_batch`` already avoids by
+    # counting in int64 instead of trusting a float reduction.  Callers
+    # cache the result, so the exact sum's cost is paid once per
+    # (threshold, num_perm) pair.
+    fp_terms = match_prob * fp_weights[:, None]
+    fn_terms = miss_prob * fn_weights[:, None]
+    errors = [
+        math.fsum(fp_terms[:, j].tolist()) * false_positive_weight
+        + math.fsum(fn_terms[:, j].tolist()) * false_negative_weight
+        for j in range(fp_terms.shape[1])
+    ]
+    best = 0
+    for index in range(1, len(errors)):
+        if errors[index] < errors[best]:
+            best = index
     return int(bs[best]), int(rs[best])

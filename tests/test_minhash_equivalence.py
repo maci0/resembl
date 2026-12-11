@@ -319,6 +319,72 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
 
         self.assertEqual(optimal_param(0.5, 128, 0.5, 0.5), _optimal_param(0.5, 128, 0.5, 0.5))
 
+    def test_matches_scalar_fsum_reference_and_keeps_first_on_ties(self):
+        """Vector errors equal an exact scalar reference; near-ties keep order.
+
+        ``optimal_param`` reduces each candidate's quadrature terms with
+        ``math.fsum`` (the correctly rounded exact sum) rather than a
+        BLAS matmul, whose reassociation is build-dependent.  Recompute
+        every candidate error with a plain-Python ``math.fsum`` scalar
+        loop — the reference the vector form must match — and require
+        the same winner, first minimum in (b ascending, r ascending)
+        order, across thresholds, permutation counts and weightings,
+        including the documented banding flip at 0.1406/0.1406009 and
+        the all-zero-errors tie (zero weights), which must keep the
+        first candidate.
+        """
+        import math
+
+        from resembl.minhash import _quad_nodes_weights
+
+        nodes, weights = _quad_nodes_weights()
+        node_list = nodes.tolist()
+        weight_list = weights.tolist()
+
+        def scalar_best(threshold, num_perm, w_fp, w_fn):
+            best_pair = None
+            best_err = None
+            for b in range(1, num_perm + 1):
+                for r in range(1, num_perm // b + 1):
+                    fp_terms = []
+                    fn_terms = []
+                    for node, weight in zip(node_list, weight_list, strict=True):
+                        s_pos = threshold * (node + 1.0) / 2.0
+                        s_neg = threshold + (1.0 - threshold) * (node + 1.0) / 2.0
+                        fp_terms.append(weight * (threshold / 2.0) * (1.0 - (1.0 - s_pos**r) ** b))
+                        fn_terms.append(
+                            weight
+                            * ((1.0 - threshold) / 2.0)
+                            * (1.0 - (1.0 - (1.0 - s_neg**r) ** b))
+                        )
+                    err = math.fsum(fp_terms) * w_fp + math.fsum(fn_terms) * w_fn
+                    if best_err is None or err < best_err:
+                        best_err = err
+                        best_pair = (b, r)
+            return best_pair
+
+        cases = [
+            (0.5, 128, 0.5, 0.5),
+            (0.1406, 128, 0.5, 0.5),
+            (0.1406009, 128, 0.5, 0.5),
+            (0.05, 64, 0.2, 0.8),
+            (0.37, 32, 0.9, 0.1),
+            (0.8, 16, 1.0, 0.0),
+            (0.5, 128, 0.0, 0.0),
+        ]
+        for threshold, num_perm, w_fp, w_fn in cases:
+            with self.subTest(threshold=threshold, num_perm=num_perm, w_fp=w_fp, w_fn=w_fn):
+                self.assertEqual(
+                    optimal_param(threshold, num_perm, w_fp, w_fn),
+                    scalar_best(threshold, num_perm, w_fp, w_fn),
+                )
+        # The documented near-tie flip itself: thresholds 9e-7 apart band
+        # differently, and each side must keep its own winner.
+        self.assertEqual(optimal_param(0.1406, 128, 0.5, 0.5), (59, 2))
+        self.assertEqual(optimal_param(0.1406009, 128, 0.5, 0.5), (58, 2))
+        # Exact tie (both weights zero): the first candidate wins.
+        self.assertEqual(optimal_param(0.5, 128, 0.0, 0.0), (1, 1))
+
     def test_rejects_non_finite_and_out_of_range_inputs(self):
         """NaN/inf thresholds or weights raise instead of returning (1, 1)."""
         for threshold in (float("nan"), float("inf"), -0.1, 1.1):
