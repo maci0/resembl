@@ -1573,7 +1573,9 @@ def fingerprints_need_reindex(session: Session, ngram_size: int, num_permutation
     return count != num_permutations
 
 
-def _hybrid_upper_bound(jaccard: float, jaccard_weight: float) -> float:
+def _hybrid_upper_bound(
+    jaccard: float, jaccard_weight: float, _lev_term: float | None = None
+) -> float:
     """Return the hybrid score at the maximum Levenshtein (100).
 
     Bit-identical to ``score_hybrid(jaccard, 100.0, jaccard_weight)`` for
@@ -1584,12 +1586,20 @@ def _hybrid_upper_bound(jaccard: float, jaccard_weight: float) -> float:
     The per-call argument validation is the only part dropped — the find
     ranking loop validates the weight once before the loop and feeds
     jaccards that are counts divided by ``num_perm`` (always in range).
+
+    ``_lev_term`` is the caller-hoisted ``100.0 * (1 - jaccard_weight)``
+    for a loop that scores many candidates at one weight: the term is a
+    pure function of the weight, hoisting it verbatim (same expression,
+    evaluated once) keeps every bit identical — regrouping the other
+    product as ``jaccard * (100 * weight)`` would not, so that product
+    stays ``jaccard * 100 * jaccard_weight`` here.
     """
     # The perfect-match snap mirrors ``score_hybrid``: at ``jaccard == 1``
     # this bound is the score of a lev=100 candidate, exactly 100.
     if jaccard == 1:
         return 100.0
-    result = (jaccard * 100 * jaccard_weight) + (100.0 * (1 - jaccard_weight))
+    lev_term = (100.0 * (1 - jaccard_weight)) if _lev_term is None else _lev_term
+    result = (jaccard * 100 * jaccard_weight) + lev_term
     return min(100.0, max(0.0, result))
 
 
@@ -1727,6 +1737,10 @@ def snippet_find_matches(
     # divided by ``num_perm`` (see ``minhash_jaccard_batch``), so they are
     # always finite and in [0, 1] and need no per-candidate re-validation.
     score_hybrid(0.0, 100.0, jaccard_weight)
+    # Hoisted verbatim: the bound's Levenshtein term depends only on the
+    # weight, fixed for this loop, so evaluating it once changes no bit
+    # (see ``_hybrid_upper_bound``); the jaccard product stays regroup-free.
+    _bound_lev_term = 100.0 * (1 - jaccard_weight)
     # ``jaccards.__getitem__`` is the lambda ``lambda i: jaccards[i]`` without
     # a Python call per candidate: same key values, same stable order under
     # ``reverse=True``, so the descending walk (and its tie-breaks) is
@@ -1738,7 +1752,8 @@ def snippet_find_matches(
         # Best possible hybrid in this batch cannot beat the current top-n.
         if (
             len(scored) >= top_n
-            and _hybrid_upper_bound(jaccards[batch[0]], jaccard_weight) < scored[0][0]
+            and _hybrid_upper_bound(jaccards[batch[0]], jaccard_weight, _bound_lev_term)
+            < scored[0][0]
         ):
             break
         full_rows = _snippets_by_checksums(session, [keys[i] for i in batch])
@@ -1750,7 +1765,10 @@ def snippet_find_matches(
             # Upper bound on hybrid = the score at the maximum Levenshtein
             # (100).  Candidates strictly below the current n-th best are
             # provably out and skip the fuzz.ratio call.
-            if len(scored) >= top_n and _hybrid_upper_bound(jaccard, jaccard_weight) < scored[0][0]:
+            if (
+                len(scored) >= top_n
+                and _hybrid_upper_bound(jaccard, jaccard_weight, _bound_lev_term) < scored[0][0]
+            ):
                 continue
             levenshtein = fuzz.ratio(query_string, snippet.code)
             # ``score_hybrid``'s arithmetic verbatim, clamp included: the
