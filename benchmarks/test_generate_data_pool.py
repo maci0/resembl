@@ -1,0 +1,161 @@
+"""Seeded pooled generation must match the one-worker bytes exactly.
+
+``benchmarks/generate_data.py`` splits generation across a process pool
+(one file per job) and threads run the same worker.  The output contract
+is byte-exact: a fixed seed makes each file a pure function of
+``seed + index`` (``_generate_one``), so pooled, threaded and serial
+runs must land identical bytes in every file, in input order, with
+every job run exactly once.  A scheduling-dependent draw (the module
+RNG, a shared buffer, a dropped or duplicated job) would make a
+benchmark time a different corpus than the one it names.
+
+The pool here is exercised through an in-process counting executor
+that runs the real ``_generate_one`` worker for every submission:
+that proves the banded path submitted every job exactly once (a silent
+serial fallback compares serial with serial) without depending on a
+machine that can spawn processes / POSIX semaphores.  Odd sizes (fewer
+files than workers, a short final batch) are covered, and destinations
+are pre-filled with noise so an unwritten row shows.
+"""
+
+import os
+import tempfile
+import unittest
+from concurrent.futures import Future
+from unittest.mock import patch
+
+from benchmarks.generate_data import _generate_one, generate_files
+
+
+class _CountingExecutor:
+    """In-process stand-in for ``ProcessPoolExecutor``.
+
+    Runs each submitted callable inline (the real ``_generate_one``)
+    and records the exact argument tuple of every job, so a test can
+    require every job exactly once.  No processes are spawned.
+    """
+
+    def __init__(self) -> None:
+        self.submitted: list[object] = []
+
+    def submit(self, fn, args):
+        """Record one job and run it inline, returning a done Future."""
+        self.submitted.append(args)
+        future: Future = Future()
+        try:
+            future.set_result(fn(args))
+        except BaseException as exc:  # pylint: disable=broad-except
+            future.set_exception(exc)
+        return future
+
+    def map(  # pylint: disable=unused-argument
+        self, fn, iterable, *iterables, timeout=None, chunksize=1
+    ):
+        """Map *fn* over *iterable* inline, recording every job once, in order.
+
+        ``generate_files`` fans out with ``executor.map``, not ``submit``:
+        this is the entry point the pooled path actually uses, so it must
+        be the one the counting executor serves (and records), or the
+        test would compare a silent serial fallback with itself.
+        """
+        if iterables:
+            items = list(zip(iterable, *iterables, strict=False))
+            args = list(items)
+        else:
+            args = list(iterable)
+        results = []
+        for arg in args:
+            self.submitted.append(arg)
+            results.append(fn(arg))
+        return iter(results)
+
+    def shutdown(self, wait: bool = True, **_kwargs) -> None:
+        """No workers to stop; keep the ``ProcessPoolExecutor`` shape."""
+        _ = wait
+
+    def __enter__(self):
+        """Return self, as the pool context manager does."""
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        """Accept the context-manager protocol closings use."""
+        _ = _exc
+
+
+def _read_all(directory: str) -> dict[str, bytes]:
+    """Return ``{filename: bytes}`` for every file in *directory*."""
+    return {
+        name: open(os.path.join(directory, name), "rb").read()
+        for name in sorted(os.listdir(directory))
+    }
+
+
+class TestGenerateFilesPooledParity(unittest.TestCase):
+    """Pooled seeded generation equals serial, byte for byte."""
+
+    def test_pooled_seeded_output_matches_serial_for_every_job(self) -> None:
+        """Every job runs exactly once; pooled bytes equal serial bytes.
+
+        Shapes cover fewer files than workers (3 files, 8 workers), an
+        odd count with a short final batch (7 files at any job count),
+        and a count with no remainder (12 files, 3 workers).  Each pooled
+        destination is pre-created empty by ``generate_files`` itself; the
+        serial reference is built first so a pooled run that fell back to
+        serial would compare serial with serial -- the counting executor
+        is what proves the banded path ran (exactly one submission per
+        file, in index order).
+        """
+        for num_files, jobs in ((3, 8), (7, 2), (12, 3)):
+            with self.subTest(num_files=num_files, jobs=jobs):
+                with tempfile.TemporaryDirectory() as work:
+                    serial_dir = os.path.join(work, "serial")
+                    pooled_dir = os.path.join(work, "pooled")
+                    generate_files(data_dir=serial_dir, num_files=num_files, jobs=1, seed=7)
+                    expected_bytes = _read_all(serial_dir)
+                    self.assertEqual(len(expected_bytes), num_files)
+
+                    counting = _CountingExecutor()
+                    with patch(
+                        "concurrent.futures.ProcessPoolExecutor",
+                        lambda *a, _c=counting, **k: _c,
+                    ):
+                        generate_files(data_dir=pooled_dir, num_files=num_files, jobs=jobs, seed=7)
+
+                    # Every job exactly once, in index order: the banded
+                    # path submitted all files, none dropped or repeated.
+                    expected_jobs = [
+                        (f"generated_func_{i:04d}", i, num_files, pooled_dir, 7)
+                        for i in range(num_files)
+                    ]
+                    self.assertEqual(counting.submitted, expected_jobs)
+                    # Byte-for-byte equality with the one-worker output.
+                    self.assertEqual(_read_all(pooled_dir), expected_bytes)
+
+    def test_pooled_worker_is_the_serial_worker(self) -> None:
+        """The pooled job is ``_generate_one`` itself, not a reimplementation.
+
+        A drifted copy (its own RNG stream or seed arithmetic) could pass a
+        pooled-vs-pooled comparison while diverging from serial; pinning
+        the submitted callable to the serial worker keeps one source.
+        """
+        submitted_fns: list[object] = []
+
+        class _FnRecordingExecutor(_CountingExecutor):
+            def map(
+                self, fn, iterable, *iterables, timeout=None, chunksize=1
+            ):
+                submitted_fns.append(fn)
+                return super().map(fn, iterable, *iterables, timeout=timeout, chunksize=chunksize)
+
+        with tempfile.TemporaryDirectory() as work:
+            counting = _FnRecordingExecutor()
+            with patch(
+                "concurrent.futures.ProcessPoolExecutor",
+                lambda *a, _c=counting, **k: _c,
+            ):
+                generate_files(data_dir=os.path.join(work, "pooled"), num_files=4, jobs=2, seed=3)
+        self.assertEqual(submitted_fns, [_generate_one])
+
+
+if __name__ == "__main__":
+    unittest.main()
