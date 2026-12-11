@@ -53,10 +53,23 @@ class TestTheme(unittest.TestCase):
         input score still arrives as ``hundredths / 100``, the same
         double a caller formatting to two decimals produces.
         """
+        # Tier counts and per-score tiers pin the whole sweep:
+        # green/yellow/red totals must match the thresholds exactly,
+        # and any mis-tiered interior score moves a count and fails
+        # its per-score assertion. Boundaries are pinned precisely
+        # in test_score_color_tiers.
+        counts = {"green": 0, "yellow": 0, "red": 0}
         for hundredths in range(10001):
             score = hundredths / 100
             expected = "green" if hundredths >= 8000 else "yellow" if hundredths >= 5000 else "red"
-            self.assertEqual(score_color(score), expected, f"score {score}")
+            actual = score_color(score)
+            self.assertEqual(actual, expected, f"score {score}")
+            counts[actual] += 1
+        strong_h = round(SCORE_STRONG * 100)
+        weak_h = round(SCORE_WEAK * 100)
+        self.assertEqual(counts["green"], 10001 - strong_h)
+        self.assertEqual(counts["yellow"], strong_h - weak_h)
+        self.assertEqual(counts["red"], weak_h)
 
     def test_score_color_nonfinite_and_out_of_range(self):
         """Non-finite / out-of-range scores clamp to the nearest tier.

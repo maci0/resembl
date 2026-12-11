@@ -17,6 +17,17 @@ from resembl import runtime_attestation, server
 from resembl.pinned_snapshot import index_digest
 
 
+def _pinned_body(httpd, digest, **overrides):
+    body = {
+        "query": "ret",
+        "index_sha256": digest,
+        "artifact_sha256": "a" * 64,
+        "generation": httpd.runtime_generation,
+    }
+    body.update(overrides)
+    return body
+
+
 def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monkeypatch):
     db = tmp_path / "index.db"
     manifest = tmp_path / "manifest.json"
@@ -49,14 +60,7 @@ def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monke
         def post():
             request = urllib.request.Request(
                 f"http://127.0.0.1:{httpd.server_address[1]}/find-pinned",
-                data=json.dumps(
-                    {
-                        "query": "ret",
-                        "index_sha256": expected,
-                        "artifact_sha256": "a" * 64,
-                        "generation": httpd.runtime_generation,
-                    }
-                ).encode(),
+                data=json.dumps(_pinned_body(httpd, expected)).encode(),
                 headers={"Content-Type": "application/json"},
             )
             try:
@@ -101,14 +105,7 @@ def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monke
             assert result[0]["index_sha256"] == expected
         request = urllib.request.Request(
             f"http://127.0.0.1:{httpd.server_address[1]}/find-pinned",
-            data=json.dumps(
-                {
-                    "query": "ret",
-                    "index_sha256": expected,
-                    "artifact_sha256": "a" * 64,
-                    "generation": httpd.runtime_generation,
-                }
-            ).encode(),
+            data=json.dumps(_pinned_body(httpd, expected)).encode(),
             headers={"Content-Type": "application/json"},
         )
         with pytest.raises(urllib.error.HTTPError) as exc:
@@ -144,14 +141,7 @@ def test_pinned_query_executes_real_engine(tmp_path, monkeypatch):
             digest = index_digest(session.connection())
         request = urllib.request.Request(
             f"http://127.0.0.1:{httpd.server_address[1]}/find-pinned",
-            data=json.dumps(
-                {
-                    "query": "ret",
-                    "index_sha256": digest,
-                    "artifact_sha256": "a" * 64,
-                    "generation": httpd.runtime_generation,
-                }
-            ).encode(),
+            data=json.dumps(_pinned_body(httpd, digest)).encode(),
             headers={"Content-Type": "application/json"},
         )
         with urllib.request.urlopen(request, timeout=10) as response:
@@ -187,14 +177,7 @@ def test_pinned_query_rejects_other_process_generation(tmp_path, monkeypatch):
             digest = index_digest(session.connection())
         request = urllib.request.Request(
             f"http://127.0.0.1:{httpd.server_address[1]}/find-pinned",
-            data=json.dumps(
-                {
-                    "query": "ret",
-                    "index_sha256": digest,
-                    "artifact_sha256": "a" * 64,
-                    "generation": "stale",
-                }
-            ).encode(),
+            data=json.dumps(_pinned_body(httpd, digest, generation="stale")).encode(),
             headers={"Content-Type": "application/json"},
         )
         with pytest.raises(urllib.error.HTTPError) as exc:
@@ -232,14 +215,7 @@ def test_warm_restart_rejects_previous_generation(tmp_path, monkeypatch):
             digest = index_digest(session.connection())
         request = urllib.request.Request(
             f"http://127.0.0.1:{second.server_address[1]}/find-pinned",
-            data=json.dumps(
-                {
-                    "query": "ret",
-                    "index_sha256": digest,
-                    "artifact_sha256": "a" * 64,
-                    "generation": old,
-                }
-            ).encode(),
+            data=json.dumps(_pinned_body(second, digest, generation=old)).encode(),
             headers={"Content-Type": "application/json"},
         )
         with pytest.raises(urllib.error.HTTPError) as exc:
@@ -410,17 +386,6 @@ def _request(httpd, path, body=None, method="POST"):
             return response.status, json.load(response), response.headers
     except urllib.error.HTTPError as exc:
         return exc.code, json.load(exc), exc.headers
-
-
-def _pinned_body(httpd, digest, **overrides):
-    body = {
-        "query": "ret",
-        "index_sha256": digest,
-        "artifact_sha256": "a" * 64,
-        "generation": httpd.runtime_generation,
-    }
-    body.update(overrides)
-    return body
 
 
 def test_runtime_generation_endpoint_reports_process_generation(pinned_server):

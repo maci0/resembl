@@ -21,6 +21,12 @@ import (
 // String/Shipped share), never against a warmed Shipped() call. Run
 // alone (`-run TestStringConcurrent`) this test is still the first caller.
 func TestStringConcurrent(t *testing.T) {
+	// One expected verdict for all goroutines: settings are immutable
+	// after start, so re-reading/re-scanning them per goroutine was
+	// 64 identical parses. Hoisted; the race pin (concurrent String/
+	// Shipped agreeing) is unchanged.
+	info, ok := debug.ReadBuildInfo()
+	wantShipped := shippedVerdict(raceEnabled, ok, info.Settings)
 	var wg sync.WaitGroup
 	for i := 0; i < 64; i++ {
 		wg.Add(1)
@@ -34,8 +40,6 @@ func TestStringConcurrent(t *testing.T) {
 			// Every goroutine must observe the one verdict
 			// shippedVerdict computes; before the Once existed two
 			// first callers could publish different verdicts.
-			info, ok := debug.ReadBuildInfo()
-			wantShipped := shippedVerdict(raceEnabled, ok, info.Settings)
 			if Shipped() != wantShipped {
 				t.Errorf("concurrent Shipped() = %v, want %v for line %q", Shipped(), wantShipped, got)
 			}
