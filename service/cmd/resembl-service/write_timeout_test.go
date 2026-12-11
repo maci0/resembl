@@ -141,3 +141,45 @@ func TestReadHeaderTimeoutNeverExceedsRequestTimeout(t *testing.T) {
 		t.Fatalf("judged %d read-header-timeout cases, want 3 (table truncated?)", judged)
 	}
 }
+
+// TestShutdownDrainCoversRequestTimeout pins the shutdown drain
+// window against the per-request timeout: main()'s drain context was
+// a fixed 30s, so with -timeout=1h a SIGTERM landing mid-query cut
+// the in-flight request at 30s -- Shutdown returned on the expired
+// drain context and the process exited with most of the handler's
+// budget unused, contradicting the drain-instead-of-kill contract.
+// The drain must cover at least one full per-request timeout, and
+// keep the historical 30s floor for shorter timeouts.
+func TestShutdownDrainCoversRequestTimeout(t *testing.T) {
+	judged := 0
+	for _, tc := range []struct {
+		timeout string
+		want    time.Duration
+	}{
+		{"1s", 30 * time.Second},
+		{"30s", 30 * time.Second},
+		{"1h", time.Hour},
+	} {
+		judged++
+		server, engine, err := newServer(args(t, map[string]string{
+			"listen": "127.0.0.1:9", "timeout": tc.timeout,
+		}))
+		if engine != nil {
+			defer engine.CloseIdleConnections()
+		}
+		if err != nil {
+			t.Fatalf("timeout %s rejected: %v", tc.timeout, err)
+		}
+		if got := shutdownDrainTimeout(server); got != tc.want {
+			t.Fatalf(
+				"timeout %s: drain %v, want %v (covers the per-request timeout, floored at 30s)",
+				tc.timeout, got, tc.want,
+			)
+		}
+	}
+	// Vacuity guard, as above: pin the three judged windows so a
+	// truncated table cannot pass on no drain bound at all.
+	if judged != 3 {
+		t.Fatalf("judged %d shutdown-drain cases, want 3 (table truncated?)", judged)
+	}
+}

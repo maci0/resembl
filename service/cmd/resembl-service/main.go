@@ -47,7 +47,7 @@ func main() {
 		// leaving the operator no way to force-quit short of SIGKILL.
 		// stop is idempotent, so the deferred stop in main stays safe.
 		stop()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownDrainTimeout(server))
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			log.Printf("shutdown error: %v", err)
@@ -206,6 +206,23 @@ func newServer(args []string) (*http.Server, *service.PinnedSQLiteEngine, error)
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}, engine, nil
+}
+
+// shutdownDrainTimeout bounds the graceful Shutdown in main. The
+// floor is the historical fixed 30s; the drain must also cover one
+// full per-request timeout (server.ReadTimeout carries the -timeout
+// flag verbatim), or a timeout above 30s would cut an in-flight
+// query at 30s with most of its handler budget unused -- Shutdown
+// returns on the expired drain context and main exits mid-query,
+// contradicting the drain-instead-of-kill contract in main. No
+// addition is involved, so a near-max ReadTimeout cannot wrap: the
+// result is one of the two operands, and context.WithTimeout's
+// timer accepts the full duration range.
+func shutdownDrainTimeout(server *http.Server) time.Duration {
+	if server.ReadTimeout > 30*time.Second {
+		return server.ReadTimeout
+	}
+	return 30 * time.Second
 }
 
 // isLoopbackListen reports whether address binds only loopback. An empty

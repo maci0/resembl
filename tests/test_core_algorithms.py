@@ -966,8 +966,16 @@ class TestConcurrentMinHashFolds(unittest.TestCase):
                                 continue
                             probe = MinHash(num_perm=num_perm)
                             probe.update_batch(band)
+                            # ``any``, not ``all``: the purpose is that
+                            # the band moved the digest off the all-max
+                            # sentinel a skipped fold would leave.  A
+                            # lane whose permuted hash lands on
+                            # ``0xFFFFFFFF`` is a legitimate folded
+                            # value (the hash is masked to 32 bits), so
+                            # requiring every lane below the sentinel
+                            # would false-fail a correct fold.
                             self.assertTrue(
-                                all(int(value) < (1 << 32) - 1 for value in probe.digest()),
+                                any(int(value) < (1 << 32) - 1 for value in probe.digest()),
                                 "band leaves a sentinel lane; a skipped fold would hide",
                             )
                         for use_batch in (False, True):
