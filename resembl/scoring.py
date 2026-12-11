@@ -850,10 +850,18 @@ def cfg_extract(code: str) -> dict:
         # '#', and NasmLexer recognizes both, so a '#' comment must be cut
         # here too: a commented-out '#foo:' line would otherwise be read as
         # a label and split the block, changing every CFG-derived score.
-        cut = min(
-            (i for i in (line.find(";"), line.find("#")) if i >= 0),
-            default=-1,
-        )
+        # Earliest of the two comment markers, with the same -1 for
+        # neither: the generator+min per line cost more than the two
+        # finds they wrap.  The '#' search stops at the ';' when there
+        # is one, since a '#' at or after it cannot be the earlier cut.
+        semi = line.find(";")
+        if semi < 0:
+            cut = line.find("#")
+        elif semi == 0:
+            cut = 0
+        else:
+            hash_pos = line.find("#", 0, semi)
+            cut = semi if hash_pos < 0 else hash_pos
         if cut >= 0:
             line = line[:cut].strip()
         if not line:

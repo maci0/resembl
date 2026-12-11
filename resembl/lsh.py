@@ -742,9 +742,13 @@ def band_buckets(packed: bytes, num_perm: int, b: int, r: int) -> list[str]:
             f"Corrupt banding: {b} bands of {r} values need {b * r} of "
             f"{num_perm} permutation values."
         )
-    step = 4 * r
-    base = 8
-    return [packed[base + i * step : base + (i + 1) * step].hex() for i in range(b)]
+    # One hex pass over the used range, then chunk: every band key is the
+    # same bytes the per-band slice+hex produced (hex is per-byte, so
+    # chunking the joined encoding at 8*r chars rejoins exactly), and the
+    # index build pays one .hex() call per snippet instead of b.
+    width = 8 * r
+    encoded = packed[8 : 8 + b * width].hex()
+    return [encoded[i * width : (i + 1) * width] for i in range(b)]
 
 
 class ResemblLSH:
