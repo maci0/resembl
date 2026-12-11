@@ -232,8 +232,32 @@ def _isa_level_is_shipped(var: str, value: str) -> bool:
 
 
 def _unquote(value: str) -> str:
-    """Strip one matching pair of surrounding quotes, if present."""
-    value = value.strip().rstrip(",")
+    """Normalize one scanned level value to the value the runner sets.
+
+    Surrounding whitespace and one matching pair of quotes come off.
+    A YAML trailing comment comes off too: in a block mapping
+    (``GOAMD64: v1 # pinned``) the parser sets ``v1``, so judging
+    the comment as part of the level refused the shipped pin --
+    while the flow spelling of the same assignment
+    (``{GOAMD64: v1}``) tokenized at the space and read shipped.
+    The comment cut is a space followed by ``#`` outside quotes
+    (``v1#x`` keeps its ``#``, and a quoted ``"v1 # x"`` keeps the
+    ``#`` inside the quotes); a quoted scalar followed by a comment
+    (``"v1" # pinned``) keeps only the quoted part. Inline shell
+    tokens carry no whitespace, so the cut never fires there.
+    """
+    value = value.strip()
+    if len(value) >= 2 and value[0] in "\"'":
+        closing = value.find(value[0], 1)
+        if closing != -1:
+            remainder = value[closing + 1 :].strip()
+            if not remainder or remainder.startswith("#"):
+                return value[1:closing]
+    else:
+        comment = value.find(" #")
+        if comment != -1:
+            value = value[:comment].rstrip()
+    value = value.rstrip(",")
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
         return value[1:-1]
     return value
@@ -546,6 +570,50 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
                 self.assertEqual(_unquote(value), expected[1])
         self.assertEqual(_GO_ASSIGN_RE.findall('  "XGOAMD64": v3\n'), [])
 
+    def test_yaml_trailing_comment_is_not_part_of_the_level(self):
+        """A block-mapping trailing comment is not part of the value.
+
+        YAML sets ``v1`` for ``GOAMD64: v1 # pinned`` (the comment
+        follows a separation space), so the block scan must judge
+        ``v1`` -- judging ``v1 # pinned`` refused the shipped pin
+        while the flow spelling ``{GOAMD64: v1}``, tokenized at the
+        space, read shipped: the same assignment, two verdicts. A
+        ``#`` with no preceding space stays in the value
+        (``v1#x``), and a ``#`` inside quotes stays in the quoted
+        value (``"v1 # x"``), exactly as YAML parses them; a widened
+        level stays widened behind its comment. Planted fault:
+        keeping the comment in the judged value makes every shipped
+        case below read widened and this test fails.
+        """
+        shipped = {
+            "  GOAMD64: v1 # pinned\n": ("GOAMD64", "v1"),
+            '  GOAMD64: "v1" # pinned\n': ("GOAMD64", "v1"),
+            "  GOAMD64: 'v1' # pinned\n": ("GOAMD64", "v1"),
+            '  GOEXPERIMENT: "" # empty\n': ("GOEXPERIMENT", ""),
+            "  GOARM: 007 # pinned\n": ("GOARM", "007"),
+        }
+        for text, expected in shipped.items():
+            with self.subTest(text=text):
+                matches = _GO_ASSIGN_RE.findall(text)
+                self.assertEqual(len(matches), 1, text)
+                _indent, var, value = matches[0]
+                self.assertEqual(var, expected[0])
+                self.assertEqual(_unquote(value), expected[1])
+                self.assertTrue(_isa_level_is_shipped(var, _unquote(value)), text)
+        widened = {
+            "  GOAMD64: v3 # pinned\n": ("GOAMD64", "v3"),
+            '  GOAMD64: "v1 # not a comment"\n': ("GOAMD64", "v1 # not a comment"),
+            "  GOAMD64: v1#notcomment\n": ("GOAMD64", "v1#notcomment"),
+            "  GOEXPERIMENT: simd # c\n": ("GOEXPERIMENT", "simd"),
+        }
+        for text, expected in widened.items():
+            with self.subTest(text=text):
+                matches = _GO_ASSIGN_RE.findall(text)
+                self.assertEqual(len(matches), 1, text)
+                _indent, var, value = matches[0]
+                self.assertEqual((var, _unquote(value)), expected)
+                self.assertFalse(_isa_level_is_shipped(var, _unquote(value)), text)
+
     def test_padded_numeric_levels_name_the_shipped_level(self):
         """Leading-zero spellings of a numeric level are that level.
 
@@ -824,13 +892,24 @@ class TestSuiteIsolation(unittest.TestCase):
             passed = _PASSED_RE.search(result.stdout)
             self.assertIsNotNone(passed, result.stdout + result.stderr)
             assert passed is not None
-            self.assertEqual(int(passed.group(1)), 1, result.stdout + result.stderr)
+            # Counts compare as zero-stripped digit strings, never via
+            # ``int()`` (the ``_isa_level_is_shipped`` convention): a
+            # digit run past ``int``'s conversion limit raised
+            # ``ValueError`` instead of failing this assertion with
+            # the subprocess output attached.
+            self.assertEqual(passed.group(1).lstrip("0") or "0", "1", result.stdout + result.stderr)
             skipped = _SKIPPED_RE.search(result.stdout)
             if skipped is not None:
-                self.assertEqual(int(skipped.group(1)), 0, result.stdout + result.stderr)
+                self.assertEqual(
+                    skipped.group(1).lstrip("0") or "0",
+                    "0",
+                    result.stdout + result.stderr,
+                )
             failed = _FAILED_RE.search(result.stdout)
             if failed is not None:
-                self.assertEqual(int(failed.group(1)), 0, result.stdout + result.stderr)
+                self.assertEqual(
+                    failed.group(1).lstrip("0") or "0", "0", result.stdout + result.stderr
+                )
             with closing(sqlite3.connect(user_db)) as connection:
                 names = [row[0] for row in connection.execute("SELECT names FROM snippet")]
             self.assertEqual(names, ['["users_own_routine"]'])
