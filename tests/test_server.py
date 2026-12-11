@@ -440,12 +440,14 @@ class TestServerMode(_ServeTestCase):
         # The rejected value must not leave a cached fingerprint template.
         self.assertNotIn(absurd, _MINHASH_TEMPLATES)
 
-        # The lower bound is enforced by the same check.
+        # The lower bound is enforced by the same check: pin its message,
+        # not just the envelope, or a different refusal (e.g. the banding
+        # check) answering for num_permutations=1 would pass unnoticed.
         low_status, low_payload = _post_json_status(
             port, "/find", {"query": "mov eax, 5", "num_permutations": 1}
         )
         self.assertEqual(low_status, 400)
-        self.assertIn("error", low_payload)
+        self.assertIn("num_permutations must be between 2 and", low_payload["error"])
 
     def test_serve_bind_failure_disposes_engine(self):
         """A failed bind releases the startup engine instead of leaking it.
@@ -596,7 +598,10 @@ class TestServerMode(_ServeTestCase):
                             response = connection.getresponse()
                             payload = json.loads(response.read())
                             self.assertEqual(response.status, 400)
-                            self.assertIn("error", payload)
+                            # Exact envelope: a different 400 (e.g. the
+                            # body parser's) would also carry "error" yet
+                            # not close the framing-violation path.
+                            self.assertEqual(payload, {"error": "bad request framing"})
                             self.assertTrue(response.will_close)
                         finally:
                             connection.close()
@@ -1430,7 +1435,11 @@ class TestServerMode(_ServeTestCase):
         )
         self.assertEqual(len(payload["results"]), 2)
         self.assertIn("lsh_candidates", payload["results"][0])
-        self.assertIn("error", payload["results"][1])
+        # Pin the refusal reason: any error string (even a leaked internal
+        # message, the failure test_error_payloads_do_not_leak_internal_text
+        # guards elsewhere) passes a bare assertIn, so the malformed-query
+        # branch could drift to a wrong message unnoticed.
+        self.assertEqual(payload["results"][1].get("error"), "query must be a string")
 
     def test_find_batch_rejects_non_list_queries(self):
         """A non-list 'queries' value answers 400 JSON, not per-char finds."""
@@ -1738,7 +1747,9 @@ class TestServerMode(_ServeTestCase):
         except urllib.error.HTTPError as exc:
             status, payload = exc.code, json.loads(exc.read())
         self.assertEqual(status, 403)
-        self.assertIn("error", payload)
+        # Exact envelope: the sibling legacy-path test pins this payload
+        # byte-for-byte; a bare assertIn would pass a wrong refusal reason.
+        self.assertEqual(payload, {"error": "host not allowed"})
 
     def test_custom_loopback_bind_accepts_only_its_configured_ip(self):
         """A bound loopback literal works without admitting sibling addresses."""

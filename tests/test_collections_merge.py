@@ -1007,6 +1007,21 @@ class TestModelMethods(BaseDBTest):
         all_cols = Collection.get_all(self.session)
         self.assertEqual(len(all_cols), 2)
 
+    def test_collection_get_all_limit_bounds(self):
+        """get_all caps at *limit* and a non-positive limit returns nothing.
+
+        The ``limit <= 0`` guard is the boundary: without it the capped
+        query would hand the backend a LIMIT 0/-1 clause (SQLite treats
+        a negative LIMIT as unbounded, returning every collection for a
+        caller that asked for none).
+        """
+        for name in ("c", "a", "b"):
+            collection_create(self.session, name)
+        self.assertEqual([c.name for c in Collection.get_all(self.session)], ["a", "b", "c"])
+        self.assertEqual([c.name for c in Collection.get_all(self.session, 2)], ["a", "b"])
+        self.assertEqual(Collection.get_all(self.session, 0), [])
+        self.assertEqual(Collection.get_all(self.session, -1), [])
+
     def test_snippet_version_get_by_checksum(self):
         """SnippetVersion.get_by_checksum should return versions newest first."""
         snippet = require_value(snippet_add(self.session, "func", "NOP"))

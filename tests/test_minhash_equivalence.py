@@ -768,5 +768,84 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
                 MinHash(num_perm=cast("Any", num_perm))
 
 
+# pylint: disable=protected-access  # state-restore tests pin the private lock identity
+class TestMinHashStateRestore(unittest.TestCase):
+    """Pickle/deepcopy restore must rebuild a usable, independent lock.
+
+    ``MinHash`` carries a ``threading.Lock`` for its fold; locks are
+    unpicklable and uncopyable, so ``__getstate__``/``__setstate__`` and
+    ``__deepcopy__`` exist to rebuild one.  Nothing else exercised them:
+    a restore that kept the pickled lock reference, shared ``hashvalues``
+    between clone and original, or replaced a live instance's lock
+    (splitting exclusion in two, per the ``__setstate__`` docstring)
+    would pass every digest test above while corrupting concurrent
+    folds or aliasing two fingerprints.
+    """
+
+    def _seeded(self) -> MinHash:
+        """A fingerprint folded over two items, digest pinned by caller."""
+        m = MinHash(num_perm=128, seed=3)
+        m.update(b"alpha")
+        m.update_batch([b"beta", b"gamma"])
+        return m
+
+    def test_pickle_roundtrip_restores_digest_and_fresh_lock(self) -> None:
+        """A restored instance folds identically and owns its own lock."""
+        import pickle
+
+        original = self._seeded()
+        before = original.digest().copy()
+        restored = pickle.loads(pickle.dumps(original))
+        np.testing.assert_array_equal(restored.digest(), before)
+        self.assertIsNot(restored._lock, original._lock)
+        # The restored instance is independently foldable: the same next
+        # item lands it on the same digest as folding the original.
+        restored.update(b"delta")
+        original.update(b"delta")
+        np.testing.assert_array_equal(restored.digest(), original.digest())
+
+    def test_deepcopy_is_independent_of_original(self) -> None:
+        """A deep copy shares neither lock nor lanes with its source."""
+        import copy
+
+        original = self._seeded()
+        before = original.digest().copy()
+        clone = copy.deepcopy(original)
+        np.testing.assert_array_equal(clone.digest(), before)
+        self.assertIsNot(clone._lock, original._lock)
+        self.assertIsNot(clone.hashvalues, original.hashvalues)
+        clone.update(b"delta")
+        # Folding the clone must not move the original's digest.
+        np.testing.assert_array_equal(original.digest(), before)
+
+    def test_setstate_into_live_instance_retains_its_lock(self) -> None:
+        """Restoring into a live instance keeps the existing lock object.
+
+        Replacing it would split exclusion: a thread holding the old lock
+        and one taking the new lock would fold concurrently against one
+        ``hashvalues`` snapshot and the last rebind would discard lanes.
+        """
+        original = self._seeded()
+        before = original.digest().copy()
+        lock = original._lock
+        original.__setstate__(original.__getstate__())
+        self.assertIs(original._lock, lock)
+        np.testing.assert_array_equal(original.digest(), before)
+
+    def test_setstate_drops_legacy_lock_spellings(self) -> None:
+        """A legacy state carrying ``_permutations_lock`` restores lock-free state."""
+        original = self._seeded()
+        before = original.digest().copy()
+        state = dict(original.__getstate__())
+        state["_permutations_lock"] = object()
+        restored = MinHash.__new__(MinHash)
+        restored.__setstate__(state)
+        np.testing.assert_array_equal(restored.digest(), before)
+        self.assertFalse(hasattr(restored, "_permutations_lock"))
+        # A fresh lock exists, so the restored instance can fold.
+        restored.update(b"delta")
+        self.assertTrue(hasattr(restored, "_lock"))
+
+
 if __name__ == "__main__":
     unittest.main()
