@@ -356,6 +356,93 @@ class TestMinHashTemplateBound(BaseScalingTest):
         self.assertEqual(rebuilt.hashvalues.tolist(), expected.hashvalues.tolist())
 
 
+class TestTemplateCloneParity(BaseScalingTest):
+    """Template-cloned ``minhash_new`` lanes equal a fresh ``MinHash``.
+
+    ``minhash_new`` clones a cached template's permutation tables and
+    all-max lanes instead of drawing fresh ones; the exact-output
+    contract is that the clone is byte-identical to a directly
+    constructed ``MinHash(num_perm, seed=MINHASH_SEED)``.  The scoped
+    pins only proved the warm path does not re-draw:
+    ``test_minhash_new_reuses_materialized_template`` asserts a length,
+    and the eviction pin compares two clones against each other, so a
+    shared/truncated/wrong-seed copy (or a clone folding through a
+    shared array) ships green.  Compare every lane as integer bits
+    against the fresh-draw reference on edge items (empty input,
+    maximal bytes, a duplicate), through both scalar ``update`` and
+    batched ``update_batch``, at odd/boundary widths (2 is the
+    packed-format floor, 97 is non-dyadic, 4096 is the cap).
+    """
+
+    def test_template_clone_lanes_match_fresh_draw(self):
+        """Clone digests/permutations equal fresh lanes; no aliasing."""
+        from resembl.minhash import MinHash
+        from resembl.scoring import MINHASH_SEED, minhash_new
+
+        items = [b"", b"\xff" * 32, b"MOV EAX, 1", b"cpuid", b"MOV EAX, 1"]
+        for num_perm in (2, 3, 97, NUM_PERMUTATIONS, 4096):
+            with self.subTest(num_perm=num_perm):
+                template_clone = minhash_new(num_perm)
+                fresh = MinHash(num_perm=num_perm, seed=MINHASH_SEED)
+                # Non-vacuity: the tables must differ across lanes, or
+                # an all-equal table would pass trivially.
+                self.assertNotEqual(
+                    template_clone.permutations[0].tolist(),
+                    template_clone.permutations[1].tolist(),
+                    f"num_perm={num_perm}: permutation lanes collapsed",
+                )
+                batched = minhash_new(num_perm)
+                for item in items:
+                    template_clone.update(item)
+                    fresh.update(item)
+                batched.update_batch(items)
+                fresh_digest = fresh.digest().tolist()
+                self.assertEqual(
+                    template_clone.digest().tolist(),
+                    fresh_digest,
+                    f"num_perm={num_perm}: scalar fold diverged from fresh draw",
+                )
+                self.assertEqual(
+                    batched.digest().tolist(),
+                    fresh_digest,
+                    f"num_perm={num_perm}: batch fold diverged from fresh draw",
+                )
+                self.assertEqual(
+                    template_clone.permutations[0].tolist(),
+                    fresh.permutations[0].tolist(),
+                    f"num_perm={num_perm}: permutation-a diverged (template copy fault)",
+                )
+                self.assertEqual(
+                    template_clone.permutations[1].tolist(),
+                    fresh.permutations[1].tolist(),
+                    f"num_perm={num_perm}: permutation-b diverged (template copy fault)",
+                )
+                # The template must stay at the all-max sentinel, and a
+                # fresh clone must not alias its arrays.  Checked on a
+                # fresh clone before any fold: ``update`` rebinds
+                # ``hashvalues`` via ``np.minimum``, so an aliased clone
+                # that has already folded no longer shares the array.
+                pristine = minhash_new(num_perm)
+                self.assertEqual(
+                    pristine.digest().tolist(),
+                    [2**32 - 1] * num_perm,
+                    f"num_perm={num_perm}: template mutated through a clone",
+                )
+                fresh_clone = minhash_new(num_perm)
+                fresh_clone.hashvalues[0] = 0
+                perm_a, perm_b = fresh_clone.permutations
+                pristine_a, pristine_b = pristine.permutations
+                self.assertIsNot(perm_a, pristine_a)
+                self.assertIsNot(perm_b, pristine_b)
+                self.assertEqual(perm_a.tolist(), pristine_a.tolist())
+                self.assertEqual(perm_b.tolist(), pristine_b.tolist())
+                self.assertEqual(
+                    minhash_new(num_perm).digest().tolist(),
+                    [2**32 - 1] * num_perm,
+                    f"num_perm={num_perm}: in-place write moved the template",
+                )
+
+
 class TestBatchConsistency(BaseScalingTest):
     """code_create_minhash_batch must agree with code_create_minhash."""
 
