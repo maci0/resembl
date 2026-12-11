@@ -181,7 +181,12 @@ def _build_rows(fdp: atheris.FuzzedDataProvider) -> list[tuple]:
                 _code_value(fdp),
                 _blob_value(fdp),
                 _nonempty_text_value(fdp),
-                _text_value(fdp) if fdp.ConsumeBool() else None,
+                # ``ck_snippet_collection_len`` caps collection at 128
+                # chars (the declared ``String(128)``); a longer draw
+                # would fail at INSERT -- a harness crash, not a digest
+                # verdict.  Truncate to the schema bound, keeping the
+                # fuzzed head.
+                _text_value(fdp)[:128] if fdp.ConsumeBool() else None,
             )
         )
     return rows
@@ -567,6 +572,21 @@ def _test_value(fdp: atheris.FuzzedDataProvider) -> None:
     _check_encoded(value, encoded)
 
 
+def _placed_row_present(connection, candidate) -> bool:
+    """Return whether *candidate* landed where ``_test_digest_locked`` placed it.
+
+    NaN stores as NULL in the nullable ``collection`` column; every
+    other placed shape stores in ``app_meta`` under ``fuzz-key``.
+    """
+    if isinstance(candidate, float) and math.isnan(candidate):
+        row = connection.exec_driver_sql(
+            "SELECT collection FROM snippet WHERE checksum = 'fuzz-checksum'"
+        ).fetchone()
+        return row is not None and len(row) == 1 and row[0] is None
+    row = connection.exec_driver_sql("SELECT value FROM app_meta WHERE key = 'fuzz-key'").fetchone()
+    return row is not None and len(row) == 1
+
+
 def _test_digest(fdp: atheris.FuzzedDataProvider) -> None:
     """Drive ``index_digest`` over a real database holding fuzzed rows.
 
@@ -636,14 +656,18 @@ def _test_digest_locked(fdp: atheris.FuzzedDataProvider) -> None:
     # through silently, so the digest below is never read as having
     # hashed a candidate that was never inserted.
     placed = False
-    if candidate is None or isinstance(candidate, (list, dict, tuple, object)):
+    if candidate is None or not isinstance(candidate, (int, float, str, bytes, memoryview)):
         pass  # No SQLite storage form: nothing to place (see above).
     elif isinstance(candidate, float) and math.isnan(candidate):
-        # SQLite stores NaN as NULL, so the placed value reads back
-        # as ``["null", None]`` -- the NULL arm of the encoder.
+        # SQLite stores NaN as NULL, but ``app_meta.value`` is NOT NULL,
+        # so no row can carry it -- the NULL arm of the encoder is
+        # reached from a nullable column instead (``snippet.collection``).
+        # Routing NaN here (not into ``app_meta``) keeps the placed-row
+        # proof honest: the insert below cannot fail NOT NULL, and the
+        # digest still hashes a real NULL the candidate produced.
         connection.exec_driver_sql(
-            "INSERT INTO app_meta (key, value) VALUES (?, ?)",
-            ("fuzz-key", candidate),
+            "UPDATE snippet SET collection = ? WHERE checksum = 'fuzz-checksum'",
+            (candidate,),
         )
         placed = True
     elif isinstance(candidate, memoryview):
@@ -670,10 +694,7 @@ def _test_digest_locked(fdp: atheris.FuzzedDataProvider) -> None:
     else:  # pragma: no cover - _encoder_value returns only the shapes above
         raise AssertionError(f"unplaceable candidate shape: {type(candidate).__name__}")
     if placed:
-        stored = connection.exec_driver_sql(
-            "SELECT value FROM app_meta WHERE key = 'fuzz-key'"
-        ).fetchone()
-        assert stored is not None and len(stored) == 1, "placed app_meta row did not store"
+        assert _placed_row_present(connection, candidate), "placed row did not store"
 
     # Past the Inf branch every row this input placed is schema-typed,
     # so the digest must answer: a refusal here fails instead of
