@@ -78,6 +78,20 @@ _TOKEN_COUNTS: dict[str, tuple[tuple[int, int], int]] = {}
 # file I/O or tokenization.
 _CORPUS_LOCK = threading.Lock()
 
+# Serializes the save/set/restore of ``core._FIND_RAW_CANDIDATE_CHUNK``
+# in the raw-find test below.  ``_find_candidate_raw_jaccards`` reads
+# that module global on every chunk iteration, so two overlapping
+# save/set/call/restore sequences interleave destructively: the second
+# saver captures the first's test value as its "original", each caller
+# then runs at the other's chunk size, and the later restore leaves the
+# first's test value published permanently (the shipped 256 lost).
+# Holding this lock for the whole save/call/restore -- the one place
+# lock scope must cover a call -- keeps each sweep at its own chunk
+# size and restores the shipped value; a concurrent production find
+# still reads whatever chunk the holder published, but never a torn
+# save/restore pairing.
+_CHUNK_LOCK = threading.Lock()
+
 
 def _stat_key(name: str) -> tuple[int, int]:
     """``(size, mtime_ns)`` stamp validating one corpus file's cache entry."""
@@ -947,31 +961,37 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             for key, text in zip(ordered_keys, texts, strict=True):
                 self.assertEqual(stored_code_by_key[key], text)
             expected_ordered_bits = expected_bits
-            # pylint: disable-next=protected-access
-            original: int = core_module._FIND_RAW_CANDIDATE_CHUNK
-            try:
-                for chunk_size in (1, 3, 5, original):
-                    with self.subTest(chunk_size=chunk_size):
-                        # pylint: disable-next=protected-access
-                        core_module._FIND_RAW_CANDIDATE_CHUNK = chunk_size
-                        keys, jaccards = _find_candidate_raw_jaccards(
-                            session, ordered_keys, query, 0.0, 3, 128
-                        )
-                        self.assertEqual(
-                            keys,
-                            ordered_keys,
-                            "every candidate exactly once, in order",
-                        )
-                        self.assertEqual(_float_bits(jaccards), expected_ordered_bits)
-                core_module._FIND_RAW_CANDIDATE_CHUNK = 3  # pylint: disable=protected-access
-                keys, jaccards = _find_candidate_raw_jaccards(
-                    session, ordered_keys, query, 1.0, 3, 128
-                )
-                self.assertEqual(_float_bits(jaccards), _float_bits([1.0]))
-                self.assertEqual(keys, [ordered_keys[0]])
-            finally:
+            # The whole save/call/restore runs under _CHUNK_LOCK: the
+            # chunk global is read by the callee per iteration, so a
+            # release between set and restore lets an overlapping
+            # sequence capture this test's value as its "original" and
+            # permanently publish it (see _CHUNK_LOCK above).
+            with _CHUNK_LOCK:
                 # pylint: disable-next=protected-access
-                core_module._FIND_RAW_CANDIDATE_CHUNK = original
+                original: int = core_module._FIND_RAW_CANDIDATE_CHUNK
+                try:
+                    for chunk_size in (1, 3, 5, original):
+                        with self.subTest(chunk_size=chunk_size):
+                            # pylint: disable-next=protected-access
+                            core_module._FIND_RAW_CANDIDATE_CHUNK = chunk_size
+                            keys, jaccards = _find_candidate_raw_jaccards(
+                                session, ordered_keys, query, 0.0, 3, 128
+                            )
+                            self.assertEqual(
+                                keys,
+                                ordered_keys,
+                                "every candidate exactly once, in order",
+                            )
+                            self.assertEqual(_float_bits(jaccards), expected_ordered_bits)
+                    core_module._FIND_RAW_CANDIDATE_CHUNK = 3  # pylint: disable=protected-access
+                    keys, jaccards = _find_candidate_raw_jaccards(
+                        session, ordered_keys, query, 1.0, 3, 128
+                    )
+                    self.assertEqual(_float_bits(jaccards), _float_bits([1.0]))
+                    self.assertEqual(keys, [ordered_keys[0]])
+                finally:
+                    # pylint: disable-next=protected-access
+                    core_module._FIND_RAW_CANDIDATE_CHUNK = original
 
 
 if __name__ == "__main__":
