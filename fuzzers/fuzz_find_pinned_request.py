@@ -129,6 +129,10 @@ _QUERIES: tuple[Any, ...] = (
 
 _GENERATION = "fuzz-generation"
 
+#: An ``index_sha256`` is 64 lowercase hex digits, compiled once instead
+#: of re-parsing the pattern on every gate check.
+_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+
 
 def _digest(fdp: atheris.FuzzedDataProvider) -> str:
     """Return a fuzzer-chosen digest spelling."""
@@ -269,7 +273,7 @@ def _run_case(body: dict[str, Any], manifest: str | None) -> None:
         assert not verified
         return
     expected = body.get("index_sha256")
-    if not isinstance(expected, str) or re.fullmatch("[0-9a-f]{64}", expected) is None:
+    if not isinstance(expected, str) or _DIGEST_RE.fullmatch(expected) is None:
         # Only a digest the snapshot could produce reaches the fence.
         assert status == 400 and not verified, f"digest {expected!r} answered {status}"
         return

@@ -41,6 +41,7 @@ a near-miss magic or an implausible count, raw junk bytes, and
 Seeds come from the documented packed shape, not from captured traffic.
 """
 
+import os
 import re
 import struct
 import sys
@@ -65,6 +66,18 @@ _INTERESTING_COUNTS = (0, 1, 2, 3, 4, 8, 16, 64, 127, 128, 129, 1024, 4096, 4097
 #: A band key is lowercase hex: one pre-compiled check instead of a
 #: per-character Python generator over ``8 * r`` characters per key.
 _HEX_KEY_RE = re.compile(r"[0-9a-f]*")
+
+#: Permutation count of ``_CONTROL``, derived once: re-deriving it from
+#: the blob length per call recomputed a constant.
+_CONTROL_NUM_PERM = ((len(_CONTROL) - 8) // 4 if _CONTROL else 0) or 128
+
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+#: Bytewise ``^ 0xFF`` table: ``bytes.translate`` inverts a tail in C
+#: instead of a Python generator over every payload byte per input.
+_INVERT_TABLE = bytes(range(255, -1, -1))
 
 
 def _build_blob(fdp: atheris.FuzzedDataProvider) -> bytes:
@@ -101,7 +114,7 @@ def _build_blob(fdp: atheris.FuzzedDataProvider) -> bytes:
         return MINHASH_MAGIC + struct.pack(">I", num_perm) + fdp.ConsumeBytes(4 * num_perm)
     # A valid fingerprint whose count was rewritten: the header
     # count disagrees with the number the caller passes below.
-    num_perm = ((len(_CONTROL) - 8) // 4 if _CONTROL else 0) or 128
+    num_perm = _CONTROL_NUM_PERM
     return MINHASH_MAGIC + struct.pack(">I", num_perm + fdp.ConsumeIntInRange(-4, 4)) + _CONTROL[8:]
 
 
@@ -172,13 +185,13 @@ def _check_band_buckets(blob: bytes, fdp: atheris.FuzzedDataProvider) -> None:
 
 def _check_tail_ignored(fdp: atheris.FuzzedDataProvider) -> None:
     """Assert the tail past ``b * r`` does not change the keys."""
-    num_perm = ((len(_CONTROL) - 8) // 4 if _CONTROL else 0) or 128
+    num_perm = _CONTROL_NUM_PERM
     threshold = fdp.ConsumeIntInRange(0, 100) / 100.0
     b_value, r_value = banding_params(threshold, num_perm)
     if b_value * r_value >= num_perm:
         return  # No ignored tail to compare.
     used = 8 + 4 * b_value * r_value
-    extended = _CONTROL[:used] + bytes(value ^ 0xFF for value in _CONTROL[used:])
+    extended = _CONTROL[:used] + _CONTROL[used:].translate(_INVERT_TABLE)
     assert band_buckets(_CONTROL, num_perm, b_value, r_value) == band_buckets(
         extended, num_perm, b_value, r_value
     ), "an ignored tail changed the bucket keys"
@@ -192,6 +205,12 @@ def _check_control() -> None:
     valid split would pass on those inputs alone.  ``(4, 5)`` over
     the control blob's 128 permutations is the documented shape.
     """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
     keys = band_buckets(_CONTROL, 128, 4, 5)
     assert len(keys) == 4 and all(
         len(key) == 40 for key in keys

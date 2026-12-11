@@ -39,6 +39,7 @@ owns and deletes.
 """
 
 import json
+import os
 import sys
 import threading
 
@@ -155,6 +156,11 @@ def _check_snippet_names(stored: str) -> list[str]:
     return names
 
 
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
 def _check_control() -> None:
     """Assert fixed well-formed rows read back, every run.
 
@@ -168,6 +174,12 @@ def _check_control() -> None:
     those inputs alone while ``get_by_name``/search never reached
     an accepted row.
     """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
     control = Snippet(checksum="fuzz-checksum", code="ret", names='["ret"]', minhash=b"", tags="[]")
     try:
         decoded = control.name_list

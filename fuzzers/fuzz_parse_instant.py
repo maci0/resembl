@@ -34,10 +34,16 @@ and raw junk strings.  Seeds come from the documented timestamp
 shape, not from captured traffic.
 """
 
+import os
 import sys
 from datetime import UTC
 
 import atheris
+
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
 
 with atheris.instrument_imports():
     from resembl.models import parse_instant, timestamp_normalize
@@ -98,14 +104,20 @@ def _check_control() -> None:
     well-formed instant (or normalized it to a different moment)
     would pass on those inputs alone.
     """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
+
     parsed = parse_instant("2024-06-01T10:00:00+05:30")
     assert parsed is not None, "control instant was refused"
-    assert (
-        timestamp_normalize("2024-06-01T10:00:00+05:30") == "2024-06-01T04:30:00+00:00"
-    ), "control normalization drifted"
+    normalized = timestamp_normalize("2024-06-01T10:00:00+05:30")
+    assert normalized == "2024-06-01T04:30:00+00:00", "control normalization drifted"
     assert parse_instant("2024-06-01T10:00:00Z") is not None, "control instant was refused"
     assert (
-        timestamp_normalize("2024-06-01T10:00:00+05:30") == "2024-06-01T04:30:00+00:00"
+        normalized == "2024-06-01T04:30:00+00:00"
     ), "control instant normalized to a different moment"
     assert parse_instant("2024-06-01") is None, "control non-instant was accepted"
 

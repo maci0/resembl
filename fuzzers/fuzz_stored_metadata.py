@@ -41,6 +41,7 @@ traffic.
 """
 
 import json
+import os
 import sys
 
 import atheris
@@ -143,6 +144,11 @@ def _check_list(raw: str) -> list[str] | None:
     return result
 
 
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
 def _check_control() -> None:
     """Assert fixed well-formed values pair, every run.
 
@@ -153,6 +159,12 @@ def _check_control() -> None:
     and a reader that refused every value (or a paired reader that
     always answered ``None``) would pass on those inputs alone.
     """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
     assert _string_list_or_none('["ret"]') == ["ret"], "control names column was refused"
     assert _check_list('["ret"]') == ["ret"], "control list was refused"
 

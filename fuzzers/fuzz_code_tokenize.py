@@ -19,12 +19,18 @@ Only ``UnicodeDecodeError`` from ``ConsumeUnicode`` is expected
 itself is a bug the fuzzer can see.
 """
 
+import os
 import sys
 
 import atheris
 
 with atheris.instrument_imports():
     from resembl.scoring import code_tokenize
+
+
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
 
 
 def _check_control() -> None:
@@ -35,6 +41,12 @@ def _check_control() -> None:
     answered ``[]`` for every text would pass on token-empty fuzzed
     text and genuinely empty inputs alone.
     """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
     assert code_tokenize("mov eax, 1", normalize=False) == [
         "MOV",
         "EAX",

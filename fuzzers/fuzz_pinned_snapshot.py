@@ -44,6 +44,7 @@ the documented snapshot shape, not from captured traffic.
 import hashlib
 import json
 import math
+import os
 import random
 import sys
 import threading
@@ -209,8 +210,24 @@ def _check_rows(rows: list[tuple]) -> None:
         assert tampered_digest != digest, "tamper did not change the snapshot digest"
 
 
+#: Pid of the process that has proved ``_check_blob_vs_text`` (see
+#: ``_check_blob_vs_text``): the two row sets are fixed, so the proof
+#: cannot change between inputs.
+_BLOB_VS_TEXT_PID = -1
+
+
 def _check_blob_vs_text() -> None:
-    """A blob and the text with the same bytes hash differently."""
+    """A blob and the text with the same bytes hash differently.
+
+    The two row sets are fixed constants, so their digests are too:
+    the proof runs once per process (the ``_CONTROL_PID`` pattern in
+    ``fuzz_config_file.py`` -- a forked child has a new pid and
+    re-proves it) instead of re-hashing two databases per input.
+    """
+    global _BLOB_VS_TEXT_PID  # pylint: disable=global-statement
+    if os.getpid() == _BLOB_VS_TEXT_PID:
+        return
+    _BLOB_VS_TEXT_PID = os.getpid()
     try:
         blob_digest = _rows_digest([("c", "[]", "ret", b"ab", "[]", None)])
         text_digest = _rows_digest([("c", "[]", "ret", "ab", "[]", None)])

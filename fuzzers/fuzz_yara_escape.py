@@ -40,6 +40,7 @@ or junk bytes.  Nothing is copied from production traffic.
 """
 
 import json
+import os
 import re
 import sys
 
@@ -175,9 +176,13 @@ def _matched_bytes(text: str) -> bytes:
     """The bytes a rule for *text* must match.
 
     A lone surrogate has no UTF-8 form and becomes ``?`` by design;
-    everything else must survive.
+    everything else must survive.  (One join and one encode instead of
+    a per-character encode: same bytes, the surrogatepass here is a
+    no-op because surrogates were already replaced.)
     """
-    return b"".join(b"?" if 0xD800 <= ord(ch) <= 0xDFFF else ch.encode("utf-8") for ch in text)
+    return "".join("?" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text).encode(
+        "utf-8", errors="surrogatepass"
+    )
 
 
 def _check_escape(text: str) -> None:
@@ -235,6 +240,11 @@ def _check_filename(name: str) -> None:
         assert not stem.endswith((" ", ".")), f"trailing dot/space: {stem!r}"
 
 
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
 def _check_control() -> None:
     """Assert fixed escape and filename outputs, every run.
 
@@ -242,6 +252,12 @@ def _check_control() -> None:
     an empty escape round-trips only empty text, and a fixed stem is
     on-policy for every input.
     """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
     assert _yara_string_escape('a"b\\c\nd') == 'a\\"b\\\\c\\nd', "control YARA escape drifted"
     assert _export_safe_filename("../evil") == "__evil", "control filename sanitization drifted"
     assert _export_safe_filename("ret") == "ret", "control safe filename was rewritten"

@@ -42,6 +42,7 @@ traffic.
 
 import csv
 import io
+import os
 import sys
 
 import atheris
@@ -254,6 +255,11 @@ def _check_display(text: str) -> None:
         ), f"control survived _display: {text!r} -> {displayed!r}"
 
 
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
 def _check_control() -> None:
     """Assert fixed sanitizers keep safe text and neutralize markup.
 
@@ -261,6 +267,12 @@ def _check_control() -> None:
     every input would pass: an empty string carries no control and
     no markup, so every invariant holds vacuously.
     """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
     assert _csv_safe("plain") == "plain", "control safe cell was altered"
     assert _csv_safe("=1+1") == "'=1+1", "control formula cell was not guarded"
     assert terminal_text_clean("plain text") == "plain text", "control terminal text drifted"

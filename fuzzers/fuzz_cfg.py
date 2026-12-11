@@ -33,6 +33,7 @@ from the committed corpus shapes, plus raw unicode and junk bytes.
 """
 
 import math
+import os
 import sys
 
 import atheris
@@ -116,6 +117,11 @@ def _check_graph(graph: dict) -> None:
     assert num_edges == sum(len(s) for s in adj.values()), "num_edges disagrees with adj"
 
 
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
 def _check_control() -> None:
     """Assert fixed texts extract and score as documented, every run.
 
@@ -127,6 +133,12 @@ def _check_control() -> None:
     asserts alone, as would a splitter that collapsed every text to
     the empty graph on fuzzed texts that never reach a second block.
     """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
     assert cfg_extract("") == {
         "num_blocks": 0,
         "num_edges": 0,

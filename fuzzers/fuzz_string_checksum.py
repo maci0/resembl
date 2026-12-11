@@ -19,12 +19,18 @@ itself is a bug the fuzzer can see.
 """
 
 import hashlib
+import os
 import sys
 
 import atheris
 
 with atheris.instrument_imports():
     from resembl.scoring import string_checksum, string_normalize
+
+
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
 
 
 def _check_control() -> None:
@@ -35,6 +41,12 @@ def _check_control() -> None:
     answered a fixed digest for every text would pass on inputs
     that never reach the definition check.
     """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
     assert (
         string_checksum("ret")
         == hashlib.sha256(

@@ -246,8 +246,36 @@ def _check_missing_and_directory(tmp: str) -> None:
     assert _export_manifest_read(dir_path) == set(), "directory manifest did not disable pruning"
 
 
-def _check_control(tmp: str) -> None:
-    """Assert fixed well-formed manifests read back, every run.
+#: The control's own directory, built once per process (see
+#: ``_control_dir``): the fixed manifests it writes never change, so
+#: re-writing and re-reading them on every input spent the run on
+#: filesystem work instead of on the readers.
+_CONTROL_DIR: str | None = None
+_CONTROL_PID = -1
+#: Whether the fixed control has run in this process: a forked child
+#: re-runs it against its own fresh directory (new pid).
+_CONTROL_DONE_PID = -1
+
+
+def _control_dir() -> str:
+    """Return this process's control directory, creating it on first use.
+
+    The pid is re-checked on every call: libFuzzer's ``-fork`` pool
+    forks workers after import, and a child inheriting its parent's
+    directory would share the control files with it, so a changed pid
+    mints a fresh directory (the ``_config_path`` pattern in
+    ``fuzz_config_file.py``).
+    """
+    global _CONTROL_DIR, _CONTROL_PID  # pylint: disable=global-statement
+    pid = os.getpid()
+    if _CONTROL_DIR is None or pid != _CONTROL_PID:
+        _CONTROL_DIR = tempfile.mkdtemp(prefix=f"resembl-fuzz-control-{pid}-")
+        _CONTROL_PID = pid
+    return _CONTROL_DIR
+
+
+def _check_control() -> None:
+    """Assert fixed well-formed manifests read back, once per process.
 
     Most fuzzed documents are malformed and take the empty/skip
     answers; without this control an export reader that answered
@@ -256,11 +284,21 @@ def _check_control(tmp: str) -> None:
     documented answers for a missing or malformed manifest, which
     is most fuzzed bytes, so readers that always answered empty
     (disabling pruning/reuse/verification) would pass alone.
+
+    The asserts run once per process (guarded by ``_CONTROL_DONE_PID``,
+    the fork-safe pid pattern of ``_config_path`` in
+    ``fuzz_config_file.py``): the fixed manifests cannot change
+    between inputs.  A child forked after the parent's check has a
+    new pid and re-runs it against its own directory.
     """
-    # Isolated subdirectory: callers share ``tmp`` and later checks
-    # assume no manifest is present there.
-    control_dir = os.path.join(tmp, "control")
-    os.mkdir(control_dir)
+    global _CONTROL_DONE_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_DONE_PID:
+        return
+    _CONTROL_DONE_PID = os.getpid()
+    # Isolated directory (``_control_dir``): per-input checks share no
+    # state with it, and ``_check_missing_and_directory`` needs its own
+    # empty ``tmp``, so the control stays out of both.
+    control_dir = _control_dir()
     with open(os.path.join(control_dir, _EXPORT_MANIFEST_NAME), "wb") as fh:
         fh.write(b'["a.yara", "b.yara"]')
     assert _export_manifest_read(control_dir) == {
@@ -289,12 +327,11 @@ def _check_control(tmp: str) -> None:
 
 def test_one_input(data):
     fdp = atheris.FuzzedDataProvider(data)
-    # The control needs its own directory: ``_check_missing_and_
-    # directory`` asserts the readers see an EMPTY directory first.
-    with tempfile.TemporaryDirectory() as control_tmp:
-        _check_control(control_tmp)
+    # The fixed control runs once per process (``_check_control``);
+    # only the per-input temp directory is minted here, and it must
+    # start empty for ``_check_missing_and_directory``.
+    _check_control()
     with tempfile.TemporaryDirectory() as tmp:
-        _check_control(tmp)
         raw = _build_document(fdp)
         # An oversized document is a length-check case, not a parser
         # case; keep the corpus on the interesting side of the guards.

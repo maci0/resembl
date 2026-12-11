@@ -30,6 +30,7 @@ of a crash:
   (``chunk_size=1``) and raw float64 bits (``-0.0`` lanes included).
 """
 
+import os
 import struct
 import sys
 import threading
@@ -65,6 +66,18 @@ _INTERESTING_COUNTS = (0, 1, 2, 3, 4, 8, 16, 64, 127, 128, 129, 1024, 4095, 4096
 
 #: A count far past ``MAX_NUM_PERM``: only its header is ever built.
 _OVERSIZED_COUNT = 1 << 20
+
+#: Permutation count of ``_CONTROL``, read once: ``minhash_num_perm``
+#: re-validated the fixed blob's header twice per input.
+_CONTROL_NUM_PERM = minhash_num_perm(_CONTROL)
+
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+#: Bytewise ``^ 0xFF`` table: ``bytes.translate`` inverts the payload
+#: in C instead of a Python generator over every byte per input.
+_INVERT_TABLE = bytes(range(255, -1, -1))
 
 
 def _payload(fdp: atheris.FuzzedDataProvider, length: int) -> bytes:
@@ -145,7 +158,13 @@ def _check_control() -> None:
     in ``test_one_input``; without this control a reader that
     refused every blob would pass on those inputs alone.
     """
-    num_perm = minhash_num_perm(_CONTROL)
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
+    num_perm = _CONTROL_NUM_PERM
     assert len(_CONTROL) == 8 + 4 * num_perm, "control blob header disagrees with its length"
     assert minhash_pack(minhash_unpack(_CONTROL)) == _CONTROL, "control blob does not round-trip"
 
@@ -178,7 +197,7 @@ def test_one_input(data):
     # scored nothing (or accepted a bool chunk size as 1) cannot pass
     # on the non-empty lanes below.
     assert minhash_jaccard_batch(candidate, []) == [], "empty batch did not answer empty"
-    if num_perm == minhash_num_perm(_CONTROL):
+    if num_perm == _CONTROL_NUM_PERM:
         for bad_chunk in (True, 0, -1, 1.5):
             try:
                 # ty: ignore[invalid-argument-type] - probing the runtime guard
@@ -199,7 +218,7 @@ def test_one_input(data):
     # Blobs of different permutation counts are not comparable: that is a
     # ValueError by contract, in both the scalar and the batched path, and
     # the fuzzer must not read a count mismatch as a crash.
-    if num_perm != minhash_num_perm(_CONTROL):
+    if num_perm != _CONTROL_NUM_PERM:
         for comparison in (
             lambda: minhash_jaccard(candidate, _CONTROL),
             lambda: minhash_jaccard_batch(candidate, [_CONTROL]),
@@ -230,7 +249,7 @@ def test_one_input(data):
     # nontrivial lane even when ``candidate`` is the control itself, as
     # the control-payload mode makes it: the three lanes then cover a
     # partial, self and zero match rather than three self-scores.
-    zeroed = MINHASH_MAGIC + _CONTROL[4:8] + bytes(value ^ 0xFF for value in _CONTROL[8:])
+    zeroed = MINHASH_MAGIC + _CONTROL[4:8] + _CONTROL[8:].translate(_INVERT_TABLE)
     candidates = [_CONTROL, candidate, bytes(flipped), zeroed]
     expected = [minhash_jaccard(candidate, c) for c in candidates]
     expected_bits = [struct.pack(">d", value) for value in expected]
