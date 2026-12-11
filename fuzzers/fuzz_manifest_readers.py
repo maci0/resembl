@@ -234,24 +234,44 @@ def _check_missing_and_directory(tmp: str) -> None:
 
 
 def _check_control(tmp: str) -> None:
-    """Assert fixed well-formed manifests are accepted, every run.
+    """Assert fixed well-formed manifests read back, every run.
 
-    Without this control an export reader that answered the empty
-    set (and a backup reuse that answered ``None``) for every input
-    would pass: both are the documented answers for a missing or
-    malformed manifest, which is most fuzzed bytes.
+    Most fuzzed documents are malformed and take the empty/skip
+    answers; without this control an export reader that answered
+    the empty set (disabling pruning) and a backup reuse that
+    answered ``None`` for every input would pass: both are the
+    documented answers for a missing or malformed manifest, which
+    is most fuzzed bytes, so readers that always answered empty
+    (disabling pruning/reuse/verification) would pass alone.
     """
-    with open(os.path.join(tmp, _EXPORT_MANIFEST_NAME), "wb") as fh:
+    # Isolated subdirectory: callers share ``tmp`` and later checks
+    # assume no manifest is present there.
+    control_dir = os.path.join(tmp, "control")
+    os.mkdir(control_dir)
+    with open(os.path.join(control_dir, _EXPORT_MANIFEST_NAME), "wb") as fh:
         fh.write(b'["a.yara", "b.yara"]')
-    assert _export_manifest_read(tmp) == {"a.yara", "b.yara"}, "control export manifest was refused"
+    assert _export_manifest_read(control_dir) == {
+        "a.yara",
+        "b.yara",
+    }, "control export manifest was refused"
+    with open(os.path.join(control_dir, _EXPORT_MANIFEST_NAME), "wb") as fh:
+        fh.write(json.dumps(["ret.yara"]).encode())
+    assert _export_manifest_read(control_dir) == {"ret.yara"}, "control export manifest was refused"
     backup_name = "assembly-20200101T000000Z.db"
-    with open(os.path.join(tmp, backup_name), "wb") as fh:
+    with open(os.path.join(control_dir, backup_name), "wb") as fh:
         fh.write(b"x")
-    with open(os.path.join(tmp, _db_backup_manifest_name(backup_name)), "wb") as fh:
+    with open(os.path.join(control_dir, _db_backup_manifest_name(backup_name)), "wb") as fh:
         fh.write(b'{"content_hash": "abc123", "num_snippets": 1}')
-    assert _db_backup_reuse(tmp, "abc123") == os.path.join(
-        tmp, backup_name
+    assert _db_backup_reuse(control_dir, "abc123") == os.path.join(
+        control_dir, backup_name
     ), "control backup manifest was not reused"
+    _check_backup_reuse(
+        json.dumps({"content_hash": "control-hash", "num_snippets": 1}).encode(), control_dir
+    )
+    result = db_verify_backup(None, os.path.join(control_dir, "assembly-20200101T000000Z.db"))
+    assert isinstance(result, dict) and isinstance(
+        result.get("ok"), bool
+    ), f"control verify drifted: {result!r}"
 
 
 def test_one_input(data):
@@ -261,6 +281,7 @@ def test_one_input(data):
     with tempfile.TemporaryDirectory() as control_tmp:
         _check_control(control_tmp)
     with tempfile.TemporaryDirectory() as tmp:
+        _check_control(tmp)
         raw = _build_document(fdp)
         # An oversized document is a length-check case, not a parser
         # case; keep the corpus on the interesting side of the guards.

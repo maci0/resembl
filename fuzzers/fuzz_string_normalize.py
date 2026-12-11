@@ -29,10 +29,13 @@ with atheris.instrument_imports():
 def _check_control() -> None:
     """Assert fixed text normalizes as documented, every run.
 
-    Without this control a normalizer that answered ``""`` for every
-    input would pass the fixed-point assert on its own output.
+    ``ConsumeUnicode`` can raise ``UnicodeDecodeError`` before any
+    normalize assert runs; without this control a normalizer that
+    answered ``""`` for every text would pass the fixed-point
+    assert on its own output and on empty inputs alone.
     """
     assert string_normalize("mov eax, 1") == "mov eax , 1", "control normalization drifted"
+    assert string_normalize("MOV EAX, 1") == "MOV EAX , 1", "control normalize drifted"
 
 
 def test_one_input(data):

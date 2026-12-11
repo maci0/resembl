@@ -117,16 +117,38 @@ def _check_graph(graph: dict) -> None:
 
 
 def _check_control() -> None:
-    """Assert fixed graphs extract and score as documented, every run.
+    """Assert fixed texts extract and score as documented, every run.
 
-    Without this control an extractor that answered the empty graph
-    (and a similarity that answered ``1.0``) for every input would
-    pass the well-formedness and self-similarity asserts alone.
+    ``cfg_extract`` answers a well-formed empty graph for empty
+    text and a one-block graph for ``"ret"``, and ``cfg_similarity``
+    is symmetric there; without this an extractor that answered the
+    empty graph (or a similarity that answered ``1.0``) for every
+    input would pass the well-formedness and self-similarity
+    asserts alone, as would a splitter that collapsed every text to
+    the empty graph on fuzzed texts that never reach a second block.
     """
+    assert cfg_extract("") == {
+        "num_blocks": 0,
+        "num_edges": 0,
+        "block_sizes": [],
+        "adj": {},
+    }, "control empty extraction drifted"
+    assert cfg_extract("ret")["num_blocks"] == 1, "control single-block extraction drifted"
     graph = cfg_extract("foo:\n mov eax, 1\n jmp foo\nret")
     assert graph["num_blocks"] == 2 and graph["num_edges"] == 1, f"control graph drifted: {graph!r}"
     other = cfg_extract("mov eax, 1\nret")
     assert cfg_similarity(graph, other) < 1.0, "control similarity collapsed to self-score"
+    graph = cfg_extract("foo:\nmov eax, 1\njmp bar\nbar:\nret")
+    other = cfg_extract("ret")
+    assert graph["num_blocks"] == 2 and graph["adj"] == {
+        0: [1],
+        1: [],
+    }, f"control two-block extraction drifted: {graph!r}"
+    similarity = cfg_similarity(graph, other)
+    assert (
+        math.isfinite(similarity) and 0.0 < similarity < 1.0
+    ), f"control similarity drifted: {similarity!r}"
+    assert cfg_similarity(other, graph) == similarity, "control similarity is not symmetric"
 
 
 def test_one_input(data):

@@ -29,12 +29,19 @@ with atheris.instrument_imports():
 def _check_control() -> None:
     """Assert fixed text fingerprints distinctly per branch, every run.
 
-    Length and determinism alone pass for a construction that hashed
-    nothing; the two branches must also disagree on this text.
+    ``ConsumeUnicode`` can raise ``UnicodeDecodeError`` before any
+    digest assert runs; without this control a construction that
+    answered an empty/short digest for an ordinary text would pass
+    on inputs that never reach the length check, and length alone
+    passes for a construction that hashed nothing: the two branches
+    must also disagree on this text.
     """
     normalized = code_create_minhash("mov eax, 1", normalize=True).digest()
     plain = code_create_minhash("mov eax, 1", normalize=False).digest()
     assert len(normalized) == NUM_PERMUTATIONS, "control digest drifted"
+    assert (
+        len(code_create_minhash("mov eax, 1").digest()) == NUM_PERMUTATIONS
+    ), "control digest drifted"
     assert not (normalized == plain).all(), "control branches collapsed to one fingerprint"
 
 

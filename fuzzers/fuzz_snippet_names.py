@@ -147,12 +147,17 @@ def _check_snippet_names(stored: str) -> list[str]:
 
 
 def _check_control() -> None:
-    """Assert a fixed stored name list reads back, every run.
+    """Assert fixed well-formed rows read back, every run.
 
-    Without this control a decoder that refused every value would
-    pass here: ``_check_snippet_names`` returns ``[]`` on refusal
-    and the database asserts are then conditional on the stored
-    spelling matching the (empty) accepted names.
+    Most fuzzed documents are malformed and take the refusal return
+    in ``_check_snippet_names`` (``[]``), so without this control a
+    decoder that refused every value would pass here:
+    ``_check_snippet_names`` returns ``[]`` on refusal and the
+    database asserts are then conditional on the stored spelling
+    matching the (empty) accepted names, while a reader that
+    refused every row -- or accepted only ``[]`` -- would pass on
+    those inputs alone while ``get_by_name``/search never reached
+    an accepted row.
     """
     control = Snippet(checksum="fuzz-checksum", code="ret", names='["ret"]', minhash=b"", tags="[]")
     try:
@@ -160,6 +165,8 @@ def _check_control() -> None:
     except ValueError as exc:
         raise AssertionError("control name list was refused") from exc
     assert decoded == ["ret"], "control name list drifted"
+    stored = json.dumps(["ret"])
+    assert _check_snippet_names(stored) == ["ret"], "control name_list refused a well-formed row"
 
 
 def test_one_input(data):

@@ -144,20 +144,34 @@ def _check_list(raw: str) -> list[str] | None:
 
 
 def _check_control() -> None:
-    """Assert fixed well-formed columns are accepted, every run.
+    """Assert fixed well-formed values pair, every run.
 
-    Without this control readers that answered ``None`` for every
-    value would pass: the paired reader agrees with ``None`` on both
-    columns, so no assert would fail.
+    Most fuzzed documents are malformed and answer ``None`` from
+    ``_string_list_or_none``; without this control readers that
+    answered ``None`` for every value would pass: the paired reader
+    agrees with ``None`` on both columns, so no assert would fail,
+    and a reader that refused every value (or a paired reader that
+    always answered ``None``) would pass on those inputs alone.
     """
     assert _string_list_or_none('["ret"]') == ["ret"], "control names column was refused"
+    assert _check_list('["ret"]') == ["ret"], "control list was refused"
 
     class _Row:
+        def __init__(self, names_value: str, tags_value: str) -> None:
+            self.names = names_value
+            self.tags = tags_value
+            self.checksum = "fuzz-checksum"
+
+    class _ClassRow:
         names = '["ret"]'
         tags = '["416"]'
         checksum = "fuzz-checksum"
 
-    assert _source_lists_or_none(_Row()) == (["ret"], ["416"]), "control pair was refused"
+    assert _source_lists_or_none(_Row('["ret"]', '["tag"]')) == (
+        ["ret"],
+        ["tag"],
+    ), "control paired read was refused"
+    assert _source_lists_or_none(_ClassRow()) == (["ret"], ["416"]), "control pair was refused"
 
 
 def test_one_input(data):

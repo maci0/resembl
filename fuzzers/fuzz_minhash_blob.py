@@ -172,6 +172,20 @@ def test_one_input(data):
     assert 2 <= num_perm <= MAX_NUM_PERM, f"accepted implausible count {num_perm}"
     assert len(candidate) == 8 + 4 * num_perm, "accepted a blob whose length contradicts its count"
 
+    # The batch contract covers the empty candidate list and an
+    # invalid chunk size; both are checked here so a batch that
+    # scored nothing (or accepted a bool chunk size as 1) cannot pass
+    # on the non-empty lanes below.
+    assert minhash_jaccard_batch(candidate, []) == [], "empty batch did not answer empty"
+    if num_perm == minhash_num_perm(_CONTROL):
+        for bad_chunk in (True, 0, -1, 1.5):
+            try:
+                # ty: ignore[invalid-argument-type] - probing the runtime guard
+                minhash_jaccard_batch(candidate, [_CONTROL], chunk_size=bad_chunk)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"batch accepted chunk_size={bad_chunk!r}")
     unpacked = minhash_unpack(candidate)
     assert len(unpacked.digest()) == num_perm, "unpacked digest length disagrees with the header"
     # Persistence round trip: what goes into the database must come back out.
@@ -255,6 +269,11 @@ def test_one_input(data):
         # scalar (the documented fallback), proving the counter fires
         # before the zero-call assert below means anything.  The scalar
         # path then refuses the non-packed blobs, so the call raises.
+        # Patch the defining module, not this harness's globals: the
+        # batch's fallback calls ``minhash_jaccard`` through
+        # ``resembl.scoring``'s globals, so wrapping the name imported
+        # here can never observe a fallback and the guard below could
+        # not fail.
         try:
             _scoring_module.minhash_jaccard_batch(b"not-packed", [b"also-not-packed"])
         except ValueError:

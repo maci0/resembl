@@ -27,7 +27,25 @@ with atheris.instrument_imports():
     from resembl.scoring import string_checksum, string_normalize
 
 
+def _check_control() -> None:
+    """Assert fixed text checksums as documented, every run.
+
+    ``ConsumeUnicode`` can raise ``UnicodeDecodeError`` before any
+    checksum assert runs; without this control a checksum that
+    answered a fixed digest for every text would pass on inputs
+    that never reach the definition check.
+    """
+    assert (
+        string_checksum("ret")
+        == hashlib.sha256(
+            string_normalize("ret").encode("utf-8", errors="surrogatepass")
+        ).hexdigest()
+    ), "control checksum drifted"
+    assert string_checksum("") == hashlib.sha256(b"").hexdigest(), "control empty checksum drifted"
+
+
 def test_one_input(data):
+    _check_control()
     try:
         fdp = atheris.FuzzedDataProvider(data)
         string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))

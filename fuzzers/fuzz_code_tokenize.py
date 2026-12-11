@@ -30,8 +30,10 @@ with atheris.instrument_imports():
 def _check_control() -> None:
     """Assert fixed text tokenizes as documented, every run.
 
-    Without this control a tokenizer that answered ``[]`` for every
-    input would pass on token-empty fuzzed text alone.
+    ``ConsumeUnicode`` can raise ``UnicodeDecodeError`` before any
+    tokenize assert runs; without this control a tokenizer that
+    answered ``[]`` for every text would pass on token-empty fuzzed
+    text and genuinely empty inputs alone.
     """
     assert code_tokenize("mov eax, 1", normalize=False) == [
         "MOV",
@@ -43,6 +45,7 @@ def _check_control() -> None:
         "REG",
         "IMM",
     ], "control normalized tokenization drifted"
+    assert code_tokenize("mov eax, 1") == ["MOV", "REG", "IMM"], "control tokenize drifted"
 
 
 def test_one_input(data):

@@ -91,15 +91,22 @@ def _build_instant(fdp: atheris.FuzzedDataProvider) -> str:
 def _check_control() -> None:
     """Assert fixed instants parse, normalize and refuse as documented.
 
-    Without this control a parser that refused every value (and a
-    normalizer that returned it verbatim) would pass on rejected
-    fuzzed text alone.
+    Most fuzzed draws are off-shape and take the rejected-verbatim
+    branch; without this control a parser that refused every value
+    (and a normalizer that returned it verbatim) would pass on
+    rejected fuzzed text alone, and a parser that refused every
+    well-formed instant (or normalized it to a different moment)
+    would pass on those inputs alone.
     """
     parsed = parse_instant("2024-06-01T10:00:00+05:30")
     assert parsed is not None, "control instant was refused"
     assert (
         timestamp_normalize("2024-06-01T10:00:00+05:30") == "2024-06-01T04:30:00+00:00"
     ), "control normalization drifted"
+    assert parse_instant("2024-06-01T10:00:00Z") is not None, "control instant was refused"
+    assert (
+        timestamp_normalize("2024-06-01T10:00:00+05:30") == "2024-06-01T04:30:00+00:00"
+    ), "control instant normalized to a different moment"
     assert parse_instant("2024-06-01") is None, "control non-instant was accepted"
 
 
