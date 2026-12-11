@@ -1390,9 +1390,11 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     )
                     import numpy as np
 
-                    float32_lanes = [
-                        float(np.float32(count) / np.float32(num_perm)) for count in counts
-                    ]
+                    # ``np.float32(num_perm)`` is fixed for this shape:
+                    # hoisting it replaces a per-count conversion with
+                    # the same divisor object verbatim.
+                    num_perm32 = np.float32(num_perm)
+                    float32_lanes = [float(np.float32(count) / num_perm32) for count in counts]
                     self.assertNotEqual(
                         _float_bits(float32_lanes),
                         _float_bits(expected),
@@ -1433,9 +1435,12 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             len(blobs),
             "picked corpus blobs are not distinct; object parity would be vacuous",
         )
+        # Blob count is fixed once packed; hoisting it replaces a
+        # ``len()`` per pair in both ranges.  Same pairs, same order.
+        num_blobs = len(blobs)
         scalar_matrix = [
-            [minhash_jaccard(blobs[i], blobs[j]) for j in range(len(blobs))]
-            for i in range(len(blobs))
+            [minhash_jaccard(blobs[i], blobs[j]) for j in range(num_blobs)]
+            for i in range(num_blobs)
         ]
         scalar_values = [value for row in scalar_matrix for value in row]
         self.assertTrue(
@@ -1492,12 +1497,15 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             len(lanes),
             "picked corpus lanes are not distinct; parity would be vacuous",
         )
+        # Lane count is fixed once digests are listed; hoisting it
+        # replaces a ``len()`` per pair in both ranges.  Same pairs.
+        num_lanes = len(lanes)
         counts = [
             [
                 sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
-                for j in range(len(lanes))
+                for j in range(num_lanes)
             ]
-            for i in range(len(lanes))
+            for i in range(num_lanes)
         ]
         flat = [count for row in counts for count in row]
         self.assertTrue(
@@ -2616,7 +2624,14 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             len(blobs),
             "picked corpus blobs are not distinct; average-similarity check would be vacuous",
         )
-        lanes = [Struct(f">{num_perm}I").unpack_from(blob, 8) for blob in blobs]
+        # Lane format precompiled once: rebuilding ``Struct(f">{num_perm}I")``
+        # per blob re-parsed the same format string for every blob.
+        lane_struct = Struct(f">{num_perm}I")
+        lanes = [lane_struct.unpack_from(blob, 8) for blob in blobs]
+        # Blob count is fixed once lanes are built; hoisting it replaces
+        # a ``len()`` per pair in the nested ranges below.  Same pairs,
+        # same order, same counts.
+        num_blobs = len(blobs)
         # One pairwise pass yields both the integer lane counts (the
         # exact-mean numerator) and the per-pair values (the naive-mean
         # input and the interior/zero non-vacuity picks): ``count / num_perm``
@@ -2625,8 +2640,8 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         # without a second O(pairs x lanes) rescore.
         pair_counts = [
             sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
-            for i in range(len(blobs))
-            for j in range(i + 1, len(blobs))
+            for i in range(num_blobs)
+            for j in range(i + 1, num_blobs)
         ]
         pair_values = [count / num_perm for count in pair_counts]
         # ``len(blobs) < 2`` leaves zero pairs: both divisions below
@@ -2647,7 +2662,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             "no zero pair; the zero lane of the mean is untested",
         )
         total = sum(pair_counts)
-        expected = float(Fraction(total, num_perm * (len(blobs) * (len(blobs) - 1) // 2)))
+        expected = float(Fraction(total, num_perm * (num_blobs * (num_blobs - 1) // 2)))
         self.assertTrue(0.0 < expected < 1.0, "exact mean is not interior; check would be vacuous")
         # The reassociated float mean must not already equal the exact
         # mean over this corpus, or the bit check below could not catch
