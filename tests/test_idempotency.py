@@ -44,6 +44,7 @@ from resembl.lsh import banding_params
 from resembl.models import Collection, LSHBucket, Snippet
 from resembl.scoring import NUM_PERMUTATIONS
 from tests import require_value
+from tests.lock_probe import ReachedLock
 
 
 def _state(session: Session) -> dict:
@@ -928,6 +929,28 @@ class TestExportWrites(BaseDBTest):
             result = snippet_export(self.session, out)
             self.assertNotIn("num_removed", result)
             self.assertEqual(self._read_export(out), {"alpha.asm": "MOV EAX, 1"})
+
+
+class TestReachedLockHolderRetry(unittest.TestCase):
+    """A holder's failed plain-Lock re-try keeps the probe arrived.
+
+    ``_seen`` reports threads queued behind or holding the wrapped
+    lock, so a holder failing a non-blocking re-try must not discard
+    itself from ``_seen`` or clear ``reached`` under waiters while it
+    still holds the lock.
+    """
+
+    def test_failed_holder_reacquire_keeps_reached_set(self):
+        """Holder re-try on a plain Lock leaves arrival state intact."""
+        probe = ReachedLock(threading.Lock())
+        self.assertTrue(probe.acquire())
+        try:
+            self.assertTrue(probe.reached.is_set())
+            self.assertFalse(probe.acquire(blocking=False))
+            self.assertTrue(probe.reached.is_set())
+            self.assertTrue(probe.wait_reached(timeout=1))
+        finally:
+            probe.release()
 
 
 if __name__ == "__main__":

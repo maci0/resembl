@@ -153,6 +153,13 @@ class ReachedLock:
                 self._state.holder = current
                 self._state.holds += 1
                 return
+            # A holder re-trying a plain ``Lock`` (non-blocking, or a
+            # timed try from code nested inside its own section) fails
+            # above: it is still queued-or-holding, so discarding it
+            # from ``_seen`` cleared ``reached``/``all_reached`` under
+            # every waiter while the lock stayed held.
+            if self._state.holder is current:
+                return
             if outstanding > 1 or current not in self._seen:
                 return
             self._seen.discard(current)
