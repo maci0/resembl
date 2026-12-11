@@ -187,3 +187,53 @@ func TestResponseFlushLatchesStatus(t *testing.T) {
 		t.Fatalf("flush-then-500: status=%d want 200 err=%v", out.StatusCode, err)
 	}
 }
+
+// TestResponseFlushAfterInterimDoesNotMerge pins the interim-flush
+// race window removed by the latch-only snapshot: a handler that
+// retains the Header() map, fires an interim 103, flushes (which
+// must neither latch 200 nor snapshot/merge the live map), then
+// sets a header and latches 201 must ship that header with 201.
+// Before the latch-only snapshot, Flush merged (iterated) the
+// retained map on every call even after a 103, racing a joined
+// helper goroutine still mutating it under -race (concurrent map
+// iteration and mapassign in the merge), and a header set after
+// the interim flush could be stranded in a dropped clone. The
+// helper here quiesces its map writes (joined) before the final
+// latch, so the only remaining live-map read is the latch
+// snapshot itself, in the handler-contract window.
+func TestResponseFlushAfterInterimDoesNotMerge(t *testing.T) {
+	for iter := 0; iter < 200; iter++ {
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hdr := w.Header()
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 200; i++ {
+					hdr.Set("X-Helper", "v")
+				}
+			}()
+			w.WriteHeader(http.StatusEarlyHints)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			wg.Wait()
+			hdr.Set("X-Final", "yes")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte("x"))
+		})
+		out, err := Handle(context.Background(), h, event(http.MethodGet, "/x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.StatusCode != http.StatusCreated {
+			t.Fatalf("interim-flush status=%d want 201", out.StatusCode)
+		}
+		if got := out.Headers["X-Final"]; got != "yes" {
+			t.Fatalf("X-Final=%q want yes (headers=%v)", got, out.Headers)
+		}
+		if got := out.Headers["X-Helper"]; got != "v" {
+			t.Fatalf("X-Helper=%q want v (headers=%v)", got, out.Headers)
+		}
+	}
+}
