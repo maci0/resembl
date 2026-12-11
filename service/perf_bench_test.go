@@ -201,33 +201,8 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 			// call, or a hits.Load/eng.calls load. A benchmark
 			// with no b.N loop or none of those reads timed an
 			// empty path under its name.
-			sinksInLoop := false
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, isCall := n.(*ast.CallExpr)
-				if !isCall {
-					return true
-				}
-				switch fun := call.Fun.(type) {
-				case *ast.Ident:
-					if fun.Name == "benchLevel" || fun.Name == "benchSvcLog" {
-						namesLevel = true
-					}
-				case *ast.SelectorExpr:
-					if fun.Sel.Name == "snapshot" {
-						// Credited only when the call sits
-						// inside the timed loop (checked
-						// below via loop-body membership);
-						// record the candidate here and
-						// let the loop walk confirm.
-						sinksInLoop = sinksInLoop || benchesSnapshotInLoop(fn, call)
-					}
-				}
-				return true
-			})
-			// Walk timed loops for sink writes and body reads.
-			if !sinksInLoop {
-				sinksInLoop = benchSinksInTimedLoop(fn)
-			}
+			namesLevel = benchNamesLevel(fn)
+			sinksInLoop := benchSinksInTimedLoop(fn)
 			if !namesLevel {
 				t.Errorf("Benchmark%s never names its ISA level (no benchLevel/benchSvcLog call)", fn.Name.Name[len("Benchmark"):])
 			}
@@ -241,6 +216,72 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 	}
 }
 
+// benchNamesLevel reports whether fn names its ISA level through a
+// real benchLevel/benchSvcLog call whose result is used: a call
+// discarded as `_ = benchLevel()` (or a bare expression statement)
+// emits nothing beside the figure, so it never credits. A call
+// passed to b.Log/Logf or assigned to a used variable does.
+func benchNamesLevel(fn *ast.FuncDecl) bool {
+	found := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		if assign, ok := n.(*ast.AssignStmt); ok {
+			blank := len(assign.Lhs) > 0
+			for _, lhs := range assign.Lhs {
+				if id, ok := lhs.(*ast.Ident); !ok || id.Name != "_" {
+					blank = false
+				}
+			}
+			if blank {
+				return false
+			}
+			for _, rhs := range assign.Rhs {
+				if isLevelCall(rhs) {
+					found = true
+					return false
+				}
+			}
+			return true
+		}
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "benchSvcLog" {
+				found = true
+				return false
+			}
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Log" || sel.Sel.Name == "Logf") {
+				for _, arg := range call.Args {
+					if isLevelCall(arg) {
+						found = true
+						return false
+					}
+				}
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// isLevelCall reports whether expr is (or contains) a benchLevel
+// or benchSvcLog call.
+func isLevelCall(expr ast.Expr) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "benchLevel" || id.Name == "benchSvcLog") {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
 // benchesSnapshotInLoop reports whether fn sinks inside its timed
 // loop via a snapshot( call; it delegates to benchSinksInTimedLoop
 // so the level-naming scan credits snapshot only as in-loop work
@@ -250,57 +291,297 @@ func benchesSnapshotInLoop(fn *ast.FuncDecl, _ *ast.CallExpr) bool {
 }
 
 // benchSinksInTimedLoop reports whether fn's body contains, inside
-// a for loop bounded by b.N, a sink write (benchSink/benchSinkBytes),
-// a Body.Bytes()/Body.String() read, a snapshot( call, or a
-// hits.Load/eng.calls load. Post-loop counter reads do not count:
-// they prove a total after the clock stopped, not that the timed
-// call stayed observable every iteration.
+// a for loop bounded by b.N, a sink write (benchSink/benchSinkBytes)
+// of a call, a `.Body.Bytes()`/`.Body.String()` read, a snapshot(
+// call, or a hits.Load/eng.calls load. Post-loop counter reads do
+// not count: they prove a total after the clock stopped, not that
+// the timed call stayed observable every iteration. Only the
+// benchmark's own b.N bounds the timed loop (any receiver's .N
+// credited a hand loop that never runs b.N times), the sink write
+// must carry a call (a constant store keeps nothing observable),
+// the Body read must be rejected if its result is discarded
+// (`_ = w.Body.Bytes()` observes nothing, and a bare expression
+// statement is legal Go only for calls with a side-effect-shaped
+// signature, so a discarded read is the only silent form), and
+// Load/snapshot only credit on the bench's own counters. A sink
+// nested only inside a non-timed inner loop does not count: it
+// can be skipped entirely while the timed loop still runs.
 func benchSinksInTimedLoop(fn *ast.FuncDecl) bool {
-	found := false
+	param := ""
+	if fn.Type != nil && fn.Type.Params != nil && len(fn.Type.Params.List) > 0 && len(fn.Type.Params.List[0].Names) > 0 {
+		param = fn.Type.Params.List[0].Names[0].Name
+	}
+	// Variables assigned from a call anywhere in the body (e.g.
+	// `raw, err := pinned.Find(...)`): a later `benchSinkBytes = raw`
+	// in the timed loop sinks that call's result. A constant store
+	// (`benchSink = "x"`) names no such variable and never credits.
+	callVars := map[string]bool{}
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		if found {
+		if assign, ok := n.(*ast.AssignStmt); ok && hasCallRHS(assign) {
+			for _, lhs := range assign.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok {
+					callVars[id.Name] = true
+				}
+			}
+		}
+		return true
+	})
+	var walk func(body *ast.BlockStmt, inTimed bool) bool
+	walk = func(body *ast.BlockStmt, inTimed bool) bool {
+		if body == nil {
 			return false
 		}
-		loop, isLoop := n.(*ast.ForStmt)
-		if !isLoop || loop.Body == nil {
-			return true
-		}
-		timed := false
-		if loop.Cond != nil {
-			ast.Inspect(loop.Cond, func(c ast.Node) bool {
-				if sel, ok := c.(*ast.SelectorExpr); ok && sel.Sel.Name == "N" {
-					timed = true
-				}
-				return !timed
-			})
-		}
-		if !timed {
-			return true
-		}
-		ast.Inspect(loop.Body, func(c ast.Node) bool {
-			if found {
-				return false
+		for _, stmt := range body.List {
+			if sinksInStmt(stmt, inTimed, param, walk, callVars) {
+				return true
 			}
-			switch node := c.(type) {
-			case *ast.AssignStmt:
-				for _, lhs := range node.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok && (id.Name == "benchSink" || id.Name == "benchSinkBytes") {
-						found = true
-					}
+		}
+		return false
+	}
+	return walk(fn.Body, false)
+}
+
+// sinksInStmt reports whether stmt sinks inside the timed loop
+// (inTimed), descending through blocks and statements. A nested
+// for loop replaces the timed context with its own condition.
+func sinksInStmt(stmt ast.Stmt, inTimed bool, param string, walk func(*ast.BlockStmt, bool) bool, callVars map[string]bool) bool {
+	switch s := stmt.(type) {
+	case *ast.ForStmt:
+		return walk(s.Body, isTimedFor(s, param))
+	case *ast.RangeStmt:
+		// A range over b.N is not a loop form benchmarks use;
+		// treat conservatively as untimed.
+		return walk(s.Body, false)
+	case *ast.BlockStmt:
+		return walk(s, inTimed)
+	case *ast.IfStmt:
+		// The initializer and condition run whenever the branch
+		// statement runs (e.g. `if got := w.Body.Bytes(); ...`).
+		if inTimed && s.Init != nil && sinksInStmt(s.Init, inTimed, param, walk, callVars) {
+			return true
+		}
+		if inTimed && s.Cond != nil && exprHasObservableRead(s.Cond) {
+			return true
+		}
+		if sinksInBody(s.Body, inTimed, param, walk, callVars) {
+			return true
+		}
+		if s.Else != nil {
+			if bs, ok := s.Else.(*ast.BlockStmt); ok {
+				return walk(bs, inTimed)
+			}
+			return sinksInStmt(s.Else, inTimed, param, walk, callVars)
+		}
+		return false
+	case *ast.AssignStmt:
+		if !inTimed {
+			return false
+		}
+		for _, lhs := range s.Lhs {
+			if id, ok := lhs.(*ast.Ident); ok && (id.Name == "benchSink" || id.Name == "benchSinkBytes") {
+				if hasCallRHS(s) || rhsIsCallVar(s, callVars) {
+					return true
 				}
-			case *ast.CallExpr:
-				if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
-					switch sel.Sel.Name {
-					case "snapshot", "Load", "Bytes", "String":
-						found = true
-					}
-				}
+			}
+		}
+		// A Body read / snapshot / bench-counter Load used as a
+		// value in an assignment (e.g. `got := w.Body.Bytes()`)
+		// observes the timed result; only a sink write credits
+		// above, but a value read here also proves the loop body
+		// called it.
+		if stmtHasObservableRead(s) {
+			return true
+		}
+		return false
+	case *ast.ExprStmt:
+		// A bare expression statement discards the call's result:
+		// `w.Body.Bytes()` alone compiles and lets the compiler
+		// drop the read, so it never credits the loop.
+		return false
+	case *ast.DeclStmt:
+		if !inTimed {
+			return false
+		}
+		return stmtHasObservableRead(s)
+	default:
+		// A statement form without a block body (return, defer,
+		// go, send) cannot sink on its own; its nested blocks,
+		// if any, are visited by the walk through block bodies.
+		return false
+	}
+}
+
+func sinksInBody(body *ast.BlockStmt, inTimed bool, param string, walk func(*ast.BlockStmt, bool) bool, callVars map[string]bool) bool {
+	if body == nil {
+		return false
+	}
+	for _, stmt := range body.List {
+		if sinksInStmt(stmt, inTimed, param, walk, callVars) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTimedFor(loop *ast.ForStmt, param string) bool {
+	if loop == nil || loop.Cond == nil || param == "" {
+		return false
+	}
+	timed := false
+	ast.Inspect(loop.Cond, func(c ast.Node) bool {
+		if sel, ok := c.(*ast.SelectorExpr); ok && sel.Sel.Name == "N" {
+			if id, ok := sel.X.(*ast.Ident); ok && id.Name == param {
+				timed = true
+			}
+		}
+		return !timed
+	})
+	return timed
+}
+
+// hasCallRHS reports whether any right-hand side of an assignment is
+// or contains a call: a constant store to the sink keeps no timed
+// result observable, so it cannot credit the loop.
+func hasCallRHS(s *ast.AssignStmt) bool {
+	for _, rhs := range s.Rhs {
+		found := false
+		ast.Inspect(rhs, func(n ast.Node) bool {
+			if _, ok := n.(*ast.CallExpr); ok {
+				found = true
 			}
 			return !found
 		})
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+// rhsIsCallVar reports whether any right-hand side is a variable
+// assigned from a call (see callVars in benchSinksInTimedLoop).
+func rhsIsCallVar(s *ast.AssignStmt, callVars map[string]bool) bool {
+	for _, rhs := range s.Rhs {
+		if id, ok := rhs.(*ast.Ident); ok && callVars[id.Name] {
+			return true
+		}
+	}
+	return false
+}
+
+// exprHasObservableRead reports whether expr contains an observable
+// read shape.
+func exprHasObservableRead(expr ast.Expr) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if isObservableShape(call) {
+			found = true
+		}
 		return !found
 	})
 	return found
+}
+
+// stmtHasObservableRead reports whether stmt contains an observable read used as a value.
+func stmtHasObservableRead(stmt ast.Stmt) bool {
+	if assign, ok := stmt.(*ast.AssignStmt); ok {
+		allBlank := len(assign.Lhs) > 0
+		for _, lhs := range assign.Lhs {
+			if id, ok := lhs.(*ast.Ident); !ok || id.Name != "_" {
+				allBlank = false
+			}
+		}
+		if allBlank {
+			return false
+		}
+	}
+	found := false
+	ast.Inspect(stmt, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if isObservableShape(call) {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// isObservableShape reports whether call is a Body read, snapshot,
+// or bench-counter Load, regardless of use.
+func isObservableShape(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	switch sel.Sel.Name {
+	case "snapshot":
+		return true
+	case "Bytes", "String":
+		if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "Body" {
+			return true
+		}
+		return false
+	case "Load":
+		return isBenchCounterLoad(call)
+	}
+	return false
+}
+
+// isObservableRead reports whether x is a used Body read, snapshot,
+// or bench-counter Load value.
+func isObservableRead(x ast.Expr) bool {
+	call, ok := x.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	switch sel.Sel.Name {
+	case "snapshot":
+		return true
+	case "Bytes", "String":
+		// Must be a `.Body.Bytes()` / `.Body.String()` chain.
+		if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "Body" {
+			return true
+		}
+		return false
+	case "Load":
+		return isBenchCounterLoad(call)
+	}
+	return false
+}
+
+// isBenchCounterLoad reports whether call is a Load on the bench
+// counters the shipped benchmarks verify: hits.Load() or
+// eng.calls.Load() (an atomic counter field). Any other receiver's
+// Load proves nothing about the timed work.
+func isBenchCounterLoad(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Load" {
+		return false
+	}
+	if id, ok := sel.X.(*ast.Ident); ok && id.Name == "hits" {
+		return true
+	}
+	if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "calls" {
+		return true
+	}
+	return false
 }
 
 func benchSvcLog(b *testing.B) (*Service, *benchEngine) {
@@ -866,6 +1147,74 @@ func TestBenchLevelValueLetsLaterNonemptySettingNameTheLevel(t *testing.T) {
 // kept the first wave's pair, passes those while misnaming a
 // rebuilt binary whose settings record two waves. Empty later
 // entries in the second wave erase nothing.
+// TestBenchScanRejectsConstantAndDiscardedSinks pins the planted
+// regressions the level/sink scan must refuse: a constant sink
+// write, a discarded Body read, another receiver's .N loop, a sink
+// only inside a non-timed inner loop, and a discarded benchLevel
+// call each read as a clean figure while timing no work (or an
+// unnamed level). Each must stay refused.
+func TestBenchScanRejectsConstantAndDiscardedSinks(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{"const-sink", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ benchSink = \"x\" } }"},
+		{"discarded-body", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ _ = fake.Body.Bytes() } }"},
+		{"bare-body", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ w.Body.Bytes() } }"},
+		{"other-recv-load", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ _ = other.Load() } }"},
+		{"other-N", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<other.N;i++{ benchSink = f() } }"},
+		{"inner-only", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ for j:=0;j<3;j++{ benchSink = s.metrics.render() } } }"},
+		{"post-loop-only", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ s.metrics.record(a,b,c) }; _ = eng.calls.Load() }"},
+	}
+	for _, tc := range cases {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, "x.go", tc.src, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var fn *ast.FuncDecl
+		for _, decl := range file.Decls {
+			if fd, ok := decl.(*ast.FuncDecl); ok {
+				fn = fd
+			}
+		}
+		if fn == nil {
+			t.Fatalf("%s: no func parsed", tc.name)
+		}
+		if benchSinksInTimedLoop(fn) {
+			t.Errorf("%s: constant/discarded sink credited the timed loop", tc.name)
+		}
+	}
+	// Discarded level calls must not credit level naming.
+	levelCases := []struct {
+		name string
+		src  string
+	}{
+		{"discard-level", "package p\nfunc BenchmarkX(b *testing.B){ _ = benchLevel(); for i:=0;i<b.N;i++{ benchSink = f() } }"},
+		{"discard-svc", "package p\nfunc BenchmarkX(b *testing.B){ _, _ = benchSvcLog(b); for i:=0;i<b.N;i++{ benchSink = f() } }"},
+		{"mode-only", "package p\nfunc BenchmarkX(b *testing.B){ benchMode(b); for i:=0;i<b.N;i++{ benchSink = f() } }"},
+	}
+	for _, tc := range levelCases {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, "x.go", tc.src, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var fn *ast.FuncDecl
+		for _, decl := range file.Decls {
+			if fd, ok := decl.(*ast.FuncDecl); ok {
+				fn = fd
+			}
+		}
+		if fn == nil {
+			t.Fatalf("%s: no func parsed", tc.name)
+		}
+		if benchNamesLevel(fn) {
+			t.Errorf("%s: discarded level call credited level naming", tc.name)
+		}
+	}
+}
+
 func TestBenchLevelValueSecondWaveKeepsRecordedLevel(t *testing.T) {
 	// Two full waves: the later wave names level and experiment.
 	settings := []debug.BuildSetting{
