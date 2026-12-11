@@ -218,8 +218,11 @@ func TestLatencyStillRecordsHandlerWork(t *testing.T) {
 // for finite samples past the top bound: 31s requests count only in
 // +Inf but must still contribute to _sum, or sum/count renders an
 // average of 0 for a series whose every observation is in +Inf.
-// Non-finite samples contribute nothing; -Inf must not land in the
-// first finite bucket as if it were 0.
+// Non-finite samples contribute nothing and enter no bucket, sum,
+// or count: record() refuses them as unknown (latency_unknown),
+// mirroring Python's record_request. They must not land in the
+// first finite bucket as if they were 0, nor in +Inf as fake huge
+// latencies.
 func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 	newMetrics := func() *serviceMetrics {
 		return &serviceMetrics{
@@ -278,8 +281,8 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		m := newMetrics()
 		m.record("/v1/find", 200, bad)
-		if got, _, _ := m.snapshot(key); got != 0 {
-			t.Fatalf("non-finite sample contributed %v to sum, want 0", got)
+		if got, n, recorded := m.snapshot(key); got != 0 || n != 0 || recorded {
+			t.Fatalf("non-finite sample snapshot = (%v, %d, %v), want (0, 0, false): no bucket/sum/count", got, n, recorded)
 		}
 		m.mu.Lock()
 		firstBucket := m.buckets[[3]interface{}{"/v1/find", "2xx", 0}]
@@ -288,8 +291,11 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 			t.Fatalf("non-finite sample landed in first finite bucket")
 		}
 		out := m.render()
-		if strings.Contains(out, "NaN") || !strings.Contains(out, "le=\"+Inf\"} 1") {
-			t.Fatalf("non-finite sample must count only in +Inf")
+		if strings.Contains(out, "NaN") || strings.Contains(out, "resembl_service_request_duration_seconds_bucket{") {
+			t.Fatalf("non-finite sample must enter no bucket: %s", out)
+		}
+		if wantLine := "resembl_service_request_latency_unknown_total 1\n"; !strings.Contains(out, wantLine) {
+			t.Fatalf("non-finite sample must count only as unknown (%q): %s", wantLine, out)
 		}
 	}
 	m = newMetrics()
