@@ -7,6 +7,7 @@ import (
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-lambda-go/lambda"
 	service "github.com/maci0/resembl/service"
+	"github.com/maci0/resembl/service/internal/buildinfo"
 	"github.com/maci0/resembl/service/internal/lambdaproxy"
 	"log"
 	"os"
@@ -15,6 +16,10 @@ import (
 )
 
 func main() {
+	// Name the build mode at startup, as resembl-service does, so a
+	// timing or profile from a -race or unoptimized bootstrap cannot
+	// be read as the shipped mode.
+	log.Print(buildinfo.String())
 	endpoint := strings.TrimSpace(os.Getenv("RESEMBL_ENGINE_URL"))
 	if endpoint == "" {
 		endpoint = "http://127.0.0.1:8081"

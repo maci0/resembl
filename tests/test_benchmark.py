@@ -6,9 +6,32 @@ import sys
 import tempfile
 import unittest
 
-from benchmarks.benchmark import REPO_ROOT
+from benchmarks.benchmark import REPO_ROOT, benchmark_mode_line
 
 BENCHMARK_SCRIPT = os.path.join(REPO_ROOT, "benchmarks", "benchmark.py")
+
+
+class TestBenchmarkModeLine(unittest.TestCase):
+    """bench mode line names the flags that change what a figure means."""
+
+    def test_line_names_interpreter_flags(self):
+        line = benchmark_mode_line()
+        self.assertTrue(line.startswith("resembl bench: python "), line)
+        flags = sys.flags
+        self.assertIn(f"optimize={flags.optimize}", line)
+        self.assertIn(f"dev_mode={flags.dev_mode}", line)
+        self.assertIn(f"debug={flags.debug}", line)
+
+    def test_pinned_clock_is_named(self):
+        old = os.environ.get("RESEMBL_NOW")
+        os.environ["RESEMBL_NOW"] = "2024-01-01T00:00:00+00:00"
+        try:
+            self.assertIn("RESEMBL_NOW pinned", benchmark_mode_line())
+        finally:
+            if old is None:
+                os.environ.pop("RESEMBL_NOW", None)
+            else:
+                os.environ["RESEMBL_NOW"] = old
 
 
 class TestBenchmarkScript(unittest.TestCase):
@@ -44,6 +67,11 @@ class TestBenchmarkScript(unittest.TestCase):
             decoy_written = os.path.exists(decoy)
 
         self.assertEqual(result.returncode, 0, f"Benchmark script failed: {result.stderr}")
+        # Figures carry their interpreter mode beside them: a timing
+        # from -O, dev mode, a debug build or a free-threaded run must
+        # not read as the plain interpreter's.
+        self.assertIn("resembl bench: python ", result.stdout)
+        self.assertIn("optimize=", result.stdout)
         self.assertIn("--- Benchmarking 'import'", result.stdout)
         self.assertIn("--- Benchmarking 'find'", result.stdout)
         self.assertIn("Cleanup complete", result.stdout)
@@ -84,6 +112,7 @@ class TestBenchmarkScaleScript(unittest.TestCase):
                 timeout=300,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("resembl bench: python ", result.stdout)
             self.assertIn("Done.", result.stdout)
             self.assertIn("ms amortized", result.stdout)
             self.assertFalse(os.path.exists(decoy), "The run wrote to RESEMBL_DATABASE_URL.")

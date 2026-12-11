@@ -41,7 +41,9 @@ func RaceEnabled() bool {
 // version line or a log header. The -s -w / stripped fact is not
 // recoverable from debug.ReadBuildInfo (it records settings, not
 // linker symbol stripping), so it is not claimed here; the line names
-// race mode, the recorded -gcflags and the module version.
+// race mode, coverage instrumentation, the recorded -gcflags and the
+// module version. A -cover build records -cover=true, so it is named
+// instrumented rather than shipped even though optimization is on.
 func String() string {
 	version := "devel"
 	info, ok := debug.ReadBuildInfo()
@@ -62,6 +64,9 @@ func String() string {
 			if reason, bad := nonShippedReason(setting.Key, setting.Value); bad {
 				mode = fmt.Sprintf("%s (not the shipped mode; timings are not comparable)", reason)
 				break
+			}
+			if setting.Key == "-cover" && setting.Value == "true" {
+				mode = "coverage-instrumented (not the shipped mode; timings are not comparable)"
 			}
 		}
 	}

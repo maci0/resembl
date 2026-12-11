@@ -298,6 +298,12 @@ The script will:
 3.  Measure the time it takes to run a `find` query against the newly created database.
 4.  Clean up the generated files and the benchmark database.
 
+Both benchmark scripts open with one `resembl bench:` line naming the
+interpreter mode their figures were taken in (Python version, `optimize`,
+`dev_mode`, `debug`, GIL), plus a note when `RESEMBL_NOW` is pinned (the
+subprocess `time_elapsed` figures then read 0.0). Compare figures only
+across runs naming the same line.
+
 `benchmarks/generate_data.py` writes randomized assembly files on its own (1,000 into `data/` by default), for importing with `resembl import data/`:
 
 ```bash

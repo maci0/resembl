@@ -40,6 +40,7 @@ import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from benchmarks.benchmark import benchmark_mode_line
 from benchmarks.generate_data import generate_files
 from resembl.paths import DB_URL_ENV_VARS
 
@@ -130,6 +131,7 @@ def main() -> None:
         if path is not None and os.path.exists(path):
             parser.error(f"{option} {path} already exists; name a new path or remove it first")
 
+    print(benchmark_mode_line())
     print(f"Generating {num_files} assembly files...")
     generate_files(data_dir=args.data_dir, num_files=num_files, seed=args.seed)
 

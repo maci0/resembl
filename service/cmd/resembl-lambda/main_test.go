@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,12 +11,32 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
 )
+
+// lockedBuffer is an io.Writer safe for the two goroutines exec uses
+// to copy a child's stdout and stderr into it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func TestBootstrapRuntimeDenyAll(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "bootstrap")
@@ -49,6 +70,9 @@ func TestBootstrapRuntimeDenyAll(t *testing.T) {
 	defer runtime.Close()
 	cmd := exec.Command(binary)
 	cmd.Env = append(os.Environ(), "AWS_LAMBDA_RUNTIME_API="+strings.TrimPrefix(runtime.URL, "http://"), "_HANDLER=bootstrap")
+	var log lockedBuffer
+	cmd.Stdout = &log
+	cmd.Stderr = &log
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -60,5 +84,12 @@ func TestBootstrapRuntimeDenyAll(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("runtime response timeout")
+	}
+	// The startup log names the build mode, as resembl-service's does,
+	// so a timing from a -race or unoptimized bootstrap cannot pass
+	// as the shipped mode. Read after the response: the line is
+	// printed before the runtime loop starts.
+	if line := log.String(); !strings.Contains(line, "resembl-service build: go ") {
+		t.Fatalf("startup log does not name the build mode: %q", line)
 	}
 }

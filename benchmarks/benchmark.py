@@ -15,6 +15,7 @@ import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from benchmarks.generate_data import generate_files
+from resembl.clock import CLOCK_ENV_VAR
 from resembl.paths import DB_URL_ENV_VARS
 
 # --- Benchmark Configuration ---
@@ -25,6 +26,34 @@ NUM_FILES = 1000
 # subprocess, and a relative path makes the run depend on where the caller
 # happened to be, failing with an import error rather than saying so.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def benchmark_mode_line() -> str:
+    """Name the interpreter mode the timed subprocesses run in.
+
+    Python has no optimized/unoptimized compile split, but the flags
+    that change what a timing means are still visible: ``-O`` strips
+    asserts, dev mode and a debug build slow the interpreter, and a
+    free-threaded build drops the GIL. Naming them beside the figures
+    keeps a figure from one interpreter from passing as another's.
+    A pinned ``RESEMBL_NOW`` is named too: the subprocess's own
+    ``time_elapsed`` figures then read 0.0 (only the outer wall time
+    here stays real), so they must not be compared with an unpinned
+    run's.
+    """
+    flags = sys.flags
+    parts = [
+        f"python {sys.version.split()[0]}",
+        f"optimize={flags.optimize}",
+        f"dev_mode={flags.dev_mode}",
+        f"debug={flags.debug}",
+    ]
+    gil_enabled = getattr(sys, "_is_gil_enabled", None)
+    if callable(gil_enabled):
+        parts.append(f"gil={'on' if gil_enabled() else 'off'}")
+    if os.environ.get(CLOCK_ENV_VAR, "").strip():
+        parts.append(f"{CLOCK_ENV_VAR} pinned (subprocess time_elapsed reads 0.0)")
+    return "resembl bench: " + "; ".join(parts)
 
 
 def run_command(command, extra_env=None):
@@ -61,6 +90,7 @@ def run_command(command, extra_env=None):
 
 def main():
     """Main function to run the benchmarks."""
+    print(benchmark_mode_line())
     # A fresh directory holds the generated files and the database, so a run
     # never replaces or deletes anything that was there before it.
     with tempfile.TemporaryDirectory(prefix="resembl-benchmark-") as work:

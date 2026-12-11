@@ -29,6 +29,15 @@ project follows [Semantic Versioning](https://semver.org/).
   `service/Dockerfile` pass the HEAD commit time as `SOURCE_DATE_EPOCH` like
   CI, instead of the Dockerfile's 1970 default. Build only.
 
+- The Lambda bootstrap and a coverage-instrumented service build now name
+  their build mode as `resembl-service` does: the bootstrap logs the
+  `buildinfo` line at startup, and a `-cover` build reads
+  `coverage-instrumented (not the shipped mode)` instead of the optimized
+  shipped mode, so a timing from either cannot pass as the shipped mode's.
+  `benchmarks/benchmark.py` and `benchmark_scale.py` likewise print one
+  `resembl bench: python ...; optimize=...; dev_mode=...; debug=...; gil=...`
+  line before their figures, naming a pinned `RESEMBL_NOW` when set (the
+  subprocess `time_elapsed` figures then read 0.0).
 - F16-resembl-001. `resembl verify-backup` reads only the backup file. It
   opened the configured database first, so `make backup-drill` with no
   `RESEMBL_DATABASE_URL` or `DATABASE_URL` set created an empty `assembly.db`

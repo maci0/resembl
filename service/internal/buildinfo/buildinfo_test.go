@@ -14,6 +14,14 @@ func TestStringNamesBuildMode(t *testing.T) {
 		if !strings.Contains(line, "race-instrumented") || !strings.Contains(line, "race=true") {
 			t.Fatalf("race build not named as such: %q", line)
 		}
+	} else if strings.Contains(line, "coverage-instrumented") {
+		// A `go test -cover` run (Makefiles and CI run `go test -race`,
+		// which implies coverage, but a plain `go test -cover` compiles
+		// this package instrumented): the line must name that, not the
+		// shipped mode, or a timing from it passes as shipped.
+		if !strings.Contains(line, "race=false") {
+			t.Fatalf("coverage build not named as such: %q", line)
+		}
 	} else {
 		if !strings.Contains(line, "optimized") || !strings.Contains(line, "race=false") {
 			t.Fatalf("shipped mode not named as such: %q", line)
