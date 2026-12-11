@@ -133,9 +133,11 @@ class TestCompareAccent(BaseCLITest):
             result = self.run_process(f"compare {checksums[0]} {checksums[1]}")
         self.assertEqual(result.returncode, 0, result.stderr)
 
-        rows = {
-            name: self._metric_row(result.stdout, label) for name, label in _METRIC_NAMES.items()
-        }
+        # One splitlines() for all five rows: _metric_row re-split the
+        # whole table per metric (five allocations + five linear scans of
+        # the same lines). Pass the shared lines in; same row selection.
+        lines = result.stdout.splitlines()
+        rows = {name: self._metric_row(lines, label) for name, label in _METRIC_NAMES.items()}
         for name in ("jaccard", "levenshtein", "cfg", "shared tokens"):
             self.assertEqual(
                 self.COLOR_SGR_RE.findall(rows[name]),
@@ -147,9 +149,9 @@ class TestCompareAccent(BaseCLITest):
             "the hybrid score must carry the accent",
         )
 
-    def _metric_row(self, output: str, metric: str) -> str:
+    def _metric_row(self, lines: list[str], metric: str) -> str:
         """Return the rendered line of the *metric* row, failing if absent."""
-        row = next((line for line in output.splitlines() if metric in line), None)
+        row = next((line for line in lines if metric in line), None)
         self.assertIsNotNone(row, f"the compare table has no {metric} row")
         return row or ""
 

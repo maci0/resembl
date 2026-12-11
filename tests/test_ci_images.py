@@ -132,6 +132,7 @@ def _uploaded_path_re(uploaded_path: str) -> re.Pattern[str]:
 #: the lock across the read also bounds it: the file is read at most
 #: once per path instead of once per racing thread.
 _TEXT_CACHE: dict[Path, str] = {}
+_TEXT_CACHE_LINES: dict[Path, list[str]] = {}
 _TEXT_CACHE_LOCK = threading.Lock()
 
 
@@ -152,6 +153,28 @@ def _cached_text(path: Path) -> str:
 def _workflow_texts() -> dict[Path, str]:
     """The contents of ``_WORKFLOWS`` in this checkout, read once."""
     return {path: _cached_text(path) for path in _WORKFLOWS}
+
+
+def _cached_lines(path: Path) -> list[str]:
+    """``_cached_text(path).splitlines()``, memoized per path for this run.
+
+    splitlines allocates a fresh list on every call, and several tests
+    scan the same workflow two or three times (the image-pin test counts
+    image lines and then re-scans for expression values). Memoizing
+    beside _TEXT_CACHE, with the same lock and single-publication rule,
+    pays the split once per path instead of once per scan. Callers must
+    not mutate the returned list.
+    """
+    with _TEXT_CACHE_LOCK:
+        lines = _TEXT_CACHE_LINES.get(path)
+        if lines is None:
+            text = _TEXT_CACHE.get(path)
+            if text is None:
+                text = Path(path).read_text(encoding="utf-8")
+                _TEXT_CACHE[path] = text
+            lines = text.splitlines()
+            _TEXT_CACHE_LINES[path] = lines
+    return lines
 
 
 #: The uv release CI installs and its installer's SHA-256 as astral-sh/uv publishes it
@@ -220,6 +243,7 @@ class CiImagePinTests(unittest.TestCase):
         found_workflows = 0
         for workflow in _WORKFLOWS:
             text = _cached_text(workflow)
+            lines = _cached_lines(workflow)
             images = _UNPINNED.findall(text)
             with self.subTest(workflow=workflow.name):
                 for line in images:
@@ -232,10 +256,10 @@ class CiImagePinTests(unittest.TestCase):
                 # the finder missed (a quoted value, a block scalar)
                 # would pass while the other workflows' pinned images
                 # satisfy the global floor below. Count literal and
-                # judged-expression image lines alike.
-                image_lines = sum(
-                    1 for line in text.splitlines() if line.strip().startswith("image:")
-                )
+                # judged-expression image lines alike. One memoized
+                # lines list serves this count and the expression scan
+                # below instead of re-splitting the text per scan.
+                image_lines = sum(1 for line in lines if line.strip().startswith("image:"))
                 self.assertEqual(
                     len(images),
                     image_lines,
@@ -252,7 +276,7 @@ class CiImagePinTests(unittest.TestCase):
                 # literal images while this one's image ran unpinned.
                 # Judge every image line, expressions included, by the
                 # same pin.
-                for line in text.splitlines():
+                for line in lines:
                     stripped = line.strip()
                     if stripped.startswith("image:") and "${{" in stripped:
                         self.fail(
@@ -303,7 +327,7 @@ class CiImagePinTests(unittest.TestCase):
                             f"{workflow.name}: unpinned matrix os {label!r}",
                         )
                         checked += 1
-                lines = text.splitlines()
+                lines = _cached_lines(workflow)
                 for idx, line in enumerate(lines):
                     stripped = line.strip()
                     if stripped.startswith("runs-on:"):
@@ -614,7 +638,7 @@ class CiImagePinTests(unittest.TestCase):
         text = _cached_text(_ROOT / ".github" / "workflows" / "build.yml")
         self.assertNotIn("--no-hashes", text, "build.yml strips the locked hashes")
         self.assertIn("--require-hashes", text)
-        for line in text.splitlines():
+        for line in _cached_lines(_ROOT / ".github" / "workflows" / "build.yml"):
             self.assertNotIn("--require-build-hashes", line.lstrip("#"), line.strip())
         self.assertIn("--hash=sha256:", text, "artifact requirement carries its digest")
         # The sdist install builds through the build backend, which is not
@@ -976,7 +1000,7 @@ class CiImagePinTests(unittest.TestCase):
         """
         resolving = _RESOLVING_UV_RE
         for path in [_ROOT / "Makefile", *_WORKFLOWS]:
-            for number, line in enumerate(_cached_text(path).splitlines(), 1):
+            for number, line in enumerate(_cached_lines(path), 1):
                 if line.lstrip().startswith("#"):
                     continue
                 with self.subTest(file=path.name, line=number):
@@ -1107,7 +1131,7 @@ class CiImagePinTests(unittest.TestCase):
 
         def patterns(path: Path) -> set[str]:
             result: set[str] = set()
-            for line in _cached_text(path).splitlines():
+            for line in _cached_lines(path):
                 stripped = line.strip()
                 if stripped and not line.lstrip().startswith("#"):
                     result.add(stripped)
