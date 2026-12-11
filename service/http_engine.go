@@ -71,6 +71,9 @@ func newLocalEngine(endpoint string, timeout time.Duration) (*LocalEngine, error
 	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return nil, errors.New("invalid engine endpoint")
 	}
+	// Hoist the hostname verbatim: the loopback gate below reads it
+	// three times (parse, ASCII scan, fold) and URL.Hostname() is a
+	// pure function of u, so one call gives the same bits to each.
 	hostname := u.Hostname()
 	ip := net.ParseIP(hostname)
 	// ASCII-only fold: "LOCALHOST" is the same name, but a Unicode spelling
@@ -109,6 +112,7 @@ func (e *LocalEngine) CloseIdleConnections() {
 func (e *LocalEngine) Find(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
 	return e.post(ctx, e.findURL, body)
 }
+
 func (e *LocalEngine) FindBatch(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
 	return e.post(ctx, e.findBatchURL, body)
 }

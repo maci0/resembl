@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -174,6 +176,94 @@ func TestInvalidUTF8EngineResponseIsRejected(t *testing.T) {
 	var envelope map[string]string
 	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil || envelope["error"] != "invalid engine response" {
 		t.Fatalf("bad gateway envelope: %s, %v", response.Body, err)
+	}
+}
+
+// TestCustodyClaimWrapsPastOccupiedSlots pins the slot probe lap:
+// with capacity 3 and slot-00 held by another replica (pre-created
+// on disk), two claims land on the remaining slots and a third is
+// refused only after a full lap of exist failures. The wrap from
+// the last slot back to 00 is where the modulo form and the
+// counting form must agree, slot for slot.
+func TestCustodyClaimWrapsPastOccupiedSlots(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "slot-00"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewFileCustody(dir, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var releases []func() error
+	for _, want := range []string{"slot-01", "slot-02"} {
+		release, err := c.Claim()
+		if err != nil {
+			t.Fatalf("claim for %s: %v", want, err)
+		}
+		releases = append(releases, release)
+		if st, err := os.Stat(filepath.Join(dir, want)); err != nil || !st.IsDir() {
+			t.Fatalf("claim did not occupy %s: stat err=%v", want, err)
+		}
+	}
+	if _, err := c.Claim(); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("third claim past full custody: %v, want ErrCapacity", err)
+	}
+	if err := releases[0](); err != nil {
+		t.Fatal(err)
+	}
+	again, err := c.Claim()
+	if err != nil {
+		t.Fatalf("claim after freeing slot-01: %v", err)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "slot-01")); err != nil || !st.IsDir() {
+		t.Fatalf("re-claim did not re-occupy slot-01: %v", err)
+	}
+	if err := again(); err != nil {
+		t.Fatal(err)
+	}
+	if err := releases[1](); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestLocalEngineLoopbackGateUnchanged pins the construction-time
+// loopback verdict for every hostname spelling the gate distinguishes:
+// the hoisted hostname must give the same accept/refuse bits as the
+// three-call form, including a Unicode fold lookalike and a non-loopback
+// name. httptest servers supply the loopback cases; refuse cases carry
+// no dial, so the endpoint string alone decides.
+func TestLocalEngineLoopbackGateUnchanged(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+	accept := []string{backend.URL, "http://LOCALHOST:9", "http://localhost:9", "http://127.0.0.1:9", "http://[::1]:9"}
+	for _, endpoint := range accept {
+		engine, err := NewLocalEngine(endpoint)
+		if err != nil {
+			t.Fatalf("accept %q: %v", endpoint, err)
+		}
+		engine.CloseIdleConnections()
+	}
+	refuse := []string{
+		"https://127.0.0.1:9",      // scheme
+		"http://example.test:9",    // non-loopback name
+		"http://10.0.0.5:9",        // non-loopback IP
+		"http://user@127.0.0.1:9",  // userinfo
+		"http://127.0.0.1:9/find",  // path
+		"http://127.0.0.1:9/?q=1",  // query
+		"http://127.0.0.1:9/#frag", // fragment
+		"http://ſocalhost:9",       // long-s fold lookalike, must not pass
+		"http://łocalhost:9",       // non-ASCII letter, must not pass
+		"http://",                  // empty host
+	}
+	for _, endpoint := range refuse {
+		if _, err := NewLocalEngine(endpoint); err == nil {
+			t.Fatalf("refuse %q: engine accepted", endpoint)
+		}
 	}
 }
 

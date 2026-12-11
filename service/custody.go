@@ -89,7 +89,9 @@ func (f *FileCustody) Claim() (func() error, error) {
 	// Walk the ring with a conditional subtract instead of a modulo
 	// per probe: start%n is computed once, then each step wraps by
 	// subtraction -- the same indices as (start+k)%n, without paying
-	// a division on every occupied-slot probe under load.
+	// a division on every occupied-slot probe under load. A slot
+	// already taken by another replica is just an exist failure, so
+	// the lap still proves every slot before ErrCapacity.
 	i := int(start % n)
 	nInt := int(n)
 	for k := uint64(0); k < n; k++ {
@@ -97,9 +99,12 @@ func (f *FileCustody) Claim() (func() error, error) {
 			i = 0
 		}
 		slot := slots[i]
+		i++
+		if i >= int(n) {
+			i = 0
+		}
 		if err := os.Mkdir(slot, 0700); err != nil {
 			if os.IsExist(err) {
-				i++
 				continue
 			}
 			return nil, err
