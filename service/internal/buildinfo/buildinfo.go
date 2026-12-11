@@ -26,13 +26,22 @@
 // not comparable"; an
 // empty settings list is "unknown mode", also not comparable. Only a
 // recorded clean build may claim "optimized (shipped mode …)". A
-// recorded -pgo, -asmflags or DefaultGODEBUG is named too: a
-// profile-guided build lays out hot code differently, assembler
-// flags can pick different asm, and a go.mod godebug directive
-// changes runtime behavior (verified go1.27.4: a -pgo build, an
-// -asmflags build and a go.mod `godebug` line each record their
-// key; a default build records none of them, and -pgo=off likewise
-// records nothing).
+// recorded -pgo, -asmflags, GOFIPS140 or DefaultGODEBUG is named
+// too: a profile-guided build lays out hot code differently,
+// assembler flags can pick different asm, a GOFIPS140 value built
+// the FIPS module this tree never ships, and a go.mod godebug
+// directive changes runtime behavior (verified go1.27.4: a -pgo
+// build, an -asmflags build and a go.mod `godebug` line each
+// record their key; a default build records none of them, and
+// -pgo=off likewise records nothing). A recorded "-toolexec"
+// names the wrapper the go tool ran in place of each toolchain
+// program: the wrapper can inject flags the recorded -gcflags
+// never shows (verified go1.27.4: a toolexec wrapper adding -N to
+// every compile invocation timed unoptimized code while recording
+// only GOAMD64=v1, so the shipped claim above would have credited
+// it shipped without this case) or rewrite an invocation's
+// arguments outright, so presence alone names it not-shipped
+// however clean the recorded settings otherwise read.
 // debug.ReadBuildInfo reports ok=true with an empty Settings slice
 // for a binary built without recorded build settings, so ok alone
 // never proves the shipped mode.
@@ -611,9 +620,13 @@ func externalLink(ldflags string) bool {
 // "-s -w" / -X value is not. A recorded "-pgo" names a
 // profile-guided build (hot layout/inlining chosen from a profile
 // the shipped builds never apply), a recorded "-asmflags" passed
-// flags to the assembler, and a recorded "DefaultGODEBUG" carries
+// flags to the assembler, a recorded "DefaultGODEBUG" carries
 // go.mod godebug directives that change runtime behavior the
-// shipped go.mod does not set (verified go1.27.4; see the package
+// shipped go.mod does not set, and a recorded "-toolexec" or
+// "GOFIPS140" names a wrapper run in place of each toolchain
+// program (which can inject flags the recorded -gcflags never
+// shows, or rewrite arguments outright) or a FIPS module build
+// this tree never ships (verified go1.27.4; see the package
 // doc). Every other setting (-trimpath, …) leaves codegen
 // unchanged and is ignored.
 func nonShippedReason(key, value string) (string, bool) {
@@ -754,6 +767,25 @@ func nonShippedReason(key, value string) (string, bool) {
 		// the shipped builds pass none, and assembler flags can
 		// select different asm, so presence names it not-shipped.
 		return fmt.Sprintf("assembler-flag build (-asmflags %s; shipped builds pass none)", value), true
+	case "-toolexec":
+		// Recorded when the go tool ran a wrapper program in
+		// place of each toolchain program; the shipped builds
+		// pass none, and the wrapper can inject flags (e.g. -N
+		// into every compile invocation) that the recorded
+		// -gcflags never shows or rewrite an invocation's
+		// arguments outright — verified go1.27.4: such a build
+		// records only GOAMD64=v1 beside this key, so without
+		// this case an unoptimized toolexec build reads shipped.
+		// Presence is the verdict, value included only as the name.
+		return fmt.Sprintf("toolexec build (-toolexec %s; shipped builds pass none)", value), true
+	case "GOFIPS140":
+		// Recorded only when a FIPS 140-3 module was built
+		// (verified go1.27.4: GOFIPS140=inprocess records
+		// GOFIPS140=v1.26.0 beside its -tags and DefaultGODEBUG
+		// partners, which name it too); the shipped builds set
+		// none, so any recorded value names a build this tree
+		// never ships rather than guessing clean.
+		return fmt.Sprintf("fips build (GOFIPS140=%s; shipped builds set none)", value), true
 	case "DefaultGODEBUG":
 		if value != "" {
 			return fmt.Sprintf("godebug build (DefaultGODEBUG=%s; shipped go.mod sets none)", value), true

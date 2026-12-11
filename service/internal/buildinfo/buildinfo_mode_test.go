@@ -240,6 +240,10 @@ func TestNonShippedReasonPinsFailClosedModeNaming(t *testing.T) {
 		{"pgo recorded empty fails closed", "-pgo", "", true},
 		{"asmflags recorded is not shipped", "-asmflags", "all=-S", true},
 		{"asmflags recorded empty fails closed", "-asmflags", "", true},
+		{"toolexec wrapper recorded is not shipped", "-toolexec", "/build/wrap.sh", true},
+		{"toolexec recorded empty fails closed", "-toolexec", "", true},
+		{"fips module recorded is not shipped", "GOFIPS140", "v1.26.0", true},
+		{"fips recorded empty fails closed", "GOFIPS140", "", true},
 		{"godebug directive recorded is not shipped", "DefaultGODEBUG", "http2client=0", true},
 		{"godebug recorded empty is not a directive", "DefaultGODEBUG", "", false},
 	}
