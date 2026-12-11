@@ -411,6 +411,40 @@ class TestBatchMinhashEdgeCases(BaseDBTest):
         # Exact tie (both weights zero): the first candidate wins, so
         # a last-on-tie scan cannot hide behind this fixture.
         self.assertEqual(optimal_param(0.5, 128, 0.0, 0.0), (1, 1))
+        # Subnormal weights: ``fsum * 5e-324`` underflows every
+        # candidate's error to 0.0, so without the max-weight scale
+        # the argmin returned the first candidate ``(1, 1)`` for an
+        # equal-weight search (and for a single-sided subnormal
+        # search).  The winner is scale-invariant, so each subnormal
+        # pair must match its scaled normal-weight equivalent --
+        # not ``(1, 1)``.  The asymmetric pair keeps the pairing
+        # check non-vacuous at this scale.
+        self.assertEqual(
+            optimal_param(0.5, 128, 5e-324, 5e-324),
+            optimal_param(0.5, 128, 0.5, 0.5),
+        )
+        self.assertEqual(
+            optimal_param(0.5, 128, 0.0, 5e-324),
+            optimal_param(0.5, 128, 0.0, 1.0),
+        )
+        self.assertEqual(
+            optimal_param(0.5, 128, 5e-324, 0.0),
+            optimal_param(0.5, 128, 1.0, 0.0),
+        )
+        self.assertEqual(
+            optimal_param(0.5, 128, 5e-324, 1e-320),
+            optimal_param(0.5, 128, 5e-324 / 1e-320, 1.0),
+        )
+        self.assertNotEqual(
+            optimal_param(0.5, 128, 5e-324, 1e-320),
+            optimal_param(0.5, 128, 1e-320, 5e-324),
+            "swapped subnormal weights keep the winner; scale pairing check would be vacuous",
+        )
+        self.assertNotEqual(
+            optimal_param(0.5, 128, 5e-324, 5e-324),
+            (1, 1),
+            "subnormal equal weights collapsed to the first candidate",
+        )
         # Non-vacuity: swapping FP/FN weights moves this winner, so
         # a weight swap in the lane form cannot hide here.
         self.assertNotEqual(
