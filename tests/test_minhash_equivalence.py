@@ -481,10 +481,14 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
                 # as varied work. (Width 3 bounds distinct interiors to
                 # two values -- 1/3 and 2/3 -- hence two, not three.)
                 interior = [value for value in expected if 0.0 < value < 1.0]
+                # The failure message is built eagerly, so count the
+                # distinct interior lanes once instead of rebuilding the
+                # set of them for the message as well as the comparison.
+                interior_count = len(set(interior))
                 self.assertGreaterEqual(
-                    len(set(interior)),
+                    interior_count,
                     2,
-                    f"only {len(set(interior))} distinct interior lanes {interior}; "
+                    f"only {interior_count} distinct interior lanes {interior}; "
                     "batch bit check would pass over a collapsed lane",
                 )
                 self.assertTrue(

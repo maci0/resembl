@@ -602,13 +602,16 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         def _bits(values):
             return [struct.pack(">d", v) for v in values]
 
-        self.assertEqual(_bits(batch), _bits(per_blob))
+        # ``per_blob`` is not mutated between the two comparisons, so its
+        # packed bits are built once instead of per comparison.
+        per_blob_bits = _bits(per_blob)
+        self.assertEqual(_bits(batch), per_blob_bits)
         self.assertEqual(batch[0], 1.0)
         self.assertEqual(batch[-1], 1.0)  # the duplicate blob
 
         # Chunking must not change results (exercises the 50k boundary).
         chunked = minhash_jaccard_batch(query, blobs, chunk_size=16)
-        self.assertEqual(_bits(chunked), _bits(per_blob))
+        self.assertEqual(_bits(chunked), per_blob_bits)
 
     def test_short_last_batch_and_extreme_hashvalues(self):
         """Short final chunk + 0 / max lanes stay bit-identical to scalar.
@@ -824,10 +827,13 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         ]
         expected = [minhash_jaccard(query, b) for b in blobs]
         self.assertEqual(expected[0], 0.0)
+        # ``expected`` never changes across chunk sizes; pack its bits
+        # once instead of once per chunk comparison.
+        expected_bits = bits(expected)
         for chunk_size in (2, 50_000):
             batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
             self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
-            self.assertEqual(bits(batch), bits(expected), f"chunk_size={chunk_size}")
+            self.assertEqual(bits(batch), expected_bits, f"chunk_size={chunk_size}")
 
     def test_batch_default_chunk_boundary_keeps_short_tail_lane(self):
         """Default 50_000 chunk: 50_001st lane kept, bit-identical to scalar.

@@ -1269,8 +1269,11 @@ class TestRawFindCandidateJaccardsChunkAlignment(unittest.TestCase):
                 any(0.0 < value < 1.0 for value in expected),
                 "no interior raw lane; bit parity would be vacuous",
             )
+            # ``expected`` is already ``expected_by_key`` projected over
+            # ``candidates`` in the same order, so its distinct count is the
+            # same set's count without a second dict-lookup pass.
             self.assertGreater(
-                len({expected_by_key[key] for key in candidates}),
+                len(set(expected)),
                 3,
                 "raw lanes collapsed; bit parity would be vacuous",
             )
@@ -2042,6 +2045,7 @@ class TestBandBucketsLaneSlicing(unittest.TestCase):
 
         rng = random.Random(23)
         blobs_by_perm: dict[int, list[bytes]] = {}
+        lanes_by_perm: dict[int, list[tuple[int, ...]]] = {}
         judged_perms = 0
         for num_perm in (128, 97):
             judged_perms += 1
@@ -2067,9 +2071,16 @@ class TestBandBucketsLaneSlicing(unittest.TestCase):
                 self.assertEqual((bands, rows), want_banding)
                 self.assertLess(bands * rows, num_perm, "pinned shape lost its tail lanes")
                 blobs = blobs_by_perm[num_perm]
-                lanes = [
-                    struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm]) for blob in blobs
-                ]
+                # num_perm 128 appears in two shapes; unpack each blob's
+                # lanes once per width instead of once per shape.  The
+                # tuples are read-only below, so reuse cannot alter the
+                # re-packed reference keys.
+                lanes = lanes_by_perm.get(num_perm)
+                if lanes is None:
+                    lanes = [
+                        struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm]) for blob in blobs
+                    ]
+                    lanes_by_perm[num_perm] = lanes
                 band_format = f">{rows}I"
                 expected = [
                     [
@@ -2191,15 +2202,20 @@ class TestUpdateBatchMultipassLanes(unittest.TestCase):
             baseline = pool_start.digest().tolist()
             tail: list[bytes] = []
             beaten = [False] * num_perm
+            # ``beaten`` only flips False -> True, so the un-beaten count
+            # reaches zero exactly when ``all(beaten)`` first holds; the
+            # count tracks that without rescanning every lane per probe.
+            unbeaten = num_perm
             candidate_index = 0
-            while not all(beaten):
+            while unbeaten:
                 item = f"tail-marker-{candidate_index}".encode()
                 candidate_index += 1
                 probe = MinHash(num_perm=num_perm, seed=1)
                 probe.update(item)
                 for lane, value in enumerate(probe.digest().tolist()):
-                    if value < baseline[lane]:
+                    if value < baseline[lane] and not beaten[lane]:
                         beaten[lane] = True
+                        unbeaten -= 1
                 tail.append(item)
                 self.assertLess(candidate_index, 100_000, "tail search exhausted; vacuous")
             tails[num_perm] = tail
@@ -2215,16 +2231,19 @@ class TestUpdateBatchMultipassLanes(unittest.TestCase):
                     scalar.update(item)
                 partial = MinHash(num_perm=num_perm, seed=1)
                 partial.update_batch(iter(first_pass))
+                # ``scalar`` is not mutated between these checks (only
+                # read), so one digest list serves all four comparisons.
+                scalar_digest = scalar.digest().tolist()
                 self.assertNotEqual(
-                    scalar.digest().tolist(),
+                    scalar_digest,
                     partial.digest().tolist(),
                     "tail moves no lane; dropping the tail would pass undetected",
                 )
-                self.assertEqual(batched.digest().tolist(), scalar.digest().tolist())
+                self.assertEqual(batched.digest().tolist(), scalar_digest)
                 self.assertNotEqual(
-                    scalar.digest().tolist(), [2**32 - 1] * num_perm, "empty sentinel; vacuous"
+                    scalar_digest, [2**32 - 1] * num_perm, "empty sentinel; vacuous"
                 )
-                digests.append(scalar.digest().tolist())
+                digests.append(scalar_digest)
         self.assertNotEqual(digests[0], digests[1], "widths collapsed; vacuous")
 
 
