@@ -1368,14 +1368,22 @@ class TestIncrementalIndexSync(BaseScalingTest):
                 with patch.dict(resembl.lsh._BUILD_LOCKS, {db_key: probe}):
                     adder = threading.Thread(target=add_late)
                     adder.start()
-                    probe.require_reached(timeout=60)
-                    self.assertFalse(
-                        added.is_set(),
-                        "add committed while the rebuild was mid-scan",
-                    )
-                    resume.set()
-                    builder.join(timeout=60)
-                    adder.join(timeout=60)
+                    try:
+                        probe.require_reached(timeout=60)
+                        self.assertFalse(
+                            added.is_set(),
+                            "add committed while the rebuild was mid-scan",
+                        )
+                    finally:
+                        # Release the parked builder on every path: an
+                        # assertion failure above must not orphan it on
+                        # ``resume`` (60s wait, then a write into the
+                        # already-deleted temp DB) or leave the adder
+                        # queued behind the build lock. Joining here
+                        # re-raises nothing; the original failure stands.
+                        resume.set()
+                        builder.join(timeout=60)
+                        adder.join(timeout=60)
                 self.assertFalse(builder.is_alive(), "index build did not finish")
                 self.assertFalse(adder.is_alive(), "concurrent add did not finish")
                 self.assertEqual(build_errors, [])
