@@ -2478,6 +2478,43 @@ class TestBenchmarkWorkload(BaseScalingTest):
                 "the five timed queries differ only in a comment digit",
             )
 
+    def test_generation_refuses_non_positive_counts(self):
+        """0/negative file and worker counts are refused before any work.
+
+        ``generate_files(num_files=0)`` used to succeed, leaving the scale
+        benchmark to pick its timed query with ``random.choice`` over an
+        empty listing (IndexError) and to divide import time by nothing;
+        ``num_files=-1`` failed only as a misleading short-write count.
+        ``jobs=0``/negative reached the pool as ``max_workers must be
+        greater than 0`` and was silently degraded to a serial run by the
+        pool-fallback path, so a run asking for workers timed serial
+        generation as pool generation. The DB-size helper divided by
+        1024*1024 but was named as MB: 1 MiB read as 1.0 MB, understating
+        the SI megabyte figure by ~4.9%.
+        """
+        from benchmarks.benchmark_scale import db_size_mib
+        from benchmarks.generate_data import generate_files
+
+        for bad_files in (0, -1):
+            with self.subTest(num_files=bad_files), tempfile.TemporaryDirectory() as work:
+                with self.assertRaisesRegex(ValueError, "num_files must be at least 1"):
+                    generate_files(data_dir=os.path.join(work, "data"), num_files=bad_files)
+
+        for bad_jobs in (0, -3):
+            with self.subTest(jobs=bad_jobs), tempfile.TemporaryDirectory() as work:
+                with self.assertRaisesRegex(ValueError, "jobs must be at least 1"):
+                    generate_files(
+                        data_dir=os.path.join(work, "data"), num_files=5, jobs=bad_jobs, seed=1
+                    )
+
+        # MiB, not MB: exactly 1 MiB of file is 1.0 here.
+        with tempfile.NamedTemporaryFile(delete=False) as handle:
+            handle.write(b"x" * (1024 * 1024))
+            mib_path = handle.name
+        self.addCleanup(os.remove, mib_path)
+        self.assertEqual(db_size_mib(mib_path), 1.0)
+        self.assertEqual(db_size_mib(mib_path + ".missing"), 0.0)
+
     def test_generation_refuses_a_workload_it_did_not_create(self):
         """A foreign .asm in the data dir is timed too; refuse it up front.
 

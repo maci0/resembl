@@ -80,8 +80,8 @@ def run_command(command: list[str], extra_env: dict | None = None) -> float:
     return elapsed
 
 
-def db_size_mb(db_path: str) -> float:
-    """Return the database file size in MB."""
+def db_size_mib(db_path: str) -> float:
+    """Return the database file size in MiB (1024 * 1024 bytes, not MB)."""
     return os.path.getsize(db_path) / (1024 * 1024) if os.path.exists(db_path) else 0.0
 
 
@@ -119,6 +119,17 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # Refuse before generating anything: 0 (or negative) files leaves the
+    # timed query to ``random.choice`` over an empty listing and any
+    # files/s rate over nothing, and --jobs 0 would be dropped by the
+    # truthy test below (silently using the import default) while a
+    # negative value would be forwarded verbatim to it. generate_files
+    # enforces the same floor; these checks pin the CLI's own contract.
+    if args.num_files < 1:
+        parser.error(f"--num-files must be at least 1, got {args.num_files}")
+    if args.jobs is not None and args.jobs < 1:
+        parser.error(f"--jobs must be at least 1, got {args.jobs}")
+
     num_files = args.num_files
     is_sqlite = args.db_url is None
     db_url = args.db_url or f"sqlite:///{args.db}"
@@ -142,9 +153,15 @@ def main() -> None:
 
     print(f"\n--- Import: {num_files} files ---")
     t = run_command(import_args, env)
+    # A zero elapsed time would divide by zero into a files/s figure; a
+    # subprocess that ran cannot take no time, so this is a clock that
+    # cannot measure the run -- refuse the rate rather than crash on it
+    # after the import already happened (or worse, print inf files/s).
+    if t <= 0:
+        raise RuntimeError(f"import timing is not measurable: elapsed {t!r}s")
     print(f"Import took: {t:.3f}s  ({num_files / t:,.0f} files/s)")
     if is_sqlite:
-        print(f"DB size: {db_size_mb(args.db):.2f} MB")
+        print(f"DB size: {db_size_mib(args.db):.2f} MiB")
         print(f"Avg MinHash bytes/snippet: {minhash_bytes_per_snippet(args.db):.1f}")
     else:
         print("DB size / MinHash footprint: n/a (non-SQLite backend)")
@@ -195,7 +212,7 @@ def main() -> None:
                 # A stale or planted port file names a port no serve binds;
                 # accepting it would time the thin client's refusal (or a
                 # dial to a foreign service) as a warm find.
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 pass
             if serve_proc.poll() is not None:
                 raise RuntimeError(

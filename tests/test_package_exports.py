@@ -104,17 +104,28 @@ class TestFindClientDefaults(unittest.TestCase):
 
         for key, bounds in VALUE_BOUNDS.items():
             with self.subTest(key=key):
+                # Step by one ulp (``math.nextafter``), not a fixed 1e-9:
+                # an absolute epsilon pins nothing between the bound and
+                # bound +/- 1e-9, so a client bound of 0.98 passed against
+                # a config bound of 0.99 and wrongly refused the valid
+                # threshold 0.985. One ulp is the tightest outside value
+                # at every magnitude (at 4096 an ulp is ~9e-13, far below
+                # 1e-9, so 4096 + 1e-9 would not be "just outside").
+                import math
+
                 # Just inside low and just inside high must pass.
                 self.assertTrue(_within_bounds(key, bounds.low))
                 if bounds.high_inclusive:
                     self.assertTrue(_within_bounds(key, bounds.high))
                 elif bounds.high != float("inf"):
                     self.assertFalse(_within_bounds(key, bounds.high))
+                    # One ulp inside an exclusive high must still pass:
+                    # this is what pins the bound's exact value.
+                    self.assertTrue(_within_bounds(key, math.nextafter(bounds.high, -math.inf)))
                 # Just outside must fail.
-                self.assertFalse(_within_bounds(key, bounds.low - 1e-9))
+                self.assertFalse(_within_bounds(key, math.nextafter(bounds.low, -math.inf)))
                 if bounds.high != float("inf"):
-                    step = 1e-9 if bounds.high_inclusive else 0.0
-                    self.assertFalse(_within_bounds(key, bounds.high + step))
+                    self.assertFalse(_within_bounds(key, math.nextafter(bounds.high, math.inf)))
                 self.assertFalse(_within_bounds(key, float("nan")))
                 self.assertFalse(_within_bounds(key, float("inf")))
 

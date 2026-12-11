@@ -208,6 +208,17 @@ def generate_files(
 
     from resembl.core import available_cpu_count
 
+    # Refuse before touching the filesystem: 0 files would leave callers
+    # dividing/timing an empty workload (``random.choice`` over an empty
+    # listing, a files/s over nothing), a negative count would only fail
+    # as a misleading short-write count, and jobs < 1 can only reach the
+    # pool as ``max_workers must be greater than 0``, which the fallback
+    # below would silently degrade to a serial run.
+    if num_files < 1:
+        raise ValueError(f"num_files must be at least 1, got {num_files}")
+    if jobs is not None and jobs < 1:
+        raise ValueError(f"jobs must be at least 1, got {jobs}")
+
     if not os.path.exists(data_dir):
         os.makedirs(data_dir)
 
@@ -288,4 +299,6 @@ if __name__ == "__main__":
         help=f"Directory to store generated files (default: '{DEFAULT_DATA_DIR}').",
     )
     args = parser.parse_args()
+    if args.num_files < 1:
+        parser.error(f"--num-files must be at least 1, got {args.num_files}")
     generate_files(data_dir=args.data_dir, num_files=args.num_files)
