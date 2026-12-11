@@ -227,6 +227,12 @@ def _check_optimal_param_lanes(
     best: tuple[int, int] | None = None
     best_error: float | None = None
     result_error: float | None = None
+    # Whether every candidate error is exactly 0.0 (threshold 0 with a
+    # zero false-negative weight, threshold 1 with a zero false-positive
+    # weight, or both weights zero): the whole surface ties, so the
+    # documented first-minimum pick is the only correct answer and the
+    # noise allowance below must not swallow a different pick.
+    all_zero_surface = True
     thr = float(threshold)
     # Frame constants, hoisted verbatim: ``(thr / 2.0)`` / ``((1.0 - thr)
     # / 2.0)`` and each node's ``float(x) + 1.0`` / weight's ``float(w)``
@@ -264,6 +270,8 @@ def _check_optimal_param_lanes(
                 for x, w in zip(shifted_nodes, float_weights, strict=True)
             ]
             error = math.fsum(fp_terms) * oracle_fp_weight + math.fsum(fn_terms) * oracle_fn_weight
+            if error != 0.0:
+                all_zero_surface = False
             if (b, r) == result:
                 result_error = error
             if best_error is None or error < best_error:
@@ -297,7 +305,13 @@ def _check_optimal_param_lanes(
     # the zero-weight corner, where every error is exactly 0.0).
     noise = 16.0 * math.ulp(max(1.0, abs(best_error)))
     assert result_error is not None, "production pick is not a divisor split"
-    assert result == best or result_error - best_error <= noise, (
+    # On an all-zero surface every candidate ties at exactly 0.0, so
+    # ``result_error - best_error <= noise`` holds for any pick and the
+    # lane would pass a production search that returned an arbitrary
+    # banding there (reachable: the fuzzed threshold/weights draw 0.0).
+    # The documented tie order still names one winner -- the first
+    # minimum -- so require it exactly there.
+    assert result == best or (not all_zero_surface and result_error - best_error <= noise), (
         f"optimal_param({threshold!r}, {num_perm}, {fp_weight!r}, {fn_weight!r}) "
         f"lanes picked {result} (oracle error {result_error!r}), scalar fsum "
         f"search picked {best} (oracle error {best_error!r})"
