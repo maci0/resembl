@@ -857,8 +857,14 @@ class TestDbVerifyBackup(FileDBTest):
         # check: NaN makes every ``age > max_age_days`` comparison
         # false, so an unvalidated NaN bound passed a 9-day-old
         # backup as fresh; a negative bound is meaningless. Each
-        # must report the invalid bound and fail ok.
-        for bad in (float("nan"), float("inf"), -1.0):
+        # must report the invalid bound and fail ok. ``-inf`` (every
+        # age exceeds it, but for the wrong reason), ``True`` (a bool
+        # is an int subclass: unguarded it reads as a usable 1-day
+        # bound and reports "exceeds", never "invalid"), a huge int
+        # (``math.isfinite(10**400)`` overflows the float conversion),
+        # and a non-numeric bound (``age > "7"`` raises) pin the
+        # remaining validation lanes the NaN/Inf/-1 probes cannot see.
+        for bad in (float("nan"), float("inf"), float("-inf"), -1.0, True, 10**400, "7"):
             with self.subTest(max_age_days=bad):
                 with mock.patch.dict(os.environ, {"RESEMBL_NOW": "2024-06-01T12:00:00+00:00"}):
                     invalid = db_verify_backup(self.session, old_path, max_age_days=bad)

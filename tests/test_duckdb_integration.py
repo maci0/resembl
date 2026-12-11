@@ -129,6 +129,10 @@ class TestDuckDBIntegration(unittest.TestCase):
         # rather than passing vacuously.
         self.assertEqual(require_value(matches[0][0].name_list[0]), "f5")
         self.assertEqual(matches[0][1], 100.0)
+        # ``100 == 100.0`` in Python: pin the float type too, or a
+        # score path returning int 100 passes both checks here while
+        # shipping ``100`` where clients/tests read ``100.0``.
+        self.assertIs(type(matches[0][1]), float)
         self.assertTrue(
             all(math.isfinite(score) and 0.0 <= score <= 100.0 for _s, score in matches),
             f"non-finite or out-of-range score in {matches!r}",

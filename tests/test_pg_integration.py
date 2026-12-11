@@ -90,6 +90,10 @@ class TestPostgresIntegration(unittest.TestCase):
         # False and fails -- it cannot slip through as all() of a
         # vacuously-true comparison.
         self.assertEqual(matches[0][1], 100.0)
+        # ``100 == 100.0`` in Python: pin the float type too, or a
+        # score path returning int 100 passes while shipping ``100``
+        # where clients/tests read ``100.0``.
+        self.assertIs(type(matches[0][1]), float)
         self.assertEqual(len({m[0].checksum for m in matches}), 5)
         import math
 

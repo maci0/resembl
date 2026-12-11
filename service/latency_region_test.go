@@ -178,7 +178,38 @@ func TestStepClockZeroStepDoesNotPanic(t *testing.T) {
 	}
 }
 
-// TestLatencyStillRecordsHandlerWork guards the other direction: the
+// TestStepClockTicksFloorsNegativeElapsed pins ticks() as floor
+// division in both signs: Go's truncating Duration division collapses
+// a backwards step toward zero (elapsed -6s / step 5s truncates to -1,
+// floor is -2; -1ns/5s truncates to 0), hiding a clock that moved
+// backwards. Every other scoped ticks verdict has elapsed >= 0, where
+// truncating and floor division agree, so a truncating mutant passed
+// them all. A negative step mirrors it: elapsed 6s / step -5s floors
+// to -2, not the truncating -1.
+func TestStepClockTicksFloorsNegativeElapsed(t *testing.T) {
+	base := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		step  time.Duration
+		delta time.Duration
+		want  int64
+	}{
+		{"backwards past one step", 5 * time.Second, -6 * time.Second, -2},
+		{"backwards under one step", 5 * time.Second, -time.Nanosecond, -1},
+		{"backwards exact step", 5 * time.Second, -5 * time.Second, -1},
+		{"negative step forward", -5 * time.Second, 6 * time.Second, -2},
+		{"negative step exact", -5 * time.Second, 5 * time.Second, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &stepClock{t: base.Add(tc.delta), base: base, step: tc.step}
+			if got := clock.ticks(); got != tc.want {
+				t.Fatalf("ticks(delta=%s, step=%s) = %d, want floor %d", tc.delta, tc.step, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestLatencyStillRecordsHandlerWork guards the other direction (paired floor cases above): the
 // capture must not drop or zero real work. Completed finds record
 // under their class and count, with a positive recorded sum.
 func TestLatencyStillRecordsHandlerWork(t *testing.T) {
@@ -297,7 +328,7 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 	if wantLine := `resembl_service_request_duration_seconds_bucket{path="/v1/find",status_class="2xx",le="+Inf"} 2`; !strings.Contains(aboveTopOut, wantLine) {
 		t.Fatalf("above-top samples must count only in +Inf: %s", aboveTopOut)
 	}
-	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -1.0, -0.001} {
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -1.0, -0.001, math.Float64frombits(0x8000000000000001)} {
 		m := newMetrics()
 		m.record("/v1/find", 200, bad)
 		if got, n, recorded := m.snapshot(key); got != 0 || n != 0 || recorded {
@@ -328,9 +359,34 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 	}
 }
 
+// TestSignedZeroLatencyIsAccepted pins the signed-zero lane: -0.0 is
+// not < 0, so record accepts it (count 1, first bucket, +0 sum bits);
+// a guard regressed to seconds <= 0 would refuse it as unknown while
+// the refused-lane loop above (which has no accepted-zero case) stayed
+// green. Bit-compare the sum: == cannot tell +0 from -0, and a -0 sum
+// renders "-0.000000".
+func TestSignedZeroLatencyIsAccepted(t *testing.T) {
+	for _, zero := range []float64{0.0, math.Copysign(0, -1)} {
+		m := &serviceMetrics{
+			requests: make(map[[2]string]int64),
+			buckets:  make(map[[3]interface{}]int64),
+			sums:     make(map[[2]string]float64),
+			counts:   make(map[[2]string]int64),
+		}
+		m.record("/v1/find", 200, zero)
+		sum, n, recorded := m.snapshot([2]string{"/v1/find", "2xx"})
+		if !recorded || n != 1 || math.Float64bits(sum) != math.Float64bits(0.0) {
+			t.Fatalf("zero lane bits %x: sum/count/recorded = %v/%d/%v, want +0 bits/1/true", math.Float64bits(zero), sum, n, recorded)
+		}
+		if out := m.render(); !strings.Contains(out, `le="0.001"} 1`) || strings.Contains(out, "-0.000000") {
+			t.Fatalf("zero lane must land in first bucket with +0 sum:\n%s", out)
+		}
+	}
+}
+
 // TestNegativeUptimeClampsToZero pins that a backwards clock step
 // between started and a scrape renders uptime 0.000, not a negative
-// duration a rate() would read as a restart.
+// duration a rate() would read as a restart (paired signed-zero case above).
 func TestNegativeUptimeClampsToZero(t *testing.T) {
 	m := &serviceMetrics{
 		requests: make(map[[2]string]int64),
