@@ -1345,6 +1345,26 @@ class TestCountingSelectsClassification(unittest.TestCase):
                     OrmSession.execute(session, text(stmt))
                     session.commit()
                 self.assertEqual(counts["select"], len(counted))
+            # Direct classifier verdicts for statement shapes sqlite
+            # will not execute (the lookalikes above would be syntax
+            # errors, never reaching the listener as text): the
+            # fast path and the stripped scan must agree that a verb
+            # prefix glued to an identifier character is not the verb.
+            from tests import _statement_is_select
+
+            for stmt in counted:
+                self.assertTrue(_statement_is_select(stmt), stmt)
+            for stmt in (
+                "SELECTX1",
+                "  SELECTX1",
+                "/*x*/ SELECTX1",
+                "SELECT1",
+                "WITHX p AS (SELECT 1) SELECT * FROM p",
+                "WITH p AS (SELECT 1) SELECTX * FROM p",
+                "WITH p AS (SELECT 1) INSERTX INTO probe SELECT * FROM p",
+                "WITH p AS (SELECT 1) UPDATE_X probe SET x = 2",
+            ):
+                self.assertFalse(_statement_is_select(stmt), stmt)
         finally:
             engine.dispose()
 

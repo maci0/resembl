@@ -193,7 +193,15 @@ def _statement_is_select(statement: str) -> bool:
     above the no-listener baseline; the fast path removes the
     full-statement copy and the per-character scan from that path.
     """
-    if statement[:6].upper() == "SELECT":
+    # Word boundary required: a bare prefix match counts ``SELECTX``
+    # (and, below, ``WITHX``) as a read, so a counting gate passes a
+    # verdict over zero SELECTs executed -- the vacuous-green shape
+    # this classifier exists to refuse. After case folding the next
+    # character must not be an identifier character; end-of-string
+    # counts as a boundary (empty/short statements fall through).
+    if statement[:6].upper() == "SELECT" and (
+        len(statement) == 6 or not (statement[6].isalnum() or statement[6] == "_")
+    ):
         return True
     head = statement
     while True:
@@ -212,9 +220,11 @@ def _statement_is_select(statement: str) -> bool:
             continue
         break
     upper = head.upper()
-    if upper.startswith("SELECT"):
+    if upper.startswith("SELECT") and (
+        len(upper) == 6 or not (upper[6].isalnum() or upper[6] == "_")
+    ):
         return True
-    if not upper.startswith("WITH"):
+    if not upper.startswith("WITH") or (len(upper) > 4 and (upper[4].isalnum() or upper[4] == "_")):
         return False
     depth = 0
     idx = 0
@@ -228,9 +238,24 @@ def _statement_is_select(statement: str) -> bool:
         elif ch == ")":
             depth -= 1
         elif depth == 0:
+            # A verb only counts at a word start: without the
+            # preceding-boundary check, ``INSERTX ... SELECT`` skipped
+            # the glued INSERT and returned True on the trailing
+            # SELECT, counting a write as a read.
+            if idx > 0 and (upper[idx - 1].isalnum() or upper[idx - 1] == "_"):
+                idx += 1
+                continue
             for verb in ("SELECT", "INSERT", "UPDATE", "DELETE"):
                 if upper.startswith(verb, idx):
-                    return verb == "SELECT"
+                    # First verb-like token at depth zero decides:
+                    # a glued suffix (``INSERTX``) is not the verb,
+                    # so the statement is not a read -- scanning on
+                    # to a later SELECT would count the write's
+                    # ``... SELECT`` tail as a read.
+                    glued = idx + len(verb) < len(upper) and (
+                        upper[idx + len(verb)].isalnum() or upper[idx + len(verb)] == "_"
+                    )
+                    return verb == "SELECT" and not glued
         idx += 1
     return False
 

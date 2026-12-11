@@ -307,6 +307,26 @@ class TestDbBackup(FileDBTest):
         with self.assertRaises(ValueError):
             db_backup(self.session, os.path.join(self._tmpdir.name, "backups"), keep=0)
 
+    def test_backup_rejects_negative_bool_and_float_keep(self):
+        """Retention counts refuse every non-positive/non-int shape.
+
+        ``keep=-1`` passed the ``keep < 1``-style guard above (0 is
+        its only refused lane): the prune window
+        ``candidates[:max(0, len-keep)]`` retained ``len+1`` files, so
+        retention silently grew instead of refusing. ``True == 1``
+        and ``2.0`` likewise reached retention math as counts. All
+        refuse before any backup is written, like the ``keep=0``
+        lane.
+        """
+        for bad in (-1, True, 2.0):
+            with self.subTest(keep=bad):
+                with self.assertRaises(ValueError):
+                    db_backup(
+                        self.session,
+                        os.path.join(self._tmpdir.name, "backups"),
+                        keep=bad,  # ty: ignore[invalid-argument-type]
+                    )
+
     def test_prune_never_deletes_the_backup_just_written(self):
         """A directory already over ``keep`` cannot prune the newest backup.
 

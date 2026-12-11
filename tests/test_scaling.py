@@ -3635,6 +3635,16 @@ class TestBenchmarkWorkload(BaseScalingTest):
             with self.subTest(elapsed=elapsed):
                 with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
                     _import_rate_files_per_second(5, elapsed)
+        # An int elapsed is measurable (only its bool twin refuses,
+        # below), and 2**53 is the largest exact float64 integer:
+        # magnitudes past it refuse as "not measurable", never by a
+        # float()/OverflowError leak from the conversion.
+        self.assertEqual(_import_rate_files_per_second(5, 1), 5.0)
+        self.assertEqual(_import_rate_files_per_second(2**53, 2**53), 1.0)
+        for num_files, elapsed in ((2**53 + 1, 1), (1, 2**53 + 1), (10**400, 1), (5, 10**400)):
+            with self.subTest(num_files=num_files, elapsed=elapsed):
+                with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
+                    _import_rate_files_per_second(num_files, elapsed)
         # The inputs refuse too, not only an overflowing quotient:
         # ``5 / inf`` is the finite 0.0 and ``5 / -1.0`` a finite -5.0,
         # both printable figures over a clock that cannot measure the
@@ -3650,6 +3660,10 @@ class TestBenchmarkWorkload(BaseScalingTest):
             (0, 1.0),
             (-5, 1.0),
             (True, 1.0),
+            # An int elapsed of 1 second is measurable (True's int twin
+            # is not, above); a bool num_files of False is 0 files.
+            (5, False),
+            (False, 1.0),
         ):
             with self.subTest(num_files=num_files, elapsed=elapsed):
                 with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
