@@ -102,6 +102,17 @@ func hasControlRune(p string) bool {
 // exposures answer the same latency questions.
 var latencyBuckets = []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 30.0}
 
+// latencyBucketLabels is latencyBuckets pre-formatted with the same
+// FormatFloat(bound, 'f', -1, 64) spelling render emits: the bounds are
+// constants, so formatting them on every scrape was repeated work.
+var latencyBucketLabels = func() []string {
+	labels := make([]string, len(latencyBuckets))
+	for i, bound := range latencyBuckets {
+		labels[i] = strconv.FormatFloat(bound, 'f', -1, 64)
+	}
+	return labels
+}()
+
 // statusClassOf folds a status into its class label ("2xx", "4xx",
 // "5xx"): the bounded set of outcome classes a latency percentile
 // must be read within. Pooling them lets a timeout-heavy error share
@@ -127,11 +138,13 @@ func statusClassOf(status int) string {
 type serviceMetrics struct {
 	mu       sync.Mutex
 	requests map[[2]string]int64
-	// buckets holds, per (label, class, bound), non-cumulative counts:
-	// an observation increments only the first bound (in ascending
-	// order) reaching it. render prefix-sums them into the cumulative
-	// histogram Prometheus expects, so record touches one map entry
-	// instead of one entry per bound on every request.
+	// buckets holds, per (label, class, bucket index), non-cumulative
+	// counts: an observation increments only the first bound (in
+	// ascending order) reaching it. render prefix-sums them into the
+	// cumulative histogram Prometheus expects, so record touches one
+	// map entry instead of one entry per bound on every request.
+	// The index is an int rather than the float bound itself, so the
+	// key needs no interface boxing (and its hash) on every record.
 	buckets map[[3]interface{}]int64
 	sums    map[[2]string]float64
 	counts  map[[2]string]int64
@@ -178,7 +191,7 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	m.counts[key]++
 	if !aboveAll {
 		if idx := sort.SearchFloat64s(latencyBuckets, seconds); idx < len(latencyBuckets) {
-			m.buckets[[3]interface{}{label, class, latencyBuckets[idx]}]++
+			m.buckets[[3]interface{}{label, class, idx}]++
 		}
 	}
 }
@@ -246,9 +259,9 @@ func (m *serviceMetrics) render() string {
 		// with no finite-bucket observation (e.g. every latency above
 		// the top bound, or NaN) renders zeros here, as before.
 		var cumulative int64
-		for _, bound := range latencyBuckets {
-			cumulative += m.buckets[[3]interface{}{label, class, bound}]
-			fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,status_class=%q,le=%q} %d\n", label, class, strconv.FormatFloat(bound, 'f', -1, 64), cumulative)
+		for idx, boundLabel := range latencyBucketLabels {
+			cumulative += m.buckets[[3]interface{}{label, class, idx}]
+			fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,status_class=%q,le=%q} %d\n", label, class, boundLabel, cumulative)
 		}
 		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,status_class=%q,le=%q} %d\n", label, class, "+Inf", m.counts[key])
 		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_sum{path=%q,status_class=%q} %.6f\n", label, class, m.sums[key])
@@ -319,10 +332,8 @@ func writeError(w http.ResponseWriter, status int, message string, reqID string)
 var (
 	seedRNGMu sync.Mutex
 	seedRNG   *rand.Rand
-	seedVal   int64
 	// seedRaw is the raw RESEMBL_SEED value seedRNG was built from, so
-	// newRequestID can skip re-parsing an unchanged value. seedVal is
-	// kept for the parse memo's bookkeeping.
+	// newRequestID can skip re-parsing an unchanged value.
 	seedRaw  string
 	seedInit bool
 )
@@ -529,20 +540,21 @@ func newRequestID() string {
 				panic(fmt.Sprintf("RESEMBL_SEED=%q is not an integer: %v", seed, err))
 			}
 			seedRNG = rand.New(rand.NewSource(v))
-			seedVal = v
 			seedRaw = seed
 			seedInit = true
 		}
 		r := seedRNG
 		// Draw under the same lock acquisition: the source is not safe
 		// for concurrent use, and the previous double-lock here existed
-		// only to publish r.
-		b := make([]byte, 8)
-		for i := range b {
-			b[i] = byte(r.Intn(256))
-		}
+		// only to publish r. One 64-bit draw supplies all eight bytes;
+		// the previous loop drew eight Intn calls for the same bytes.
+		v := r.Uint64()
 		seedRNGMu.Unlock()
-		return hex.EncodeToString(b)
+		var b [8]byte
+		for i := range b {
+			b[i] = byte(v >> (8 * i))
+		}
+		return hex.EncodeToString(b[:])
 	}
 	b := make([]byte, 8)
 	if _, err := crypto_rand.Read(b); err != nil {

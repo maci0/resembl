@@ -27,6 +27,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // RaceEnabled reports whether this binary was built with the race
@@ -65,7 +66,19 @@ func Shipped() bool {
 // race mode, coverage instrumentation, the recorded -gcflags and the
 // module version. A -cover build records -cover=true, so it is named
 // instrumented rather than shipped even though optimization is on.
+// The line is computed once: build settings do not change after
+// process start, so re-reading them on every call was pure repeat work.
 func String() string {
+	stringOnce.Do(func() { stringValue = buildString() })
+	return stringValue
+}
+
+var (
+	stringOnce  sync.Once
+	stringValue string
+)
+
+func buildString() string {
 	version := "devel"
 	info, ok := debug.ReadBuildInfo()
 	if ok && info.Main.Version != "" {

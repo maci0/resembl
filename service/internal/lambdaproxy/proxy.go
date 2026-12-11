@@ -90,12 +90,18 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	if len(event.Body) > base64.StdEncoding.EncodedLen(maxBody) {
 		return bad(http.StatusRequestEntityTooLarge)
 	}
-	body := []byte(event.Body)
+	// Decode once into a DecodedLen-sized buffer instead of
+	// DecodeString's own allocation plus the []byte copy below.
+	var body []byte
 	if event.IsBase64Encoded {
-		body, err = base64.StdEncoding.DecodeString(event.Body)
+		decoded := make([]byte, base64.StdEncoding.DecodedLen(len(event.Body)))
+		n, err := base64.StdEncoding.Decode(decoded, []byte(event.Body))
 		if err != nil {
 			return bad(http.StatusBadRequest)
 		}
+		body = decoded[:n]
+	} else {
+		body = []byte(event.Body)
 	}
 	if len(body) > maxBody {
 		return bad(http.StatusRequestEntityTooLarge)
