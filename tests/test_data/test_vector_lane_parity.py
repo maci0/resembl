@@ -1955,13 +1955,21 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     # strictly out-token the named runner-up, which a
                     # constant naming the runner-up (equality) or any
                     # demoted former argmax fails.
+                    # Membership before the comparison: with the
+                    # runner-up absent from the listing, a ``0`` on the
+                    # right side passes for any largest file (including
+                    # a stale pin naming the runner-up itself, then
+                    # trivially the largest present).  Refuse the run
+                    # instead of grading against an absent file.
+                    self.assertIn(
+                        _RUNNER_UP_BY_TOKENS,
+                        files,
+                        f"runner-up {_RUNNER_UP_BY_TOKENS} missing from the listing; "
+                        "largest-pick guard would be vacuous",
+                    )
                     self.assertGreater(
                         len(tokens),
-                        (
-                            len(_tokens_for_file(_RUNNER_UP_BY_TOKENS))
-                            if _RUNNER_UP_BY_TOKENS in files
-                            else 0
-                        ),
+                        len(_tokens_for_file(_RUNNER_UP_BY_TOKENS)),
                         f"{name} does not out-token runner-up "
                         f"{_RUNNER_UP_BY_TOKENS}; largest pick is stale",
                     )
@@ -2786,7 +2794,12 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         _assert_corpus_pinned(self, files)
         shapes = ((128, 0.5), (97, 0.5), (128, 0.8))
         picked = files[::61]
-        self.assertTrue(picked, "picked corpus is empty; band-key check would be vacuous")
+        # At least two picks, not merely a non-empty list: distinctness
+        # below is trivially true of one blob, so a replayed first
+        # blob's keys would pass positionally over a single pick.
+        self.assertGreaterEqual(
+            len(picked), 2, "fewer than two picked blobs; band-key check would be vacuous"
+        )
         blobs_by_num_perm = {
             num_perm: _corpus_blobs(picked, num_perm=num_perm)
             for num_perm in dict.fromkeys(num_perm for num_perm, _threshold in shapes)
