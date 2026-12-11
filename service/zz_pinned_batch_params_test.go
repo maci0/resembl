@@ -1538,3 +1538,145 @@ func TestPinnedBatchEdgeSizesDispatchNoJobs(t *testing.T) {
 		t.Fatalf("over-cap batch dispatched %d backend jobs, want 0", n)
 	}
 }
+
+// TestPinnedBatchShortBandActuallyRunsConcurrently pins section 7
+// for the short shape specifically: fewer rows than bands (2 queries
+// against a fan-out of maxBatchFanOut) must run in more than one
+// concurrent band, not merely agree with the one-thread bytes. The
+// short-band byte pin above (TestPinnedBatchShortBandsMatchScalar-
+// FindBytes) compares bytes but cannot fail if FindBatch fell back
+// to serial dispatch for a short batch, and the reversed-completion
+// gate that forces concurrency uses a full first wave plus a
+// one-query tail -- so a short-only-wave serial fallback passes
+// both while the banded output would never be exercised in this
+// shape. Here the backend holds every job until all short-batch
+// jobs have arrived (a barrier): serialized dispatch deadlocks
+// against it and surfaces as the timeout, while banded dispatch
+// trips the barrier at once. The barrier is observed, not assumed:
+// maxOverlap records distinct queries in flight together and the
+// test fails when fewer than two overlapped. Bytes still equal
+// the scalar Find envelope per query and every job runs exactly
+// once, so concurrency cannot hide a wrong lane.
+func TestPinnedBatchShortBandActuallyRunsConcurrently(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	queries := []string{"short-conc-a", "short-conc-b"}
+	if len(queries) >= maxBatchFanOut {
+		t.Fatalf("fixture: %d queries must stay below the fan-out %d (short band)", len(queries), maxBatchFanOut)
+	}
+	var mu sync.Mutex
+	perQuery := make(map[string]int, len(queries))
+	inFlight := make(map[string]bool, len(queries))
+	maxOverlap := 0
+	barrier := make(chan struct{})
+	barrierOnce := sync.Once{}
+	releaseBarrier := func() { barrierOnce.Do(func() { close(barrier) }) }
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
+			t.Errorf("decode: %v", err)
+			mu.Unlock()
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		perQuery[body.Query]++
+		inFlight[body.Query] = true
+		if len(inFlight) > maxOverlap {
+			maxOverlap = len(inFlight)
+		}
+		overlap := len(inFlight)
+		mu.Unlock()
+		// Hold every job until all short siblings are in flight.
+		// Serial dispatch reaches this wait with overlap == 1 and
+		// never trips the barrier, so the test timeout below --
+		// not a passed byte compare -- is its verdict.
+		if overlap >= len(queries) {
+			releaseBarrier()
+		}
+		select {
+		case <-barrier:
+		case <-time.After(15 * time.Second):
+			mu.Lock()
+			t.Errorf("query %q held 15s at the short-band barrier (only %d distinct query in flight); short batch dispatched serially?", body.Query, overlap)
+			mu.Unlock()
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+		mu.Lock()
+		delete(inFlight, body.Query)
+		mu.Unlock()
+		quoted, _ := json.Marshal(body.Query)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	// Unstick any held handler before httptest Close joins them, so
+	// a serial fallback fails by timeout above instead of hanging
+	// the suite in Close. Idempotent with the barrier trips.
+	defer releaseBarrier()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	// No scalar Find reference is driven through the barrier: it
+	// dispatches one query at a time and would deadlock against
+	// it. The expected envelope is built directly (echo plus the
+	// query field the batch adds), matching the scalar Find bytes
+	// the short-band pin above derives per query.
+	entries := make([]json.RawMessage, 0, len(queries))
+	for _, q := range queries {
+		quoted, mErr := json.Marshal(q)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entry, mErr := json.Marshal(map[string]json.RawMessage{"echo": quoted, "query": quoted})
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entries = append(entries, entry)
+	}
+	want, mErr := json.Marshal(map[string]any{"results": entries})
+	if mErr != nil {
+		t.Fatal(mErr)
+	}
+	rawQueries, mErr := json.Marshal(queries)
+	if mErr != nil {
+		t.Fatal(mErr)
+	}
+	done := make(chan struct{})
+	var got []byte
+	var batchErr error
+	go func() {
+		defer close(done)
+		got, batchErr = engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		releaseBarrier()
+		t.Fatal("2-query short batch never finished (fan-out deadlocked or fell back to serial dispatch?)")
+	}
+	if batchErr != nil {
+		t.Fatalf("2-query short batch: %v", batchErr)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("2-query short batch bytes differ from scalar Find bytes:\n got %s\nwant %s", got, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if maxOverlap < 2 {
+		t.Fatalf("short batch never overlapped: max %d distinct queries in flight, want %d (banded path fell back to one thread; byte compare is vacuous)", maxOverlap, len(queries))
+	}
+	if len(perQuery) != len(queries) {
+		t.Fatalf("distinct queries dispatched %d, want %d (every job exactly once): %v", len(perQuery), len(queries), perQuery)
+	}
+	for _, q := range queries {
+		if perQuery[q] != 1 {
+			t.Fatalf("query %q dispatched %d times, want exactly once: %v", q, perQuery[q], perQuery)
+		}
+	}
+}
