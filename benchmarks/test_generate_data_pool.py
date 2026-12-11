@@ -921,6 +921,93 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
             self.assertFalse(contender.is_alive())
             self.assertEqual(entered, [True])
 
+    def test_default_band_sizes_to_affinity_capped_cpus_above_threshold(self) -> None:
+        """``jobs=None`` above the gate pools at ``available_cpu_count``.
+
+        Every explicit-``jobs`` pin above injects its own band count, so
+        the ``jobs is None`` sizing branch never runs: a machine-wide
+        ``cpu_count()`` sizing, an uncapped pool, or one that never
+        pools leaves every job/byte pin green, yet a pinned process
+        (``taskset -c 0-1``) would spawn one band per machine CPU, or a
+        corpus would be timed serially while named pooled.  The gate
+        is the literal ``50_000`` in the body's bytecode; lower that
+        constant in a copy of the body (asserting it is still there, so
+        a drifted gate fails here rather than silently unpinning the
+        branch), pin the affinity-aware count to 4 against a machine
+        count of 64, and require pooled bytes equal serial bytes with
+        every job exactly once.  ``jobs=None`` below the real gate
+        opens no pool at all.
+        """
+        import benchmarks.generate_data as _gen_module
+
+        num_files = 7
+        with tempfile.TemporaryDirectory() as work:
+            serial_dir = os.path.join(work, "serial")
+            pooled_dir = os.path.join(work, "pooled")
+            generate_files(data_dir=serial_dir, num_files=num_files, jobs=1, seed=17)
+            expected = _read_all(serial_dir)
+            self.assertEqual(len(expected), num_files)
+
+            worker_counts: list[object] = []
+            instances: list[_CountingExecutor] = []
+
+            class _WorkerCountingExecutor(_CountingExecutor):
+                def __init__(self, max_workers=None, **kwargs):
+                    _ = kwargs
+                    super().__init__()
+                    worker_counts.append(max_workers)
+
+            def _factory(*args, **kwargs):
+                pool = _WorkerCountingExecutor(*args, **kwargs)
+                instances.append(pool)
+                return pool
+
+            os.makedirs(pooled_dir)
+            for name in expected:
+                with open(os.path.join(pooled_dir, name), "wb") as handle:
+                    handle.write(b"; noise\n")
+
+            # pylint: disable=protected-access  # the gate lives only there
+            original_body = _gen_module._generate_files_body
+            # pylint: enable=protected-access
+            consts = original_body.__code__.co_consts
+            self.assertIn(50_000, consts, "default-pool gate drifted; pin is stale")
+            patched_body = type(original_body)(
+                original_body.__code__.replace(
+                    co_consts=tuple(3 if c == 50_000 else c for c in consts)
+                ),
+                original_body.__globals__,
+                closure=original_body.__closure__,
+            )
+            with (
+                patch.object(_gen_module, "_generate_files_body", patched_body),
+                patch("concurrent.futures.ProcessPoolExecutor", _factory),
+                patch("resembl.core.available_cpu_count", return_value=4),
+                patch("resembl.core.os.cpu_count", return_value=64),
+            ):
+                generate_files(data_dir=pooled_dir, num_files=num_files, jobs=None, seed=17)
+            self.assertEqual(worker_counts, [4])
+            self.assertEqual(len(instances), 1)
+            self.assertEqual(
+                instances[0].submitted,
+                [
+                    (f"generated_func_{i:04d}", i, num_files, pooled_dir, 17)
+                    for i in range(num_files)
+                ],
+            )
+            self.assertEqual(_read_all(pooled_dir), expected)
+
+            worker_counts.clear()
+            instances.clear()
+            small_dir = os.path.join(work, "small")
+            with (
+                patch("concurrent.futures.ProcessPoolExecutor", _factory),
+                patch("resembl.core.available_cpu_count", return_value=4),
+            ):
+                generate_files(data_dir=small_dir, num_files=5, jobs=None, seed=17)
+            self.assertEqual(worker_counts, [])
+            self.assertEqual(instances, [])
+
 
 if __name__ == "__main__":
     unittest.main()
