@@ -32,6 +32,11 @@ project follows [Semantic Versioning](https://semver.org/).
   shipped-mode verdict now names a `CGO_ENABLED=1` build. A comparable-looking
   `ns/op` from those builds previously passed `make service-bench` (or
   `service-test-one` for `--bench`) as shipped.
+- `make check` now also names a skipped DuckDB suite. The trap printed
+  the PG/MySQL, Go-half and benchmark notes but not the DuckDB
+  integration tests, which skip the same way when the `duckdb` extra is
+  absent from the dev environment, so a green check on a runtime-only
+  sync read as covering them. Build only.
 
 ### Changed
 

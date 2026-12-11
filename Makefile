@@ -598,6 +598,11 @@ check: sync  ## Run every check CI runs, plus the commit-gate file checks
 			echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
 			echo "(go on PATH is older than 1.27; see service/go.mod). CI'\''s service job runs the Go side."; \
 		fi; \
+		if ! $(UV_RUN) python -c "import duckdb_engine" >/dev/null 2>&1; then \
+			echo "note: the DuckDB integration tests were skipped (duckdb-engine not"; \
+			echo "installed in the dev environment). CI installs the dev extra; re-run"; \
+			echo "'\''make install'\'' (or sync --extra dev) to run them."; \
+		fi; \
 		echo "note: the microbenchmarks in tests/test_bench.py are disabled in this run"; \
 		echo "(--benchmark-disable in pyproject.toml addopts); '\''make bench'\'' runs them."; \
 		exit $$status' EXIT; \

@@ -109,6 +109,66 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("tests/test_bench.py", result.stdout)
         self.assertIn("--benchmark-enable", result.stdout)
 
+    @unittest.skipIf(os.name == "nt", "the fake uv is a POSIX shell script")
+    def test_check_names_duckdb_skip(self) -> None:
+        """`make check` names the DuckDB suite when its extra is not installed.
+
+        The trap already names the PG/MySQL, Go-half and benchmark skips;
+        the DuckDB integration class skips the same way (optional
+        ``duckdb`` extra absent) but went unnamed, so a green check on a
+        runtime-only sync read as covering it. A fake `uv` that does
+        nothing lets the real `check` recipe run to completion: the note
+        must print, and must not print when duckdb-engine imports.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            venv_python = root / ".venv" / "bin" / "python"
+            for present in (False, True):
+                with self.subTest(present=present):
+                    if present and not venv_python.exists():
+                        self.skipTest("duckdb-engine probe needs the dev venv")
+                    uv = (
+                        "#!/bin/sh\n"
+                        'for arg in "$@"; do '
+                        'if [ "$arg" = "import duckdb_engine" ]; then exit 1; fi; '
+                        "done\n"
+                        "exit 0\n"
+                    )
+                    if present:
+                        uv = (
+                            "#!/bin/sh\n"
+                            'if [ "$1" = "run" ]; then shift; '
+                            'for arg in "$@"; do '
+                            'if [ "$arg" = "python" ]; then '
+                            f'exec "{venv_python}" -c "import duckdb_engine" 2>/dev/null; '
+                            "fi; done; exit 0; fi\n"
+                            "exit 0\n"
+                        )
+                    (bin_dir / "uv").write_text(uv, encoding="utf-8")
+                    (bin_dir / "uv").chmod(0o755)
+                    env = dict(os.environ)
+                    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+                    env.pop("RESEMBL_TEST_PG_URL", None)
+                    env.pop("RESEMBL_TEST_MYSQL_URL", None)
+                    result = subprocess.run(
+                        [make, "check", f"SHELL={_which('sh')}"],
+                        cwd=root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=120,
+                    )
+                    out = result.stdout + result.stderr
+                    if present:
+                        self.assertNotIn("DuckDB integration tests were skipped", out, out)
+                    else:
+                        self.assertIn("DuckDB integration tests were skipped", out, out)
+
     def test_service_check_names_missing_go(self) -> None:
         """Without Go on PATH, service-check names Go 1.27+ instead of a bare shell error."""
         make = _which("make")
