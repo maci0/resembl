@@ -66,6 +66,7 @@ bytes.  Seeds come from the documented API shape, not from captured
 traffic.
 """
 
+import io
 import json
 import socket
 import sys
@@ -199,11 +200,18 @@ def _request_is_complete(
     return declared == len(body)
 
 
-def _read_response(sock: socket.socket) -> tuple[int, dict, str] | None:
-    """Read one HTTP response; None when the connection drops or stalls."""
-    sock.settimeout(5)
+def _read_response(stream: io.BufferedReader) -> tuple[int, dict, str] | None:
+    """Read one HTTP response; None when the connection drops or stalls.
+
+    *stream* is the connection's one buffered reader (see
+    ``test_one_input``): a buffered reader reads ahead of the line it
+    returns, so minting a fresh ``makefile`` per response and letting
+    it die discards whatever it buffered past the first body's end —
+    on a keep-alive connection that is the next response's head, read
+    back as a stall (`None`) here.  One reader per connection, closed
+    with the connection, keeps every byte in one buffer.
+    """
     try:
-        stream = sock.makefile("rb")
         status_line = stream.readline()
         if not status_line:
             return None
@@ -228,8 +236,6 @@ def _read_response(sock: socket.socket) -> tuple[int, dict, str] | None:
         return status, headers, raw.decode("utf-8", errors="replace")
     except OSError, ValueError:
         return None
-    finally:
-        sock.settimeout(None)
 
 
 def _is_parseable_request(method: str, path: str, version: str = "HTTP/1.1") -> bool:
@@ -372,9 +378,12 @@ def test_one_input(data):
     # One connection carries the fuzzed request and the probe: the
     # probe's answer proves the first request drained (or closed)
     # exactly the bytes it declared.
-    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+    with (
+        socket.create_connection(("127.0.0.1", port), timeout=5) as sock,
+        sock.makefile("rb") as stream,
+    ):
         sock.sendall(raw)
-        first = _read_response(sock)
+        first = _read_response(stream)
         if first is None:
             if complete:
                 # A complete request got no answer: a handler hang,
@@ -431,7 +440,7 @@ def test_one_input(data):
                 ord(ch) in _CONTROL_CHARS for ch in echoed
             ), f"echoed a control-carrying id: {echoed!r}"
         sock.sendall(probe)
-        second = _read_response(sock)
+        second = _read_response(stream)
         if second is None:
             # A closed connection after a refusal is documented
             # (an untrustworthy length closes it); the fuzzed
