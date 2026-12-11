@@ -2739,6 +2739,11 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         # above: a bare ``struct.pack`` compares a NaN production lane
         # bit-equal to a NaN expected lane and an out-of-range lane
         # (``2.0``) equal if both sides err alike.
+        # A ``None`` lane here (fewer than two usable rows) is a defect
+        # over this multi-row corpus, not a parity match: name it before
+        # the bit check instead of letting it pack-fail opaquely. The
+        # ``assert`` form (not ``assertIsNotNone``) narrows for ty.
+        assert result is not None, "average similarity is None over the picked corpus"
         self.assertEqual(_float_bits([result]), _float_bits([expected]))
 
     def test_raw_find_jaccards_match_scalar_bits_on_corpus(self):

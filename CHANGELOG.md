@@ -8,6 +8,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `make check` is green on a fresh clone again: the average-similarity
+  parity check in `tests/test_data/test_vector_lane_parity.py` now
+  narrows the nullable `db_calculate_average_similarity` result before
+  the `_float_bits` bit comparison (naming a `None` lane as a defect
+  over the multi-row corpus), the lane selftest imports in
+  `resembl/_lane_contract_selftest.py` are sorted, and the
+  shipped-ISA assertion message in `tests/test_suite_isolation.py` is
+  split under the line-length limit, so `make types` and `make lint`
+  pass instead of failing only after `make install`.
 - `make service-bench` no longer prints a wide-level figure before
   refusing it: a level set in the GOENV file (`go env -w
   GOAMD64=v3`) was invisible to the target's environment refusals,
