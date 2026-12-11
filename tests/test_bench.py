@@ -125,7 +125,15 @@ def _numpy_simd_extensions() -> str:
     True while the wide loops no longer run, so a figure saved there
     would read as wide-lane timing it never took. The disabled set
     is therefore named beside the dispatched targets whenever the
-    variable is present, instead of trusting the dict alone.
+    variable is present, instead of trusting the dict alone. The
+    enable set is named the same way: ``NPY_ENABLE_CPU_FEATURES=
+    X86_V2`` forces baseline-only dispatch (measured on numpy 2.5.5:
+    every ``__cpu_features__`` entry except the enabled set reads
+    False), so the dispatched-target list alone cannot say whether
+    the narrowing came from the host or from the operator's knob --
+    and two figures, one host-limited and one knob-limited, must not
+    read as the same level. Both variables are numpy's only
+    runtime dispatch knobs; setting both together is a numpy fatal.
     Import failure names itself, and a reshaped dict (``__cpu_features__``
     a ``None``, a list, ...) degrades to that same named fallback
     instead of crashing ``_benchmark_mode`` and losing the mode line
@@ -155,6 +163,9 @@ def _numpy_simd_extensions() -> str:
     disabled = os.environ.get("NPY_DISABLE_CPU_FEATURES", "").split()
     if disabled:
         text = f"{text} (disabled: {' '.join(disabled)})"
+    enabled = os.environ.get("NPY_ENABLE_CPU_FEATURES", "").split()
+    if enabled:
+        text = f"{text} (enabled: {' '.join(enabled)})"
     return text
 
 
@@ -598,6 +609,22 @@ def _check_harness_pins() -> None:
         assert (
             _got == "X86_V2+X86_V3+X86_V4 (disabled: AVX512F)"
         ), f"disabled features must be named beside dispatched targets, got {_got!r}"
+    # The enable knob narrows dispatch the other way (measured: an
+    # ``NPY_ENABLE_CPU_FEATURES=X86_V2`` process reads every other
+    # feature False), so a baseline-only figure under the knob must
+    # name the knob, not read as a host that only dispatched baseline.
+    with (
+        _mock.patch.dict(
+            sys.modules,
+            {"numpy._core._multiarray_umath": _baseline_umath},
+            clear=False,
+        ),
+        _mock.patch.dict(os.environ, {"NPY_ENABLE_CPU_FEATURES": "X86_V2"}),
+    ):
+        _got = _numpy_simd_extensions()
+        assert (
+            _got == "X86_V2 (enabled: X86_V2)"
+        ), f"enabled features must be named beside dispatched targets, got {_got!r}"
     fake = _FakeBenchmark(1)
     with pytest.raises(AssertionError, match="want at least"):
         _check_enabled(fake)

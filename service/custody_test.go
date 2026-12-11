@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -307,5 +309,86 @@ func TestCustodyValidationRejectionReleasesOnlyKnownStatuses(t *testing.T) {
 				t.Fatalf("uncertain rejection released capacity: %v", err)
 			}
 		})
+	}
+}
+
+// TestPinnedBatchMultiWaveBytesFollowQueryOrder pins the wave boundary
+// of the banded fan-out: every existing order pin uses fewer queries
+// than one wave (maxBatchFanOut = 16) with distinct payloads, and the
+// 1000-query boundary pin uses identical payloads, so a wave-indexing
+// fault at the boundary (wave[i-start] off by one wave, a dropped or
+// duplicated 17th entry, completion-order assembly past the first
+// wave) passes all of them. Here 18 distinct queries span two waves;
+// the backend echoes each query, the envelope is built independently
+// in query order, and a per-query counter proves every job ran
+// exactly once. The destination bytes are compared whole, so an
+// unwritten or doubled entry shows.
+func TestPinnedBatchMultiWaveBytesFollowQueryOrder(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	const n = 18 // one full wave of 16 plus a short second wave of 2
+	queries := make([]string, n)
+	for i := range queries {
+		queries[i] = fmt.Sprintf("q%02d", i)
+	}
+	var mu sync.Mutex
+	perQuery := make(map[string]int)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		perQuery[body.Query]++
+		mu.Unlock()
+		quoted, _ := json.Marshal(body.Query)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	rawQueries, err := json.Marshal(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := make([]json.RawMessage, 0, n)
+	for _, q := range queries {
+		quoted, mErr := json.Marshal(q)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entry, mErr := json.Marshal(map[string]json.RawMessage{"echo": quoted, "query": quoted})
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entries = append(entries, entry)
+	}
+	want, err := json.Marshal(map[string]any{"results": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("multi-wave batch bytes differ (wave-boundary reorder/drop?):\n got %s\nwant %s", got, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(perQuery) != n {
+		t.Fatalf("distinct queries dispatched %d, want %d: %v", len(perQuery), n, perQuery)
+	}
+	for _, q := range queries {
+		if perQuery[q] != 1 {
+			t.Fatalf("query %q dispatched %d times, want exactly once: %v", q, perQuery[q], perQuery)
+		}
 	}
 }
