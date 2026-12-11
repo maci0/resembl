@@ -341,17 +341,40 @@ class TestPropertyMinHashTemplate(unittest.TestCase):
                     for value in group:
                         sequential.update(value)
 
-                def _fold(group: list[bytes], target: MinHash) -> None:
-                    for value in group:
-                        target.update(value)
+                failures: list[BaseException] = []
+                failures_lock = threading.Lock()
+
+                def _fold(
+                    group: list[bytes],
+                    target: MinHash,
+                    errors: list[BaseException],
+                    errors_lock: threading.Lock,
+                ) -> None:
+                    try:
+                        for value in group:
+                            target.update(value)
+                    except BaseException as exc:  # pylint: disable=broad-exception-caught
+                        with errors_lock:
+                            errors.append(exc)
 
                 threads = [
-                    threading.Thread(target=_fold, args=(group, shared)) for group in disjoint
+                    threading.Thread(target=_fold, args=(group, shared, failures, failures_lock))
+                    for group in disjoint
                 ]
                 for thread in threads:
                     thread.start()
+                # Bounded joins, as in the sibling concurrent-fold tests:
+                # an unbounded join waits forever on a deadlocked worker
+                # (no verdict, suite hung to the job timeout), and a worker
+                # exception only prints -- asserting the digest afterwards
+                # could pass over a band that never folded when its lanes
+                # were already minima from a peer.
                 for thread in threads:
-                    thread.join()
+                    thread.join(timeout=60)
+                for thread in threads:
+                    self.assertFalse(thread.is_alive(), "concurrent fold worker did not finish")
+                if failures:
+                    raise failures[0]
                 self.assertEqual(
                     shared.digest().tolist(),
                     sequential.digest().tolist(),
