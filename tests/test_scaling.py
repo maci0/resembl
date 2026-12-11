@@ -2587,13 +2587,29 @@ class TestLSHMetaThresholdTolerance(BaseScalingTest):
         ``ValueError`` out of every find.  Reading it as missing routes
         through the rebuild that overwrites the corrupt row.
         """
+        # The CHECK constraints on `lsh_meta` refuse this write through the
+        # model (and SQLite's text > numeric ordering makes 'bogus' fail
+        # `threshold <= 1`), so build the corrupt row the way it arrives in
+        # practice — a pre-constraint table from a foreign or hand-edited
+        # database.  Same pattern as test_verify_reports_unusable_stored_banding.
+        from sqlalchemy.engine import Engine as _Engine
+
         from resembl.lsh import lsh_meta_get
 
-        OrmSession.execute(
-            self.session,
-            text("INSERT INTO lsh_meta (id, threshold, num_perm) VALUES (1, 'bogus', 128)"),
-        )
-        self.session.commit()
+        bind = self.session.get_bind()
+        assert isinstance(bind, _Engine)
+        with bind.connect() as conn:
+            create_sql = (
+                "CREATE TABLE lsh_meta (id INTEGER NOT NULL, threshold FLOAT NOT NULL, "
+                "num_perm INTEGER NOT NULL, PRIMARY KEY (id))"
+            )
+            for statement in (
+                "DROP TABLE lsh_meta",
+                create_sql,
+                "INSERT INTO lsh_meta (id, threshold, num_perm) VALUES (1, 'bogus', 128)",
+            ):
+                conn.exec_driver_sql(statement)
+            conn.commit()
         self.assertIsNone(lsh_meta_get(self.session))
 
 
