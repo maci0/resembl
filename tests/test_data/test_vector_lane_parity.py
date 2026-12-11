@@ -1093,7 +1093,14 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         the count instead of comparing one-thread code with itself.
         Shapes cover an odd count leaving a 1-row final band, fewer
         rows than workers (``jobs=8`` over 5 rows, still parallel
-        because the gate is ``rows > batch_size``), and a 3-row shape.
+        because the gate is ``rows > batch_size``), a 3-row shape, and
+        a shape whose batch count reaches the in-flight cap
+        (``ceil(rows / batch_size) >= 2 * jobs``): every shorter
+        shape drains only through the trailing ``while in_flight``
+        loop, so an in-loop ``popleft``/apply fault (wrong batch
+        applied when the cap first fills) would pass all of them
+        vacuously.  The cap shape's applications go through that
+        in-loop branch, which the positional byte check grades.
 
         Non-vacuity: picked corpus blobs must be distinct, so a
         replayed or reversed band cannot pass positionally; the
@@ -1144,9 +1151,9 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         # distinct real token streams.  ``dict.fromkeys`` dedupes the
         # largest file if it is already among the positional picks.
         picked = list(
-            dict.fromkeys((files[0], files[len(files) // 2], files[-1], largest, *files[1:8]))
-        )[:11]
-        self.assertEqual(len(picked), 11, "corpus pick shrank; banded shapes would change")
+            dict.fromkeys((files[0], files[len(files) // 2], files[-1], largest, *files[1:14]))
+        )[:13]
+        self.assertEqual(len(picked), 13, "corpus pick shrank; banded shapes would change")
         texts = [_read(name) for name in picked]
         expected_blobs = [_blob_for_text(text) for text in texts]
         self.assertEqual(
@@ -1156,9 +1163,13 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         )
         # (row count, batch_size, jobs): 11 -> 5+5+1 short tail;
         # 5 rows with jobs=8 -> fewer rows than workers;
-        # 3 -> 2+1 short tail.  ``parallel`` needs jobs > 1 and
-        # rows > batch_size, which every shape satisfies.
-        for num_rows, batch_size, jobs in ((11, 5, 2), (5, 2, 8), (3, 2, 8)):
+        # 3 -> 2+1 short tail; 13 at batch_size 2 with jobs=2 -> 7
+        # batches against an in-flight cap of 2*jobs=4, so the
+        # in-loop drain branch runs (the shapes above never reach
+        # it and drain only after the submit loop).  ``parallel``
+        # needs jobs > 1 and rows > batch_size, which every shape
+        # satisfies.
+        for num_rows, batch_size, jobs in ((11, 5, 2), (5, 2, 8), (3, 2, 8), (13, 2, 2)):
             with self.subTest(num_rows=num_rows, batch_size=batch_size, jobs=jobs):
                 shape_texts = texts[:num_rows]
                 shape_expected = expected_blobs[:num_rows]
@@ -1552,19 +1563,48 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 # pylint: disable-next=protected-access
                 original: int = core_module._FIND_RAW_CANDIDATE_CHUNK
                 try:
-                    for chunk_size in (1, 3, 5, original):
-                        with self.subTest(chunk_size=chunk_size):
-                            # pylint: disable-next=protected-access
-                            core_module._FIND_RAW_CANDIDATE_CHUNK = chunk_size
-                            keys, jaccards = _find_candidate_raw_jaccards(
-                                session, ordered_keys, query, 0.0, 3, 128
-                            )
-                            self.assertEqual(
-                                keys,
-                                ordered_keys,
-                                "every candidate exactly once, in order",
-                            )
-                            self.assertEqual(_float_bits(jaccards), expected_ordered_bits)
+                    # Count per-chunk fetches beside the lane check:
+                    # over 12 candidates the bits/keys are
+                    # identical whether the loop chunks at all or
+                    # fetches once whole -- an unchunked rewrite passes
+                    # them while the bounded-memory contract the
+                    # chunking exists for is gone.  The fetch sizes
+                    # must slice the candidate list exactly.
+                    fetch_sizes: list[int] = []
+                    # pylint: disable-next=protected-access
+                    real_codes_fetch = core_module._snippet_codes_by_checksums
+
+                    def _counting_codes_fetch(
+                        fetch_session: Session, checksums: list[str]
+                    ) -> dict[str, str]:
+                        fetch_sizes.append(len(checksums))
+                        return real_codes_fetch(fetch_session, checksums)
+
+                    with patch.object(
+                        core_module, "_snippet_codes_by_checksums", _counting_codes_fetch
+                    ):
+                        for chunk_size in (1, 3, 5, original):
+                            with self.subTest(chunk_size=chunk_size):
+                                # pylint: disable-next=protected-access
+                                core_module._FIND_RAW_CANDIDATE_CHUNK = chunk_size
+                                fetch_sizes.clear()
+                                keys, jaccards = _find_candidate_raw_jaccards(
+                                    session, ordered_keys, query, 0.0, 3, 128
+                                )
+                                self.assertEqual(
+                                    fetch_sizes,
+                                    [
+                                        len(ordered_keys[start : start + chunk_size])
+                                        for start in range(0, len(ordered_keys), chunk_size)
+                                    ],
+                                    "raw find did not fetch per chunk at the named size",
+                                )
+                                self.assertEqual(
+                                    keys,
+                                    ordered_keys,
+                                    "every candidate exactly once, in order",
+                                )
+                                self.assertEqual(_float_bits(jaccards), expected_ordered_bits)
                     core_module._FIND_RAW_CANDIDATE_CHUNK = 3  # pylint: disable=protected-access
                     keys, jaccards = _find_candidate_raw_jaccards(
                         session, ordered_keys, query, 1.0, 3, 128
@@ -1690,18 +1730,45 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 # pylint: disable=protected-access
                 original: int = core_module._FIND_CANDIDATE_CHUNK
                 try:
-                    for chunk_size in (1, 5, original):
-                        with self.subTest(chunk_size=chunk_size):
-                            core_module._FIND_CANDIDATE_CHUNK = chunk_size
-                            keys, jaccards = _find_candidate_jaccards(
-                                session, ordered, query_packed, 128
-                            )
-                            self.assertEqual(
-                                keys,
-                                expected_keys,
-                                "survivors exactly once, in order, drops excluded",
-                            )
-                            self.assertEqual(_float_bits(jaccards), expected_bits)
+                    # Per-chunk fetch sizes beside the lane check,
+                    # as in the raw twin: identical bits/keys over
+                    # this pick whether chunked or fetched whole, so
+                    # an unchunked rewrite would pass while the
+                    # bounded-memory contract is gone.  Fetches must
+                    # slice ``ordered`` exactly at each named size.
+                    fetch_sizes = []
+                    real_minhash_fetch = core_module._snippet_minhashes_by_checksums
+
+                    def _counting_minhash_fetch(
+                        fetch_session: Session, checksums: list[str]
+                    ) -> dict[str, bytes]:
+                        fetch_sizes.append(len(checksums))
+                        return real_minhash_fetch(fetch_session, checksums)
+
+                    with patch.object(
+                        core_module, "_snippet_minhashes_by_checksums", _counting_minhash_fetch
+                    ):
+                        for chunk_size in (1, 5, original):
+                            with self.subTest(chunk_size=chunk_size):
+                                core_module._FIND_CANDIDATE_CHUNK = chunk_size
+                                fetch_sizes.clear()
+                                keys, jaccards = _find_candidate_jaccards(
+                                    session, ordered, query_packed, 128
+                                )
+                                self.assertEqual(
+                                    fetch_sizes,
+                                    [
+                                        len(ordered[start : start + chunk_size])
+                                        for start in range(0, len(ordered), chunk_size)
+                                    ],
+                                    "normalized find did not fetch per chunk at the named size",
+                                )
+                                self.assertEqual(
+                                    keys,
+                                    expected_keys,
+                                    "survivors exactly once, in order, drops excluded",
+                                )
+                                self.assertEqual(_float_bits(jaccards), expected_bits)
                 finally:
                     core_module._FIND_CANDIDATE_CHUNK = original
                 # pylint: enable=protected-access
