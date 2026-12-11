@@ -1575,7 +1575,15 @@ class MakefileShellTests(unittest.TestCase):
                 self.assertIn("carries a timing flag", result.stdout + result.stderr)
                 self.assertIn("service-bench", result.stdout + result.stderr)
                 self.assertNotIn("ns/op", result.stdout + result.stderr)
-        for args in ("-trace=t.out", "-blockprofile=b.out", "-mutexprofile=m.out"):
+        for args in (
+            "-trace=t.out",
+            "-blockprofile=b.out",
+            "-mutexprofile=m.out",
+            "-coverprofile=x.out",
+            "-test.coverprofile=x.out",
+            "-bench\tBenchmarkServeFind",
+            "-count=1\t-cover",
+        ):
             result = subprocess.run(
                 [
                     make,
@@ -1911,6 +1919,21 @@ class MakefileShellTests(unittest.TestCase):
             self.assertIn("effective GOEXPERIMENT=simd", out)
             self.assertIn("refusing to gate different code", out)
             self.assertNotIn("FAIL", out)
+            Path(goenv).write_text("GOFIPS140=latest\n", encoding="utf-8")
+            result = subprocess.run(
+                [make, "service-check"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+            out = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, out)
+            self.assertIn("effective GOFIPS140=latest", out)
+            self.assertIn("refusing to gate different code", out)
+            self.assertNotIn("FAIL", out)
 
     def test_service_bench_times_in_shipped_mode(self) -> None:
         """A real bench run reports a figure and no non-shipped verdict."""
@@ -2010,6 +2033,22 @@ class MakefileShellTests(unittest.TestCase):
             out = result.stdout + result.stderr
             self.assertNotEqual(result.returncode, 0, out)
             self.assertIn("effective GOEXPERIMENT=simd", out)
+            self.assertIn("refusing to time different code", out)
+            self.assertNotIn("ns/op", out)
+
+            Path(goenv).write_text("GOFIPS140=latest\n", encoding="utf-8")
+            result = subprocess.run(
+                argv,
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=180,
+            )
+            out = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, out)
+            self.assertIn("effective GOFIPS140=latest", out)
             self.assertIn("refusing to time different code", out)
             self.assertNotIn("ns/op", out)
 

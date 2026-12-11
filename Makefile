@@ -619,9 +619,13 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	fi
 	@$(GO_CHECK)
 	@eff_exp=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go env GOEXPERIMENT 2>/dev/null); \
+	eff_fips=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go env GOFIPS140 2>/dev/null); \
 	if [ -n "$$eff_exp" ]; then \
 		echo "make service-check: effective GOEXPERIMENT=$$eff_exp is set (GOENV file or toolchain default beyond the empty env); shipped builds record none, so refusing to gate different code. Clear it with 'go env -u GOEXPERIMENT' (see service/README.md)."; exit 1; \
-	fi
+	fi; \
+	case "$$eff_fips" in ""|off) ;; *) \
+		echo "make service-check: effective GOFIPS140=$$eff_fips is set (GOENV file or toolchain default beyond the empty env); shipped builds record none, so refusing to gate different code. Clear it with 'go env -u GOFIPS140' (see service/README.md)."; exit 1 ;; \
+	esac
 	@unformatted=$$(gofmt -s -l service); \
 	if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi
 	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go vet ./...
@@ -734,18 +738,20 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 	*" Benchmark"*) echo "make service-test-one: TEST='$(TEST)' names a benchmark; -run never runs one (nothing timed)." ; \
 		echo "Use 'make service-bench BENCH=<name>' for a shipped-mode figure."; exit 1 ;; \
 	esac
-	@case " $(GO_TEST_ARGS) " in \
-	*" -bench "*|*" -bench="*|*" --bench"*|*" -test.bench"*|*" -benchtime"*|*" --benchtime"*|*" -test.benchtime"*|*" -benchmem"*|*" --benchmem"*|*" -test.benchmem"*|*" -cpuprofile"*|*" --cpuprofile"*|*" -test.cpuprofile"*|*" -memprofile"*|*" --memprofile"*|*" -test.memprofile"*|*" -blockprofile"*|*" -test.blockprofile"*|*" -mutexprofile"*|*" -test.mutexprofile"*|*" -trace "*|*" -trace="*|*" -test.trace="*|*" --trace"*|*" --blockprofile"*|*" --mutexprofile"*) \
+	@_gta=$$(printf '%s' "$(GO_TEST_ARGS)" | tr '\t\r' '  '); \
+	case " $$_gta " in \
+	*" -bench "*|*" -bench="*|*" --bench"*|*" -test.bench"*|*" -benchtime"*|*" --benchtime"*|*" -test.benchtime"*|*" -benchmem"*|*" --benchmem"*|*" -test.benchmem"*|*" -cpuprofile"*|*" --cpuprofile"*|*" -test.cpuprofile"*|*" -memprofile"*|*" --memprofile"*|*" -test.memprofile"*|*" -blockprofile"*|*" -test.blockprofile"*|*" -mutexprofile"*|*" -test.mutexprofile"*|*" -trace "*|*" -trace="*|*" -test.trace="*|*" -test.trace "*|*" --trace"*|*" --blockprofile"*|*" --mutexprofile"*|*" --memprofile"*|*" -cover"*|*" --cover"*|*" -test.cover"*|*" -coverprofile"*|*" -test.coverprofile"*) \
 		echo "make service-test-one: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries a timing flag; this step times nothing by design."; \
 		echo "Use 'make service-bench BENCH=<name>' (shipped mode only) for a figure."; exit 1 ;; \
-	esac
-	@case " $(GO_TEST_ARGS) " in \
+	esac; \
+	case " $$_gta " in \
 	*" -run "*|*" -run="*|*" --run"*|*" -test.run"*|*" -count "*|*" -count="*|*" --count"*|*" -test.count"*) \
 		echo "make service-test-one: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries a second -run/-count; go test takes the last, so it would run different work than TEST names (or serve the cache this step's -count=1 bypasses)."; \
 		echo "Select the test with TEST=/PKG= instead; drop the flag."; exit 1 ;; \
 	esac
-	@case " $${GOFLAGS:-} " in \
-	*" -bench"*|*" -benchtime"*|*" -benchmem"*|*" -cpuprofile"*|*" -memprofile"*|*" -trace"*|*" -blockprofile"*|*" -mutexprofile"*) \
+	@_gf=$$(printf '%s' "$${GOFLAGS:-}" | tr '\t\r' '  '); \
+	case " $$_gf " in \
+	*" -bench"*|*" -benchtime"*|*" -benchmem"*|*" -cpuprofile"*|*" -memprofile"*|*" -trace"*|*" -blockprofile"*|*" -mutexprofile"*|*" -cover"*) \
 		echo "make service-test-one: GOFLAGS='$${GOFLAGS}' carries a timing/profile flag; this step times nothing by design."; \
 		echo "Use 'make service-bench BENCH=<name>' (shipped mode only) for a figure."; exit 1 ;; \
 	esac
@@ -833,23 +839,19 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 	*" Benchmark"*) ;; \
 	*) echo "make service-bench: BENCH='$(BENCH)' names no benchmark (want Benchmark*); refusing to time a test or nothing."; exit 1 ;; \
 	esac
-	@case " $(GO_TEST_ARGS) " in \
+	@_gta=$$(printf '%s' "$(GO_TEST_ARGS)" | tr '\t\r' '  '); \
+	case " $$_gta " in \
 	*" -bench "*|*" -bench="*|*" -test.bench"*|*" -benchtime"*|*" -test.benchtime"*|*" -benchmem"*|*" -test.benchmem"*|*" -race"*|*" -test.race"*|*" -asan"*|*" -test.asan"*|*" -msan"*|*" -test.msan"*|*" -cover"*|*" -test.cover"*|*" -tags "*|*" -tags="*|*" -test.tags"*|*" -buildmode="*|*" -buildmode "*|*" -cpuprofile"*|*" -test.cpuprofile"*|*" -memprofile"*|*" -test.memprofile"*|*" -mutexprofile"*|*" -test.mutexprofile"*|*" -blockprofile"*|*" -test.blockprofile"*|*" -trace"*|*" -test.trace"*|*" -coverprofile"*|*" -test.coverprofile"*|*" --bench"*|*" --race"*|*" --asan"*|*" --msan"*|*" --cover"*|*" --tags"*|*" --cpuprofile"*|*" --memprofile"*|*" --mutexprofile"*|*" --blockprofile"*|*" --trace"*|*" --buildmode"*|*" -asmflags"*|*" -test.asmflags"*|*" --asmflags"*|*" -compiler"*|*" -test.compiler"*|*" --compiler"*|*" -gccgoflags"*|*" -test.gccgoflags"*|*" --gccgoflags"*|*" -pgo"*|*" -test.pgo"*|*" --pgo"*|*" -toolexec"*|*" --toolexec"*|*" -exec "*|*" -exec="*|*" --exec"*) \
 		echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries -bench/-race/-asan/-msan/-cover/-tags/-cpuprofile/-memprofile/-mutexprofile/-blockprofile/-trace/-coverprofile/-buildmode/-asmflags/-compiler/-gccgoflags/-pgo/-toolexec/-exec (or a -test.* spelling); only the shipped mode is timed here."; \
 		echo "Drop the flag (see 'make service-check' for the race gate); a figure from any other mode is not comparable."; exit 1 ;; \
-	esac
-	@case "$(BENCHTIME)" in \
-	*[!A-Za-z0-9.~]*) \
-		echo "make service-bench: BENCHTIME='$(BENCHTIME)' is not a bare -benchtime value; refusing to pass it to go test."; \
-		echo "Use a plain value such as BENCHTIME=10x or BENCHTIME=2s."; exit 1 ;; \
-	esac
-	@case " $(GO_TEST_ARGS) " in \
+	esac; \
+	case " $$_gta " in \
 	*"gcflags"*) \
-		case " $(GO_TEST_ARGS) " in \
+		case " $$_gta " in \
 		*"-N"*|*" -l"*|*"=-l"*|*" -B"*|*"=-B"*|*"=-N"*|*"spectre"*|*"checkptr"*|*"disablenil"*|*"=-d"*|*" -d"*|*"=-wb"*|*" -wb"*|*"smallframes"*|*"clobberdead"*) \
-			case " $(GO_TEST_ARGS) " in \
+			case " $$_gta " in \
 			*"-d=astdump"*|*"-d=astdump="*|*"-c="*) \
-				case " $(GO_TEST_ARGS) " in \
+				case " $$_gta " in \
 				*"-d="*"-d="*|*"=-wb"*|*" -wb"*|*"smallframes"*|*"clobberdead"*|*"spectre"*|*"disablenil"*|*"checkptr"*|*"=-N"*|*"=-l"*|*"=-B"*) \
 					echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries an unoptimized -gcflags spelling; only the shipped mode is timed here."; \
 					exit 1 ;; \
@@ -859,14 +861,19 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 				exit 1 ;; \
 			esac ;; \
 		esac ;; \
-	esac
-	@case " $(GO_TEST_ARGS) " in \
+	esac; \
+	case " $$_gta " in \
 	*"ldflags"*) \
-		case " $(GO_TEST_ARGS) " in \
+		case " $$_gta " in \
 		*"linkmode=external"*|*"-extld"*) \
 			echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries -ldflags naming an external link; only the shipped mode is timed here."; \
 			exit 1 ;; \
 		esac ;; \
+	esac
+	@case "$(BENCHTIME)" in \
+	*[!A-Za-z0-9.~]*) \
+		echo "make service-bench: BENCHTIME='$(BENCHTIME)' is not a bare -benchtime value; refusing to pass it to go test."; \
+		echo "Use a plain value such as BENCHTIME=10x or BENCHTIME=2s."; exit 1 ;; \
 	esac
 	@if [ -n "$${GOAMD64:-}" ] && [ "$${GOAMD64}" != "v1" ]; then \
 		echo "make service-bench: GOAMD64=$${GOAMD64} is above the shipped level (v1); refusing to time different code."; exit 1; \
@@ -879,9 +886,13 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 	fi
 	@$(GO_CHECK)
 	@eff_exp=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go env GOEXPERIMENT 2>/dev/null); \
+	eff_fips=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go env GOFIPS140 2>/dev/null); \
 	if [ -n "$$eff_exp" ]; then \
 		echo "make service-bench: effective GOEXPERIMENT=$$eff_exp is set (GOENV file or toolchain default beyond the empty env); shipped builds record none, so refusing to time different code. Clear it with 'go env -u GOEXPERIMENT' (see service/README.md)."; exit 1; \
-	fi
+	fi; \
+	case "$$eff_fips" in ""|off) ;; *) \
+		echo "make service-bench: effective GOFIPS140=$$eff_fips is set (GOENV file or toolchain default beyond the empty env); shipped builds record none, so refusing to time different code. Clear it with 'go env -u GOFIPS140' (see service/README.md)."; exit 1 ;; \
+	esac
 	@if [ -n "$${GOFLAGS:-}" ]; then \
 		echo "note: service-bench pins GOFLAGS=-mod=readonly for its own go test, so an inherited GOFLAGS (e.g. $$(printf '%s' "$${GOFLAGS}" | cut -c1-60)) does not reach the timed build"; \
 	fi

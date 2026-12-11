@@ -8,6 +8,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The Go service edit loop and bench gate no longer let a
+  tab-separated timing flag or a GOENV-file `GOFIPS140` smuggle a
+  non-shipped figure past their refusals: `service-test-one` now
+  refuses tab/CR-separated `-bench`/`-cover` spellings and
+  `-coverprofile` like its sibling flags, `service-bench` scans the
+  same normalized text, and both it and `service-check` refuse a
+  non-empty effective `GOFIPS140` before timing or gating.
 - The database now rejects stored LSH parameters above the
   4096-permutation cap and empty `app_meta` stamp values at write
   time (existing databases gain the checks on the next `table_ensure`),
