@@ -357,6 +357,54 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                     # Byte-for-byte equality with the one-worker output.
                     self.assertEqual(_read_all(pooled_dir), expected_bytes)
 
+    def test_broken_pool_fallback_bytes_match_serial_for_every_job(self) -> None:
+        """A dead pool's serial redo lands the one-worker bytes exactly.
+
+        ``generate_files`` catches a pool failure, warns, and re-runs
+        every job in-process: the redo is a second execution of the
+        banded work, so its output contract is the same byte-exact
+        one as the pool's (a stale/double-written or dropped redo job
+        would time a corpus no seed names).  The existing pool-down
+        pin in ``tests/test_scaling.py`` asserts only the warning and
+        the file count -- a fallback that wrote shifted or partial
+        content under the right names passes both.  Pre-fill the
+        destination with noise so an unwritten job shows, and compare
+        every file byte-for-byte with the serial corpus at an odd
+        count (7 files, 3 workers: a short final batch).
+        """
+        import io
+
+        class _BoomExecutor:
+            def __init__(self, *args, **kwargs) -> None:
+                _ = (args, kwargs)
+                raise OSError("planted: pool unavailable")
+
+        for num_files, jobs in ((7, 3), (3, 8)):
+            with self.subTest(num_files=num_files, jobs=jobs):
+                with tempfile.TemporaryDirectory() as work:
+                    serial_dir = os.path.join(work, "serial")
+                    pooled_dir = os.path.join(work, "pooled")
+                    generate_files(data_dir=serial_dir, num_files=num_files, jobs=1, seed=13)
+                    expected_bytes = _read_all(serial_dir)
+                    self.assertEqual(len(expected_bytes), num_files)
+
+                    os.makedirs(pooled_dir)
+                    for name in expected_bytes:
+                        with open(os.path.join(pooled_dir, name), "wb") as handle:
+                            handle.write(b"; noise\n")
+
+                    err = io.StringIO()
+                    with (
+                        patch(
+                            "concurrent.futures.ProcessPoolExecutor",
+                            _BoomExecutor,
+                        ),
+                        patch("sys.stderr", err),
+                    ):
+                        generate_files(data_dir=pooled_dir, num_files=num_files, jobs=jobs, seed=13)
+                    self.assertIn("process pool unavailable", err.getvalue())
+                    self.assertEqual(_read_all(pooled_dir), expected_bytes)
+
     def test_pooled_worker_count_is_clamped_to_file_count(self) -> None:
         """``jobs`` above the file count spawns no idle workers.
 

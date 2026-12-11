@@ -1419,6 +1419,66 @@ class TestImportJobs(BaseCLITest):
             self.assertEqual(len(finished), num_files)
             self.assertEqual(snapshot(par_db), expected)
 
+    def test_parallel_import_broken_pool_redo_matches_sequential_bytes(self):
+        """A dead pool's in-process redo stores the one-thread bytes exactly.
+
+        ``import --jobs N`` catches a pool failure, warns, and redoes
+        every file sequentially (``prepare_sequential``): the redo is a
+        second execution of the banded work, so its stored rows ---
+        checksum, names, code and MinHash bytes, in row order --- must
+        equal the ``--jobs 1`` run byte-for-byte.  The sibling pooled
+        tests prove the pool path itself; the existing main/cli tests
+        prove the fallback is *absent* on spawn-capable hosts.  Neither
+        pins the redo's bytes: a redo that double-prepared, dropped
+        the short tail, or wrote rows in completion order passes a
+        count-only check.
+        """
+        from sqlmodel import Session as _Session
+        from sqlmodel import create_engine as _create_engine
+        from sqlmodel import text as _text
+
+        def snapshot(db_path):
+            engine = _create_engine(f"sqlite:///{db_path}")
+            try:
+                with _Session(engine) as session:
+                    rows = OrmSession.execute(
+                        session,
+                        _text("SELECT checksum, names, code, minhash FROM snippet ORDER BY rowid"),
+                    ).all()
+            finally:
+                engine.dispose()
+            return [(r[0], r[1], r[2], bytes(r[3])) for r in rows]
+
+        with tempfile.TemporaryDirectory() as import_dir:
+            for i in range(5):
+                with open(os.path.join(import_dir, f"s{i}.asm"), "w", encoding="utf-8") as f:
+                    f.write(f"MOV EAX, {i}\nPUSH EBX\nRET\n")
+
+            work_dir = os.path.dirname(self.db_name)
+            seq_db = os.path.join(work_dir, "seq-redo.db")
+            result_seq = self.run_command(
+                f"--format json import --force --jobs 1 {import_dir}",
+                extra_env={"DATABASE_URL": f"sqlite:///{seq_db}"},
+            )
+            self.assertEqual(result_seq.returncode, 0, result_seq.stderr)
+            self.assertEqual(json.loads(result_seq.stdout)["num_imported"], 5)
+            expected = snapshot(seq_db)
+            self.assertEqual(len(expected), 5)
+
+            redo_db = os.path.join(work_dir, "redo.db")
+            with patch(
+                "resembl.cli.ProcessPoolExecutor",
+                side_effect=OSError("planted: pool unavailable"),
+            ):
+                result_redo = self.run_command(
+                    f"--format json import --force --jobs 4 {import_dir}",
+                    extra_env={"DATABASE_URL": f"sqlite:///{redo_db}"},
+                )
+            self.assertEqual(result_redo.returncode, 0, result_redo.stderr)
+            self.assertEqual(json.loads(result_redo.stdout)["num_imported"], 5)
+            self.assertIn("Parallel import preparation failed", result_redo.stderr)
+            self.assertEqual(snapshot(redo_db), expected)
+
 
 class TestCLIServeLifecycle(BaseCLITest):
     """End-to-end: a real ``resembl serve`` subprocess answers warm finds.
