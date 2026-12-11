@@ -788,6 +788,7 @@ class TestBatchConsistency(BaseScalingTest):
         for bad_size in (0, -1, True, 2.5):
             with self.subTest(chunk_size=bad_size):
                 with self.assertRaisesRegex(ValueError, "chunk_size must be at least 1"):
+                    # ty: ignore[invalid-argument-type]: non-int probe (True/2.5 above)
                     minhash_jaccard_batch(query, [genuine], chunk_size=bad_size)
 
     def test_batch_matches_single_consistency(self):

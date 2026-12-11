@@ -789,7 +789,19 @@ class TestDbVerifyBackup(FileDBTest):
             # for a 64 KiB-page database, corrupting the format string
             # instead of page 2 and passing for the wrong reason.
             stored_page_size = int.from_bytes(data[16:18], "big")
-            page_size = 65536 if stored_page_size == 1 else stored_page_size or 65536
+            # Only 1 and powers of two in [512, 32768] are valid stored
+            # sizes (1 encodes 65536); any other field is a corrupt
+            # header, not a 65536 page -- corrupting at 65536 in a
+            # short file would flip nothing and verify the wrong thing.
+            self.assertTrue(
+                stored_page_size == 1
+                or (
+                    512 <= stored_page_size <= 32768
+                    and stored_page_size & (stored_page_size - 1) == 0
+                ),
+                f"backup carries invalid SQLite page size {stored_page_size}",
+            )
+            page_size = 65536 if stored_page_size == 1 else stored_page_size
             offset = page_size
             for i in range(offset, offset + 16):
                 data[i] ^= 0xFF
