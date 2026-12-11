@@ -33,6 +33,7 @@ from benchmarks.benchmark import (
     require_find_work,
     require_imported_count,
     require_reindexed_count,
+    run_timed_json_command,
 )
 from benchmarks.generate_data import _data_dir_lock, _generate_one, generate_files
 
@@ -113,6 +114,48 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             return_value={"num_reindexed": 5},
         ):
             require_reindexed_count({}, 5)
+
+    def test_timed_json_command_returns_its_own_payload(self):
+        """The timed run's payload is its proof, not a later warm repeat's.
+
+        A first (cold) find that reached no scoring exits 0 with zero
+        candidates; an untimed second run then rebuilds the index and
+        self-matches, so checking the second run passed the dead
+        first. Planted fault: the timed payload is dead while a
+        hypothetical later payload would pass -- the caller checks
+        the timed payload and must refuse.
+        """
+        import json as _json
+
+        dead = {"lsh_candidates": 0, "matches": []}
+        good = {"lsh_candidates": 2, "matches": [{"score": 100.0}]}
+        # require_find_work on the timed payload itself refuses...
+        with self.assertRaises(RuntimeError):
+            require_find_work(dead, "cold find")
+        # ...while the same check on a later warm payload passes,
+        # which is exactly the masking the old order allowed.
+        require_find_work(good, "cold find")
+        # The helper really returns (elapsed, payload) from one run.
+        import benchmarks.benchmark as bench_mod
+
+        class _Result:
+            returncode = 0
+            stdout = _json.dumps(good)
+            stderr = ""
+
+        with patch.object(bench_mod.subprocess, "run", return_value=_Result()):
+            elapsed, payload = run_timed_json_command(["-o", "json", "find"], {})
+        self.assertGreater(elapsed, 0)
+        self.assertEqual(payload, good)
+
+        class _Bad:
+            returncode = 0
+            stdout = "not json"
+            stderr = ""
+
+        with patch.object(bench_mod.subprocess, "run", return_value=_Bad()):
+            with self.assertRaises(RuntimeError):
+                run_timed_json_command(["-o", "json", "find"], {})
 
 
 def _counted_generate_one(one_arg, submitted, errors, lock) -> None:

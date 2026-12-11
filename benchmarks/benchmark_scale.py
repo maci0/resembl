@@ -51,6 +51,7 @@ from benchmarks.benchmark import (
     require_imported_count,
     require_reindexed_count,
     run_json_command,
+    run_timed_json_command,
 )
 from benchmarks.generate_data import generate_files
 from resembl.paths import DB_URL_ENV_VARS
@@ -294,19 +295,18 @@ def main() -> None:
     query_file = os.path.join(args.data_dir, query_name)
 
     print("\n--- Find (cold cache: LSH rebuild + save) ---")
-    t_cold = run_command(["--quiet", "find", "--file", query_file], env)
-    # Untimed: the query is a corpus file, so it must self-match;
-    # zero candidates would time an empty index, not a cold build.
-    require_find_work(
-        run_json_command(["-o", "json", "find", "--file", query_file], env), "cold find"
-    )
+    # The timed run's own JSON is its work proof: an untimed second
+    # run is warm by construction (it rebuilds whatever the timed
+    # run left empty) and would pass a timed run that reached no
+    # scoring. --quiet is dropped: with -o json it suppresses the
+    # payload document entirely (see cli._echo_format).
+    t_cold, cold_payload = run_timed_json_command(["-o", "json", "find", "--file", query_file], env)
+    require_find_work(cold_payload, "cold find")
     print(f"Cold find took: {t_cold:.3f}s")
 
     print("\n--- Find (warm cache) ---")
-    t_warm = run_command(["--quiet", "find", "--file", query_file], env)
-    require_find_work(
-        run_json_command(["-o", "json", "find", "--file", query_file], env), "warm find"
-    )
+    t_warm, warm_payload = run_timed_json_command(["-o", "json", "find", "--file", query_file], env)
+    require_find_work(warm_payload, "warm find")
     print(f"Warm find took: {t_warm:.3f}s")
 
     # Warm find through a `serve` process, measured with the stdlib-only thin
@@ -441,8 +441,12 @@ def main() -> None:
             raise RuntimeError(f"thin client warm-up JSON is not an object: {warmup_payload!r}")
         require_find_work(warmup_payload, "thin-client warm-up", self_match=False)
         n_runs = 5
-        t0 = time.monotonic()
+        # Per-run elapsed beside the mean: one aggregate over the
+        # batch hides a cache-hit run (or a single outlier) inside
+        # an "amortized" figure no reader can recompute or split.
+        run_elapsed: list[float] = []
         for run in range(n_runs):
+            run_start = time.monotonic()
             result = subprocess.run(
                 [*run_client, "--query", f"{query_text}\n; bench run {run}\n"],
                 capture_output=True,
@@ -472,10 +476,19 @@ def main() -> None:
                     f"thin client run {run} JSON is not an object: {client_payload!r}"
                 )
             require_find_work(client_payload, f"thin-client run {run}", self_match=False)
-        avg_ms = (time.monotonic() - t0) / n_runs * 1000
+            run_elapsed.append(time.monotonic() - run_start)
+        if len(run_elapsed) != n_runs:
+            raise RuntimeError(
+                f"thin client timed {len(run_elapsed)} of {n_runs} runs: "
+                "the figure would average fewer units than it names"
+            )
+        avg_ms = sum(run_elapsed) / n_runs * 1000
+        if not _math.isfinite(avg_ms) or avg_ms <= 0:
+            raise RuntimeError(f"thin-client timing is not measurable: {avg_ms!r} ms")
+        per_run_ms = ",".join(f"{elapsed * 1000:.1f}" for elapsed in run_elapsed)
         print(
             f"Thin-client warm find via serve: {avg_ms:.1f} ms amortized "
-            f"({n_runs} runs, client startup included)"
+            f"({n_runs} runs, client startup included; per-run ms: {per_run_ms})"
         )
     finally:
         # Join before the temp file closes: terminate() alone leaves a

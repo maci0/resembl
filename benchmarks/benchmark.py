@@ -204,6 +204,53 @@ def run_json_command(command, extra_env=None):
     return payload
 
 
+def run_timed_json_command(command, extra_env=None):
+    """Run one ``resembl`` command timed; return ``(elapsed, payload)``.
+
+    The timed run's own JSON document is the work proof for that run:
+    a later untimed repeat proves only that a *second* run reached
+    scoring, which for a first (cold) find is the warm run -- it
+    rebuilds the index the timed run left empty and self-matches,
+    passing a timed run that did no work at all. Timing this run and
+    checking its own payload (via :func:`require_find_work` at the
+    call site) refuses that masked dead path. Non-zero exit / non-JSON
+    raises as in :func:`run_command`/:func:`run_json_command`, and a
+    non-positive or non-finite elapsed refuses as a dead clock.
+    """
+    env = {
+        **os.environ,
+        "PYTHONPATH": REPO_ROOT,
+    }
+    if extra_env:
+        env.update(extra_env)
+    start_time = time.monotonic()
+    result = subprocess.run(
+        [*_CLI_ARGV_PREFIX, *command],
+        shell=False,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    elapsed = time.monotonic() - start_time
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"'resembl {' '.join(command)}' exited with {result.returncode}\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        )
+    if elapsed <= 0 or not math.isfinite(elapsed):
+        raise RuntimeError(f"'resembl {' '.join(command)}' timing is not measurable: {elapsed!r}s")
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"'resembl {' '.join(command)}' printed no JSON:\n{result.stdout}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"'resembl {' '.join(command)}' JSON is not an object: {payload!r}")
+    return elapsed, payload
+
+
 def _is_exact_count(value, expected: int) -> bool:
     """Return whether *value* is exactly the integer *expected*.
 
@@ -348,14 +395,13 @@ def main():
         query_file_path = os.path.join(
             data_dir, f"generated_func_{random.randrange(NUM_FILES):04d}.asm"
         )
-        find_time = run_command(["find", "--file", query_file_path], extra_env=extra_env)
-        # Untimed: the same query through JSON must reach scoring and
-        # self-match (it is a corpus file), or the timed figure above
-        # was a zero-candidate path. Checked before printing.
-        require_find_work(
-            run_json_command(["-o", "json", "find", "--file", query_file_path], extra_env),
-            "find",
+        # Timed run carries its own JSON proof: an untimed repeat
+        # would be a second (warm) run and could pass a timed run
+        # that reached no scoring. Checked before printing.
+        find_time, find_payload = run_timed_json_command(
+            ["-o", "json", "find", "--file", query_file_path], extra_env
         )
+        require_find_work(find_payload, "find")
         print(f"Find took: {find_time:.4f} seconds")
 
         print("\nCleaning up generated files and database...")
