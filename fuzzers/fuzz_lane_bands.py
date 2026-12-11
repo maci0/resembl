@@ -40,7 +40,12 @@ lane as raw float64 bits and byte for byte:
   wrong fingerprint; at exactly ``rows == batch_size`` the pool
   must not engage at all (its entry threshold is ``rows >
   batch_size``, asserted in the fixed control — a flipped ``>=``
-  engages the pool there and submits a batch);
+  engages the pool there and submits a batch); at the in-flight
+  cap (``ceil(rows / batch_size) >= 2 * jobs``, so the in-loop
+  drain branch runs) bands are applied in submission order even
+  when a reverse-completion fake pool finishes newest first —
+  every shorter shape drains only after the submit loop, so an
+  in-loop completion-order apply fault would pass them all;
 * the import pool (``resembl.cli.import_cmd`` with ``jobs > 1``)
   banded over files submits every file exactly once, consumes
   results in submission order even when workers finish newest
@@ -69,6 +74,7 @@ import os
 import struct
 import sys
 import threading
+from collections.abc import Callable
 from unittest.mock import patch
 
 import atheris
@@ -456,6 +462,168 @@ def _check_banded_reindex(codes: list[str], batch_size: int, jobs: int) -> None:
         assert noise not in stored.values(), "noise survived: a row was never written"
 
 
+class _ReverseCompletionFuture(concurrent.futures.Future):
+    """Future that finishes later siblings before answering its own result."""
+
+    def __init__(self, pool: _ReverseCompletionPool, index: int) -> None:
+        super().__init__()
+        self._pool = pool
+        self._index = index
+
+    def result(self, timeout: float | None = None) -> object:  # type: ignore[override]
+        self._pool.finish_through(self._index)
+        return super().result(timeout)
+
+
+class _ReverseCompletionPool(concurrent.futures.ProcessPoolExecutor):
+    """Pool stand-in: work runs lazily, newest pending band first.
+
+    Holds every band pending and runs a band only when its
+    ``result()`` is first asked for — later bands first — so its
+    completion order is the reverse of submission order within
+    each window.  A consumer applying completions instead of the
+    submission-order deque writes one band's fingerprint onto
+    another band's rows here, while the inline counting executor
+    above (completing every band at submit time, in order) cannot
+    catch it.
+    """
+
+    # pylint: disable=arguments-differ,super-init-not-called,unused-argument
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        self.requested_workers: object = kwargs.get("max_workers")
+        self.pending: list[
+            tuple[_ReverseCompletionFuture, Callable[..., object], tuple[object, ...]]
+        ] = []
+        self.submitted: list[object] = []
+        self.finished: list[int] = []
+
+    def submit(
+        self, fn: Callable[..., object], *args: object, **kwargs: object
+    ) -> _ReverseCompletionFuture:
+        self.submitted.append(args[0] if args else None)
+        future = _ReverseCompletionFuture(self, len(self.pending))
+        self.pending.append((future, fn, args))
+        return future
+
+    def finish_one(self, entry: int) -> None:
+        future, fn, args = self.pending[entry]
+        if future.done():
+            return
+        self.finished.append(entry)
+        try:
+            value = fn(*args)
+        except BaseException as exc:  # pylint: disable=broad-exception-caught
+            future.set_exception(exc)
+        else:
+            future.set_result(value)
+
+    def finish_through(self, index: int) -> None:
+        """Finish every band up to *index*, newest first (reverse completion)."""
+        for entry in range(len(self.pending) - 1, index - 1, -1):
+            self.finish_one(entry)
+
+    def shutdown(self, wait: bool = True, **kwargs: object) -> None:
+        return None
+
+    # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
+
+def _check_banded_reindex_at_cap(codes: list[str]) -> None:
+    """Assert cap-reaching bands apply in submission, not completion, order.
+
+    12 rows at ``batch_size=2, jobs=2`` submit 6 full bands against an
+    in-flight cap of ``2 * jobs == 4`` (uniform band sizes, so a
+    completion-order misapply cannot trip the strict-zip length
+    guard and fall back to sequential with correct bytes), so the in-loop drain branch
+    runs (the shorter shapes in :func:`_check_banded_reindex` drain
+    only after the submit loop).  The reverse-completion fake pool
+    finishes every later band first when a band is asked for, so
+    applying completions instead of submission order writes one
+    band's fingerprint onto another band's rows while the inline
+    counting form above still passes.  Destinations are pre-filled
+    with noise, every band must be submitted exactly once in
+    keyset row order, and the pool must have been built once at
+    ``jobs=2``, so a silent sequential fallback fails instead of
+    comparing one-thread code with itself.
+    """
+    batch_size, jobs = 2, 2
+    assert -(-len(codes) // batch_size) >= 2 * jobs, "fixture never reaches the in-flight cap"
+    assert len(set(codes)) == len(codes), "distinctness: codes collapsed; check vacuous"
+    engine = _reset_engine()
+    with Session(engine) as session:
+        noise = b"noise-not-a-fingerprint"
+        expected: dict[str, bytes] = {}
+        for index, code in enumerate(codes):
+            item = snippet_prepare(f"cap_{index}", code, 3)
+            assert item is not None
+            checksum, name, stored_code, _mh = item
+            expected[checksum] = _mh
+            session.add(
+                Snippet(
+                    checksum=checksum,
+                    names=json.dumps([name]),
+                    code=stored_code,
+                    minhash=noise,
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        session.commit()
+        assert len(set(expected.values())) == len(
+            codes
+        ), "distinctness: expected blobs collapsed; byte compare would be vacuous"
+        ordered_rows = list(session.exec(select(Snippet).order_by(Snippet.checksum)).all())
+        seq_codes = [row.code for row in ordered_rows]
+        seq_blobs = _reindex_prepare((seq_codes, 3, 128))
+        assert seq_blobs == [
+            expected[row.checksum] for row in ordered_rows
+        ], "sequential worker already diverges; cap check would be vacuous"
+        pool = _ReverseCompletionPool(max_workers=jobs)
+        with patch(
+            "concurrent.futures.ProcessPoolExecutor",
+            lambda *a, **k: pool,
+        ):
+            result = db_reindex(session, batch_size=batch_size, jobs=jobs)
+        expected_batches = -(-len(codes) // batch_size)
+        assert result.get("error") is None, f"cap-shaped reindex failed: {result}"
+        assert len(pool.finished) == expected_batches, (
+            f"pool ran only {len(pool.finished)} of {expected_batches} bands; "
+            "the sequential fallback would mask a banded fault"
+        )
+        assert pool.requested_workers == jobs, (
+            f"pool built at max_workers={pool.requested_workers!r}, want {jobs}; "
+            "the banded shape named here never ran"
+        )
+        assert result["num_reindexed"] == len(codes), "every row must be reindexed exactly once"
+        assert len(pool.submitted) == expected_batches, (
+            f"{len(pool.submitted)} batches submitted, {expected_batches} expected "
+            "(silent fallback or dropped/duplicated job)"
+        )
+        submitted_codes: list[str] = []
+        for job in pool.submitted:
+            assert isinstance(job, tuple) and len(job) == 3, f"malformed job: {job!r}"
+            job_codes = job[0]
+            assert isinstance(job_codes, list)
+            submitted_codes.extend(job_codes)
+        assert submitted_codes == seq_codes, "bands not submitted in row order / not every row once"
+        assert pool.finished and pool.finished != sorted(pool.finished), (
+            "fake pool finished bands in submission order; completion-order "
+            "fault would pass undetected"
+        )
+        assert pool.finished[0] == 2 * jobs - 1, (
+            f"first finished band is {pool.finished[0]}, want {2 * jobs - 1}: the "
+            "in-loop drain never asked for the oldest band while newer bands "
+            "were pending (completion-order apply would pass undetected)"
+        )
+        session.expire_all()
+        stored = dict(session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+        assert stored == expected, (
+            "banded bytes differ from sequential at the in-flight cap "
+            "(completions applied instead of submission order, or noise left)"
+        )
+        assert noise not in stored.values(), "noise survived: a row was never written"
+
+
 def _check_pooled_import(codes: list[str], jobs: int) -> None:
     """Assert pooled import equals sequential import, every job once.
 
@@ -477,7 +645,7 @@ def _check_pooled_import(codes: list[str], jobs: int) -> None:
     the ``None`` prepare (reject) lane on both sides.
     """
     import tempfile
-    from collections.abc import Callable, Collection
+    from collections.abc import Collection
     from concurrent.futures import Future
     from contextvars import Context
     from pathlib import Path
@@ -724,6 +892,7 @@ def _check_controls() -> None:
         )
         _check_banded_reindex(_distinct_codes(11), batch_size=5, jobs=2)
         _check_banded_reindex(_distinct_codes(3), batch_size=2, jobs=8)
+        _check_banded_reindex_at_cap(_distinct_codes(12))
         _check_reindex_threshold_boundary()
         _check_pooled_import(_distinct_codes(23), jobs=4)
         _check_pooled_import(_distinct_codes(19), jobs=2)
@@ -760,6 +929,13 @@ def _test_one_input_locked(data) -> None:
     _check_banded_reindex(codes, batch_size=5, jobs=2)
     if row_count > 2:
         _check_banded_reindex(codes[:3], batch_size=2, jobs=8)
+    # Cap shape on the fuzzed codes padded to the 12-row form the
+    # fixed control runs: 6 full batches at batch_size 2 against a
+    # cap of 4, so the in-loop drain branch runs on every fuzzed input.
+    # Distinctness is built in per row (trailing ``extra_<row>``), so
+    # padding by index keeps the byte compare non-vacuous.
+    cap_codes = [*codes, *(f"extra_cap_{i} eax" for i in range(max(0, 12 - len(codes))))][:12]
+    _check_banded_reindex_at_cap(cap_codes)
     _check_pooled_import(codes, jobs=2)
     # Short final window: 18 files + the empty reject = 19 jobs over a
     # ``max(jobs * 4, 16)`` = 16-slot window leaves a 3-file tail at
