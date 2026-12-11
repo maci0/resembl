@@ -11,6 +11,7 @@ import hashlib
 import struct
 import threading
 import unittest
+from pathlib import Path
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -1246,6 +1247,37 @@ class TestPropertyWorkerBands(unittest.TestCase):
         self.assertEqual(adaptive_worker_count(10_000, 0), 1)
         judged += 1
         self.assertEqual(judged, 10, f"judged {judged} band cases, want 10")
+
+
+class TestPropertyShippedIsaPins(unittest.TestCase):
+    """Every workflow driving Go code names the shipped ISA level literally.
+
+    Section 3 of the lane review: release, benchmark and test builds
+    must name one level (``GOAMD64=v1`` / ``GOARM64=v8.0`` /
+    ``GOEXPERIMENT=`` empty), never the build machine's level. The
+    not-wide scan in ``test_ci_images`` refuses a wide spelling, but
+    a dropped pin passes it: the runner's ambient env then decides
+    the level, and a gain measured there is not a gain at the shipped
+    level. Pin each Go-driving workflow by literal presence, so a
+    dropped or widened pin fails here. ``build.yml`` drives no Go
+    build, so it carries no pin and is not judged.
+    """
+
+    def test_go_workflows_name_shipped_level_literally(self) -> None:
+        workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        checked = 0
+        for name in ("service.yml", "tests.yml", "coverage.yml", "codeql.yml"):
+            with self.subTest(workflow=name):
+                text = (workflows / name).read_text(encoding="utf-8")
+                self.assertIn(
+                    "GOAMD64: v1", text, f"{name}: shipped GOAMD64 pin dropped or widened"
+                )
+                self.assertIn(
+                    "GOARM64: v8.0", text, f"{name}: shipped GOARM64 pin dropped or widened"
+                )
+                self.assertIn('GOEXPERIMENT: ""', text, f"{name}: shipped GOEXPERIMENT pin dropped")
+                checked += 1
+        self.assertEqual(checked, 4, f"judged {checked} workflow pins, want 4")
 
 
 class TestPropertyPackedStorage(unittest.TestCase):
