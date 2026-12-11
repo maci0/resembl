@@ -224,16 +224,24 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
         self.assertEqual(len(scoring._type_flags), scoring._TYPE_FLAGS_MAX - 1)
 
         barrier = threading.Barrier(self._THREADS)
+        reached = 0
+        reached_lock = threading.Lock()
 
         def publish(index: int) -> None:
+            nonlocal reached
             # Bounded wait: an unbounded barrier wait deadlocks the
             # whole wave if one start fails part-way (the started
             # racers wait forever for a peer that never arrives),
             # leaving live racers for the cleanup to restore under.
+            # A broken barrier is recorded, not returned through: the
+            # wave then never published together, so the cap verdict
+            # below must fail instead of passing on fewer racers.
             try:
                 barrier.wait(timeout=60)
             except threading.BrokenBarrierError:
                 return
+            with reached_lock:
+                reached += 1
             scoring._token_type_flags(getattr(Token.Name, f"Racer{index}"))
 
         # Daemon: a racer that outlives its join timeout must not block
@@ -252,6 +260,11 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
             thread.join(timeout=60)
             self.assertFalse(thread.is_alive(), f"{thread.name} did not finish")
 
+        # Every racer must have published: a wave that broke short of
+        # the barrier (a start never arrived, a wait timed out) did
+        # not exercise the cap concurrently, so a passing length over
+        # the survivors would be a verdict about nobody racing.
+        self.assertEqual(reached, self._THREADS, "publish wave broke before every racer arrived")
         self.assertLessEqual(len(scoring._type_flags), scoring._TYPE_FLAGS_MAX)
         # The pre-filled entries stay readable: publication copies, it never
         # drops what a snapshot already held.

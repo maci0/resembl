@@ -3060,13 +3060,24 @@ class TestScoreEndpoints(_ServeTestCase):
         """
         import time
 
-        from resembl.server import MAX_SCORE_TEXT_BYTES, MAX_SCORE_WORK
+        from resembl.scoring import string_normalize
+        from resembl.server import (
+            MAX_SCORE_TEXT_BYTES,
+            MAX_SCORE_WORK,
+            _parse_find_request,
+            _text_fingerprint,
+        )
 
-        def listing(register: str) -> str:
+        def listing(register: str, mnemonic: str = "mov") -> str:
             # Lines of at least 16 bytes, so this many is past the bound before the cut.
             count = MAX_SCORE_TEXT_BYTES // 16
-            lines = (f"mov {register}, dword ptr [ebp+{i:#x}]\n" for i in range(count))
+            lines = (f"{mnemonic} {register}, dword ptr [ebp+{i:#x}]\n" for i in range(count))
             return "".join(lines)[:MAX_SCORE_TEXT_BYTES]
+
+        # The request the timed /score rounds dispatch under (defaults
+        # beside the warm-up's body), used to prove the rounds are
+        # distinct where a memo would read them.
+        _round_request = _parse_find_request({}, ResemblConfig())
 
         self.assertEqual(MAX_SCORE_TEXT_BYTES * MAX_SCORE_TEXT_BYTES, MAX_SCORE_WORK)
         port = self._start_server()
@@ -3090,15 +3101,35 @@ class TestScoreEndpoints(_ServeTestCase):
         warmed = _post_json(port, "/score", {"source": source, "candidates": [candidate]})
         self.assertEqual(len(warmed["scores"]), 1)
         # Each timed round scores a fresh candidate of the same byte
-        # length (three-letter registers alike), so a future memo in
-        # the scorer cannot turn rounds two and three into empty
-        # lookups that pass the budget without doing the work. The
-        # transport timeout is set from the budget, not equal to it, so
+        # length, distinct in the text the scorer reads, so a future
+        # memo in the scorer cannot turn rounds two and three into
+        # empty lookups that pass the budget without doing the work.
+        # Freshness is not the register alone: three-letter registers
+        # normalize alike, so a candidate that changed only there
+        # would be the same normalized text (and the same fingerprint)
+        # every round -- a memo keyed on either would still collapse
+        # rounds two and three. The three candidates therefore carry
+        # distinct first tokens, and the equality checks below refuse
+        # a drift that left them equal where the scorer reads them.
+        # The transport timeout is set from the budget, not equal to it, so
         # an over-budget request reports the budget verdict instead of
         # expiring inside the client first.
-        round_candidates = [listing(register) for register in ("edx", "ebx", "esi")]
+        round_candidates = [listing("eax", mnemonic) for mnemonic in ("mov", "add", "sub")]
         for round_candidate in round_candidates:
             self.assertEqual(len(round_candidate), len(candidate))
+        self.assertEqual(len(set(round_candidates)), 3)
+        self.assertEqual(
+            len({string_normalize(round_candidate) for round_candidate in round_candidates}), 3
+        )
+        self.assertEqual(
+            len(
+                {
+                    _text_fingerprint(round_candidate, _round_request)
+                    for round_candidate in round_candidates
+                }
+            ),
+            3,
+        )
         wall_rounds = []
         cpu_rounds = []
         for round_candidate in round_candidates:
