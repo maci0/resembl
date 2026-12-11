@@ -932,17 +932,28 @@ def _reverify_corpus_pinned() -> None:
 # itself) while holding it; each acquires it once, in ``setUp``.
 _SWAP_LOCK = threading.Lock()
 
+#: Per-thread record of the swap test holding ``_SWAP_LOCK`` on this
+#: thread (``None`` when this thread holds nothing).  Thread-local,
+#: not per-case: ``unittest`` builds a fresh case instance per test,
+#: so an instance (or class) attribute reads as the untouched class
+#: default on every nested ``setUp`` and a same-thread nested
+#: acquire -- this case calling another swap case's ``setUp``, or
+#: its own again through a second instance -- blocks forever on the
+#: non-reentrant lock instead of refusing loudly.  Keying the holder
+#: on the thread makes that interleaving fail in ``setUp`` whatever
+#: instance asks, while a different thread still waits on the lock
+#: itself and serializes correctly.
+_SWAP_HOLDER = threading.local()
+
 
 class _SwapSerializedTestCase(unittest.TestCase):
     """``unittest.TestCase`` holding ``_SWAP_LOCK`` for the whole test.
 
-    ``_swap_lock_holder`` names the test method holding the lock on
-    this case (``None`` once released): a nested acquire on the same
+    ``_SWAP_HOLDER`` names the test method holding the lock on this
+    thread (``None`` once released): a nested acquire on the same
     thread would deadlock on the non-reentrant lock, so ``setUp``
     refuses it loudly instead.
     """
-
-    _swap_lock_holder: str | None = None
 
     def setUp(self) -> None:
         """Take the suite swap lock before the test body runs.
@@ -956,11 +967,11 @@ class _SwapSerializedTestCase(unittest.TestCase):
         letting the next test publish its scratch directory while
         this test's re-verification still re-hashes the corpus.
         """
-        if self._testMethodName == self._swap_lock_holder:
+        if getattr(_SWAP_HOLDER, "name", None) is not None:
             self.fail("swap tests must not nest _SWAP_LOCK (it is not reentrant)")
         # pylint: disable-next=consider-using-with
         _SWAP_LOCK.acquire()
-        self._swap_lock_holder = self._testMethodName
+        _SWAP_HOLDER.name = self._testMethodName
         self.addCleanup(self._release_swap_lock)
 
     def _release_swap_lock(self) -> None:
@@ -969,11 +980,128 @@ class _SwapSerializedTestCase(unittest.TestCase):
         Registered by ``setUp`` before any cleanup a test registers,
         so LIFO order runs it after them.  Cleanups also run when
         ``setUp`` fails after acquiring, where ``tearDown`` would
-        not.  The holder check keeps a second call a no-op.
+        not.  The holder check keeps a second call a no-op -- and,
+        being thread-local, keeps a release attempted from another
+        thread (which holds nothing) from releasing this thread's
+        acquisition out from under the next holder.
         """
-        if self._swap_lock_holder is not None:
-            self._swap_lock_holder = None
+        if getattr(_SWAP_HOLDER, "name", None) is not None:
+            _SWAP_HOLDER.name = None
             _SWAP_LOCK.release()
+
+
+class TestSwapLockNesting(_SwapSerializedTestCase):
+    """A same-thread nested swap acquire fails loudly, never hangs."""
+
+    def test_nested_setup_on_same_thread_fails_loudly(self):
+        """A second instance's ``setUp`` on the holding thread is refused.
+
+        ``unittest`` builds a fresh case per test, so keying the
+        holder on the instance read as the untouched class default
+        on every nested ``setUp``: this (holding) case invoking
+        another swap case's ``setUp`` -- or its own again through a
+        second instance -- blocked forever on the non-reentrant
+        ``_SWAP_LOCK`` (the acquire carries no timeout) instead of
+        the loud refusal ``setUp`` promises.  The thread-local
+        holder refuses it on the holding thread whatever instance
+        asks, while a ``setUp`` from another thread still serializes
+        on the lock and acquires only once the holder releases: the
+        first pin releases this case's own hold, drives the nested
+        attempt on one worker thread (outer ``setUp``, then a
+        second instance's on that same thread) and requires the
+        loud ``AssertionError`` before the outer release; the
+        second holds the lock here, requires a waiting thread's
+        ``setUp`` not to complete before the release, and to
+        acquire right after it.  Events and joins order both pins;
+        the workers are daemon threads so a regression to the hang
+        fails these asserts without wedging process exit behind a
+        thread that can never be released.
+        """
+        # The nested pin's worker must acquire ``_SWAP_LOCK`` itself,
+        # so this case's whole-body hold is released first and
+        # re-taken after it (``setUp`` again, at the end of each
+        # pin): the cleanups registered by the first ``setUp`` then
+        # no-op against the later acquisitions' releases, and the
+        # last registration's release is the one that hands the lock
+        # back at test end.
+        self._release_swap_lock()
+        nested_outcome: list[str] = []
+        nested_done = threading.Event()
+
+        def nested_attempt() -> None:
+            outer = TestCorpusHelpersUnderConcurrency(
+                "test_reads_pair_one_directory_snapshot_under_swaps"
+            )
+            outer.setUp()
+            try:
+                inner = TestCorpusHelpersUnderConcurrency(
+                    "test_stale_listing_cannot_overwrite_fresher_canonical"
+                )
+                try:
+                    inner.setUp()
+                except AssertionError:
+                    nested_outcome.append("refused")
+                else:
+                    nested_outcome.append("acquired")
+                    # pylint: disable-next=protected-access
+                    inner._release_swap_lock()
+            finally:
+                # pylint: disable-next=protected-access
+                outer._release_swap_lock()
+                nested_done.set()
+
+        worker = threading.Thread(target=nested_attempt, daemon=True)
+        worker.start()
+        self.assertTrue(
+            nested_done.wait(timeout=10),
+            "nested same-thread setUp hung instead of failing loudly",
+        )
+        worker.join(timeout=10)
+        self.assertFalse(worker.is_alive(), "nested-attempt thread hung")
+        self.assertEqual(nested_outcome, ["refused"])
+        # Re-take the whole-body hold for the cross-thread pin (this
+        # blocks until the worker's release above, already done, so
+        # it cannot contest the worker's acquisition).
+        self.setUp()
+
+        acquired = threading.Event()
+
+        def waiting_attempt() -> None:
+            waiting = TestCorpusHelpersUnderConcurrency(
+                "test_reads_pair_one_directory_snapshot_under_swaps"
+            )
+            waiting.setUp()
+            acquired.set()
+            # pylint: disable-next=protected-access
+            waiting._release_swap_lock()
+
+        waiter = threading.Thread(target=waiting_attempt, daemon=True)
+        waiter.start()
+        # This case holds ``_SWAP_LOCK`` for its whole body (``setUp``
+        # above), so the waiter's acquire cannot complete until the
+        # release below: a completed acquire here would mean the
+        # lock no longer serializes across threads.  The bounded
+        # wait is the probe -- the waiter has no path to ``acquired``
+        # before the release, so only a broken lock lets it return.
+        self.assertFalse(
+            acquired.wait(timeout=2),
+            "concurrent setUp acquired the swap lock while this test holds it",
+        )
+        self._release_swap_lock()
+        try:
+            self.assertTrue(
+                acquired.wait(timeout=10),
+                "waiting setUp never acquired after the holder released",
+            )
+        finally:
+            waiter.join(timeout=10)
+            self.assertFalse(waiter.is_alive(), "waiting thread hung")
+            # Re-take the lock this case's cleanups release exactly
+            # once: the release above consumed the ``setUp``
+            # acquisition, so a fresh ``setUp`` registers the cleanup
+            # that hands the lock back at test end (the first
+            # registration's release then correctly no-ops).
+            self.setUp()
 
 
 class TestCorpusCacheUnderRewrite(_SwapSerializedTestCase):
