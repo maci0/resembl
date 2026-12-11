@@ -988,6 +988,113 @@ def test_band_buckets_slice_lanes_exactly_including_tail() -> None:
             )
 
 
+def test_verdictless_figures_null_every_poisoned_shape() -> None:
+    """Planted faults: every unusable verdict shape ships ``None``.
+
+    Each payload below passed a (false) verdict on the old code -- a
+    negative ``latency_ms`` read as the fastest probe, an impossible
+    work count shipped its average as covered, a string
+    ``similarity_sampled`` raised ``TypeError`` instead of deciding
+    nothing, and NaN/``inf`` similarity shipped until the JSON writer
+    raised.  Genuine figures (and the missing-count historical
+    default) must ship unchanged, so the check fails on a fix that
+    over-nulls as well as under-nulls.
+    """
+    from resembl.cli import _verdictless_averages
+
+    def _field(payload, field):
+        out = _verdictless_averages(dict(payload))
+        assert isinstance(out, dict)
+        return out[field]
+
+    for bad in (float("inf"), float("-inf"), float("nan"), -1.0, True, "1.5"):
+        assert (
+            _field({"latency_ms": bad}, "latency_ms") is None
+        ), f"unusable latency_ms {bad!r} must ship None, not a verdict"
+        assert (
+            _field({"uptime_seconds": bad}, "uptime_seconds") is None
+        ), f"unusable uptime_seconds {bad!r} must ship None, not a verdict"
+    assert _field({"latency_ms": 1.5}, "latency_ms") == 1.5
+    for bad_count in (-5, True, "5", None, 5.0, float("nan")):
+        assert (
+            _field(
+                {
+                    "time_elapsed": 0.3,
+                    "num_reindexed": bad_count,
+                    "avg_time_per_snippet": 0.06,
+                },
+                "avg_time_per_snippet",
+            )
+            is None
+        ), f"invalid work count {bad_count!r} must null the average"
+    assert (
+        _field(
+            {"time_elapsed": 0.3, "num_reindexed": 5, "avg_time_per_snippet": 0.06},
+            "avg_time_per_snippet",
+        )
+        == 0.06
+    )
+    assert (
+        _field({"time_elapsed": 0.3, "avg_time_per_snippet": 0.06}, "avg_time_per_snippet") == 0.06
+    ), "missing work count keeps the historical covered default"
+    for bad_sampled in ("x", "1", True, -1, 1.0, None):
+        assert (
+            _field(
+                {"avg_jaccard_similarity": 1.0, "similarity_sampled": bad_sampled},
+                "avg_jaccard_similarity",
+            )
+            is None
+        ), f"invalid similarity_sampled {bad_sampled!r} must null, not raise"
+    for bad_sim in (float("nan"), float("inf"), -0.5, 1.5, True, "0.5"):
+        assert (
+            _field(
+                {"avg_jaccard_similarity": bad_sim, "similarity_sampled": 5},
+                "avg_jaccard_similarity",
+            )
+            is None
+        ), f"poisoned similarity {bad_sim!r} must ship None"
+    assert (
+        _field({"avg_jaccard_similarity": 0.42, "similarity_sampled": 5}, "avg_jaccard_similarity")
+        == 0.42
+    )
+    assert _field({"avg_jaccard_similarity": 0.42}, "avg_jaccard_similarity") == 0.42
+
+
+def test_pinned_uptime_omitted_from_health_and_metrics() -> None:
+    """A pinned clock must not ship ``uptime_seconds`` 0.0 as a figure.
+
+    The health payloads and the Prometheus exposition omitted the pinned
+    ``latency_ms`` but shipped ``uptime_seconds: 0.0`` -- a just-started
+    process indistinguishable from a genuine reading.  Under the pin
+    the metrics sample must be absent (the pinned gauge names the
+    mode); unpinned, the figure ships as before.  The handler branches
+    share the same guard and are covered by the server test suite.
+    """
+    import os
+
+    from resembl.server import _ServerMetrics
+
+    metrics = _ServerMetrics()
+    previous = os.environ.get("RESEMBL_NOW")
+    try:
+        os.environ["RESEMBL_NOW"] = "2024-01-01T00:00:00+00:00"
+        pinned_body = metrics.render()
+        assert "resembl_clock_pinned 1" in pinned_body
+        assert not any(
+            line.startswith("resembl_server_uptime_seconds ") for line in pinned_body.splitlines()
+        ), "pinned uptime sample must be omitted, not rendered 0.000"
+        del os.environ["RESEMBL_NOW"]
+        body = metrics.render()
+        assert any(
+            line.startswith("resembl_server_uptime_seconds ") for line in body.splitlines()
+        ), "unpinned uptime sample must ship as before"
+    finally:
+        if previous is None:
+            os.environ.pop("RESEMBL_NOW", None)
+        else:
+            os.environ["RESEMBL_NOW"] = previous
+
+
 _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
     test_normalized_find_jaccards_chunk_independent_and_bit_exact,
@@ -1003,6 +1110,8 @@ _CHECKS = (
     test_backup_refuses_non_integer_keep_before_any_work,
     test_add_batch_refuses_unusable_batch_size_and_inserts_genuine_rows,
     test_snippet_list_clamps_window_bounds_to_sql_int_range,
+    test_verdictless_figures_null_every_poisoned_shape,
+    test_pinned_uptime_omitted_from_health_and_metrics,
 )
 
 

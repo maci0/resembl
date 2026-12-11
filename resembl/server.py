@@ -1425,7 +1425,14 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
             "resembl_server_up 1",
             "# HELP resembl_server_uptime_seconds Seconds since this process started serving.",
             "# TYPE resembl_server_uptime_seconds gauge",
-            f"resembl_server_uptime_seconds {self.uptime_seconds():.3f}",
+            # Pinned: omit the sample rather than rendering 0.000, which a
+            # scraper reads as a just-started process; the
+            # ``resembl_clock_pinned 1`` gauge below names the mode.
+            *(
+                []
+                if _clock_pinned_here()
+                else [f"resembl_server_uptime_seconds {self.uptime_seconds():.3f}"]
+            ),
             "# HELP resembl_server_requests_total Requests answered, by path and status.",
             "# TYPE resembl_server_requests_total counter",
         ]
@@ -2142,12 +2149,17 @@ class _FindHandler(BaseHTTPRequestHandler):
             payload: dict[str, Any] = {
                 "status": "ok",
                 "mode": "stateless",
-                "uptime_seconds": round(_METRICS.uptime_seconds(), 3),
             }
             if _clock_pinned_here():
                 # Pinned clock: every duration reads 0.0 and decides
-                # nothing; name it beside the figure (see benchmark.py).
+                # nothing; name it beside the (omitted) figure (see
+                # benchmark.py).  Shipping ``uptime_seconds: 0.0`` would
+                # read as a just-started process, indistinguishable from
+                # a genuine measurement -- omit it, as ``latency_ms`` is
+                # omitted below, rather than labellling a false zero.
                 payload["clock"] = "pinned (durations read 0.0)"
+            else:
+                payload["uptime_seconds"] = round(_METRICS.uptime_seconds(), 3)
             self._respond(200, payload)
             return
         started = monotonic_now()
@@ -2165,18 +2177,21 @@ class _FindHandler(BaseHTTPRequestHandler):
                 "mode": "database",
                 "database": "unavailable",
                 "error": type(exc).__name__,
-                "uptime_seconds": round(_METRICS.uptime_seconds(), 3),
             }
             if _clock_pinned_here():
+                # Pinned: omit the duration figure (see stateless branch).
                 degraded["clock"] = "pinned (durations read 0.0)"
+            else:
+                degraded["uptime_seconds"] = round(_METRICS.uptime_seconds(), 3)
             self._respond(503, degraded)
             return
         health_payload: dict[str, Any] = {
             "status": "ok",
             "mode": "database",
             "database": "ok",
-            "uptime_seconds": round(_METRICS.uptime_seconds(), 3),
         }
+        if not _clock_pinned_here():
+            health_payload["uptime_seconds"] = round(_METRICS.uptime_seconds(), 3)
         # Omit rather than 0.0 when no usable reading exists (backwards/
         # non-finite clock, or pinned): 0.0 would read as an instant
         # probe, indistinguishable from a genuine near-zero latency.

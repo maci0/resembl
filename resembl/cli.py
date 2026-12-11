@@ -545,6 +545,35 @@ def _usable_duration(value: object) -> bool:
         return False
 
 
+#: Sentinel distinguishing a missing work-count field from a present
+#: invalid one (``None``/``bool``/``str``/negative): a missing count kept
+#: the historical keep-the-average behaviour, a present invalid count
+#: must null it -- ``covered == 0`` alone let ``-5``/``True``/``"5"`` pass
+#: as a covered run and ship the average over an impossible unit count.
+_COUNT_MISSING = object()
+
+
+def _usable_count(value: object) -> bool:
+    """Return whether *value* is a genuine item count (int >= 0, never bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _usable_similarity(value: object) -> bool:
+    """Return whether *value* is a genuine similarity figure in [0, 1].
+
+    ``avg_jaccard_similarity`` is a mean of per-pair ratios in [0, 1];
+    a NaN/``inf``/out-of-range/``bool``/non-numeric reading is a poisoned
+    figure, not a verdict.  ``None`` (no pairs) is handled by callers,
+    which keep it as ``None`` rather than re-deriving it here.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and 0.0 <= value <= 1.0
+    except OverflowError, TypeError, ValueError:
+        return False
+
+
 def _verdictless_averages(data: object) -> object:
     """Return *data* with no-verdict figures replaced by ``None``.
 
@@ -557,6 +586,10 @@ def _verdictless_averages(data: object) -> object:
     absurd verdict beside a genuine one.  A pinned clock's 0.0 stays
     numeric (benchmark readers and the ``clock`` field already name
     that mode), but an average that is itself unusable is still nulled.
+    The same refusal covers ``latency_ms``/``uptime_seconds``, a present
+    work count that is not a genuine count, and a similarity figure
+    outside [0, 1] (or non-finite): each ships ``None``, never a figure
+    a budget could pass or fail on.
     Copy-on-write: the caller's dict is never mutated.
     """
     if isinstance(data, dict):
@@ -564,6 +597,15 @@ def _verdictless_averages(data: object) -> object:
         elapsed_unusable = "time_elapsed" in out and not _usable_duration(out.get("time_elapsed"))
         if elapsed_unusable:
             out["time_elapsed"] = None
+        # ``latency_ms`` (health payloads echoed through this path) is a
+        # duration verdict like ``time_elapsed``: an unusable reading
+        # decides nothing and must not ship as a figure -- ``-1.0`` read
+        # as the fastest probe, ``inf``/``nan`` only "refused" later by
+        # raising in the JSON writer instead of carrying no figure.
+        if "latency_ms" in out and not _usable_duration(out.get("latency_ms")):
+            out["latency_ms"] = None
+        if "uptime_seconds" in out and not _usable_duration(out.get("uptime_seconds")):
+            out["uptime_seconds"] = None
         for field, counts in _WORK_COUNT_FIELDS:
             if field not in out:
                 continue
@@ -571,8 +613,31 @@ def _verdictless_averages(data: object) -> object:
                 # Count field names differ per command; any known count
                 # present decides.  ``num_snippets`` on stats is a corpus
                 # size, not an exported count, so it is not consulted.
-                covered = next((out[c] for c in counts if c in out), None)
-                if covered == 0 or elapsed_unusable or not _usable_duration(out.get(field)):
+                # A present-but-invalid count (negative, bool, str, None,
+                # float) is not a covered run: ``covered == 0`` alone let
+                # those ship the average over an impossible unit count.
+                covered = next((out[c] for c in counts if c in out), _COUNT_MISSING)
+                covered_invalid = covered is not _COUNT_MISSING and not _usable_count(covered)
+                if (
+                    covered_invalid
+                    or (covered is not _COUNT_MISSING and covered == 0)
+                    or elapsed_unusable
+                    or not _usable_duration(out.get(field))
+                ):
+                    out[field] = None
+            elif field == "avg_jaccard_similarity":
+                # No pairs to average (fewer than 2 sampled rows, or a
+                # count that cannot name a row count at all) and a
+                # poisoned figure both decide nothing: ``"x" < 2`` raised
+                # ``TypeError`` instead of nulling, and NaN/``inf`` shipped
+                # until the JSON writer raised on them.  A missing count
+                # field keeps the historical default of 2 (covered).
+                sampled = out.get("similarity_sampled", 2)
+                if (
+                    not _usable_count(sampled)
+                    or sampled < 2
+                    or (out.get(field) is not None and not _usable_similarity(out.get(field)))
+                ):
                     out[field] = None
             elif out.get("similarity_sampled", 2) < 2:
                 out[field] = None
@@ -2228,8 +2293,11 @@ def stats() -> None:
                 (
                     "Avg Jaccard similarity",
                     (
+                        # A poisoned figure (NaN/inf/out of [0, 1]) must
+                        # not render as "nan"/"inf" beside genuine rows:
+                        # same no-verdict refusal as the JSON path.
                         "not measured (fewer than 2 snippets)"
-                        if _similarity is None
+                        if _similarity is None or not _usable_similarity(_similarity)
                         else f"{_similarity:.2f} (from {result['similarity_sampled']} snippets)"
                     ),
                 ),
