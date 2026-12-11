@@ -68,7 +68,7 @@ func safeLogPath(p string) string {
 	// ranges first and only pay the Map when one is actually present;
 	// the result is identical either way. Invalid UTF-8 takes the Map
 	// path so replacement behaviour is unchanged.
-	if utf8.ValidString(p) && !hasControlRune(p) {
+	if safeLogPathClean(p) {
 		return p
 	}
 	return strings.Map(func(ch rune) rune {
@@ -77,6 +77,15 @@ func safeLogPath(p string) string {
 		}
 		return ch
 	}, p)
+}
+
+// safeLogPathClean reports whether p needs no stripping: valid UTF-8
+// with no control rune. It is exactly the predicate under which
+// safeLogPath(p) == p, so callers that only need that equality (the
+// supplied-request-id adoption check) need not materialize the copy
+// safeLogPath would return for a dirty input just to compare it away.
+func safeLogPathClean(p string) bool {
+	return utf8.ValidString(p) && !hasControlRune(p)
 }
 
 // hasControlRune reports whether p (valid UTF-8) contains a rune
@@ -102,6 +111,10 @@ func hasControlRune(p string) bool {
 // latency buckets mirror the Python server's histogram bounds so both
 // exposures answer the same latency questions.
 var latencyBuckets = []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 30.0}
+
+// latencyTopBound is the largest finite bucket bound: samples above
+// it (or non-finite) count only in the +Inf bucket.
+var latencyTopBound = latencyBuckets[len(latencyBuckets)-1]
 
 // latencyBucketLabels is latencyBuckets pre-formatted with the same
 // FormatFloat(bound, 'f', -1, 64) spelling render emits: the bounds are
@@ -194,10 +207,10 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	if label != "/v1/find" && label != "/v1/find-batch" && label != "/healthz" && label != "/metrics" {
 		label = "other"
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	class := statusClassOf(status)
 	key := [2]string{label, class}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.requests[[2]string{label, statusLabelOf(status)}]++
 	if m.pinned {
 		// A pinned clock makes every reading 0 by construction, not
@@ -224,7 +237,7 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	// refusal also requires updating latency_numeric_test.go, which
 	// pins the current counting — left as a standalone follow-up.
 	nonFinite := math.IsNaN(seconds) || math.IsInf(seconds, 0)
-	aboveAll := nonFinite || seconds > latencyBuckets[len(latencyBuckets)-1]
+	aboveAll := nonFinite || seconds > latencyTopBound
 	if seconds < 0 || nonFinite {
 		seconds = 0
 	}
@@ -768,7 +781,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// so only a bounded, printable id is adopted; anything else (too long,
 	// or carrying a control char that could forge a log line) falls back
 	// to the server-minted id.
-	if supplied := strings.TrimSpace(r.Header.Get("X-Request-Id")); supplied != "" && len(supplied) <= 64 && safeLogPath(supplied) == supplied {
+	if supplied := strings.TrimSpace(r.Header.Get("X-Request-Id")); supplied != "" && len(supplied) <= 64 && safeLogPathClean(supplied) {
 		reqID = supplied
 	}
 	started := s.now()

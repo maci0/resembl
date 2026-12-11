@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -127,12 +128,7 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
         # requiring the whole component to be digits let an rc toolchain
         # through to a hard ``go test`` failure instead of this skip.
         def _leading_digits(component: str) -> str:
-            digits = []
-            for ch in component:
-                if not "0" <= ch <= "9":
-                    break
-                digits.append(ch)
-            return "".join(digits)
+            return re.match(r"[0-9]*", component).group()
 
         minor = [_leading_digits(c) for c in token[2:].split(".")[:2]]
         too_old = (
