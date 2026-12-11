@@ -46,6 +46,7 @@ import atheris
 with atheris.instrument_imports():
     from resembl.lsh import band_buckets, banding_params
     from resembl.scoring import (
+        MAX_NUM_PERM,
         MINHASH_MAGIC,
         code_create_minhash,
         minhash_pack,
@@ -95,6 +96,27 @@ def _build_blob(fdp: atheris.FuzzedDataProvider) -> bytes:
     return MINHASH_MAGIC + struct.pack(">I", num_perm + fdp.ConsumeIntInRange(-4, 4)) + _CONTROL[8:]
 
 
+def _documented_refusal(blob: bytes, num_perm: int, b_value: int, r_value: int) -> bool:
+    """Return whether ``band_buckets`` must refuse this call.
+
+    The production guards refuse exactly: a blob shorter than the
+    header or without ``RMLH`` magic, a header count that disagrees
+    with *num_perm* (including a header ``minhash_num_perm`` itself
+    rejects), and a banding with ``b < 1``/``r < 1`` or
+    ``b * r > num_perm``.  Anything else must produce keys; a refusal
+    outside this set fails the run instead of being skipped, so a
+    ``band_buckets`` that refused everything cannot pass here.
+    """
+    if len(blob) < 8 or not blob.startswith(MINHASH_MAGIC):
+        return True
+    header_count = struct.unpack(">I", blob[4:8])[0]
+    if not (2 <= header_count <= MAX_NUM_PERM) or len(blob) != 8 + 4 * header_count:
+        return True
+    if header_count != num_perm:
+        return True
+    return b_value < 1 or r_value < 1 or b_value * r_value > num_perm
+
+
 def _check_band_buckets(blob: bytes, fdp: atheris.FuzzedDataProvider) -> None:
     """Assert ``band_buckets`` holds its contract for one blob and split."""
     num_perm = fdp.ConsumeIntInRange(0, 260)
@@ -102,8 +124,17 @@ def _check_band_buckets(blob: bytes, fdp: atheris.FuzzedDataProvider) -> None:
     r_value = fdp.ConsumeIntInRange(-2, 260)
     try:
         keys = band_buckets(blob, num_perm, b_value, r_value)
-    except ValueError:
+    except ValueError as exc:
+        if not _documented_refusal(blob, num_perm, b_value, r_value):
+            raise AssertionError(
+                f"undocumented refusal: num_perm={num_perm} b={b_value} r={r_value} "
+                f"blob[:8]={blob[:8]!r} len={len(blob)}"
+            ) from exc
         return
+    assert not _documented_refusal(blob, num_perm, b_value, r_value), (
+        f"accepted a banding that must be refused: num_perm={num_perm} "
+        f"b={b_value} r={r_value} blob[:8]={blob[:8]!r} len={len(blob)}"
+    )
 
     assert isinstance(keys, list), f"band_buckets returned non-list: {keys!r}"
     assert len(keys) == b_value, f"band count {len(keys)} disagrees with b {b_value}"
@@ -131,7 +162,23 @@ def _check_tail_ignored(fdp: atheris.FuzzedDataProvider) -> None:
     ), "an ignored tail changed the bucket keys"
 
 
+def _check_control() -> None:
+    """Assert the fixed well-formed blob bands, every run.
+
+    Most fuzzed splits are refused before any accepted-path assert
+    runs; without this control a ``band_buckets`` that refused every
+    valid split would pass on those inputs alone.  ``(4, 5)`` over
+    the control blob's 128 permutations is the documented shape.
+    """
+    keys = band_buckets(_CONTROL, 128, 4, 5)
+    assert len(keys) == 4 and all(
+        len(key) == 40 for key in keys
+    ), f"control banding drifted: {keys!r}"
+
+
 def test_one_input(data):
+    """The entry point for the fuzzer."""
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     blob = _build_blob(fdp)
     _check_band_buckets(blob, fdp)

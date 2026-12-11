@@ -160,17 +160,36 @@ def _check_scheme(payload: dict[str, Any]) -> None:
         assert name in scheme, f"scheme is missing {name}"
 
 
+def _check_controls() -> None:
+    """Assert both computed endpoints answer a fixed well-formed body.
+
+    Most fuzzed bodies are refused by ``BadRequestError`` before any
+    accepted-path assert runs, so without this control an endpoint
+    that refused every well-formed request would pass without a
+    verdict.  The expected scores/keys are the documented shapes:
+    identical texts score 100, and ``bands`` keys per text.
+    """
+    scored = _score_payload({"source": "mov eax, 1", "candidates": ["mov eax, 1"]}, ResemblConfig())
+    assert scored["scores"] == [100.0], f"control /score drifted: {scored!r}"
+    keyed = _band_keys_payload({"texts": ["mov eax, 1"], "bands": 4, "rows": 5}, ResemblConfig())
+    assert (
+        len(keyed["keys"]) == 1 and len(keyed["keys"][0]) == 4
+    ), f"control /band-keys drifted: {keyed!r}"
+    assert all(len(key) == 40 for key in keyed["keys"][0]), "control band keys are short"
+
+
 def test_one_input(data):
+    """The entry point for the fuzzer."""
+    _check_controls()
     fdp = atheris.FuzzedDataProvider(data)
     endpoint = "score" if fdp.ConsumeBool() else "band-keys"
     body = _build_body(fdp, endpoint)
     # Round-trip through JSON so the harness sees exactly the types the
     # handler sees: JSON has no NaN/infinity of its own, and ``json``
     # encodes those as bare tokens Python's decoder accepts back.
-    try:
-        body = json.loads(json.dumps(body))
-    except ValueError:
-        return
+    # The built values are all JSON-encodable by construction, so a
+    # failure here is a harness bug, not a case to skip.
+    body = json.loads(json.dumps(body))
     assert isinstance(body, dict)
 
     compute = _score_payload if endpoint == "score" else _band_keys_payload

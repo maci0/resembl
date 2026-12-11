@@ -160,7 +160,9 @@ def test_one_input(data):
         SQLModel.metadata.create_all(_ENGINE)
     with Session(_ENGINE) as session:
         # Drop the previous input's row, if any: the reused database
-        # must hold exactly this input's row.
+        # must hold exactly this input's row.  The row is removed
+        # again in ``finally`` below, so an assert failure mid-case
+        # cannot leave it behind for the next input's searches.
         previous = session.get(Snippet, "fuzz-checksum")
         if previous is not None:
             session.delete(previous)
@@ -175,26 +177,41 @@ def test_one_input(data):
             )
         )
         session.commit()
-        # get_by_name must not raise for the stored value, and the
-        # name search must not raise either: both decode the column
-        # per candidate and per row, respectively.
-        probe = fdp.ConsumeUnicodeNoSurrogates(fdp.ConsumeIntInRange(0, 16))
-        found = Snippet.get_by_name(session, probe)
-        assert found is None or isinstance(found, Snippet), f"get_by_name returned {found!r}"
-        hits = snippet_search_by_name(session, probe, limit=5)
-        assert isinstance(hits, list), f"name search returned non-list: {hits!r}"
-        # A second read of the same row through the search agrees.
-        assert (
-            snippet_search_by_name(session, probe, limit=5) == hits
-        ), "name search is not a fixed point"
-        if stored == json.dumps(names) and all(n == name_normalize(n) for n in names):
-            for name in names:
-                found = Snippet.get_by_name(session, name)
-                assert found is not None, f"get_by_name missed stored name {name!r}"
-                hits = snippet_search_by_name(session, name, limit=5)
-                assert [s.checksum for s in hits] == [
-                    "fuzz-checksum"
-                ], f"name search missed stored name {name!r}"
+        try:
+            _check_stored_row(session, fdp, stored, names)
+        finally:
+            row = session.get(Snippet, "fuzz-checksum")
+            if row is not None:
+                session.delete(row)
+                session.commit()
+
+
+def _check_stored_row(
+    session, fdp: atheris.FuzzedDataProvider, stored: str, names: list[str]
+) -> None:
+    """Assert the per-row searches hold for the stored row in *session*.
+
+    ``get_by_name`` must not raise for the stored value, and the name
+    search must not raise either: both decode the column per
+    candidate and per row, respectively.
+    """
+    probe = fdp.ConsumeUnicodeNoSurrogates(fdp.ConsumeIntInRange(0, 16))
+    found = Snippet.get_by_name(session, probe)
+    assert found is None or isinstance(found, Snippet), f"get_by_name returned {found!r}"
+    hits = snippet_search_by_name(session, probe, limit=5)
+    assert isinstance(hits, list), f"name search returned non-list: {hits!r}"
+    # A second read of the same row through the search agrees.
+    assert (
+        snippet_search_by_name(session, probe, limit=5) == hits
+    ), "name search is not a fixed point"
+    if stored == json.dumps(names) and all(n == name_normalize(n) for n in names):
+        for name in names:
+            found = Snippet.get_by_name(session, name)
+            assert found is not None, f"get_by_name missed stored name {name!r}"
+            hits = snippet_search_by_name(session, name, limit=5)
+            assert [s.checksum for s in hits] == [
+                "fuzz-checksum"
+            ], f"name search missed stored name {name!r}"
 
 
 def main():

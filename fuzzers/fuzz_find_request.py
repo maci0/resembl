@@ -128,7 +128,27 @@ def _build_body(fdp: atheris.FuzzedDataProvider) -> Any:
     return json.dumps(body).encode()
 
 
+def _check_controls() -> None:
+    """Assert the documented happy paths answer, every run.
+
+    A fixed well-formed body must parse (``_read_body``) and coerce
+    (``_parse_find_request``) identically on every input.  Most
+    fuzzed bodies are refused before either assert below runs, so
+    without this control a change that refused every well-formed
+    request would pass without a verdict.
+    """
+    good = json.dumps({"query": "mov eax, 1"}).encode()
+    parsed = _FindHandler._read_body(  # pylint: disable=protected-access
+        cast("_FindHandler", _StubHandler(str(len(good)), good))
+    )
+    assert parsed == {"query": "mov eax, 1"}, f"control body was refused: {parsed!r}"
+    request = _parse_find_request(parsed, ResemblConfig())
+    assert request.top_n == 5, f"control request drifted: {request!r}"
+
+
 def test_one_input(data):
+    """The entry point for the fuzzer."""
+    _check_controls()
     fdp = atheris.FuzzedDataProvider(data)
     body = _build_body(fdp)
     if isinstance(body, str):  # pragma: no cover - _build_body returns bytes

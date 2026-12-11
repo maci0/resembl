@@ -135,10 +135,9 @@ def test_one_input(data):
     # Round-trip through JSON so the harness sees exactly the types
     # ``tomllib`` can produce: JSON has no NaN/infinity of its own, and
     # ``json`` encodes those as bare tokens Python's decoder accepts back.
-    try:
-        body = json.loads(json.dumps(body))
-    except ValueError:
-        return
+    # The built values are all JSON-encodable by construction, so a
+    # failure here is a harness bug, not a case to skip.
+    body = json.loads(json.dumps(body))
     assert isinstance(body, dict)
 
     cfg = ResemblConfig()

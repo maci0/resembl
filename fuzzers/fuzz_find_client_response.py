@@ -319,10 +319,9 @@ def _test_cfg_number(fdp: atheris.FuzzedDataProvider) -> None:
         key = _KEYS[fdp.ConsumeIntInRange(0, len(_KEYS) - 1)]
         if key in _CFG_DEFAULTS:
             cfg[key] = _EDGE_VALUES[fdp.ConsumeIntInRange(0, len(_EDGE_VALUES) - 1)]
-    try:
-        body = json.loads(json.dumps(cfg))
-    except ValueError:
-        return
+    # Encodable by construction (see ``_EDGE_VALUES``); a failure
+    # here is a harness bug, not a case to skip.
+    body = json.loads(json.dumps(cfg))
     assert isinstance(body, dict)
     for key, cast in (
         ("top_n", int),

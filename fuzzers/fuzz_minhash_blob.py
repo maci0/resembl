@@ -112,16 +112,53 @@ def _build_candidate(fdp: atheris.FuzzedDataProvider) -> bytes:
     return MINHASH_MAGIC + struct.pack(">I", num_perm) + _CONTROL[8:][: 4 * num_perm]
 
 
+def _documented_blob_refusal(candidate: bytes) -> bool:
+    """Return whether *candidate* fails the documented header checks.
+
+    ``minhash_num_perm`` refuses exactly: shorter than the 8-byte
+    header, missing ``RMLH`` magic, a count outside
+    ``2..MAX_NUM_PERM``, or a length that contradicts the count.  A
+    refusal outside that set -- or an acceptance inside it -- is a
+    production bug: without this check a reader that refused every
+    blob would pass every input, because the harness returned on
+    ``ValueError`` before any accepted-path assert.
+    """
+    if len(candidate) < 8 or not candidate.startswith(MINHASH_MAGIC):
+        return True
+    count = struct.unpack(">I", candidate[4:8])[0]
+    return not (2 <= count <= MAX_NUM_PERM) or len(candidate) != 8 + 4 * count
+
+
+def _check_control() -> None:
+    """Assert the fixed well-formed blob is accepted, every run.
+
+    Most fuzzed candidates are malformed and take the refusal return
+    in ``test_one_input``; without this control a reader that
+    refused every blob would pass on those inputs alone.
+    """
+    num_perm = minhash_num_perm(_CONTROL)
+    assert len(_CONTROL) == 8 + 4 * num_perm, "control blob header disagrees with its length"
+    assert minhash_pack(minhash_unpack(_CONTROL)) == _CONTROL, "control blob does not round-trip"
+
+
 def test_one_input(data):
+    """The entry point for the fuzzer."""
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     candidate = _build_candidate(fdp)
 
+    if _documented_blob_refusal(candidate):
+        try:
+            minhash_num_perm(candidate)
+        except ValueError:
+            return
+        raise AssertionError(f"malformed blob was accepted: {candidate[:16]!r}")
     try:
         num_perm = minhash_num_perm(candidate)
-    except ValueError:
-        # Rejected with the documented error: the header is what the callers
-        # guard on, so nothing below can read a malformed blob.
-        return
+    except ValueError as exc:
+        raise AssertionError(
+            f"well-formed blob was refused: len={len(candidate)} head={candidate[:8]!r}"
+        ) from exc
 
     # An accepted header must describe the whole blob and a real count.
     assert 2 <= num_perm <= MAX_NUM_PERM, f"accepted implausible count {num_perm}"

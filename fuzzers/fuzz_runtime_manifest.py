@@ -118,9 +118,17 @@ def _real_digests(tmp: str) -> dict[str, str]:
     return digests
 
 
+# Set by ``_build_document`` when it built mode 0, the only shape
+# that must be accepted (see ``_drive``); reassigned on every build,
+# so a stale flag never leaks across inputs.
+_MUST_ACCEPT = False
+
+
 def _build_document(fdp: atheris.FuzzedDataProvider, digests: dict[str, str]) -> bytes:
     """Return a manifest document (or junk) built from *fdp*."""
+    global _MUST_ACCEPT  # pylint: disable=global-statement
     mode = fdp.ConsumeIntInRange(0, 5)
+    _MUST_ACCEPT = mode == 0
     if mode == 0:
         # A well-formed manifest covering the real runtime.
         return json.dumps(digests).encode()
@@ -156,18 +164,24 @@ def _build_document(fdp: atheris.FuzzedDataProvider, digests: dict[str, str]) ->
     return fdp.ConsumeBytes(fdp.ConsumeIntInRange(0, 64))
 
 
-def _expected_digest(fdp: atheris.FuzzedDataProvider, raw: bytes) -> str:
-    """Return the ``expected`` digest to verify *raw* against."""
+def _expected_digest(fdp: atheris.FuzzedDataProvider, raw: bytes) -> tuple[str, bool]:
+    """Return ``(expected, is_real_digest)`` to verify *raw* against.
+
+    The flag marks the ``"real"`` spelling -- the pinned digest of
+    the exact bytes written -- which ``_drive`` uses to refuse a
+    silent skip: a well-formed manifest verified against its real
+    digest must be accepted.
+    """
     spelling = _DIGEST_SPELLINGS[fdp.ConsumeIntInRange(0, len(_DIGEST_SPELLINGS) - 1)]
     if spelling == "real":
-        return hashlib.sha256(raw).hexdigest()
+        return hashlib.sha256(raw).hexdigest(), True
     if spelling == "wrong":
-        return "0" * 64
+        return "0" * 64, False
     if spelling == "short":
-        return "abc"
+        return "abc", False
     if spelling == "nonhex":
-        return "z" * 64
-    return ""
+        return "z" * 64, False
+    return "", False
 
 
 def _warm_imports() -> None:
@@ -226,7 +240,7 @@ def _drive(fdp: atheris.FuzzedDataProvider, tmp: str, path: str, raw: bytes) -> 
 
     with open(path, "wb") as fh:
         fh.write(raw)
-    expected = _expected_digest(fdp, raw)
+    expected, is_real_digest = _expected_digest(fdp, raw)
     module = os.path.join(tmp, "module.py")
     saved_modules = dict(sys.modules)
     warm = {name: saved_modules[name] for name in _WARM_MODULES if name in saved_modules}
@@ -238,7 +252,18 @@ def _drive(fdp: atheris.FuzzedDataProvider, tmp: str, path: str, raw: bytes) -> 
         ):
             try:
                 verify_runtime(path, expected)
-            except ValueError:
+            except ValueError as exc:
+                # Mode 0 -- the well-formed manifest covering
+                # exactly the patched module set -- verified
+                # against its real pinned digest must be accepted.
+                # (Mode 1 is also "well-formed" by shape but carries
+                # a hostile entry, so it must refuse.)  Refusing
+                # mode 0 silently is how the accepted path stays
+                # unreachable -- fail instead.
+                if is_real_digest and _MUST_ACCEPT:
+                    raise AssertionError(
+                        "well-formed manifest with its real digest was refused"
+                    ) from exc
                 return
             # An accepted manifest must name a real pinned digest...
             assert len(expected) == 64, f"accepted with non-digest expected: {expected!r}"
@@ -305,6 +330,15 @@ def _refuse_tampered(path: str, tmp: str, expected: str) -> None:
 def test_one_input(data):
     fdp = atheris.FuzzedDataProvider(data)
     with tempfile.TemporaryDirectory() as tmp:
+        # Warm before building digests: ``_drive`` clears
+        # ``sys.modules`` to the warm set and ``verify_runtime``
+        # requires a digest for every module in it, so a warm module
+        # first imported here (``encodings.utf_16``) must already be
+        # loaded -- and therefore already covered -- when
+        # ``_real_digests`` snapshots the required set.  Building
+        # first left mode 0 uncoverable, and every accepted-path
+        # proof below it unreachable.
+        _warm_imports()
         digests = _real_digests(tmp)
         path = os.path.join(tmp, "manifest.json")
         raw = _build_document(fdp, digests)

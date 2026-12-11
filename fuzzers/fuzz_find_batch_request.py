@@ -210,11 +210,10 @@ def test_one_input(data):
     fdp = atheris.FuzzedDataProvider(data)
     body = _build_body(fdp)
     # Round-trip through JSON so the harness sees exactly the types the
-    # handler sees after ``_read_body``.
-    try:
-        body = json.loads(json.dumps(body))
-    except ValueError:
-        return
+    # handler sees after ``_read_body``.  The built values are all
+    # JSON-encodable by construction, so a failure here is a harness
+    # bug, not a case to skip.
+    body = json.loads(json.dumps(body))
     assert isinstance(body, dict)
 
     answers, searched = _answer(body)

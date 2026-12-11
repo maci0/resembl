@@ -72,7 +72,45 @@ def _value(fdp: atheris.FuzzedDataProvider) -> float:
     return fdp.ConsumeFloat()
 
 
+def _documented_refusal(jaccard: float, levenshtein: float, weight: float) -> bool:
+    """Return whether ``score_hybrid`` must refuse these inputs.
+
+    The production guard refuses exactly: a bool or non-number, a
+    non-finite value (a huge int overflows ``math.isfinite`` and is
+    refused), and any input outside its domain (jaccard/weight in
+    [0, 1], levenshtein in [0, 100]).  A refusal outside this set
+    fails the run instead of being skipped, so a ``score_hybrid``
+    that refused everything cannot pass here.
+    """
+    for value in (jaccard, levenshtein, weight):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return True
+        try:
+            if not math.isfinite(value):
+                return True
+        except OverflowError:
+            return True
+    return not (0.0 <= jaccard <= 1.0 and 0.0 <= levenshtein <= 100.0 and 0.0 <= weight <= 1.0)
+
+
+def _check_controls() -> None:
+    """Assert fixed in-domain inputs score as documented, every run.
+
+    The fuzzed draw is usually out of domain, so without a fixed
+    control the accepted path (weighted sum, endpoints, clamp) could
+    die -- every call refusing -- and no fuzzed input would fail.
+    These calls hold on the documented definition for all inputs.
+    """
+    assert score_hybrid(1.0, 100.0, 0.4) == 100.0
+    assert score_hybrid(0.0, 0.0, 0.4) == 0.0
+    assert score_hybrid(0.5, 40.0, 0.4) == 44.0
+    assert score_hybrid(0.5, 40.0, 0.0) == 40.0
+    assert score_hybrid(0.5, 40.0, 1.0) == 50.0
+
+
 def test_one_input(data):
+    """The entry point for the fuzzer."""
+    _check_controls()
     fdp = atheris.FuzzedDataProvider(data)
     jaccard = _value(fdp)
     levenshtein = _value(fdp)
@@ -80,8 +118,17 @@ def test_one_input(data):
 
     try:
         score = score_hybrid(jaccard, levenshtein, weight)
-    except ValueError:
+    except ValueError as exc:
+        if not _documented_refusal(jaccard, levenshtein, weight):
+            raise AssertionError(
+                f"undocumented refusal: jaccard={jaccard!r} "
+                f"levenshtein={levenshtein!r} weight={weight!r}"
+            ) from exc
         return
+    assert not _documented_refusal(jaccard, levenshtein, weight), (
+        f"accepted out-of-domain inputs: jaccard={jaccard!r} "
+        f"levenshtein={levenshtein!r} weight={weight!r}"
+    )
 
     assert math.isfinite(score), f"accepted a non-finite score: {score!r}"
     assert 0.0 <= score <= 100.0, f"score out of range: {score!r}"

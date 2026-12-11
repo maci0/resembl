@@ -129,6 +129,20 @@ def _build_rows(fdp: atheris.FuzzedDataProvider) -> list[tuple]:
     return rows
 
 
+def _reset_tables(connection) -> None:
+    """Clear every table ``index_digest`` hashes; nothing carries over.
+
+    The shared connection is reused across inputs (see ``_connection``),
+    so each case must start from empty decision tables: a row left by
+    the previous input -- above all a non-finite ``lsh_meta`` threshold
+    -- would make every later digest refuse, and the ``ValueError``
+    returns in ``_check_rows``/``_check_blob_vs_text`` would then pass
+    without ever reaching an accepted digest.
+    """
+    for table in ("snippet", "lsh_bucket", "lsh_meta", "app_meta"):
+        connection.exec_driver_sql(f"DELETE FROM {table}")
+
+
 def _rows_digest(rows: list[tuple]) -> str:
     """Return ``index_digest`` over a database holding exactly *rows*.
 
@@ -138,7 +152,7 @@ def _rows_digest(rows: list[tuple]) -> str:
     instead of creating file databases and DDL per input.
     """
     connection = _connection()
-    connection.exec_driver_sql("DELETE FROM snippet")
+    _reset_tables(connection)
     for row in rows:
         connection.exec_driver_sql(
             "INSERT INTO snippet (checksum,names,code,minhash,tags,collection) "
@@ -149,11 +163,17 @@ def _rows_digest(rows: list[tuple]) -> str:
 
 
 def _check_rows(rows: list[tuple]) -> None:
-    """Drive ``index_digest`` over *rows* and assert its contract."""
+    """Drive ``index_digest`` over *rows* and assert its contract.
+
+    ``_rows_digest`` resets every hashed table before inserting, so an
+    accepted-shaped row set (the only shape this builder produces:
+    schema-typed values) cannot be refused -- a refusal here is the
+    production bug, not a case to skip.
+    """
     try:
         digest = _rows_digest(rows)
-    except ValueError:
-        return
+    except ValueError as exc:
+        raise AssertionError(f"schema-shaped rows were refused: {rows!r}") from exc
     assert len(digest) == 64, f"digest is not 64 chars: {digest!r}"
     int(digest, 16)  # hex, or ValueError escapes as a crash: a logic bug
     assert all(c in "0123456789abcdef" for c in digest), f"digest not lowercase hex: {digest!r}"
@@ -168,10 +188,13 @@ def _check_rows(rows: list[tuple]) -> None:
         original = first[column]
         first[column] = b"tampered" if isinstance(original, (bytes, bytearray)) else "tampered"
         tampered[0] = tuple(first)
+        # As above: schema-shaped rows are never a documented refusal,
+        # so a ``ValueError`` here fails the run instead of skipping
+        # the tamper proof.
         try:
             tampered_digest = _rows_digest(tampered)
-        except ValueError:
-            return
+        except ValueError as exc:
+            raise AssertionError(f"tampered schema-shaped rows were refused: {exc}") from exc
         assert tampered_digest != digest, "tamper did not change the snapshot digest"
 
 
@@ -180,8 +203,8 @@ def _check_blob_vs_text() -> None:
     try:
         blob_digest = _rows_digest([("c", "[]", "ret", b"ab", "[]", None)])
         text_digest = _rows_digest([("c", "[]", "ret", "ab", "[]", None)])
-    except ValueError:
-        return
+    except ValueError as exc:
+        raise AssertionError("fixed blob/text rows were refused") from exc
     assert blob_digest != text_digest, "blob and text with same bytes share a digest"
     assert hashlib.sha256(b"ab").hexdigest() not in (blob_digest, text_digest)
 
@@ -329,13 +352,31 @@ def _check_encoded(value, encoded) -> None:
         assert (tag, payload) == ("null", None), f"null encoded as {encoded!r}"
 
 
+def _documented_refusal(value) -> bool:
+    """Return whether *value* is one ``_snapshot_value`` must refuse.
+
+    The encoder refuses non-finite floats and every value that is not
+    a SQLite storage class (None/bool/int/finite float/str/bytes/
+    memoryview).  A refusal outside that set is a production bug the
+    harness must fail on, not a case to skip: without this check an
+    encoder that refused everything would pass every input here.
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    return not isinstance(value, (int, str, bytes, memoryview)) and value is not None
+
+
 def _test_value(fdp: atheris.FuzzedDataProvider) -> None:
     """Drive ``_snapshot_value`` with one fuzzed value."""
     value = _encoder_value(fdp)
     try:
         encoded = _snapshot_value(value)
     except ValueError:
+        assert _documented_refusal(value), f"undocumented refusal of {value!r}"
         return
+    assert not _documented_refusal(value), f"accepted a value that must be refused: {value!r}"
     _check_encoded(value, encoded)
 
 
@@ -344,8 +385,7 @@ def _test_digest(fdp: atheris.FuzzedDataProvider) -> None:
     connection = _connection()
     # Reset the decision rows: the digest must answer for exactly
     # the rows this input placed, never for leftovers of the last.
-    for table in ("snippet", "lsh_bucket", "lsh_meta", "app_meta"):
-        connection.exec_driver_sql(f"DELETE FROM {table}")
+    _reset_tables(connection)
     connection.exec_driver_sql(
         "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
         "VALUES (?, ?, ?, ?, ?, ?)",
@@ -380,10 +420,15 @@ def _test_digest(fdp: atheris.FuzzedDataProvider) -> None:
             ("fuzz-key", str(candidate)),
         )
 
+    # Past the Inf branch every row this input placed is schema-typed,
+    # so the digest must answer: a refusal here fails instead of
+    # skipping the determinism/tamper proofs below (and, unlike the
+    # old early returns, never leaves the tampered row behind --
+    # ``_reset_tables`` at the next case start clears it regardless).
     try:
         digest = index_digest(connection)
-    except ValueError:
-        return
+    except ValueError as exc:
+        raise AssertionError("schema-shaped rows were refused by index_digest") from exc
     assert len(digest) == 64, f"bad digest: {digest!r}"
     int(digest, 16)  # hex, or ValueError escapes as a crash: a logic bug
     # Determinism: the same database twice yields the same identity.
@@ -395,8 +440,8 @@ def _test_digest(fdp: atheris.FuzzedDataProvider) -> None:
     )
     try:
         moved = index_digest(connection)
-    except ValueError:
-        return
+    except ValueError as exc:
+        raise AssertionError("tampered schema-shaped rows were refused") from exc
     assert moved != digest, "a changed row did not change the digest"
     connection.exec_driver_sql(
         "UPDATE snippet SET code = substr(code, 1, length(code) - 1) "
