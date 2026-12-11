@@ -32,13 +32,21 @@ _FAILED_RE = re.compile(r"(?:^|\s)([0-9]+) failed(?:\s|,|$)")
 # the start-anchored spelling skipped such a workflow entirely, so
 # it tested the ambient ISA level under no pin at all. A comment
 # naming ``go test`` also matches, which only forces the pin check
-# on that workflow -- failing closed, never open.
-_GO_DRIVING_RE = re.compile(r"(?m)(?:^|[\s;&|(])go[ \t]+(?:test|build|vet|run)\b")
+# on that workflow -- failing closed, never open. A path-prefixed
+# toolchain (``run: /usr/local/go/bin/go test``, ``$GOROOT/bin/go``,
+# ``GOWASM=x /opt/go/bin/go build``) drives Go exactly the same way,
+# so ``/`` is a word boundary too: without it the lookbehind set was
+# whitespace/separators only and a pathed ``go`` read as not driving,
+# skipping the pin check while the wider level ran. Widening to ``/``
+# cannot match ``xgo``/``my-go`` (those need a preceding separator
+# class char, not a letter or ``-``), so prose like ``xgo test``
+# stays unmatched.
+_GO_DRIVING_RE = re.compile(r"(?m)(?:^|[\s;&|(/])go[ \t]+(?:test|build|vet|run)\b")
 # Every ISA-level variable buildinfo names (GOAMD64/GOARM64/GOEXPERIMENT
 # plus the other arches' GO386/GOARM/GORISCV64/GOPPC64/GOMIPS/GOMIPS64/
 # GOWASM), longest first so GOARM64 wins over GOARM (and GOAMD64 over a
 # shorter prefix). ``_GO_ASSIGN_RE`` covers the YAML ``VAR: value``
-# spelling; ``_GO_INLINE_ASSIGN_RE`` covers the shell spelling prefixing
+# spelling; ``_GO_INLINE_TOKEN_RE`` covers the shell spelling prefixing
 # a ``run:`` command (``GOAMD64=v3 go test``, ``export GO386=softfloat``,
 # ``GOEXPERIMENT=simd go build``), which the YAML scan alone missed: a
 # workflow pinned in its env block but widened inline on the go command
@@ -49,15 +57,33 @@ _GO_DRIVING_RE = re.compile(r"(?m)(?:^|[\s;&|(])go[ \t]+(?:test|build|vet|run)\b
 # quoted shell word when quoted (``GOEXPERIMENT="simd"``, ``GOAMD64='v3'``
 # -- stopping at the opening quote read those as the shipped empty
 # level while the shell ran the wider value) and otherwise stops at
-# shell separators, quotes, backticks and ``)`` (``GOAMD64=v1)`` in prose,
-# `` `GOAMD64=v1` `` in a comment), and may be bare-empty
-# (``GOEXPERIMENT=`` records no experiment); a trailing comma is a
-# sentence punctuation in a comment, not part of a level, so it is
-# stripped before judging.
+# shell separators and ``)`` (``GOAMD64=v1)`` in prose, `` `GOAMD64=v1` ``
+# in a comment), and may be bare-empty (``GOEXPERIMENT=`` records no
+# experiment); a trailing comma is a sentence punctuation in a comment,
+# not part of a level, so it is stripped before judging. A shell
+# indirection (``GOEXPERIMENT=$E``, ``GOEXPERIMENT=${E:-simd}``,
+# ``GOEXPERIMENT=$(cat exp.txt)``, backticks, ``GOEXPERIMENT=''simd``)
+# used to match with an empty value -- the stopping set excluded
+# ``$``/backtick/quote -- and empty is the shipped level for
+# GOEXPERIMENT/GOWASM, so those spellings read clean while the shell
+# expanded a wider level at run time. ``_inline_isa_value`` normalizes
+# them instead: only a provably empty or provably shipped literal is
+# clean (see there); anything expanded is judged ``<indirect>`` and
+# refused, never read as shipped.
 _ISA_VARS = "GOAMD64|GOARM64|GORISCV64|GOPPC64|GOMIPS64|GOEXPERIMENT|GO386|GOMIPS|GOWASM|GOARM"
-_GO_ASSIGN_RE = re.compile(rf"(?m)^(\s*)({_ISA_VARS}):[ \t]*(.+?)[ \t]*$")
-_GO_INLINE_ASSIGN_RE = re.compile(
-    rf"(?<![A-Za-z0-9_])({_ISA_VARS})=(\"[^\"]*\"|'[^']*'|[^\s;&|`$\"') ]*)"
+_GO_ASSIGN_RE = re.compile(rf"(?m)^(\s*)[\"']?({_ISA_VARS})[\"']?[ \t]*:[ \t]*(.+?)[ \t]*$")
+
+# The full inline token, quote pieces and shell expansions included
+# (``$E``, ``${E:-simd}``, ``$(...)``, backticks, ``''simd``,
+# ``"si"md``): the token runs to the next shell separator, and
+# ``_inline_isa_value`` composes the quoted pieces and names any
+# expansion ``<indirect>`` exactly as the shell would expand it, so an
+# expanded value is judged by the sentinel, never skipped by a regex
+# that stops at ``$`` and matches nothing. A bare-empty token
+# (``GOEXPERIMENT= ``) still matches nothing here and is judged no
+# assignment at all, which reads as shipped empty exactly as before.
+_GO_INLINE_TOKEN_RE = re.compile(
+    rf"(?<![A-Za-z0-9_])({_ISA_VARS})=((?:\"[^\"]*\"|'[^']*'|[^\s;&'\") ])+)"
 )
 
 
@@ -109,6 +135,27 @@ def _unquote(value: str) -> str:
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
         return value[1:-1]
     return value
+
+
+def _inline_isa_value(_var: str, raw: str) -> str:
+    """Normalize one inline ``VAR=value`` token as the shell composes it.
+
+    A token carrying ``$`` or a backtick expands at run time: its
+    value is whatever the runner exports (``GOEXPERIMENT=$E``,
+    ``GOEXPERIMENT=${E:-simd}``, ``GOEXPERIMENT=$(cat exp.txt)``), and
+    nothing here proves it empty, so it returns the ``<indirect>``
+    sentinel no shipped level names -- refused for every variable,
+    never read as the shipped-empty GOEXPERIMENT/GOWASM read. A token
+    without expansion is its quoted pieces joined (``''simd`` and
+    ``"si"md`` compose to ``simd`` in the shell, so stripping one
+    outer pair judged them by a fragment), then quote-normalized by
+    ``_unquote``. ``raw`` is the whole token, so a ``$`` inside
+    quotes (``"$E"``) is indirect too.
+    """
+    if "$" in raw or "`" in raw:
+        return "<indirect>"
+    joined = re.sub(r'"[^"]*"|\'[^\']*\'', lambda match: match.group(0)[1:-1], raw)
+    return _unquote(joined)
 
 
 def _held_open(path: str) -> bool:
@@ -218,13 +265,18 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             # verdict. The subTest label stays "inline" (the later
             # pass's label) so a failure still names the inline
             # spelling it came from.
-            for var, value in _GO_INLINE_ASSIGN_RE.findall(text):
+            for var, value in _GO_INLINE_TOKEN_RE.findall(text):
                 # A trailing comma is YAML comment punctuation
                 # (``GOAMD64=v1, GOARM64=v8.0`` in prose), not part of
-                # the level; strip it before judging the value. Quote
-                # normalization as in the assignment loops above, so
-                # ``GOEXPERIMENT=""`` reads as the shipped empty.
-                stripped_value = _unquote(value)
+                # the level; ``_inline_isa_value`` strips it (via
+                # ``_unquote``) before judging, and reads an expanded
+                # or composed token (``$E``, ``$(...)``, ``''simd``)
+                # as the ``<indirect>`` sentinel rather than the
+                # empty fragment it used to judge: that fragment read
+                # as the shipped empty GOEXPERIMENT while the shell
+                # ran the wider level. ``GOEXPERIMENT=""`` still
+                # reads as the shipped empty.
+                stripped_value = _inline_isa_value(var, value)
                 with self.subTest(workflow=workflow.name, inline=f"{var}={stripped_value}"):
                     if var == "GOARM" and stripped_value == "07":
                         continue
@@ -302,11 +354,97 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
         }
         for text, expected in cases.items():
             with self.subTest(text=text):
-                matches = _GO_INLINE_ASSIGN_RE.findall(text)
+                matches = _GO_INLINE_TOKEN_RE.findall(text)
                 self.assertEqual(len(matches), 1, text)
                 var, value = matches[0]
                 self.assertEqual(var, expected[0])
+                self.assertEqual(_inline_isa_value(var, value), expected[1])
+
+    def test_indirect_and_composed_inline_assignments_are_not_shipped(self):
+        """A shell-expanded level is not the shipped level.
+
+        ``GOEXPERIMENT=$E`` / ``${E:-simd}`` / ``$(cat exp.txt)`` /
+        backticks tokenize with an empty value, and empty is
+        GOEXPERIMENT's shipped level, so the judged fragment read
+        clean while the shell expanded a wider level at run time.
+        Quote concatenation (``''simd``, ``"si"md``) composes to
+        ``simd`` in the shell but judged by its first fragment.
+        Composition and expansion both refuse (``<indirect>`` names
+        no shipped level); a provably empty literal still reads as
+        shipped. Planted fault: judging the raw first fragment
+        instead of composing/indirect makes every case below read
+        shipped and this test fails.
+        """
+        cases = {
+            "GOEXPERIMENT=$E go test ./...": ("GOEXPERIMENT", "<indirect>"),
+            "GOEXPERIMENT=${E:-simd} go test ./...": ("GOEXPERIMENT", "<indirect>"),
+            "GOEXPERIMENT=$(cat exp.txt) go test ./...": ("GOEXPERIMENT", "<indirect>"),
+            "GOEXPERIMENT=`echo simd` go test ./...": ("GOEXPERIMENT", "<indirect>"),
+            'GOEXPERIMENT="$E" go test ./...': ("GOEXPERIMENT", "<indirect>"),
+            "GOEXPERIMENT=''simd go test ./...": ("GOEXPERIMENT", "simd"),
+            'GOEXPERIMENT="si"md go test ./...': ("GOEXPERIMENT", "simd"),
+            "GOWASM=$WASM go vet ./...": ("GOWASM", "<indirect>"),
+            "GOAMD64=$L go test ./...": ("GOAMD64", "<indirect>"),
+            "GOEXPERIMENT= go test ./...": ("GOEXPERIMENT", ""),
+            'GOEXPERIMENT="" go test ./...': ("GOEXPERIMENT", ""),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                matches = _GO_INLINE_TOKEN_RE.findall(text)
+                if expected[1] == "" and text.startswith(("GOEXPERIMENT= ",)):
+                    self.assertEqual(matches, [])
+                    continue
+                self.assertEqual(len(matches), 1, text)
+                var, value = matches[0]
+                self.assertEqual(var, expected[0])
+                judged = _inline_isa_value(var, value)
+                self.assertEqual(judged, expected[1])
+                if expected[1] == "<indirect>":
+                    self.assertNotEqual(judged, _SHIPPED_ISA[var])
+
+    def test_quoted_yaml_env_keys_name_their_value(self):
+        """A quoted env key (``"GOAMD64": v3``) is the same assignment.
+
+        YAML permits quoted mapping keys; the assignment regex
+        anchored the bare name, so a quoted wider level matched
+        nothing and read clean while GitHub Actions set it. Single-
+        and double-quoted keys, and space before the colon, judge by
+        the same shipped table; a prefixed name (``XGOAMD64``) is not
+        this variable and still matches nothing.
+        """
+        cases = {
+            '  "GOAMD64": v3\n': ("GOAMD64", "v3"),
+            "  'GOEXPERIMENT': simd\n": ("GOEXPERIMENT", "simd"),
+            '  "GOAMD64" : v3\n': ("GOAMD64", "v3"),
+            "  GOAMD64: v3\n": ("GOAMD64", "v3"),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                matches = _GO_ASSIGN_RE.findall(text)
+                self.assertEqual(len(matches), 1, text)
+                _indent, var, value = matches[0]
+                self.assertEqual(var, expected[0])
                 self.assertEqual(_unquote(value), expected[1])
+        self.assertEqual(_GO_ASSIGN_RE.findall('  "XGOAMD64": v3\n'), [])
+
+    def test_pathed_go_toolchain_counts_as_go_driving(self):
+        """``/usr/local/go/bin/go test`` drives Go like bare ``go test``.
+
+        The boundary set was whitespace/separators only, so a
+        path-prefixed toolchain (absolute, ``$GOROOT/bin/go``, or
+        after an inline assignment) read as not driving and its
+        workflow carried no pin check while the wider level ran.
+        ``/`` is a boundary; ``xgo``/``my-go`` still are not.
+        """
+        for text in (
+            "run: /usr/local/go/bin/go test ./...",
+            "run: $GOROOT/bin/go test ./...",
+            "run: GOWASM=x /opt/go/bin/go build ./...",
+            "run: ./bin/go vet ./...",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(_is_go_driving(text), text)
+        self.assertFalse(_is_go_driving("run: xgo test ./..."), "xgo is not the go tool")
 
     def test_codeql_go_leg_counts_as_go_driving(self):
         from pathlib import Path
