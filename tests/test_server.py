@@ -2226,8 +2226,14 @@ class TestServerMode(_ServeTestCase):
             try:
                 first_entered.release()
                 # Long enough for every racer to reach the key if it is not
-                # serialized behind the first.
-                release.wait(10)
+                # serialized behind the first.  A timeout here must fail
+                # loudly (via ``errors`` below), not unpark this find: a
+                # stall on the main thread past the wait would otherwise
+                # let it finish before every racer joined the key, and the
+                # peak assertion would pass without the serialization it
+                # proves ever having been exercised.
+                if not release.wait(10):
+                    raise AssertionError("result-cache find was never released")
                 return real_find(*args, **kwargs)
             finally:
                 with guard:
@@ -2256,7 +2262,9 @@ class TestServerMode(_ServeTestCase):
             for t in threads:
                 t.start()
             try:
-                first_entered.acquire(timeout=10)
+                self.assertTrue(
+                    first_entered.acquire(timeout=10), "no find entered the counted path"
+                )
                 # Every racer joins the key's compute lock (holding it or queued
                 # on it) before the first find may finish, so none can reach the
                 # result cache after it and pass without the lock.
@@ -2700,6 +2708,13 @@ class TestServerMode(_ServeTestCase):
         constructions: list[int] = []
         results_lock = threading.Lock()
         probe = ReachedLock(scoring_mod._MINHASH_TEMPLATES_LOCK, threads=8)
+        # One failed wait must fail every later constructor at once: the
+        # winner constructs under the template lock, so without this each
+        # queued loser becomes the next constructor and re-waits the full
+        # timeout on an event that can never fire (a caller died before
+        # reaching the lock) -- 8 x 30 s of cascade instead of one timeout
+        # naming the missing arrival.
+        construction_failed = threading.Event()
 
         class CountingMinHash(minhash_mod.MinHash):
             def __init__(self, *args, **kwargs):
@@ -2707,7 +2722,8 @@ class TestServerMode(_ServeTestCase):
                     constructions.append(1)
                 # Construct only once every caller has missed the cache and
                 # reached the lock, so all eight race for the one template.
-                if not probe.all_reached.wait(timeout=30):
+                if construction_failed.is_set() or not probe.all_reached.wait(timeout=30):
+                    construction_failed.set()
                     raise AssertionError("not every caller reached the template lock")
                 super().__init__(*args, **kwargs)
 

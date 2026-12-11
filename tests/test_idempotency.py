@@ -212,7 +212,13 @@ class TestSnippetWrites(BaseDBTest):
                 stale_row = require_value(session.get(Snippet, checksum))
                 _ = stale_row.name_list
                 warmed.set()
-                written.wait(10)
+                # A timeout must surface (via ``errors`` below), not let
+                # this write race the main thread's concurrent commit: a
+                # main-thread stall past the wait would otherwise merge
+                # against a not-yet-committed alias and the lost update
+                # this helper exists to reproduce would silently vanish.
+                if not written.wait(10):
+                    raise TimeoutError("concurrent writer never committed")
                 write(session, checksum)
                 session.commit()
             except BaseException as exc:
@@ -222,12 +228,18 @@ class TestSnippetWrites(BaseDBTest):
 
         thread = threading.Thread(target=stale_worker)
         thread.start()
-        self.assertTrue(warmed.wait(10), "stale worker never warmed its row")
-        writer = Session(engine)
-        snippet_name_add(writer, checksum, "concurrent")
-        writer.close()
-        written.set()
-        thread.join(10)
+        try:
+            self.assertTrue(warmed.wait(10), "stale worker never warmed its row")
+            writer = Session(engine)
+            snippet_name_add(writer, checksum, "concurrent")
+            writer.close()
+        finally:
+            # Release the worker on every path: an assertion failure above
+            # must not orphan it on ``written`` (holding its session open
+            # against the fixture this test is about to tear down) or
+            # leave it unjoined for the next test to inherit.
+            written.set()
+            thread.join(10)
         self.assertFalse(thread.is_alive(), "stale worker hung")
         if errors:
             raise errors[0]
