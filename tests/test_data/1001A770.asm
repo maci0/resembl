@@ -1,4 +1,3 @@
-; ---- 1001A770 ----
 ?_3101:
-    pop esi
-    ret
+pop esi
+ret

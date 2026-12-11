@@ -1,4 +1,3 @@
-; ---- 1002218C ----
 ?_4582:
-    xor eax, eax
-    jmp ?_4581
+xor eax, eax
+jmp ?_4581
