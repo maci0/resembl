@@ -95,6 +95,15 @@ class TestBenchmarkModeLine(unittest.TestCase):
         self.assertIn(f"optimize={flags.optimize}", line)
         self.assertIn(f"dev_mode={flags.dev_mode}", line)
         self.assertIn(f"debug={flags.debug}", line)
+        # The shipped ISA level rides the same line: numpy batch lanes
+        # dispatch at runtime, so a figure on AVX-512 must not read as
+        # the shipped level (undeclared: no -march/target flag in tree).
+        import platform as _platform
+
+        self.assertIn(f"arch {_platform.machine()}", line)
+        self.assertIn("numpy SIMD runtime ", line)
+        self.assertIn("shipped ISA level undeclared", line)
+        self.assertIn("numpy wheel dispatch is runtime", line)
 
     def test_pinned_clock_is_named(self):
         # patch.dict restores the prior value (or absence) atomically
@@ -153,6 +162,18 @@ class TestBenchmarkScript(unittest.TestCase):
         # not read as the plain interpreter's.
         self.assertIn("resembl bench: python ", result.stdout)
         self.assertIn("optimize=", result.stdout)
+        # The printed mode line names the ISA level beside the figures:
+        # arch, runtime-dispatched numpy SIMD extensions, and the
+        # undeclared shipped level -- a bare prefix check let a line
+        # with no level naming pass beside timed figures.
+        mode_lines = [
+            text for text in result.stdout.splitlines() if text.startswith("resembl bench: ")
+        ]
+        self.assertEqual(len(mode_lines), 1, result.stdout)
+        self.assertIn("arch ", mode_lines[0])
+        self.assertIn("numpy SIMD runtime ", mode_lines[0])
+        self.assertIn("shipped ISA level undeclared", mode_lines[0])
+        self.assertIn("numpy wheel dispatch is runtime", mode_lines[0])
         self.assertIn("--- Benchmarking 'import'", result.stdout)
         self.assertIn("--- Benchmarking 'find'", result.stdout)
         self.assertIn("Cleanup complete", result.stdout)

@@ -1055,6 +1055,52 @@ class TestImportJobs(BaseCLITest):
             self.assertEqual(available_cpu_count(), 2)
             self.assertEqual(adaptive_worker_count(10000, available_cpu_count()), 2)
 
+    def test_available_cpu_count_fallback_chain_caps_bands(self):
+        """Indeterminable counts fall through; the band count never floors at 0.
+
+        ``available_cpu_count`` sizes every worker band (import, reindex,
+        corpus generation): a ``process_cpu_count()`` returning ``None``
+        must fall through to the affinity mask rather than crash on
+        ``int(None)`` or floor to one band, an affinity failure must
+        fall through to ``cpu_count``, and a zero/None ``cpu_count``
+        still floors at one band. Dropping any link re-expands a pinned
+        process to machine CPUs (or zeroes its pool).
+        """
+        from resembl.core import available_cpu_count
+
+        # None from process_cpu_count -> affinity mask wins over cpu_count.
+        with (
+            patch("resembl.core.os.process_cpu_count", return_value=None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value={0, 1, 2}, create=True),
+            patch("resembl.core.os.cpu_count", return_value=32),
+        ):
+            self.assertEqual(available_cpu_count(), 3)
+        # Missing process_cpu_count -> affinity mask wins.
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value={0, 1}, create=True),
+            patch("resembl.core.os.cpu_count", return_value=32),
+        ):
+            self.assertEqual(available_cpu_count(), 2)
+        # Affinity raises -> cpu_count wins.
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch(
+                "resembl.core.os.sched_getaffinity",
+                side_effect=OSError("no affinity"),
+                create=True,
+            ),
+            patch("resembl.core.os.cpu_count", return_value=9),
+        ):
+            self.assertEqual(available_cpu_count(), 9)
+        # Empty affinity and zero cpu_count floor at one band, never zero.
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value=set(), create=True),
+            patch("resembl.core.os.cpu_count", return_value=0),
+        ):
+            self.assertEqual(available_cpu_count(), 1)
+
     def test_parallel_import_preserves_submission_order(self):
         """Pool results land in file order even when workers finish reversed.
 

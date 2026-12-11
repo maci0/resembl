@@ -64,7 +64,14 @@ def _numpy_simd_extensions() -> str:
         from numpy._core._multiarray_umath import __cpu_features__
     except Exception:  # pylint: disable=broad-except
         return "unavailable (numpy import failed)"
-    enabled = sorted(k for k, v in __cpu_features__.items() if v)
+    try:
+        enabled = sorted(k for k, v in __cpu_features__.items() if v)
+    except Exception:  # pylint: disable=broad-except
+        # A reshaped ``__cpu_features__`` (None, a non-mapping) must name
+        # itself like an import failure, not crash ``benchmark_mode_line``
+        # before any figure prints: the mode line is the shipped-level
+        # naming every figure rides on, so losing it loses the level.
+        return "unavailable (numpy import failed)"
     return ",".join(enabled) if enabled else "none"
 
 
