@@ -1031,6 +1031,14 @@ class TestImportJobs(BaseCLITest):
 
         self.assertEqual(d(0, 32), 1)
         self.assertEqual(d(50, 32), 1)  # small dirs: no pool spawn at all
+        # The ``// 100`` boundary: the 100th item already earns a second
+        # worker (``100 // 100 + 1 == 2``), so 99 is the last single-
+        # worker size; pinning only 50 and 300 would let an off-by-one
+        # to ``(n + 99) // 100`` pass undetected at both.
+        self.assertEqual(d(99, 32), 1)
+        self.assertEqual(d(100, 32), 2)
+        self.assertEqual(d(199, 32), 2)
+        self.assertEqual(d(200, 32), 3)
         self.assertEqual(d(300, 32), 4)
         self.assertEqual(d(1000, 32), 11)
         self.assertEqual(d(10000, 32), 32)  # large dirs: capped at CPU count
@@ -1275,7 +1283,17 @@ class TestCLIServeLifecycle(BaseCLITest):
                 with open(port_file, encoding="utf-8") as f:
                     port = f.read().strip()
                 if port.isdigit():
-                    return int(port)
+                    advertised = int(port)
+                    # ``isdigit`` alone admits ``0`` and any value past
+                    # 65535 (``99999`` parses fine); a stale/planted port
+                    # file naming one is not a live serve, and returning
+                    # it would let the caller assert ``> 0`` over a port
+                    # no client may dial. Keep polling until the budget
+                    # expires, as the production client loop does.
+                    from resembl.paths import server_port_allowed
+
+                    if server_port_allowed(advertised):
+                        return advertised
             except OSError:
                 pass
             if proc is not None and proc.poll() is not None:

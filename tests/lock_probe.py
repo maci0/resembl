@@ -9,9 +9,33 @@ must mean *threads* distinct threads arrived, not one thread re-entering
 than being reported as reached.
 """
 
+import math
 import threading
 import time
 from types import TracebackType
+
+
+def _valid_timeout(timeout: float) -> float:
+    """Return *timeout* clamped to a duration ``Event.wait`` accepts, or raise.
+
+    ``Event.wait`` raises ``ValueError`` for NaN and ``OverflowError``
+    for infinity (and for finite values whose deadline overflows the
+    platform clock, ~1e308) instead of the ``AssertionError`` the
+    ``require_*`` verdicts promise, and a negative timeout silently
+    means "poll once". A non-finite or negative timeout is a broken
+    test, so name it with the same ``AssertionError`` verdict shape
+    rather than leaking the stdlib's arithmetic error or waiting
+    unboundedly. Huge finite timeouts are capped at one day: no test
+    legitimately waits that long, and the cap keeps the deadline
+    representable on every platform clock.
+    """
+    if math.isnan(timeout):
+        raise AssertionError("timeout must not be NaN")
+    if math.isinf(timeout):
+        raise AssertionError("timeout must be finite, not infinite")
+    if timeout < 0:
+        raise AssertionError(f"timeout must be non-negative, got {timeout:g}s")
+    return min(timeout, 86_400.0)
 
 
 class ReachedLock:
@@ -48,11 +72,11 @@ class ReachedLock:
 
     def wait_reached(self, timeout: float) -> bool:
         """Wait up to *timeout* seconds for the first arrival; return whether it came."""
-        return self.reached.wait(timeout)
+        return self.reached.wait(_valid_timeout(timeout))
 
     def wait_all_reached(self, timeout: float) -> bool:
         """Wait up to *timeout* seconds for every thread; return whether they all came."""
-        return self.all_reached.wait(timeout)
+        return self.all_reached.wait(_valid_timeout(timeout))
 
     def require_reached(self, timeout: float = 30.0) -> None:
         """Fail unless a thread reaches the lock within *timeout* seconds.
@@ -61,12 +85,12 @@ class ReachedLock:
         proceeded on an expired wait would assert about work that never
         reached the guard it claims to have synchronized on.
         """
-        if not self.reached.wait(timeout):
+        if not self.reached.wait(_valid_timeout(timeout)):
             raise AssertionError(f"no thread reached the lock within {timeout:g}s")
 
     def require_all_reached(self, timeout: float = 30.0) -> None:
         """Fail unless *threads* distinct threads reach the lock within *timeout* seconds."""
-        if not self.all_reached.wait(timeout):
+        if not self.all_reached.wait(_valid_timeout(timeout)):
             with self._guard:
                 seen_ids = len(self._seen_ids)
                 seen_names = len(self._seen_names)
@@ -95,6 +119,6 @@ def wait_with_budget(event: threading.Event, timeout: float, label: str) -> None
     boolean result a caller could ignore: an expired budget raises
     instead of flowing on as though the waited-for work had happened.
     """
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + _valid_timeout(timeout)
     if not event.wait(max(0.0, deadline - time.monotonic())):
         raise AssertionError(f"{label} did not happen within {timeout:g}s")

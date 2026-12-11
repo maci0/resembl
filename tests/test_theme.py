@@ -20,12 +20,23 @@ class TestTheme(unittest.TestCase):
     """Tests for the color decisions in ``resembl.theme``."""
 
     def test_score_color_tiers(self):
-        """A score's color follows the tier boundaries, inclusive below."""
+        """A score's color follows the tier boundaries, inclusive below.
+
+        ``- 0.01`` is the human gap; ``nextafter`` is the float gap: the
+        largest double strictly below the boundary must still read as
+        the lower tier, so a computed score landing one ULP under 80.0
+        (e.g. a hybrid sum whose exact value is 80) cannot flip tier
+        on rounding alone. ``SCORE_STRONG - 0.01`` is 79.99, far from
+        the boundary, and would pass even if the comparison were
+        ``>`` on a rounded-to-2dp score.
+        """
         self.assertEqual(score_color(SCORE_STRONG), "green")
         self.assertEqual(score_color(100.0), "green")
         self.assertEqual(score_color(SCORE_STRONG - 0.01), "yellow")
+        self.assertEqual(score_color(math.nextafter(SCORE_STRONG, -math.inf)), "yellow")
         self.assertEqual(score_color(SCORE_WEAK), "yellow")
         self.assertEqual(score_color(SCORE_WEAK - 0.01), "red")
+        self.assertEqual(score_color(math.nextafter(SCORE_WEAK, -math.inf)), "red")
         self.assertEqual(score_color(0.0), "red")
 
     def test_score_color_covers_the_whole_scale(self):

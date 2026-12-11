@@ -127,6 +127,16 @@ class TestScoreHybrid(unittest.TestCase):
         """Weight 1.0 should give pure Jaccard (scaled to 100)."""
         self.assertAlmostEqual(score_hybrid(0.8, 50.0, jaccard_weight=1.0), 80.0)
 
+    def test_integral_int_inputs_score_like_floats(self):
+        """``score_hybrid(1, 100)`` is the float perfect match, exactly.
+
+        Ints are accepted by the validator; an ``int`` score near the
+        cap must clamp identically to its float twin rather than
+        slipping a hair past 100 through a different rounding path.
+        """
+        self.assertEqual(score_hybrid(1, 100), 100.0)
+        self.assertEqual(score_hybrid(0, 0), 0.0)
+
     def test_pure_levenshtein(self):
         """Weight 0.0 should give pure Levenshtein."""
         self.assertAlmostEqual(score_hybrid(0.8, 50.0, jaccard_weight=0.0), 50.0)
