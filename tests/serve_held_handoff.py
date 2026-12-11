@@ -12,16 +12,28 @@ Usage: ``python tests/serve_held_handoff.py serve --stateless``.
 import socket
 import socketserver
 import sys
-import time
+import threading
 
 from resembl import cli
 
 #: Upper bound on the hold, so a stop that never arrives cannot wedge the child.
 _HOLD_LIMIT_SECONDS = 30.0
-_HOLD_POLL_SECONDS = 0.01
 
 _handoff = socketserver.ThreadingMixIn.process_request
-_held: list[bool] = []
+_held_lock = threading.Lock()
+_held = False  # pylint: disable=invalid-name  # mutable module state, guarded by _held_lock
+_stop_requested = threading.Event()
+
+_original_shutdown = socketserver.BaseServer.shutdown
+
+
+def _shutdown_held(self: socketserver.BaseServer) -> None:
+    """Wake the held handoff, then run the stdlib shutdown unchanged."""
+    _stop_requested.set()
+    _original_shutdown(self)
+
+
+socketserver.BaseServer.shutdown = _shutdown_held  # type: ignore[method-assign]
 
 
 def _process_request_held(
@@ -31,27 +43,26 @@ def _process_request_held(
 ) -> None:
     """Start the handler thread, then stay in the handoff until shutdown is requested."""
     _handoff(self, request, client_address)
-    if _held:
+    global _held
+    with _held_lock:
+        if _held:
+            return
+        _held = True
+    if _stop_requested.wait(timeout=_HOLD_LIMIT_SECONDS):
         return
-    _held.append(True)
-    deadline = time.monotonic() + _HOLD_LIMIT_SECONDS
-    # BaseServer.shutdown sets this name-mangled flag; the stdlib exposes no event for it.
-    while not getattr(self, "_BaseServer__shutdown_request", False):
-        if time.monotonic() > deadline:
-            # The bound expired with no stop ever requested: the hold did
-            # not do its job, so fail loudly instead of returning normally.
-            # A quiet return here lets the caller proceed exactly as if the
-            # stop had landed in the handoff, so the test passes having
-            # never exercised the held path. socketserver closes the
-            # connection on an exception raised in process_request, which
-            # likewise fails the client read rather than faking a pass.
-            print(
-                "serve_held_handoff: hold expired before any stop was requested",
-                file=sys.stderr,
-                flush=True,
-            )
-            raise TimeoutError("held handoff expired before shutdown was requested")
-        time.sleep(_HOLD_POLL_SECONDS)
+    # The bound expired with no stop ever requested: the hold did not do
+    # its job, so fail loudly instead of returning normally. A quiet
+    # return here lets the caller proceed exactly as if the stop had
+    # landed in the handoff, so the test passes having never exercised
+    # the held path. socketserver closes the connection on an exception
+    # raised in process_request, which likewise fails the client read
+    # rather than faking a pass.
+    print(
+        "serve_held_handoff: hold expired before any stop was requested",
+        file=sys.stderr,
+        flush=True,
+    )
+    raise TimeoutError("held handoff expired before shutdown was requested")
 
 
 socketserver.ThreadingMixIn.process_request = _process_request_held  # type: ignore[method-assign]

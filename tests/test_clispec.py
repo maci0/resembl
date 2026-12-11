@@ -25,6 +25,7 @@ def _run(
         env=env,
         stdin=subprocess.DEVNULL,
         check=False,
+        timeout=60,
     )
 
 
@@ -84,6 +85,7 @@ class TestSchema(unittest.TestCase):
             text=True,
             encoding="utf-8",
             check=False,
+            timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("schema", result.stdout)

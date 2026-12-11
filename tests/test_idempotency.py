@@ -360,7 +360,11 @@ class TestReindexWrites(BaseDBTest):
         with patch("concurrent.futures.ProcessPoolExecutor", _CountingExecutor):
             result = db_reindex(self.session, batch_size=5, jobs=2)
         self.assertNotIn("error", result)
-        if len(submitted) < 2:
+        # ``submit`` runs only on the submitting thread, but snapshot the
+        # count so a pool-internal submit on a worker thread cannot race
+        # the length read below.
+        submitted_count = len(submitted)
+        if submitted_count < 2:
             # The pool could not start here (sandboxed /dev/shm denies posix
             # semaphores): db_reindex healed sequentially instead.  The
             # banded-vs-sequential byte comparison below still runs; it

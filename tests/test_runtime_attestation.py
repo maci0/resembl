@@ -123,6 +123,7 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
         httpd.shutdown()
         httpd.server_close()
         thread.join(5)
+        assert not thread.is_alive(), "serve_forever thread did not exit after shutdown"
         engine.dispose()
 
 

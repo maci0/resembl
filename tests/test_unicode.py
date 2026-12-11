@@ -67,6 +67,7 @@ def _cli_run(*args: str, env: dict[str, str] | None = None) -> subprocess.Comple
             "RESEMBL_CACHE_DIR": os.path.join(tempfile.gettempdir(), "resembl-no-cache"),
             **(env or {}),
         },
+        timeout=60,
     )
 
 
