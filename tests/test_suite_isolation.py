@@ -124,8 +124,12 @@ _JOB_SPLIT_RE = re.compile(r"(?m)^  (?=[\w-]+:\s*$)")
 # ``""`` (the quoted empty a workflow env block writes for GOEXPERIMENT)
 # and an inline bare empty (``GOEXPERIMENT=``) both normalize to "".
 # GOWASM ships with no recorded value at all, so "" is its only clean
-# level. GOARM's padded ``07`` is the shipped 7 spelled long (buildinfo
-# reads it numerically, via atoiLevel), so both spellings are clean.
+# level. The numeric levels (GOAMD64/GOARM64/GOARM) are judged
+# numerically by ``_isa_level_is_shipped``: buildinfo reads them via
+# ``parseLevel``/``atoiLevel``, so a leading-zero spelling of the
+# shipped level (``GOAMD64=v01``, ``GOARM=007`` -- both verified to
+# build shipped codegen on go1.27.4) is the shipped level here too,
+# while ``GOARM=017`` (17, not octal 15) stays refused.
 _SHIPPED_ISA = {
     "GOAMD64": "v1",
     "GOARM64": "v8.0",
@@ -138,6 +142,40 @@ _SHIPPED_ISA = {
     "GOWASM": "",
     "GOEXPERIMENT": "",
 }
+
+
+def _isa_level_is_shipped(var: str, value: str) -> bool:
+    """Whether *value* names the shipped level of *var*, numerically.
+
+    The string variables (and the empty GOEXPERIMENT/GOWASM) compare
+    exactly against ``_SHIPPED_ISA``. The numeric ones mirror
+    buildinfo's ``parseLevel`` (``v<major>[.<minor>]``, absent minor
+    is 0) and ``atoiLevel`` (unsigned decimal) instead: leading zeros
+    carry no magnitude, so ``v01``/``007`` are the shipped ``v1``/``7``
+    (the toolchain builds them as shipped codegen, verified
+    go1.27.4) and ``v8``/``v8.00`` are ``v8.0`` exactly as buildinfo
+    reads them. Components compare as zero-stripped digit strings,
+    never via ``int()``: an arbitrarily long digit run cannot hit
+    ``int``'s conversion limit or overflow, and a signed or
+    non-digit component (``v-1``, ``v8.-1``) is refused, never read
+    numerically -- the same fail-closed verdicts ``atoiLevel`` gives.
+    """
+    shipped = _SHIPPED_ISA[var]
+    if var == "GOARM":
+        return value.isascii() and value.isdigit() and (value.lstrip("0") or "0") == shipped
+    if var in ("GOAMD64", "GOARM64"):
+        if not value.startswith("v"):
+            return False
+        major, dot, minor = value[1:].partition(".")
+        if not (major.isascii() and major.isdigit()):
+            return False
+        if dot and not (minor.isascii() and minor.isdigit()):
+            return False
+        ship_major, _, ship_minor = shipped[1:].partition(".")
+        return (major.lstrip("0") or "0") == ship_major and (
+            (minor.lstrip("0") or "0") if dot else "0"
+        ) == (ship_minor or "0")
+    return value == shipped
 
 
 def _unquote(value: str) -> str:
@@ -264,15 +302,14 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             # and the inline shell ``VAR=value`` form prefixing a
             # ``run:`` go/make command, which overrides the env pin
             # for that one step while the env block still reads clean.
-            # GOARM's padded 07 is the shipped 7 (see _SHIPPED_ISA).
+            # Numeric levels judge numerically (see _isa_level_is_shipped):
+            # GOARM's padded 07 (and 007) is the shipped 7, GOAMD64's v01
+            # is the shipped v1, exactly as buildinfo reads them.
             for _indent, var, value in _GO_ASSIGN_RE.findall(text):
                 stripped_value = _unquote(value)
                 with self.subTest(workflow=workflow.name, assignment=f"{var}={stripped_value}"):
-                    if var == "GOARM" and stripped_value == "07":
-                        continue
-                    self.assertEqual(
-                        stripped_value,
-                        _SHIPPED_ISA[var],
+                    self.assertTrue(
+                        _isa_level_is_shipped(var, stripped_value),
                         f"{workflow.name}: {var}={stripped_value!r} widens the shipped level",
                     )
             # Inline shell assignments are collected once and judged
@@ -296,11 +333,8 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
                 # reads as the shipped empty.
                 stripped_value = _inline_isa_value(var, value)
                 with self.subTest(workflow=workflow.name, inline=f"{var}={stripped_value}"):
-                    if var == "GOARM" and stripped_value == "07":
-                        continue
-                    self.assertEqual(
-                        stripped_value,
-                        _SHIPPED_ISA[var],
+                    self.assertTrue(
+                        _isa_level_is_shipped(var, stripped_value),
                         f"{workflow.name}: inline {var}={stripped_value!r} "
                         "widens the shipped level",
                     )
@@ -444,6 +478,69 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
                 self.assertEqual(var, expected[0])
                 self.assertEqual(_unquote(value), expected[1])
         self.assertEqual(_GO_ASSIGN_RE.findall('  "XGOAMD64": v3\n'), [])
+
+    def test_padded_numeric_levels_name_the_shipped_level(self):
+        """Leading-zero spellings of a numeric level are that level.
+
+        String comparison refused ``GOARM=007`` and ``GOAMD64=v01``
+        -- both verified to build shipped codegen on go1.27.4 and to
+        read clean in buildinfo's numeric ``parseLevel``/``atoiLevel``
+        -- so a workflow pinning the shipped level in padded form
+        failed this suite while running the shipped level. The
+        numeric judge mirrors buildinfo: padding is magnitude-free,
+        an absent minor is 0 (``v8`` is ``v8.0``), a signed or
+        non-digit component never reads numerically (``v-1``,
+        ``v8.-1``), and the decimal parse makes ``017`` seventeen,
+        not octal fifteen -- still refused. A digit run past
+        ``int``'s conversion limit compares by stripped string, so
+        it refuses (or accepts a padded shipped level) instead of
+        raising. Planted fault: judging by string equality makes
+        every padded case below read widened and this test fails.
+        """
+        shipped_cases = [
+            ("GOARM", "7"),
+            ("GOARM", "07"),
+            ("GOARM", "007"),
+            ("GOARM", "0007"),
+            ("GOARM", "0" * 5000 + "7"),
+            ("GOAMD64", "v1"),
+            ("GOAMD64", "v01"),
+            ("GOAMD64", "v001"),
+            ("GOAMD64", "v1.0"),
+            ("GOARM64", "v8.0"),
+            ("GOARM64", "v8.00"),
+            ("GOARM64", "v8"),
+            ("GO386", "sse2"),
+            ("GOEXPERIMENT", ""),
+            ("GOWASM", ""),
+        ]
+        for var, value in shipped_cases:
+            with self.subTest(var=var, value=value[:20]):
+                self.assertTrue(_isa_level_is_shipped(var, value), f"{var}={value[:20]!r}")
+        widened_cases = [
+            ("GOARM", "017"),
+            ("GOARM", "5"),
+            ("GOARM", "0" * 5000 + "17"),
+            ("GOARM", "-7"),
+            ("GOARM", "+7"),
+            ("GOARM", "7.0"),
+            ("GOAMD64", "v10"),
+            ("GOAMD64", "v1.1"),
+            ("GOAMD64", "v01.1"),
+            ("GOAMD64", "v-1"),
+            ("GOAMD64", "v+1"),
+            ("GOARM64", "v8.-1"),
+            ("GOARM64", "v8."),
+            ("GOARM64", "v8.0.1"),
+            ("GOARM64", "v08.1"),
+            ("GOARM64", "v9.0"),
+            ("GO386", "softfloat"),
+            ("GOEXPERIMENT", "simd"),
+            ("GOWASM", "satconv"),
+        ]
+        for var, value in widened_cases:
+            with self.subTest(var=var, value=value[:20]):
+                self.assertFalse(_isa_level_is_shipped(var, value), f"{var}={value[:20]!r}")
 
     def test_pathed_go_toolchain_counts_as_go_driving(self):
         """``/usr/local/go/bin/go test`` drives Go like bare ``go test``.
