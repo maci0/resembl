@@ -25,18 +25,16 @@ const (
 	// of constants; a body longer than this cannot decode within
 	// maxBody.
 	maxEncodedBody = (maxBody + 2) / 3 * 4
-
-	contentLengthBadRequest       = "23"
-	contentLengthRequestTooLarge  = "29"
-	contentLengthResponseTooLarge = "30"
 )
 
 // Pre-marshalled error envelopes: the three messages are fixed, so
 // re-marshalling (and re-base64-encoding) them on every rejected
 // request is pure repeat work on the per-invocation path. The HEAD
-// Content-Length strings beside them are strconv.Itoa(len(body)) for
-// the same fixed bodies, held as constants so a rejected HEAD never
-// formats the invariant length it already knows.
+// Content-Length strings are strconv.Itoa(len(body)) computed once
+// here at init from the bodies themselves, never hand-written
+// literals: a hand-copied "23" beside a body keeps passing review
+// after the envelope text changes and then silently sends a HEAD
+// Content-Length that does not match the body it names.
 var (
 	errBadRequestBody      = []byte(`{"error":"bad request"}`)
 	errRequestTooLarge     = []byte(`{"error":"request too large"}`)
@@ -44,6 +42,10 @@ var (
 	errBadRequestB64       = base64.StdEncoding.EncodeToString(errBadRequestBody)
 	errRequestTooLargeB64  = base64.StdEncoding.EncodeToString(errRequestTooLarge)
 	errResponseTooLargeB64 = base64.StdEncoding.EncodeToString(errResponseTooLarge)
+
+	contentLengthBadRequest       = strconv.Itoa(len(errBadRequestBody))
+	contentLengthRequestTooLarge  = strconv.Itoa(len(errRequestTooLarge))
+	contentLengthResponseTooLarge = strconv.Itoa(len(errResponseTooLarge))
 )
 
 type response struct {

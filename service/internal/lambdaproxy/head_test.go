@@ -6,10 +6,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-lambda-go/events"
 	service "github.com/maci0/resembl/service"
 )
 
@@ -31,6 +33,48 @@ func TestHeadPreservesHandlerContentLength(t *testing.T) {
 	out, err := Handle(context.Background(), h, event(http.MethodHead, "/snippet.txt"))
 	if err != nil || out.StatusCode != response.StatusCode || out.Body != "" || out.Headers["Content-Length"] != response.Header.Get("Content-Length") {
 		t.Fatalf("HEAD metadata changed: gateway=%#v, HTTP length=%q, error=%v", out, response.Header.Get("Content-Length"), err)
+	}
+}
+
+// TestHeadErrorContentLengthMatchesBody pins the rejected-HEAD
+// Content-Length numerically: it must equal the byte length of the
+// JSON envelope a non-HEAD rejection carries, for every error path
+// (400 bad request, 413 too large, 502 response too large). A
+// hand-written length literal beside the envelope drifts silently
+// when the message text changes; deriving it from the body (and
+// pinning it here against the decoded non-HEAD body) cannot.
+func TestHeadErrorContentLengthMatchesBody(t *testing.T) {
+	noop := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	big := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, maxResponse+1)) })
+	cases := []struct {
+		name    string
+		handler http.Handler
+		setup   func(*events.APIGatewayV2HTTPRequest)
+		want    int
+	}{
+		{"bad request", noop, func(e *events.APIGatewayV2HTTPRequest) { e.RawPath = "//evil" }, http.StatusBadRequest},
+		{"request too large", noop, func(e *events.APIGatewayV2HTTPRequest) { e.Body = strings.Repeat("x", maxBody+1) }, http.StatusRequestEntityTooLarge},
+		{"response too large", big, func(e *events.APIGatewayV2HTTPRequest) {}, http.StatusBadGateway},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			head := event(http.MethodHead, "/v1/find")
+			tc.setup(&head)
+			headOut, err := Handle(context.Background(), tc.handler, head)
+			if err != nil || headOut.StatusCode != tc.want || headOut.Body != "" {
+				t.Fatalf("HEAD rejection: status=%d body=%q err=%v", headOut.StatusCode, headOut.Body, err)
+			}
+			plain := event(http.MethodGet, "/v1/find")
+			tc.setup(&plain)
+			plainOut, _ := Handle(context.Background(), tc.handler, plain)
+			decoded, derr := base64.StdEncoding.DecodeString(plainOut.Body)
+			if derr != nil || plainOut.StatusCode != tc.want {
+				t.Fatalf("non-HEAD rejection: status=%d err=%v", plainOut.StatusCode, derr)
+			}
+			if got, want := headOut.Headers["Content-Length"], strconv.Itoa(len(decoded)); got != want {
+				t.Fatalf("HEAD Content-Length = %q, want %q (len of %q)", got, want, decoded)
+			}
+		})
 	}
 }
 
