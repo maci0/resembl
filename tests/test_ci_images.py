@@ -881,6 +881,9 @@ class CiImagePinTests(unittest.TestCase):
         narrow a workflow that declares none; the top level is the
         ceiling for every job in the file.
         """
+        # An empty glob (workflows moved/renamed) would loop over
+        # nothing and pass while no workflow declares permissions.
+        self.assertGreater(len(_WORKFLOWS), 0, "no workflow files found to check")
         for workflow in _WORKFLOWS:
             text = _cached_text(workflow)
             with self.subTest(workflow=workflow.name):

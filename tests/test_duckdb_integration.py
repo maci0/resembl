@@ -529,10 +529,19 @@ class TestDuckDBIntegration(unittest.TestCase):
             # non-null collection needs its parent row first; repeat
             # examples may reuse the same name, hence the duplicate guard.
             if col is not None:
+                # Duplicate-name only: a broad ``except Exception`` here
+                # also swallowed escaping/bind failures in the INSERT
+                # itself, then the snippet insert failed later -- or,
+                # worse, passed against a collection row left by an
+                # earlier example -- hiding the very escaping bug this
+                # test exists to surface.  Anything but the expected
+                # duplicate must fail the example.
+                from sqlalchemy.exc import IntegrityError
+
                 try:
                     OrmSession.execute(self.session, _insert_collection, {"n": col})
                     self.session.commit()
-                except Exception:
+                except IntegrityError:
                     self.session.rollback()
             # Go through the real production fast path — this is the exact
             # statement builder that import/merge use, so escaping bugs (and

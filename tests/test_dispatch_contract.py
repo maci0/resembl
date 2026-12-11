@@ -243,6 +243,10 @@ class TestDispatchContract(unittest.TestCase):
         self.assertEqual(set(CONTRACT["ops"]), set(OPS))
 
     def test_requests_and_replies_follow_the_contract(self) -> None:
+        # An empty OPS would loop over nothing and pass while no op
+        # was checked against the contract; the sibling test pins
+        # OPS == CONTRACT ops, but this test must not rely on order.
+        self.assertGreater(len(OPS), 0, "no dispatch ops exercised")
         for op, (method, path, request) in OPS.items():
             with self.subTest(op=op):
                 schema = CONTRACT["ops"][op]

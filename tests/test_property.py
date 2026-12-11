@@ -134,7 +134,12 @@ class TestPropertyChecksum(unittest.TestCase):
         """Checksums must be valid hex strings of length 64 (SHA-256)."""
         c = string_checksum(code)
         self.assertEqual(len(c), 64)
-        int(c, 16)  # Will raise if not valid hex
+        # Must parse as hex AND be canonical lowercase: ``int(c, 16)``
+        # alone accepts uppercase, a leading ``+``/whitespace, and
+        # ``0x`` spellings, so a formatter emitting ``AB…`` or
+        # ``  ab…`` (same length by truncation) passed while stored
+        # checksums stopped matching lookups keyed on the other form.
+        self.assertEqual(c, format(int(c, 16), "064x"))
 
 
 class TestPropertyNormalize(unittest.TestCase):
@@ -146,6 +151,14 @@ class TestPropertyNormalize(unittest.TestCase):
         """string_normalize must never raise for any input string."""
         result = string_normalize(code)
         self.assertIsInstance(result, str)
+        # ``isinstance`` alone passes a normalizer that returns ""
+        # for everything (distinct snippets then collide on one
+        # checksum) or mangles its own output (a second pass would
+        # change the key a stored row was written under).  Pin
+        # idempotence: normalizing an already-normalized string is
+        # a no-op.  Canonicalization itself (case/register folding)
+        # is pinned by test_tokenize_idempotent below.
+        self.assertEqual(string_normalize(result), result)
 
     @given(code=asm_text)
     @settings(max_examples=200, deadline=None)

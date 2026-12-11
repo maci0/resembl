@@ -307,9 +307,15 @@ class TestMinHashStorage(BaseScalingTest):
         row = require_value(self.session.exec(select(Snippet)).first())
         self.assertTrue(row.minhash.startswith(b"RMLH"))
         self.assertEqual(len(row.minhash), 8 + 4 * NUM_PERMUTATIONS)
-        self.assertIsNotNone(
-            require_value(snippet_get(self.session, row.checksum)).get_minhash_obj()
-        )
+        # Not merely non-None: the unpacked sketch must be the sketch
+        # of the stored code.  A header over zeros (or another
+        # snippet's lanes) unpacks without error and passes
+        # assertIsNotNone, yet breaks every later find against it.
+        from resembl.scoring import code_create_minhash
+
+        stored = require_value(snippet_get(self.session, row.checksum)).get_minhash_obj()
+        self.assertEqual(stored.jaccard(code_create_minhash("MOV EAX, 1")), 1.0)
+        self.assertEqual(minhash_pack(stored), row.minhash)
 
 
 class TestMinHashTemplateBound(BaseScalingTest):

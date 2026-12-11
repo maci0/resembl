@@ -98,7 +98,12 @@ class FuzzExtraMarkerTests(unittest.TestCase):
                     self.assertEqual(str(req).split(";", 1)[0].strip(), "atheris>=3.1.0")
 
     def test_markers_parse(self) -> None:
-        for req in _requirements():
+        requirements = _requirements()
+        # An empty fuzz extra would loop over nothing: the matrix test
+        # above would then fail in _selected, but this test alone must
+        # not read as "every marker parsed" over zero requirements.
+        self.assertGreater(len(requirements), 0, "no fuzz-extra requirements parsed")
+        for req in requirements:
             self.assertIsInstance(req.marker, Marker)
 
 

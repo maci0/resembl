@@ -530,6 +530,9 @@ class TestConfigValueRanges(unittest.TestCase):
 
     def test_validate_value_accepts_defaults(self):
         """The shipped defaults are inside their own ranges."""
+        # An empty DEFAULTS would loop over nothing and pass while no
+        # default was validated (e.g. a renamed key silently dropped).
+        self.assertGreater(len(DEFAULTS), 0, "no config defaults to validate")
         for key, value in DEFAULTS.items():
             with self.subTest(key=key):
                 self.assertIsNone(validate_value(key, value))

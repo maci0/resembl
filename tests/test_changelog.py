@@ -223,6 +223,10 @@ class TestChangelog(unittest.TestCase):
 
     def test_sections_are_strictly_descending(self):
         """A newer section has to carry a higher version than the one below."""
+        # A parse yielding zero/one section would make pairwise() empty
+        # and the loop below pass vacuously over a changelog whose
+        # headings stopped matching _SECTION_RE.
+        self.assertGreater(len(self.sections), 1, "no released sections parsed")
         parsed = [
             tuple(int(part) for part in version.split(".")) for version, _, _ in self.sections
         ]
@@ -231,6 +235,7 @@ class TestChangelog(unittest.TestCase):
 
     def test_every_section_has_a_link_reference(self):
         """Each released version needs its ``[X.Y.Z]:`` link at the foot."""
+        self.assertGreater(len(self.sections), 1, "no released sections parsed")
         links = {match["version"] for match in _LINK_RE.finditer(self.text)}
         for version, _, _ in self.sections:
             self.assertIn(version, links, f"no link reference for [{version}]")
@@ -415,7 +420,17 @@ class TestChangelog(unittest.TestCase):
         derivation because there is no mechanical way to tell a note that
         changes a contract from one that only describes it.
         """
-        for bullet, category in parse_bullets(unreleased_body(self.text)):
+        # An [Unreleased] section whose bullets stopped parsing (renamed
+        # heading, dropped markers) would loop over nothing and pass
+        # while an unmarked contract change ships: pin that the parser
+        # still sees bullets whenever the section is non-empty.  An
+        # empty section (right after a release) has nothing to check.
+        bullets = parse_bullets(unreleased_body(self.text))
+        body_has_bullet = any(
+            line.lstrip().startswith("- ") for line in unreleased_body(self.text).splitlines()
+        )
+        self.assertEqual(bool(bullets), body_has_bullet, "unparsed [Unreleased] bullets")
+        for bullet, category in bullets:
             if category == "Added" or _CONTRACT_CHANGE_RE.search(bullet) is None:
                 continue
             self.assertIn(
@@ -432,8 +447,15 @@ class TestChangelog(unittest.TestCase):
         drift: the two copies are edited independently and one goes stale.
         The shipped section keeps one copy of each bullet.
         """
+        # Same vacuous-loop guard as above: a parser yielding no
+        # bullets over a non-empty section would pass a duplicate.
+        bullets = parse_bullets(unreleased_body(self.text))
+        body_has_bullet = any(
+            line.lstrip().startswith("- ") for line in unreleased_body(self.text).splitlines()
+        )
+        self.assertEqual(bool(bullets), body_has_bullet, "unparsed [Unreleased] bullets")
         seen: set[str] = set()
-        for bullet, _category in parse_bullets(unreleased_body(self.text)):
+        for bullet, _category in bullets:
             self.assertNotIn(bullet, seen, f"duplicate [Unreleased] bullet: {bullet[:80]!r}")
             seen.add(bullet)
 
