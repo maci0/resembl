@@ -7,6 +7,7 @@ against a real DuckDB engine.
 """
 
 import json
+import math
 import os
 import tempfile
 import unittest
@@ -116,6 +117,23 @@ class TestDuckDBIntegration(unittest.TestCase):
         # match by luck; pin the count the seeded fixture determines.
         self.assertEqual(num_candidates, 50)
         self.assertEqual(len(matches), 5)
+        # Perfect-match verdict, mirroring the Postgres twin: the
+        # query is byte-identical to f5's stored code, so f5 must rank
+        # first at exactly 100.0. A bare count/length check passed a
+        # DuckDB verdict whose top score was a near-match (< 100) or
+        # a different snippet first, with the same counts. Exact
+        # equality is sound only because score_hybrid clamps to
+        # [0, 100] (the raw sum can overshoot by an ulp in binary
+        # float for some weights); a near-match scores < 100. The
+        # range check is chained, so a NaN score makes it false
+        # rather than passing vacuously.
+        self.assertEqual(require_value(matches[0][0].name_list[0]), "f5")
+        self.assertEqual(matches[0][1], 100.0)
+        self.assertTrue(
+            all(math.isfinite(score) and 0.0 <= score <= 100.0 for _s, score in matches),
+            f"non-finite or out-of-range score in {matches!r}",
+        )
+        self.assertEqual(len({s.checksum for s, _sc in matches}), len(matches))
         self.assertIsNotNone(lsh_meta_get(self.session))
 
         result = db_reindex(self.session, jobs=1)

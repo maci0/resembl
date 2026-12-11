@@ -853,6 +853,18 @@ class TestDbVerifyBackup(FileDBTest):
             unbounded = db_verify_backup(self.session, old_path)
         self.assertTrue(unbounded["ok"], unbounded)
 
+        # Invalid bounds fail loud, never silently skip the age
+        # check: NaN makes every ``age > max_age_days`` comparison
+        # false, so an unvalidated NaN bound passed a 9-day-old
+        # backup as fresh; a negative bound is meaningless. Each
+        # must report the invalid bound and fail ok.
+        for bad in (float("nan"), float("inf"), -1.0):
+            with self.subTest(max_age_days=bad):
+                with mock.patch.dict(os.environ, {"RESEMBL_NOW": "2024-06-01T12:00:00+00:00"}):
+                    invalid = db_verify_backup(self.session, old_path, max_age_days=bad)
+                self.assertFalse(invalid["ok"], invalid)
+                self.assertIn("invalid max_age_days", " ".join(invalid["issues"]))
+
     def test_legacy_manifest_without_created_at_skips_age_check(self):
         """A legacy manifest with no created_at is not failed on age."""
         snippet_add(self.session, "foo", "mov eax, 1\nret")

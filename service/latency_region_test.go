@@ -45,7 +45,12 @@ func (c *stepClock) ticks() int64 {
 	// Floor division, not Go's truncating Duration division: a
 	// backwards step (negative elapsed) must read negative, not
 	// collapse toward zero (e.g. -1ns/5s truncates to 0, hiding a
-	// clock that moved backwards by less than one step).
+	// clock that moved backwards by less than one step). A zero
+	// step would panic the division below; read as 0 ticks instead,
+	// so a misconfigured clock fails the verdict, not the runner.
+	if c.step == 0 {
+		return 0
+	}
 	elapsed := c.t.Sub(c.base)
 	q := elapsed / c.step
 	if elapsed%c.step != 0 && (elapsed < 0) != (c.step < 0) {
@@ -162,6 +167,17 @@ func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 	}
 }
 
+// TestStepClockZeroStepDoesNotPanic pins ticks() on a zero step:
+// the division by step must not panic the runner. A zero-step clock
+// reads 0 ticks, so a misconfigured fixture fails the verdict it
+// feeds rather than crashing the test binary.
+func TestStepClockZeroStepDoesNotPanic(t *testing.T) {
+	clock := &stepClock{step: 0}
+	if got := clock.ticks(); got != 0 {
+		t.Fatalf("zero-step ticks = %d, want 0", got)
+	}
+}
+
 // TestLatencyStillRecordsHandlerWork guards the other direction: the
 // capture must not drop or zero real work. Completed finds record
 // under their class and count, with a positive recorded sum.
@@ -218,11 +234,14 @@ func TestLatencyStillRecordsHandlerWork(t *testing.T) {
 // for finite samples past the top bound: 31s requests count only in
 // +Inf but must still contribute to _sum, or sum/count renders an
 // average of 0 for a series whose every observation is in +Inf.
-// Non-finite samples contribute nothing and enter no bucket, sum,
-// or count: record() refuses them as unknown (latency_unknown),
-// mirroring Python's record_request. They must not land in the
-// first finite bucket as if they were 0, nor in +Inf as fake huge
-// latencies.
+// Non-finite and negative samples contribute nothing and enter no
+// bucket, sum, or count: record() refuses them as unknown
+// (latency_unknown), mirroring Python's record_request. They must
+// not land in the first finite bucket as if they were 0, nor in
+// +Inf as fake huge latencies. The finite negative (-1s, a
+// backwards clock step) is the reachable production case: dropping
+// record's negative guard bucketed it as the fastest sample with
+// a -1 sum, and the NaN/Inf-only loop left that green.
 func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 	newMetrics := func() *serviceMetrics {
 		return &serviceMetrics{
@@ -278,24 +297,24 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 	if wantLine := `resembl_service_request_duration_seconds_bucket{path="/v1/find",status_class="2xx",le="+Inf"} 2`; !strings.Contains(aboveTopOut, wantLine) {
 		t.Fatalf("above-top samples must count only in +Inf: %s", aboveTopOut)
 	}
-	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -1.0, -0.001} {
 		m := newMetrics()
 		m.record("/v1/find", 200, bad)
 		if got, n, recorded := m.snapshot(key); got != 0 || n != 0 || recorded {
-			t.Fatalf("non-finite sample snapshot = (%v, %d, %v), want (0, 0, false): no bucket/sum/count", got, n, recorded)
+			t.Fatalf("non-finite or negative sample snapshot = (%v, %d, %v), want (0, 0, false): no bucket/sum/count", got, n, recorded)
 		}
 		m.mu.Lock()
 		firstBucket := m.buckets[[3]interface{}{"/v1/find", "2xx", 0}]
 		m.mu.Unlock()
 		if firstBucket != 0 {
-			t.Fatalf("non-finite sample landed in first finite bucket")
+			t.Fatalf("non-finite or negative sample landed in first finite bucket")
 		}
 		out := m.render()
 		if strings.Contains(out, "NaN") || strings.Contains(out, "resembl_service_request_duration_seconds_bucket{") {
-			t.Fatalf("non-finite sample must enter no bucket: %s", out)
+			t.Fatalf("non-finite or negative sample must enter no bucket: %s", out)
 		}
 		if wantLine := "resembl_service_request_latency_unknown_total 1\n"; !strings.Contains(out, wantLine) {
-			t.Fatalf("non-finite sample must count only as unknown (%q): %s", wantLine, out)
+			t.Fatalf("non-finite or negative sample must count only as unknown (%q): %s", wantLine, out)
 		}
 	}
 	m = newMetrics()
