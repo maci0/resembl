@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -18,6 +19,105 @@ type uncertainEngine struct{}
 func (uncertainEngine) Find(context.Context, json.RawMessage) (json.RawMessage, error) {
 	return nil, errors.New("lost response")
 }
+
+// TestConcurrentServeAndSetCustody pins the handler's concurrency
+// contract end to end: net/http dispatches ServeHTTP on many goroutines
+// against one handler while a publisher goroutine keeps re-installing
+// custody through SetCustody (the atomic holder). Under -race any plain
+// field rebind of authority/engine/resource or custody would be flagged;
+// every request must still be admitted and dispatched exactly once.
+func TestConcurrentServeAndSetCustody(t *testing.T) {
+	s, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 8, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCustody(testCustody{}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	const workers, perWorker = 8, 25
+	statuses := make([][]int, workers)
+	for i := range workers {
+		wg.Add(1)
+		go func(slot int) {
+			defer wg.Done()
+			codes := make([]int, 0, perWorker)
+			for range perWorker {
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/find", strings.NewReader(`{"query":"ret"}`)))
+				codes = append(codes, w.Code)
+			}
+			statuses[slot] = codes
+		}(i)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range workers * perWorker {
+			if err := s.SetCustody(testCustody{}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	for _, codes := range statuses {
+		if len(codes) != perWorker {
+			t.Fatalf("worker recorded %d responses, want %d", len(codes), perWorker)
+		}
+		for _, code := range codes {
+			if code != http.StatusOK {
+				t.Fatalf("concurrent find status = %d, want 200", code)
+			}
+		}
+	}
+}
+
+// TestNilCollaboratorsFailClosed pins the guards for a handler whose
+// authority or engine was never bound: /v1/find must answer the 503
+// envelope (never panic on a nil interface call, never serve
+// unauthenticated), /healthz with a nil authority likewise, and a nil
+// *Service answers 503 rather than crashing the first field read.
+func TestNilCollaboratorsFailClosed(t *testing.T) {
+	bare := &Service{slots: make(chan struct{}, 1), timeout: time.Second, metrics: &serviceMetrics{requests: map[[2]string]int64{}, buckets: map[[3]interface{}]int64{}, sums: map[[2]string]float64{}, counts: map[[2]string]int64{}, started: time.Now(), now: time.Now}}
+	noAuthority := &Service{engine: okEngine{}, resource: "index", slots: make(chan struct{}, 1), timeout: time.Second, metrics: bare.metrics}
+	if err := noAuthority.SetCustody(testCustody{}); err != nil {
+		t.Fatal(err)
+	}
+	noEngine := &Service{authority: authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), resource: "index", slots: make(chan struct{}, 1), timeout: time.Second, metrics: bare.metrics}
+	if err := noEngine.SetCustody(testCustody{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		handler *Service
+		path    string
+		body    string
+		want    int
+	}{
+		{bare, "/v1/find", `{"query":"ret"}`, http.StatusServiceUnavailable},
+		{noAuthority, "/v1/find", `{"query":"ret"}`, http.StatusServiceUnavailable},
+		{noAuthority, "/metrics", ``, http.StatusMethodNotAllowed},
+		{noEngine, "/v1/find", `{"query":"ret"}`, http.StatusServiceUnavailable},
+	} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		tc.handler.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatalf("%s status = %d body = %s, want %d", tc.path, w.Code, w.Body.String(), tc.want)
+		}
+		var env map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || env["error"] == "" {
+			t.Fatalf("%s body %q is not the error envelope", tc.path, w.Body.String())
+		}
+	}
+	var nilService *Service
+	w := httptest.NewRecorder()
+	nilService.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil service status = %d, want 503", w.Code)
+	}
+}
+
 func TestCustodySurvivesRestartAfterUnknownOutcome(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {

@@ -46,10 +46,19 @@ type DenyAll struct{}
 
 func (DenyAll) Allow(context.Context, string, string, string) (bool, error) { return false, nil }
 
+// Service is the HTTP handler. Authority, Engine and Resource are set
+// once by New and never mutated afterwards: ServeHTTP reads them from
+// concurrent handler goroutines (net/http requires the handler to be
+// concurrency-safe), and custody follows the same holder pattern below.
+// They stay unexported so no caller can rebind them under live requests:
+// a plain field write racing Allow/Find is a data race, and a torn
+// interface write can dispatch to a half-published engine. Construct
+// with New, install custody with SetCustody before serving (the field
+// is an atomic pointer so that call is race-safe too).
 type Service struct {
-	Authority Authorizer
-	Engine    Engine
-	Resource  string
+	authority Authorizer
+	engine    Engine
+	resource  string
 	slots     chan struct{}
 	timeout   time.Duration
 	custody   atomic.Pointer[custodyHolder]
@@ -229,6 +238,10 @@ type serviceMetrics struct {
 	buckets map[[3]interface{}]int64
 	sums    map[[2]string]float64
 	counts  map[[2]string]int64
+	// now is the clock read by render and Service.now. Set once at
+	// construction (or by a test before the first request) and never
+	// mutated afterwards: reader goroutines resolve it without mu, so
+	// a later write would race them and could tear the func value.
 	started time.Time
 	now     func() time.Time
 	busy    int64
@@ -324,6 +337,16 @@ func (m *serviceMetrics) snapshot(key [2]string) (sum float64, count int64, reco
 }
 
 func (m *serviceMetrics) render() string {
+	// Read the clock before taking mu: m.now is a caller-supplied func
+	// and must not run under the lock (a callback re-entering record/
+	// render would deadlock on the non-reentrant mutex, and a slow
+	// clock would stall every recording handler). started is immutable
+	// after construction, so the subtraction needs no lock either.
+	nowFn := m.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	uptime := nowFn().Sub(m.started)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// Cardinality is bounded (≤5 labels × statuses + 9 buckets each);
@@ -345,14 +368,9 @@ func (m *serviceMetrics) render() string {
 	}
 	buf = append(buf, "# HELP resembl_service_up 1 while this process is answering requests.\n# TYPE resembl_service_up gauge\nresembl_service_up 1\n"...)
 	buf = append(buf, "# HELP resembl_service_uptime_seconds Seconds since this process started serving.\n# TYPE resembl_service_uptime_seconds gauge\n"...)
-	now := m.now
-	if now == nil {
-		now = time.Now
-	}
 	// Clamp a backwards clock step (or a pinned RESEMBL_NOW ahead of a
 	// later real read) at zero: negative uptime is not a duration the
 	// process has been up, and rate() over it reads as a restart.
-	uptime := now().Sub(m.started)
 	if uptime < 0 {
 		uptime = 0
 	}
@@ -489,7 +507,7 @@ func New(authority Authorizer, engine Engine, resource string, concurrency int, 
 			return nil, fmt.Errorf("RESEMBL_SEED=%q is not an integer", seed)
 		}
 	}
-	return &Service{Authority: authority, Engine: engine, Resource: resource, slots: make(chan struct{}, concurrency), timeout: timeout, metrics: &serviceMetrics{requests: make(map[[2]string]int64), buckets: make(map[[3]interface{}]int64), sums: make(map[[2]string]float64), counts: make(map[[2]string]int64), started: now(), now: now, pinned: pinned}}, nil
+	return &Service{authority: authority, engine: engine, resource: resource, slots: make(chan struct{}, concurrency), timeout: timeout, metrics: &serviceMetrics{requests: make(map[[2]string]int64), buckets: make(map[[3]interface{}]int64), sums: make(map[[2]string]float64), counts: make(map[[2]string]int64), started: now(), now: now, pinned: pinned}}, nil
 }
 
 // SetCustody installs an owner-supplied durable capacity store before serving.
@@ -877,6 +895,9 @@ func requestIDFromContext(ctx context.Context) string {
 }
 
 func (s *Service) now() time.Time {
+	if s == nil {
+		return time.Now()
+	}
 	if s.metrics != nil && s.metrics.now != nil {
 		return s.metrics.now()
 	}
@@ -884,6 +905,18 @@ func (s *Service) now() time.Time {
 }
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		// A nil handler has no authority to fail closed with: answer
+		// 503 through the one error envelope instead of panicking on
+		// the first field read (or, worse, serving unauthenticated).
+		writeError(w, http.StatusServiceUnavailable, "service unavailable", "-")
+		return
+	}
+	// Snapshot the construction-time collaborators once per request:
+	// they are immutable after New, and every dispatch below must name
+	// the same authority/engine pair this request was admitted under
+	// rather than re-reading the fields at each hop.
+	authority, engine, resource := s.authority, s.engine, s.resource
 	reqID := newRequestID()
 	// Adopt the caller's correlation id the same way the Python engine
 	// does (_correlation_id in resembl/server.py): one id then names the
@@ -999,7 +1032,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// /healthz stays unauthenticated for orchestrator probes.
 		metricsCtx, metricsCancel := context.WithTimeout(r.Context(), s.timeout)
 		defer metricsCancel()
-		allowed, err := s.Authority.Allow(metricsCtx, r.Header.Get("Authorization"), s.Resource, "query")
+		if authority == nil {
+			log.Printf("[%s] authority unavailable: no authority configured", reqID)
+			writeError(w, http.StatusServiceUnavailable, "authority unavailable", reqID)
+			return
+		}
+		allowed, err := authority.Allow(metricsCtx, r.Header.Get("Authorization"), resource, "query")
 		if err != nil {
 			log.Printf("[%s] authority unavailable: %s", reqID, safeLogPath(fmt.Sprint(err)))
 			writeError(w, http.StatusServiceUnavailable, "authority unavailable", reqID)
@@ -1057,7 +1095,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 	defer cancel()
-	allowed, err := s.Authority.Allow(ctx, r.Header.Get("Authorization"), s.Resource, "query")
+	if authority == nil {
+		log.Printf("[%s] authority unavailable: no authority configured", reqID)
+		writeError(w, http.StatusServiceUnavailable, "authority unavailable", reqID)
+		return
+	}
+	allowed, err := authority.Allow(ctx, r.Header.Get("Authorization"), resource, "query")
 	if err != nil {
 		log.Printf("[%s] authority unavailable: %s", reqID, safeLogPath(fmt.Sprint(err)))
 		writeError(w, http.StatusServiceUnavailable, "authority unavailable", reqID)
@@ -1145,6 +1188,16 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	if r.URL.Path == "/v1/find" {
+		// A nil engine (zero-value Service, or New's nil guard bypassed)
+		// must fail closed as unavailable here, before custody is
+		// claimed for work that can never dispatch. The claim above
+		// already ran; the defer releases it because dispatched stays
+		// false, so no capacity leaks on this path.
+		if engine == nil {
+			log.Printf("[%s] engine unavailable: no engine configured", reqID)
+			writeError(w, http.StatusServiceUnavailable, "engine unavailable", reqID)
+			return
+		}
 		var query string
 		if _, present := body["query"]; !present {
 			writeError(w, http.StatusBadRequest, "bad request: 'query' is required", reqID)
@@ -1166,9 +1219,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		dispatched = true
-		result, err = s.Engine.Find(ctx, raw)
+		result, err = engine.Find(ctx, raw)
 	} else {
-		batch, ok := s.Engine.(BatchEngine)
+		batch, ok := engine.(BatchEngine)
 		if !ok {
 			writeError(w, http.StatusNotImplemented, "batch unavailable", reqID)
 			return
