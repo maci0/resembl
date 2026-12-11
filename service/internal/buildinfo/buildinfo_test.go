@@ -10,6 +10,14 @@ func TestStringNamesBuildMode(t *testing.T) {
 	if !strings.HasPrefix(line, "resembl-service build: go ") {
 		t.Fatalf("version line does not name the build: %q", line)
 	}
+	// The verdict under test is agreement, not the shipped claim
+	// itself: a plain `go test` on a host whose default is CGO on (or
+	// any other non-shipped setting) correctly names its own build
+	// not-shipped. Demanding "optimized (shipped…)" whenever race
+	// and coverage are absent fails such a clean build for naming
+	// itself truthfully — a gate failing an unchanged build. The
+	// cases name their reason; shipped-ness is whatever the line
+	// says, cross-checked against Shipped() below.
 	if raceEnabled {
 		if !strings.Contains(line, "race-instrumented") || !strings.Contains(line, "race=true") {
 			t.Fatalf("race build not named as such: %q", line)
@@ -22,10 +30,12 @@ func TestStringNamesBuildMode(t *testing.T) {
 		if !strings.Contains(line, "race=false") {
 			t.Fatalf("coverage build not named as such: %q", line)
 		}
-	} else {
+	} else if Shipped() {
 		if !strings.Contains(line, "optimized") || !strings.Contains(line, "race=false") {
 			t.Fatalf("shipped mode not named as such: %q", line)
 		}
+	} else if !strings.Contains(line, "not the shipped mode") && !strings.Contains(line, "unknown mode") {
+		t.Fatalf("non-shipped build not named as such: %q", line)
 	}
 	if RaceEnabled() != raceEnabled {
 		t.Fatalf("RaceEnabled disagrees with the compiled build tag")

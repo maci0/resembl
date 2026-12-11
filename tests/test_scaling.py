@@ -137,9 +137,11 @@ class BaseScalingTest(unittest.TestCase):
 
     The schema is created once for the module's shared engine; each test
     empties every table (child tables first, by reverse dependency order)
-    instead of dropping and recreating it.  Measured on a 50-row batch:
-    create+drop per test costs 12.9 ms vs 4.9 ms for this cleanup, and
-    isolation is unchanged -- every test still starts from empty tables.
+    instead of dropping and recreating it, and isolation is unchanged --
+    every test still starts from empty tables. (A build-host timing once
+    put create+drop at 12.9 ms vs 4.9 ms for this cleanup on a 50-row
+    batch; it was recorded with no base, rounds or noise floor, so it
+    decides nothing and is not kept as the reason for this shape.)
     A test that drops a table outright (see
     ``test_verify_survives_missing_bucket_table``) is restored by the
     ``create_all`` in ``tearDown``.
@@ -200,9 +202,11 @@ class TestMinHashStorage(BaseScalingTest):
 
         The template cache only pays off if the cached template's lazy
         permutation table is materialized: a clone that inherits
-        ``_permutations = None`` re-draws it (~290 us) on first update,
-        making the cache a no-op.  Patch the RNG out to prove a warm
-        ``minhash_new`` neither constructs nor updates through it.
+        ``_permutations = None`` re-draws it on first update, making
+        the cache a no-op.  Patch the RNG out to prove a warm
+        ``minhash_new`` neither constructs nor updates through it --
+        a work count, not a timing, so the verdict needs no quiet
+        machine.
         """
         from resembl.scoring import minhash_new
 
@@ -689,11 +693,19 @@ class TestBatchConsistency(BaseScalingTest):
                 # Parallel only when num_snippets > batch_size; otherwise
                 # the sequential path must still heal every row (and the
                 # inline executor proves no batch was silently submitted
-                # twice or dropped when the banded path did run).
+                # twice or dropped when the banded path did run). The
+                # count is exact per shape -- ceil(num_rows/batch_size)
+                # batches, each submitted once -- not >= 1: a banded
+                # path that submitted one batch and healed the rest
+                # sequentially would pass a >= 1 gate while the pool
+                # path this test exists to cover did almost no work.
                 self.assertEqual(result["num_reindexed"], num_rows)
                 if num_rows > batch_size:
-                    self.assertGreaterEqual(
-                        len(inline.submitted), 1, "banded path never submitted work"
+                    expected_batches = -(-num_rows // batch_size)
+                    self.assertEqual(
+                        len(inline.submitted),
+                        expected_batches,
+                        "banded path must submit every batch exactly once",
                     )
                 else:
                     self.assertEqual(inline.submitted, [])
@@ -1431,8 +1443,12 @@ class TestResemblLSH(BaseScalingTest):
     def test_banding_params_are_cached(self):
         """The banding search must run once per (threshold, perms).
 
-        ``optimal_param`` is a ~13 ms numerical integration; recomputing it
-        on every ResemblLSH construction made it ~88% of query time.
+        ``optimal_param`` is a numerical integration; recomputing it on
+        every ResemblLSH construction once dominated query time (a
+        build-host figure of ~13 ms / ~88% was recorded with no base
+        or noise floor, so it decides nothing). The gate below is a
+        call count, not a timing: the second construction recomputes
+        nothing.
         """
         from unittest.mock import patch
 

@@ -12,8 +12,10 @@
 // slower than the shipped build (race, address sanitizer, coverage
 // instrumentation, -gcflags -N/-l/-B/…, a non-exe -buildmode such as
 // pie) or on a different
-// instruction-set level (GOAMD64/GOARM64 above the shipped default,
-// or any recorded GOEXPERIMENT — the shipped builds record none, so
+// instruction-set level (GOAMD64/GOARM64 not exactly the shipped
+// default — below-default levels such as v0 are levels no shipped
+// build takes either, so only the defaults are comparable — or any
+// recorded GOEXPERIMENT — the shipped builds record none, so
 // an experiment such as simd is codegen this tree never shipped)
 // is named "not the shipped mode … timings are not comparable"; an
 // empty settings list is "unknown mode", also not comparable. Only a
@@ -217,9 +219,9 @@ func optimizationDisabled(gcflags string) bool {
 // instrumentation flags. The go tool records "-asan=false" /
 // "-cover=false" not at all (verified on go1.27.4), so a recorded
 // instrumentation setting is an enabled one; a recorded "-race=false"
-// is the one exception the go tool does emit. GOAMD64/GOARM64 compare
-// against the shipped defaults (v1 / v8.0); unparseable levels are
-// named rather than guessed. A recorded GOEXPERIMENT is named too:
+// is the one exception the go tool does emit. GOAMD64/GOARM64 must
+// equal the shipped defaults (v1 / v8.0) exactly; unparseable levels
+// are named rather than guessed. A recorded GOEXPERIMENT is named too:
 // the go tool records it only when experiments are set (verified on
 // go1.27.4: "-X:simd" in runtime.Version and "GOEXPERIMENT"="simd"
 // in Settings, absent entirely in a default build), and the shipped
@@ -261,11 +263,11 @@ func nonShippedReason(key, value string) (string, bool) {
 			return "race-instrumented", true
 		}
 	case "GOAMD64":
-		if levelAbove(value, "v1") {
+		if levelDiffers(value, "v1") {
 			return fmt.Sprintf("instruction-set level GOAMD64=%s (shipped level is v1)", value), true
 		}
 	case "GOARM64":
-		if levelAbove(value, "v8.0") {
+		if levelDiffers(value, "v8.0") {
 			return fmt.Sprintf("instruction-set level GOARM64=%s (shipped level is v8.0)", value), true
 		}
 	case "GOEXPERIMENT":
@@ -288,20 +290,20 @@ func nonShippedReason(key, value string) (string, bool) {
 	return "", false
 }
 
-// levelAbove reports whether an instruction-set level ("v3", "v8.2")
-// is above the shipped default ("v1", "v8.0"): numeric major, then
-// minor. An unparseable level reports true, so an unrecognized level
+// levelDiffers reports whether an instruction-set level ("v3",
+// "v8.2") is not exactly the shipped default ("v1", "v8.0"):
+// numeric major, then minor. Above and below both differ — a
+// below-default level (v0, v7.9) is still a different codegen than
+// shipped, so its timings are not comparable either. An
+// unparseable level reports true, so an unrecognized level
 // is named not-shipped rather than silently read as the default.
-func levelAbove(level, shipped string) bool {
+func levelDiffers(level, shipped string) bool {
 	major, minor, ok := parseLevel(level)
 	if !ok {
 		return true
 	}
 	shipMajor, shipMinor, _ := parseLevel(shipped)
-	if major != shipMajor {
-		return major > shipMajor
-	}
-	return minor > shipMinor
+	return major != shipMajor || minor != shipMinor
 }
 
 func parseLevel(level string) (major, minor int, ok bool) {
@@ -326,10 +328,10 @@ func parseLevel(level string) (major, minor int, ok bool) {
 
 // atoiLevel parses one unsigned decimal level component. A sign is
 // rejected rather than read numerically: strconv.Atoi parses "+2"
-// and "-1", so "v8.-1" or "v-1" would compare below the shipped
-// default and claim the shipped mode for a level no toolchain emits.
+// and "-1", so "v8.-1" or "v-1" would parse as a level no toolchain
+// emits and could match a shipped default numerically.
 // An empty or non-digit component (and an overflowing one, via
-// Atoi) is likewise unparseable, so levelAbove names it not-shipped.
+// Atoi) is likewise unparseable, so levelDiffers names it not-shipped.
 func atoiLevel(s string) (int, bool) {
 	if s == "" {
 		return 0, false
