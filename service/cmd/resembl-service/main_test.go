@@ -391,6 +391,25 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
+	// Vacuity guard first: a truncated builds/wideLevels table would
+	// otherwise probe a shortened set (a missing bin execs "" and
+	// fails as a probe error, masking the truncation) and could pass
+	// having judged fewer builds, letting a wide-level timing the gate
+	// never checked merge as the shipped level. Pin bins (one per named
+	// case) against a literal count, not 2+len(wideLevels): deriving
+	// the expected count from the wideLevels table itself passed a
+	// table truncated to fewer wide levels (deleting "v4" shrank the
+	// expected count with the actual one). amd64 judges shipped +
+	// simd + v2/v3/v4 = 5; arm64 judges shipped + simd + v8.2/v9.0 = 4.
+	wantBuilds := 2 + len(wideLevels)
+	if level == "GOAMD64" {
+		wantBuilds = 5
+	} else if level == "GOARM64" {
+		wantBuilds = 4
+	}
+	if len(bins) != wantBuilds {
+		t.Fatalf("judged %d instruction-set builds, want %d (table truncated?)", len(bins), wantBuilds)
+	}
 	// Probe every (binary, spelling) pair concurrently: the binaries
 	// share no state and each -version run is an independent process
 	// (the builds above already fan out the same way). Failures are
@@ -437,23 +456,6 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 		if fail != nil {
 			t.Fatalf("%s: %v", key, fail)
 		}
-	}
-	// Vacuity guard: a truncated builds table would judge fewer
-	// builds and pass, letting a wide-level timing the gate never
-	// checked merge as the shipped level. Pin bins (one per named
-	// case) against a literal count, not 2+len(wideLevels): deriving
-	// the expected count from the wideLevels table itself passed a
-	// table truncated to fewer wide levels (deleting "v4" shrank the
-	// expected count with the actual one). amd64 judges shipped +
-	// simd + v2/v3/v4 = 5; arm64 judges shipped + simd + v8.2/v9.0 = 4.
-	wantBuilds := 2 + len(wideLevels)
-	if level == "GOAMD64" {
-		wantBuilds = 5
-	} else if level == "GOARM64" {
-		wantBuilds = 4
-	}
-	if len(bins) != wantBuilds {
-		t.Fatalf("judged %d instruction-set builds, want %d (table truncated?)", len(bins), wantBuilds)
 	}
 }
 
