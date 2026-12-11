@@ -1622,15 +1622,24 @@ class TestCLIServeLifecycle(BaseCLITest):
         still wires it.
         """
         started = self._start_serve(tempfile.mkdtemp())
-        self.assertIs(started.stdout, None, "_start_serve must not PIPE stdout")
-        self.assertIs(started.stderr, None, "_start_serve must not PIPE stderr")
-        process_stop(started)
         try:
-            started.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            started.kill()
-            started.wait(timeout=5)
-            self.fail("serve did not exit after the stop request")
+            self.assertIs(started.stdout, None, "_start_serve must not PIPE stdout")
+            self.assertIs(started.stderr, None, "_start_serve must not PIPE stderr")
+            process_stop(started)
+            try:
+                started.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                started.kill()
+                started.wait(timeout=5)
+                self.fail("serve did not exit after the stop request")
+        finally:
+            # Reap on every path: a failed assertion above (or a
+            # kill-wait that itself times out) otherwise left this
+            # serve running past the test, holding its port file and
+            # database while later tests ran.
+            if started.poll() is None:
+                started.kill()
+                started.wait(timeout=5)
         proc = subprocess.Popen(
             [
                 sys.executable,
@@ -1747,8 +1756,21 @@ class TestCLIServeLifecycle(BaseCLITest):
                     proc.wait(timeout=15)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        # Still running after SIGKILL: the poll()
+                        # reap below retries instead of escaping
+                        # with the child alive past the test.
+                        pass
+                    else:
+                        self.fail("serve did not exit after the stop signal")
+                # Unkillable-after-SIGKILL (uninterruptible sleep)
+                # still gets its kill+wait here; poll() keeps the
+                # normal path from signalling a reaped child.
+                if proc.poll() is None:
+                    proc.kill()
                     proc.wait(timeout=5)
-                    self.fail("serve did not exit after the stop signal")
             self.assertFalse(os.path.exists(port_file), "stale port file left behind")
 
     def test_second_serve_refuses_to_double_start(self):
@@ -1780,8 +1802,15 @@ class TestCLIServeLifecycle(BaseCLITest):
                     first.wait(timeout=15)
                 except subprocess.TimeoutExpired:
                     first.kill()
+                    try:
+                        first.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    else:
+                        self.fail("first serve did not exit after the stop signal")
+                if first.poll() is None:
+                    first.kill()
                     first.wait(timeout=5)
-                    self.fail("first serve did not exit after the stop signal")
             self.assertFalse(os.path.exists(port_file))
 
     def test_serve_port_in_use_fails_cleanly(self):
