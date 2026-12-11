@@ -2905,18 +2905,32 @@ class _FindServer(
             releaser.release_once()
             raise
 
+    _slot_registry_init_lock = threading.Lock()
+
     def _slot_registry(self) -> threading.Lock:
         """Return the slot-registry lock, creating the registry if absent.
 
         ``_FindServer.__new__`` test doubles never ran ``__init__``;
         creating the fields here keeps them on the real path instead of
-        a divergent fallback.
+        a divergent fallback.  Creation is serialized on a class-level
+        lock: unsynchronized, two threads racing the lazy init each build
+        their own registry lock (and dictionaries), and every later
+        register/pop pair then guards the same weak dictionary with a
+        different lock -- a pop can miss the releaser registered under
+        the other lock and fall through to the unguarded direct
+        ``BoundedSemaphore.release`` in :meth:`process_request_thread`,
+        double-releasing a slot the accept loop also released.  The
+        class lock is held only to create the fields (never to use
+        them), so it cannot invert the registry lock's order.
         """
         lock = getattr(self, "_slot_releasers_lock", None)
         if lock is None:
-            lock = self._slot_releasers_lock = threading.Lock()
-            self._slot_releasers = weakref.WeakKeyDictionary()
-            self._slot_releasers_by_id = {}
+            with _FindServer._slot_registry_init_lock:
+                lock = getattr(self, "_slot_releasers_lock", None)
+                if lock is None:
+                    lock = self._slot_releasers_lock = threading.Lock()
+                    self._slot_releasers = weakref.WeakKeyDictionary()
+                    self._slot_releasers_by_id = {}
         return lock
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:

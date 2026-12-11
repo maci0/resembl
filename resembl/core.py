@@ -11,6 +11,7 @@ This module provides:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import heapq
 import json
@@ -21,7 +22,7 @@ import re
 import shutil
 import tempfile
 import unicodedata
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -81,6 +82,7 @@ from .paths import (
     db_url_get,
     db_url_mask,
     runtime_manifest_path_get,
+    sidecar_lock_byte_ensure,
 )
 from .scoring import (
     MAX_NUM_PERM,
@@ -211,6 +213,63 @@ def _fchmod_quiet(fd: int, mode: int, path: str) -> None:
         os.chmod(path, mode)
     except OSError as e:
         logger.warning("Could not set permissions on %s: %s", path, e)
+
+
+@contextlib.contextmanager
+def _db_backup_lock(backup_dir: str) -> Generator[None, None, None]:
+    """Hold an exclusive lock serializing backups into *backup_dir*.
+
+    ``db_backup`` chooses its published name by probing for an unused
+    timestamped name, then publishes, writes the manifest, and prunes --
+    a check-then-act spread over the whole call.  Two concurrent runs
+    (a double-scheduled cron job, a retried script) pick the same name
+    whenever the clock cannot tell them apart (a pinned ``RESEMBL_NOW``
+    always; a coarse wall clock on some platforms often), and the
+    second ``os.replace`` overwrites the first run's backup under its
+    manifest: the survivor then verifies against the wrong contents
+    and is deleted as unverifiable, and a prune in one run can delete
+    the other run's just-published backup before its manifest lands.
+    Serializing the whole call per backup directory keeps name
+    selection, reuse, publish, manifest, and prune atomic with respect
+    to each other; the reuse check inside the lock then also makes a
+    concurrent duplicate converge on the first run's backup instead of
+    writing a second copy.  The lock lives on a never-replaced sidecar
+    (``.assembly-backup.lock`` beside the backups, the same pattern as
+    the config-file lock): publishing replaces the backup files
+    themselves, so a lock on one of them would swap inodes under its
+    holders.  The sidecar is never unlinked, for the same reason.
+    Blocking ``flock`` (not a poll): a backup is a finite job, and a
+    waiter must wait for the holder's publish rather than fail or
+    proceed unlocked -- proceeding unlocked is the race.  Platforms
+    with neither locking API (and a sidecar that cannot be opened)
+    fall back to the historical unlocked behavior rather than refusing
+    every backup.  One lock per directory, always taken before any
+    other backup lock, so no lock-order inversion is possible.
+    """
+    try:
+        fd = os.open(
+            os.path.join(backup_dir, ".assembly-backup.lock"), os.O_CREAT | os.O_RDWR, 0o600
+        )
+    except OSError as e:
+        logger.warning("Could not open backup lock in %s: %s", backup_dir, e)
+        yield
+        return
+    try:
+        try:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except ImportError:
+            try:
+                import msvcrt
+
+                sidecar_lock_byte_ensure(fd)
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            except ImportError:
+                pass
+        yield
+    finally:
+        os.close(fd)
 
 
 def _remove_quietly(path: str) -> None:
@@ -3170,6 +3229,32 @@ def _same_volume(path_a: str, path_b: str) -> bool:
 
 
 def db_backup(session: Session, backup_dir: str, *, keep: int = 7) -> dict:
+    """Write a consistent, restorable copy (see :func:`_db_backup_impl`).
+
+    Concurrent calls into the same directory are serialized by
+    :func:`_db_backup_lock`: name selection, the reuse check, publish,
+    manifest, and prune are one critical section, so two runners cannot
+    publish over each other's backup or prune it mid-write.
+    """
+    if isinstance(keep, bool) or not isinstance(keep, int) or keep < 1:
+        raise ValueError("keep must be at least 1")
+    # The backend refusal stays ahead of every filesystem touch: a
+    # rejected call must not create the backup directory (or its lock
+    # sidecar) as a side effect.  The impl re-checks both guards; this
+    # pre-check only preserves their refusal-before-creation order.
+    bind = session.get_bind()
+    if not hasattr(bind, "dialect") or bind.dialect.name != "sqlite":
+        backend = getattr(getattr(bind, "dialect", None), "name", "unknown")
+        raise ValueError(
+            f"db_backup supports SQLite only (backend is {backend!r}); "
+            "use the backend's own backup tooling"
+        )
+    os.makedirs(backup_dir, exist_ok=True)
+    with _db_backup_lock(os.path.realpath(backup_dir)):
+        return _db_backup_impl(session, backup_dir, keep=keep)
+
+
+def _db_backup_impl(session: Session, backup_dir: str, *, keep: int = 7) -> dict:
     """Write a consistent, restorable copy of the database into *backup_dir*.
 
     SQLite-only: the copy is made through SQLite's online backup API
