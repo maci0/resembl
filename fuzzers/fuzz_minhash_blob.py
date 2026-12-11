@@ -307,6 +307,28 @@ def _check_control() -> None:
         assert (
             minhash_pack(minhash_unpack(_CONTROL)) == _CONTROL
         ), "control blob does not round-trip"
+        # Pin each documented header refusal against a fixed shape:
+        # ``_documented_blob_refusal`` and ``minhash_num_perm`` share
+        # the production guards, so a dropped short/magic/count/
+        # length guard moved mirror and reader together on fuzzed
+        # candidates while the round-trip above stayed green.
+        for refused in (
+            b"",
+            b"RML",
+            b"XXXX" + _CONTROL[4:],
+            MINHASH_MAGIC + (1).to_bytes(4, "big") + b"1234",
+            MINHASH_MAGIC + (0).to_bytes(4, "big"),
+            MINHASH_MAGIC + (2).to_bytes(4, "big") + b"1234567",
+            _CONTROL + b"xxxx",
+            _CONTROL[:-4],
+        ):
+            assert _documented_blob_refusal(refused) is True, "control mirror accepts refused blob"
+            try:
+                minhash_num_perm(refused)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"control refused blob accepted: len={len(refused)}")
         _check_odd_width_lanes_fixed()
         _check_tied_lanes_fixed()
         _check_nonpacked_batch_refusal()

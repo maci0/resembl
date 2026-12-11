@@ -184,6 +184,44 @@ def _check_control() -> None:
             normalized == "2024-06-01T04:30:00+00:00"
         ), "control instant normalized to a different moment"
         assert parse_instant("2024-06-01") is None, "control non-instant was accepted"
+        # Pin each documented spelling against a fixed literal, not
+        # only against ``_documented_refusal``: the mirror in this
+        # harness and the parser share the production branches, so a
+        # fault that moved both (a dropped ``-0000`` refusal, a
+        # ``z`` rewrite, a space-separator gate) read as agreement
+        # on every fuzzed draw while these literals still failed.
+        # Accepted spellings normalize to the stated UTC form; the
+        # ``-00*`` unknown-offset spellings and the overflow instant
+        # stay verbatim.
+        for spelling, stored in (
+            ("2024-06-01T10:00:00+00:00", "2024-06-01T10:00:00+00:00"),
+            ("2024-06-01T10:00:00-08:00", "2024-06-01T18:00:00+00:00"),
+            ("2024-06-01T10:00:00z", "2024-06-01T10:00:00+00:00"),
+            ("2024-06-01t10:00:00Z", "2024-06-01T10:00:00+00:00"),
+            ("2024-06-01 10:00:00+00:00", "2024-06-01T10:00:00+00:00"),
+            ("2024-06-01T10:00:00", "2024-06-01T10:00:00+00:00"),
+            (
+                "2024-06-01T10:00:00.123456+00:00",
+                "2024-06-01T10:00:00.123456+00:00",
+            ),
+        ):
+            assert parse_instant(spelling) is not None, f"control spelling refused: {spelling!r}"
+            assert (
+                timestamp_normalize(spelling) == stored
+            ), f"control spelling normalized wrong: {spelling!r}"
+        for refused in (
+            "2024-06-01T10:00:00-00:00",
+            "2024-06-01T10:00:00-0000",
+            "2024-06-01T10:00:00-00",
+            "2024-06-01T10:00:00-00:00:00",
+            "0001-01-01T00:00:00+05:30",
+            "2024-06-01T10:00",
+            "20240601T100000",
+        ):
+            assert parse_instant(refused) is None, f"control refused shape accepted: {refused!r}"
+            assert (
+                timestamp_normalize(refused) == refused
+            ), f"control refused shape rewritten: {refused!r}"
         _CONTROL_PID = os.getpid()
 
 

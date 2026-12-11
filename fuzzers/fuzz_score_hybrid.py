@@ -157,6 +157,40 @@ def _check_controls() -> None:
         assert score_hybrid(0.5, 40.0, 0.4) == 44.0
         assert score_hybrid(0.5, 40.0, 0.0) == 40.0
         assert score_hybrid(0.5, 40.0, 1.0) == 50.0
+        # Pin the documented corners the weighted-sum asserts cannot
+        # reach: the perfect-match snap at weights whose raw sum
+        # misses 100 either way, the signed-zero collapse, plain
+        # ints, and numpy scalars (accepted) versus a numpy bool
+        # (refused).  A dropped snap moved every fuzzed draw's
+        # mirror with it while the sum above stayed green.
+        assert score_hybrid(1.0, 100.0, 0.0004) == 100.0, "control perfect-match snap drifted"
+        assert score_hybrid(1.0, 100.0, 0.00011) == 100.0, "control perfect-match snap drifted"
+        assert score_hybrid(1, 100, 1) == 100.0, "control int inputs drifted"
+        assert score_hybrid(-0.0, -0.0, 0.4) == 0.0, "control signed-zero snap drifted"
+        assert (
+            math.copysign(1.0, score_hybrid(-0.0, -0.0, 0.4)) == 1.0
+        ), "control signed-zero result is negative"
+        assert _documented_refusal(0.5, 40.0, 0.4) is False
+        assert _documented_refusal(1.0, 100.0, 1e-07) is False
+        for refused in (
+            (2.0, 40.0, 0.4),
+            (-1.0, 40.0, 0.4),
+            (0.5, 101.0, 0.4),
+            (0.5, -1.0, 0.4),
+            (0.5, 40.0, 1.5),
+            (0.5, 40.0, -1.0),
+            (float("inf"), 40.0, 0.4),
+            (0.5, float("nan"), 0.4),
+            (True, 40.0, 0.4),
+            (1 << 62, 40.0, 0.4),
+        ):
+            assert _documented_refusal(*refused) is True, f"mirror accepts refused {refused!r}"
+            try:
+                score_hybrid(*refused)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"control refused shape accepted: {refused!r}")
         _CONTROL_PID = os.getpid()
 
 

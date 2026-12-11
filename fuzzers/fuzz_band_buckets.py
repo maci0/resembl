@@ -272,6 +272,40 @@ def _check_control() -> None:
         assert keys == [
             _FIVE_PACK(*control_lanes[i * 5 : (i + 1) * 5]).hex() for i in range(4)
         ], f"control band keys disagree with scalar lane slicing: {keys!r}"
+        # Pin each documented refusal and the ignored-tail lane
+        # against fixed shapes, not only against
+        # ``_documented_refusal``: the mirror and the slicer share
+        # the production guards, so a fault that moved both (a
+        # dropped size or banding guard, a tail read past ``b*r``)
+        # read as agreement on fuzzed draws while these refused.
+        for blob, num_perm, b_value, r_value in (
+            (_CONTROL, 128, 0, 5),
+            (_CONTROL, 128, 4, 0),
+            (_CONTROL, 128, 5, 26),
+            (_CONTROL, 0, 4, 5),
+            (b"", 128, 4, 5),
+            (b"XXXX" + _CONTROL[4:], 128, 4, 5),
+            (_CONTROL[:-4], 128, 4, 5),
+            (_CONTROL, 127, 4, 5),
+        ):
+            try:
+                band_buckets(blob, num_perm, b_value, r_value)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(
+                    f"control refused shape accepted: num_perm={num_perm} "
+                    f"b={b_value} r={r_value} len={len(blob)}"
+                )
+        # ``banding_params(0.3, 128)`` is ``(37, 3)``: 111 lanes used,
+        # 17 ignored.  Inverting the tail must not move any key.
+        tail_b, tail_r = banding_params(0.3, 128)
+        assert (tail_b, tail_r) == (37, 3), "control banding params drifted"
+        used = 8 + 4 * tail_b * tail_r
+        extended = _CONTROL[:used] + _CONTROL[used:].translate(_INVERT_TABLE)
+        assert band_buckets(_CONTROL, 128, tail_b, tail_r) == band_buckets(
+            extended, 128, tail_b, tail_r
+        ), "control ignored tail changed the bucket keys"
         _CONTROL_PID = os.getpid()
 
 

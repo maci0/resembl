@@ -572,13 +572,73 @@ def _check_control() -> None:
             return
         body = json.dumps({"source": "mov eax, 1", "candidates": ["mov eax, 1"]}).encode()
         assert _is_parseable_request("POST", "/score"), "control parseable request refused"
+        assert _is_parseable_request(
+            "POST", "/score", "HTTP/1.0"
+        ), "control HTTP/1.0 request refused"
         assert not _is_parseable_request("BAD METHOD", "/score"), "control unparseable accepted"
+        # Each refusal branch below needs its own fixed shape: a
+        # probe that refused only on that branch (unknown verb,
+        # empty field, NUL/CR/LF in the path, an over-long line, a
+        # bad version) would otherwise classify every live request
+        # parseable while the shapes above still pass, demanding
+        # envelopes from transport the stdlib answers itself.
+        assert not _is_parseable_request("FOO", "/score"), "control unknown verb accepted"
+        assert not _is_parseable_request("", "/score"), "control empty method accepted"
+        assert not _is_parseable_request("POST", ""), "control empty path accepted"
+        assert not _is_parseable_request(
+            "POST", "/score", "HTTP/1.2"
+        ), "control bad version accepted"
+        assert not _is_parseable_request(
+            "POST", "/" + "x" * 65536
+        ), "control over-long request line accepted"
+        assert not _is_parseable_request(
+            "POST", "/score\x00junk"
+        ), "control NUL path accepted as parseable"
+        assert not _is_parseable_request(
+            "POST", "/score\r\njunk"
+        ), "control CRLF path accepted as parseable"
         assert _request_is_complete(
             "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, None
         ), "control complete request refused"
+        # The declared-length lane is the one ``test_one_input``
+        # draws most (mode 0 and an exact hit in mode 1): the
+        # ``None`` shortcut above returns before the declared
+        # comparison, so without this pin a broken exact-length
+        # verdict classifies every exactly-framed request
+        # incomplete and the keep-alive probe never runs on them.
+        assert _request_is_complete(
+            "POST",
+            "/score",
+            "application/json",
+            "127.0.0.1:1",
+            "abc-123",
+            body,
+            str(len(body)),
+        ), "control declared-length complete request refused"
+        assert _answer_demandable(
+            "POST",
+            "/score",
+            "application/json",
+            "127.0.0.1:1",
+            "abc-123",
+            body,
+            str(len(body)),
+        ), "control declared-length request not demandable"
+        assert _answer_demandable(
+            "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, "0"
+        ), "control short-length request not demandable"
         assert not _request_is_complete(
             "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, "0"
         ), "control truncated request accepted"
+        assert not _request_is_complete(
+            "POST",
+            "/score",
+            "application/json",
+            "127.0.0.1:1",
+            "abc-123",
+            body,
+            str(len(body) + 10),
+        ), "control over-long request accepted as complete"
         # HEAD is complete when exactly framed: ``_read_response`` reads
         # no body for it (its Content-Length names a body never sent on
         # the wire), so an exactly-framed HEAD must demand an answer; a
