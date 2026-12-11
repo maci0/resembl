@@ -265,19 +265,47 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// partial body: drain-check the decoded prefix before dispatch so
 	// a corrupt tail cannot reach the handler as a truncated query.
 	// The plain-text branch is a strings.Reader and never errors here.
+	// The checked bytes replace the rewound decoder on the
+	// already-built request instead of rewinding for a second
+	// decode: the request is built first exactly as before (a
+	// NewRequest error still precedes every body verdict, and the
+	// handler still observes ContentLength 0 / no GetBody for an
+	// encoded body), and only the second decode is dropped -- the
+	// bytes the drain already produced are served from memory.
+	// Verdicts are unchanged: a decode error within the limit is
+	// 400, decoded length past maxBody is 413, and corruption
+	// inside the first maxBody+1 bytes still beats the size verdict.
 	if br, ok := bodyReader.(*base64BodyReader); ok {
 		// LimitReader bounds the drain-check to maxBody+1 decoded
 		// bytes: past the limit the verdict is already 413, and the
 		// rest of an over-limit body need not be decoded just to be
 		// refused. A decoder error within the limit still surfaces
 		// in br.err / the copy error and refuses as 400 below.
-		if _, derr := io.Copy(io.Discard, io.LimitReader(br, maxBody+1)); derr != nil || br.err != nil {
+		// Pre-size toward the encoded length (capped at maxBody+1)
+		// so the single decode lands in one allocation instead of
+		// regrowing the buffer per chunk.
+		capHint := base64.StdEncoding.DecodedLen(len(event.Body))
+		if capHint > maxBody+1 {
+			capHint = maxBody + 1
+		}
+		if capHint < 0 {
+			capHint = 0
+		}
+		buf := bytes.NewBuffer(make([]byte, 0, capHint))
+		if _, derr := io.Copy(buf, io.LimitReader(br, maxBody+1)); derr != nil || br.err != nil {
 			return bad(http.StatusBadRequest)
 		}
 		if br.n > maxBody {
 			return bad(http.StatusRequestEntityTooLarge)
 		}
-		br.reset()
+		// Serve the checked bytes through the same reader type the
+		// handler already holds (req.Body wraps bodyReader): refill
+		// it with a fresh decoder-free source over buf, so no second
+		// decode runs and the request metadata is untouched.
+		br.src = ""
+		br.dec = bytes.NewReader(buf.Bytes())
+		br.n = 0
+		br.err = nil
 	}
 	// Frame-invariant fact for the header guards, read once instead
 	// of per header: whether any Cookie entries ride alongside a
@@ -515,6 +543,9 @@ func (r *base64BodyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// reset rewinds the decoder for a second pass; Handle's checked-bytes
+// path no longer calls it, but the method stays so the reader type's
+// contract is unchanged for any other caller.
 func (r *base64BodyReader) reset() {
 	r.dec = base64.NewDecoder(base64.StdEncoding, strings.NewReader(r.src))
 	r.n = 0
