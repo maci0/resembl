@@ -69,7 +69,7 @@ import threading
 import atheris
 
 with atheris.instrument_imports():
-    from resembl.minhash import MinHash, _quad_nodes_weights, optimal_param
+    from resembl.minhash import MinHash, _quad_nodes_weights, optimal_param, sha1_hash32
     from resembl.scoring import (
         MAX_NUM_PERM,
         MINHASH_SEED,
@@ -205,6 +205,59 @@ _OPTIMAL_CONTROL_CASES: tuple[tuple[float, int, float, float], ...] = (
     (0.0, 128, 0.0, 1.0),
     (1.0, 128, 1.0, 0.0),
 )
+
+#: Mersenne prime and uint32 lane mask the documented fingerprint
+#: formula folds with: lane ``i`` is ``((a_i * h + b_i) mod 2**64) mod p``
+#: masked to 32 bits, where ``h`` is the SHA1-prefix hash.  The uint64
+#: wraparound before the modulus is load-bearing: ``a * h + b`` overflows
+#: 64 bits on ordinary inputs, and an oracle that reduces the unbounded
+#: integer mod ``p`` disagrees with every lane while looking stricter.
+_ORACLE_PRIME = (1 << 61) - 1
+_ORACLE_MASK = (1 << 32) - 1
+_ORACLE_WORD = 1 << 64
+
+#: Fixed widths the independent-oracle control folds at: the packed
+#: floor, an odd non-dyadic width, and the default.
+_ORACLE_CONTROL_PERMS: tuple[int, ...] = (2, 97, 128)
+
+#: Fixed items the independent-oracle control folds: empty, all-ones,
+#: and ordinary shingle-sized bytes, so the wraparound lane runs.
+_ORACLE_CONTROL_ITEMS: tuple[bytes, ...] = (b"", b"\xff" * 32, b"MOV EAX, 1", b"cpuid", b"ret")
+
+
+def _independent_oracle_digest(items: list[bytes], num_perm: int) -> list[int]:
+    """Re-derive the documented fingerprint of *items* in pure Python.
+
+    The scalar-versus-batch compares reach the same ``permutations``
+    draw and the same ``(a * h + b) % p & mask`` formula on both sides,
+    so a fault shared by both forms (a swapped ``a``/``b`` draw, a
+    wrong prime or mask, a lane permutation) passes every one of them
+    while corrupting stored fingerprints byte-for-byte.  This oracle
+    re-derives the tables from ``RandomState(MINHASH_SEED)`` in the
+    documented per-lane order (``a`` from ``[1, p)``, then ``b`` from
+    ``[0, p)``) and folds with unbounded Python integers, wrapping to
+    uint64 before the modulus exactly as the stored lanes do.  It
+    shares no code with either form beyond the SHA1-prefix hash the
+    module documents, so a shared-formula fault fails here.
+    """
+    import numpy as np
+
+    generator = np.random.RandomState(MINHASH_SEED)
+    tables = [
+        (
+            int(generator.randint(1, _ORACLE_PRIME, dtype=np.uint64)),
+            int(generator.randint(0, _ORACLE_PRIME, dtype=np.uint64)),
+        )
+        for _ in range(num_perm)
+    ]
+    digest = [_ORACLE_MASK] * num_perm
+    for item in items:
+        hashvalue = sha1_hash32(item)
+        for lane, (a_value, b_value) in enumerate(tables):
+            folded = ((a_value * hashvalue + b_value) % _ORACLE_WORD) % _ORACLE_PRIME
+            folded &= _ORACLE_MASK
+            digest[lane] = min(digest[lane], folded)
+    return digest
 
 
 def _check_optimal_param_lanes(
@@ -593,6 +646,44 @@ def _check_control() -> None:
         # pass with the template lanes unexamined.
         for control_perm in _TEMPLATE_CONTROL_PERMS:
             _check_template_lanes([b"", b"\xff" * 32, b"MOV EAX, 1", b"cpuid"], control_perm)
+        # Fixed independent-oracle control: scalar and batch folds
+        # proven lane-for-lane against a pure-Python re-derivation of
+        # the documented fingerprint, so a fault shared by both forms
+        # (permutation draw, prime, mask, lane order) fails once per
+        # process even on a corpus that never accepts a draw.  The
+        # tables themselves are compared too, or a draw fault that the
+        # chosen items happen not to move would pass vacuously.
+        import numpy as np
+
+        for control_perm in _ORACLE_CONTROL_PERMS:
+            oracle_gen = np.random.RandomState(MINHASH_SEED)
+            expected_tables = [
+                (
+                    int(oracle_gen.randint(1, _ORACLE_PRIME, dtype=np.uint64)),
+                    int(oracle_gen.randint(0, _ORACLE_PRIME, dtype=np.uint64)),
+                )
+                for _lane in range(control_perm)
+            ]
+            oracle_probe = MinHash(num_perm=control_perm, seed=MINHASH_SEED)
+            perm_a_rows, perm_b_rows = oracle_probe.permutations
+            assert perm_a_rows.tolist() == [
+                pair[0] for pair in expected_tables
+            ], f"num_perm={control_perm}: permutation-a lanes diverge from the oracle draw"
+            assert perm_b_rows.tolist() == [
+                pair[1] for pair in expected_tables
+            ], f"num_perm={control_perm}: permutation-b lanes diverge from the oracle draw"
+            oracle_expected = _independent_oracle_digest(list(_ORACLE_CONTROL_ITEMS), control_perm)
+            oracle_scalar = MinHash(num_perm=control_perm, seed=MINHASH_SEED)
+            for oracle_item in _ORACLE_CONTROL_ITEMS:
+                oracle_scalar.update(oracle_item)
+            assert (
+                oracle_scalar.digest().tolist() == oracle_expected
+            ), f"num_perm={control_perm}: scalar fold diverges from the independent oracle"
+            oracle_batch = MinHash(num_perm=control_perm, seed=MINHASH_SEED)
+            oracle_batch.update_batch(_ORACLE_CONTROL_ITEMS)
+            assert (
+                oracle_batch.digest().tolist() == oracle_expected
+            ), f"num_perm={control_perm}: batch fold diverges from the independent oracle"
         # Fixed banding-lane controls (see ``_OPTIMAL_CONTROL_CASES``):
         # once per process, not per accepted input.
         for control_case in _OPTIMAL_CONTROL_CASES:
@@ -750,6 +841,28 @@ def test_one_input(data):
     assert (
         lane_batch.digest() == lane_scalar.digest()
     ).all(), "update_batch lanes disagree with repeated scalar update"
+
+    # Independent oracle lanes: both folds above share the permutation
+    # draw and the ``(a * h + b) % p & mask`` formula, so a fault in
+    # either passes them while corrupting every stored fingerprint.
+    # Re-derive the documented fingerprint in pure Python (uint64
+    # wraparound before the modulus) and compare every lane as an
+    # integer, over the same multipass items plus the empty fold,
+    # whose sentinel must stay all-max.
+    assert lane_scalar.digest().tolist() == _independent_oracle_digest(
+        lane_items, _LANE_PERM
+    ), "scalar fold lanes diverge from the independent integer oracle"
+    assert lane_batch.digest().tolist() == _independent_oracle_digest(
+        lane_items, _LANE_PERM
+    ), "batch fold lanes diverge from the independent integer oracle"
+    assert (
+        _independent_oracle_digest([], _LANE_PERM) == [_ORACLE_MASK] * _LANE_PERM
+    ), "empty-fold oracle lost the all-max sentinel"
+    empty_batch = MinHash(num_perm=_LANE_PERM, seed=MINHASH_SEED)
+    empty_batch.update_batch([])
+    assert (
+        empty_batch.digest().tolist() == [_ORACLE_MASK] * _LANE_PERM
+    ), "empty batch fold moved a lane off the all-max sentinel"
 
     # Template lanes on the same fuzzed items, at the fixed lane width:
     # ``minhash_from_tokens`` above reaches ``minhash_new`` on both
