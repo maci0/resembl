@@ -49,6 +49,10 @@ _LEN_REGISTERS_32 = len(REGISTERS_32)
 _LEN_REGISTERS_8 = len(REGISTERS_8)
 _LEN_TEST_OPS = len(TEST_OPS)
 _LEN_CONDITIONAL_JUMPS = len(CONDITIONAL_JUMPS)
+_LEN_ARITHMETIC_OPS = len(ARITHMETIC_OPS)
+_LEN_BITWISE_OPS = len(BITWISE_OPS)
+_LEN_STACK_OPS = len(STACK_OPS)
+_LEN_DATA_OPS = len(DATA_OPS)
 
 #: Shift-amount strings for ``generate_bitwise_block``: ``1 + randbelow(7)``
 #: reaches only 1..7, so the seven strings are built once instead of
@@ -112,11 +116,10 @@ def generate_arithmetic_block(num_instructions: int, rng: random.Random | None =
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     operand = get_random_operand
-    n_ops = len(ARITHMETIC_OPS)
     for _ in range(num_instructions):
         # ``choice(seq)`` is ``seq[self._randbelow(len(seq))]``; indexing
         # directly spends the same draw without the call layer.
-        op = ARITHMETIC_OPS[randbelow(n_ops)]
+        op = ARITHMETIC_OPS[randbelow(_LEN_ARITHMETIC_OPS)]
         if op in _UNARY_OPS:
             append(f"    {op} {operand(rng=rng)}")
         else:
@@ -132,9 +135,8 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     operand = get_random_operand
-    n_ops = len(BITWISE_OPS)
     for _ in range(num_instructions):
-        op = BITWISE_OPS[randbelow(n_ops)]
+        op = BITWISE_OPS[randbelow(_LEN_BITWISE_OPS)]
         reg = operand(rng=rng)
         # Draw the number unconditionally (as the ``choice([...])`` form
         # did: the list was built, so its element was drawn, on every
@@ -159,9 +161,8 @@ def generate_stack_block(num_instructions: int, rng: random.Random | None = None
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     operand = get_random_operand
-    n_ops = len(STACK_OPS)
     for _ in range(num_instructions):
-        op = STACK_OPS[randbelow(n_ops)]
+        op = STACK_OPS[randbelow(_LEN_STACK_OPS)]
         append(f"    {op} {operand(rng=rng)}")
     return lines
 
@@ -174,9 +175,8 @@ def generate_data_block(num_instructions: int, rng: random.Random | None = None)
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     operand = get_random_operand
-    n_ops = len(DATA_OPS)
     for _ in range(num_instructions):
-        op = DATA_OPS[randbelow(n_ops)]
+        op = DATA_OPS[randbelow(_LEN_DATA_OPS)]
         append(f"    {op} {operand(rng=rng)}, {operand(rng=rng)}")
     return lines
 
@@ -214,6 +214,11 @@ _block_generators = [
     generate_data_block,
     generate_bitwise_block,
 ]
+
+#: Length of ``_block_generators``, taken once after the list is built:
+#: ``_generate_one_rng`` runs per file and reads it per block, so the
+#: import-time length is the value every block would otherwise recompute.
+_LEN_BLOCK_GENERATORS = len(_block_generators)
 
 
 def _generate_one(args: tuple[str, int, int, str, int | None]) -> None:
@@ -259,7 +264,6 @@ def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, dat
     # same draws (byte-identical seeded output) without the call layers.
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     rand = rng.random
-    n_generators = len(_block_generators)
     function_names_sample = [f"generated_func_{randbelow(num_files):04d}" for _ in range(20)]
 
     body = []
@@ -271,7 +275,7 @@ def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, dat
         if rand() < 0.3:  # 30% chance of a control flow block
             extend(generate_control_flow_block(f"{i}_{j}", function_names_sample, rng))
         else:
-            generator = _block_generators[randbelow(n_generators)]
+            generator = _block_generators[randbelow(_LEN_BLOCK_GENERATORS)]
             extend(generator(1 + randbelow(3), rng))
         append("")
 
@@ -502,22 +506,33 @@ def _generate_files_body(
     if not os.path.exists(data_dir):
         os.makedirs(data_dir)
 
-    # One listing serves both the stale-file sweep and the foreign-file
-    # check below: at 50k+ files a second ``listdir`` re-walks the whole
-    # directory before generation (the timed work) even starts.
+    # One listing, one pass: at 50k+ files a second ``listdir`` (or a
+    # second comprehension re-testing every name) re-walks the whole
+    # directory before generation (the timed work) even starts. Any
+    # other ``.asm`` file left in the directory is imported (and timed)
+    # too, but the caller divides by num_files, so refusal is decided
+    # in this walk -- before anything is removed -- tracking only the
+    # foreign count and smallest name the message reads, not a list.
+    # The sweep below then removes stale generated files.
     listing = os.listdir(data_dir)
+    foreign_count = 0
+    foreign_min: str | None = None
+    for filename in listing:
+        if filename.startswith("generated_func_"):
+            continue
+        if filename.endswith(".asm"):
+            foreign_count += 1
+            if foreign_min is None or filename < foreign_min:
+                foreign_min = filename
+    if foreign_count:
+        # ``foreign_min`` is set exactly when the count is non-zero.
+        raise ValueError(
+            f"{data_dir} already holds {foreign_count} .asm file(s) (e.g. {foreign_min}); "
+            "generation writes exactly num_files files, so name an empty directory"
+        )
     for filename in listing:
         if filename.startswith("generated_func_"):
             os.remove(os.path.join(data_dir, filename))
-    # Any other file left in the directory is imported (and timed) too, but
-    # the caller divides by num_files: refuse rather than report a files/s
-    # for a workload larger than the one named.
-    foreign = [f for f in listing if f.endswith(".asm") and not f.startswith("generated_func_")]
-    if foreign:
-        raise ValueError(
-            f"{data_dir} already holds {len(foreign)} .asm file(s) (e.g. {min(foreign)}); "
-            "generation writes exactly num_files files, so name an empty directory"
-        )
 
     # Generation is now O(n); the process pool only pays off for large runs
     # (spawning workers costs a couple of seconds regardless of size).
