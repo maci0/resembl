@@ -706,6 +706,53 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
         self.assertEqual(optimal_param(0.5, 128, 0.0, 1.0), (54, 1))
         self.assertEqual(_optimal_param(0.5, 128, 0.0, 1.0), (54, 1))
 
+    def test_optimal_param_subnormal_weights_keep_ratio_winner(self):
+        """Subnormal weights band by ratio, not by underflow to (1, 1).
+
+        ``optimal_param`` normalizes both weights by their maximum
+        before scaling the vector ``fsum`` lanes (see ``weight_scale``
+        in ``resembl.minhash``): ``fsum * 5e-324`` underflows the
+        smaller candidate errors to 0.0, so without the normalization
+        every candidate ties at 0.0 and the first-minimum rule returns
+        ``(1, 1)`` for any subnormal-weighted search.  The winner
+        depends only on the weight ratio, so a subnormal pair must
+        band exactly as the same-ratio normal pair does -- equal
+        subnormals as equal 1.0s, a lone subnormal as the FP-only /
+        FN-only search, and a 1:2 subnormal ratio as ``(1.0, 2.0)``.
+        The datasketch oracle has no such guard (it returns ``(1, 1)``
+        here), so the reference is the normal-ratio winner itself,
+        asserted non-vacuously below: each subnormal winner differs
+        from the underflow tie ``(1, 1)`` it must not collapse to.
+        """
+        subnormal = 5e-324  # smallest positive subnormal float64
+        cases = [
+            # (subnormal args), (same-ratio normal args), want
+            ((0.5, 128, subnormal, subnormal), (0.5, 128, 1.0, 1.0), (25, 5)),
+            ((0.5, 128, subnormal, 0.0), (0.5, 128, 1.0, 0.0), (1, 54)),
+            ((0.5, 128, 0.0, subnormal), (0.5, 128, 0.0, 1.0), (54, 1)),
+            ((0.5, 128, 1e-320, 2e-320), (0.5, 128, 1.0, 2.0), (25, 5)),
+            ((0.5, 128, 2e-320, 1e-320), (0.5, 128, 2.0, 1.0), (21, 6)),
+            # Subnormal beside a normal weight: ratio ~0, so the
+            # single-sided winner still holds.
+            ((0.5, 128, subnormal, 1.0), (0.5, 128, 0.0, 1.0), (54, 1)),
+            ((0.5, 128, 1.0, subnormal), (0.5, 128, 1.0, 0.0), (1, 54)),
+            # Threshold edges under subnormal weights: only threshold
+            # 0 (FN integral alone) and 1 (FP alone) leave a winner.
+            ((0.0, 128, subnormal, subnormal), (0.0, 128, 1.0, 1.0), (128, 1)),
+            ((1.0, 128, subnormal, 0.0), (1.0, 128, 1.0, 0.0), (1, 128)),
+        ]
+        judged = 0
+        for sub_args, normal_args, want in cases:
+            judged += 1
+            with self.subTest(sub_args=sub_args):
+                # Non-vacuity: the winner is not the underflow tie and
+                # the normal-ratio search really bands there, or the
+                # subnormal pin passes over a collapsed lane.
+                self.assertNotEqual(want, (1, 1))
+                self.assertEqual(optimal_param(*normal_args), want)
+                self.assertEqual(optimal_param(*sub_args), want)
+        self.assertEqual(judged, 9, f"judged {judged} subnormal cases, want 9")
+
     def test_rejects_non_finite_and_out_of_range_inputs(self):
         """NaN/inf thresholds or weights raise instead of returning (1, 1)."""
         judged = 0
