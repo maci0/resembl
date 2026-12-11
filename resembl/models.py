@@ -176,6 +176,14 @@ def _register_fk_on_delete(table: Table) -> None:
 class Collection(SQLModel, table=True):
     """A named group of snippets (e.g., 'libc patterns', 'crypto routines')."""
 
+    __table_args__ = (
+        # An empty name can only be a corrupt or hand-edited row:
+        # `collection_create` rejects it and `get_by_name` normalizes
+        # before lookup, so no writer produces it and no lookup reaches
+        # it.  Rejecting it at the write keeps the primary key a name.
+        CheckConstraint("length(name) > 0", name="ck_collection_name"),
+    )
+
     name: str = Field(primary_key=True, max_length=128)
     # Explicit Text: SQLModel infers a plain `str` field as VARCHAR, and
     # MySQL renders VARCHAR without a length as VARCHAR(255). A collection
@@ -221,10 +229,15 @@ class SnippetVersion(SQLModel, table=True):
 
     __table_args__ = (
         # MySQL requires a prefix length when indexing a TEXT column.
+        # The trailing `id` matches the `ORDER BY created_at DESC, id DESC`
+        # both history readers run (`get_by_checksum`,
+        # `snippet_version_list`): without it the tiebreak on equal
+        # timestamps (the pinned-clock case) forces a sort of the group.
         Index(
-            "ix_snippetversion_checksum_created",
+            "ix_snippetversion_checksum_created_id",
             "snippet_checksum",
             "created_at",
+            "id",
             mysql_length={"created_at": 32},
         ),
         # Version history dies with its snippet at the database level:
@@ -246,7 +259,7 @@ class SnippetVersion(SQLModel, table=True):
         sa_column=Column(Integer, primary_key=True, autoincrement=False),
     )
     # No single-column index here: the composite
-    # (snippet_checksum, created_at) index declared via Index below
+    # (snippet_checksum, created_at, id) index declared via Index below
     # covers every lookup on this column (its leftmost prefix is
     # snippet_checksum).  The database-level helper `_ensure_indexes`
     # creates that composite on existing databases; the plain
@@ -304,6 +317,11 @@ class Snippet(SQLModel, table=True):
             ondelete="SET NULL",
             name="fk_snippet_collection",
         ),
+        # An empty checksum can only be a corrupt or hand-edited row:
+        # every writer stores a SHA-256 hex digest and merge sources
+        # copy primary keys verbatim, so an empty key is unreachable by
+        # `get_by_checksum` and would only poison prefix resolution.
+        CheckConstraint("length(checksum) > 0", name="ck_snippet_checksum"),
     )
 
     checksum: str = Field(primary_key=True, max_length=64)
@@ -617,6 +635,13 @@ class AppMeta(SQLModel, table=True):
     """Small key-value store for application metadata (e.g. fingerprint version)."""
 
     __tablename__ = "app_meta"
+
+    __table_args__ = (
+        # Stamp keys are the module's own constants; an empty key can
+        # only be a corrupt or hand-edited row, unreachable by the
+        # `IN` lookup that reads the stamps back.
+        CheckConstraint("length(key) > 0", name="ck_app_meta_key"),
+    )
 
     key: str = Field(primary_key=True, max_length=64)
     value: str = Field(sa_column=Column(Text, nullable=False))

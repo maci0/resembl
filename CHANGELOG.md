@@ -18,6 +18,16 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Empty primary keys are now rejected by the database on every backend:
+  a collection with no name, a snippet with an empty checksum, and an
+  `app_meta` row with an empty key cannot be written, matching the
+  application-level validation that already refused empty collection
+  names. Existing SQLite, PostgreSQL and MySQL databases gain the checks
+  on open; a row violating one refuses the open rather than being
+  silently blessed. The snippetversion history index also gains the
+  `id` tiebreak column both history readers order by, so equal
+  timestamps no longer force a sort.
+
 - Existing PostgreSQL and MySQL databases now receive the foreign keys
   (`snippet.collection`, `snippetversion`/`lsh_bucket` cascades) and the
   `lsh_bucket` shape checks (`band >= 0`, non-empty bucket key) on open,

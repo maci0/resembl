@@ -151,14 +151,16 @@ def _ensure_indexes(eng: Engine) -> None:
 
     statements = (
         # SnippetVersion.get_by_checksum / snippet_version_list:
-        # WHERE snippet_checksum = ? ORDER BY created_at DESC.  The
-        # composite index (snippet_checksum, created_at) covers the
-        # single-column prefix lookups on snippet_checksum, so the old
-        # single-column ix_snippetversion_snippet_checksum was redundant
-        # and is dropped below.
+        # WHERE snippet_checksum = ? ORDER BY created_at DESC, id DESC.
+        # The composite (snippet_checksum, created_at, id) covers the
+        # single-column prefix lookups on snippet_checksum and the id
+        # tiebreak on equal timestamps (the pinned-clock case), so the
+        # old two-column index and the single-column
+        # ix_snippetversion_snippet_checksum were redundant and are
+        # dropped below.
         (
-            "CREATE INDEX IF NOT EXISTS ix_snippetversion_checksum_created "
-            "ON snippetversion (snippet_checksum, created_at DESC)"
+            "CREATE INDEX IF NOT EXISTS ix_snippetversion_checksum_created_id "
+            "ON snippetversion (snippet_checksum, created_at DESC, id DESC)"
         ),
         # Snippet.get_by_collection: WHERE collection = ? ORDER BY checksum.
         # The composite (collection, checksum) index covers the ordering
@@ -183,6 +185,9 @@ def _ensure_indexes(eng: Engine) -> None:
     drops = (
         "DROP INDEX IF EXISTS ix_snippet_collection",
         "DROP INDEX IF EXISTS ix_snippetversion_snippet_checksum",
+        # Superseded by ix_snippetversion_checksum_created_id, which
+        # adds the id tiebreak the history ORDER BY uses.
+        "DROP INDEX IF EXISTS ix_snippetversion_checksum_created",
     )
     with eng.begin() as conn:
         for stmt in statements:
@@ -210,18 +215,23 @@ def _ensure_indexes_mysql(eng: Engine) -> None:
     creates = [
         CreateIndex(next(ix for ix in tables[table].indexes if ix.name == name))
         for table, name in (
-            ("snippetversion", "ix_snippetversion_checksum_created"),
+            ("snippetversion", "ix_snippetversion_checksum_created_id"),
             ("snippet", "ix_snippet_collection_checksum"),
             ("lsh_bucket", "ix_lsh_bucket_checksum"),
         )
     ]
-    # The retired indexes are in no model; a detached table names their table.
+    # The retired indexes are in no model; a detached table names their
+    # table.  extend_existing lets two retired indexes on one table
+    # (both snippetversion drops) share the detached definition.
     retired = MetaData()
     drops = [
-        DropIndex(Index(name, Table(table, retired, Column(column)).c[column]))
+        DropIndex(
+            Index(name, Table(table, retired, Column(column), extend_existing=True).c[column])
+        )
         for table, name, column in (
             ("snippet", "ix_snippet_collection", "collection"),
             ("snippetversion", "ix_snippetversion_snippet_checksum", "snippet_checksum"),
+            ("snippetversion", "ix_snippetversion_checksum_created", "snippet_checksum"),
         )
     ]
     with eng.begin() as conn:
@@ -405,7 +415,16 @@ def _constraint_names(eng: Engine, table: str) -> set[str]:
 #: Tables whose named CHECK/FK constraints a pre-constraint database
 #: never received, in parent-before-child order (an FK add validates
 #: against the parent, so the parent's own rebuild/adds land first).
-_CONSTRAINT_TABLES = ("lsh_meta", "snippet", "snippetversion", "lsh_bucket")
+# Parent before child (collection before snippet) so a foreign key
+# validates against a table that already carries its constraints.
+_CONSTRAINT_TABLES = (
+    "lsh_meta",
+    "collection",
+    "app_meta",
+    "snippet",
+    "snippetversion",
+    "lsh_bucket",
+)
 
 
 def _named_constraints(table_name: str):
@@ -557,19 +576,23 @@ def _ensure_constraints_sqlite(eng: Engine) -> None:
     """
     from sqlalchemy import text as _text
 
-    from .models import LSHBucket, LSHMeta, Snippet, SnippetVersion
+    from .models import AppMeta, Collection, LSHBucket, LSHMeta, Snippet, SnippetVersion
 
     # Parent before child: each rebuild creates a fresh table per model,
     # and its FK references the (already rebuilt) parent by name.
     rebuild = (
         ("lsh_meta", LSHMeta),
+        ("collection", Collection),
+        ("app_meta", AppMeta),
         ("snippet", Snippet),
         ("snippetversion", SnippetVersion),
         ("lsh_bucket", LSHBucket),
     )
     expected = {
         "lsh_meta": {"ck_lsh_meta_id", "ck_lsh_meta_threshold", "ck_lsh_meta_num_perm"},
-        "snippet": {"fk_snippet_collection"},
+        "collection": {"ck_collection_name"},
+        "app_meta": {"ck_app_meta_key"},
+        "snippet": {"fk_snippet_collection", "ck_snippet_checksum"},
         "snippetversion": {"fk_snippetversion_snippet_checksum"},
         "lsh_bucket": {
             "fk_lsh_bucket_checksum",

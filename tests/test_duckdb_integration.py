@@ -343,12 +343,15 @@ class TestDuckDBIntegration(unittest.TestCase):
         checksum = st.text(alphabet="0123456789abcdef", min_size=64, max_size=64)
         # collection.name is VARCHAR(128) and the FK target, so the random
         # collection value must fit that bound (the snippet column itself
-        # is TEXT, but the parent row is not).
+        # is TEXT, but the parent row is not).  Empty is excluded: the
+        # application rejects empty collection names, and the ck_collection_name
+        # CHECK now enforces the same at the database level.
         col_strategy = st.none() | st.text(
             alphabet=st.characters(
                 blacklist_categories=("Cs",),
                 blacklist_characters="\x00",
             ),
+            min_size=1,
             max_size=20,
         )
 

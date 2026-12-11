@@ -265,7 +265,7 @@ class TestSchemaPortability(unittest.TestCase):
         # repeated run re-reads them instead of recompiling.
         self.assertIn("created_at(32)", self._index_ddl("mysql"))
         for name in ("postgresql", "sqlite"):
-            self.assertIn("snippet_checksum, created_at)", self._index_ddl(name))
+            self.assertIn("snippet_checksum, created_at, id)", self._index_ddl(name))
 
     def test_mysql_long_columns_are_text(self):
         # Unpack by position only after the count is pinned: a bare

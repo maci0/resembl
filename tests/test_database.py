@@ -49,13 +49,14 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             engine.sent,
             [
                 (
-                    "CREATE INDEX ix_snippetversion_checksum_created "
-                    "ON snippetversion (snippet_checksum, created_at(32))"
+                    "CREATE INDEX ix_snippetversion_checksum_created_id "
+                    "ON snippetversion (snippet_checksum, created_at(32), id)"
                 ),
                 "CREATE INDEX ix_snippet_collection_checksum ON snippet (collection, checksum)",
                 "CREATE INDEX ix_lsh_bucket_checksum ON lsh_bucket (checksum)",
                 "DROP INDEX ix_snippet_collection ON snippet",
                 "DROP INDEX ix_snippetversion_snippet_checksum ON snippetversion",
+                "DROP INDEX ix_snippetversion_checksum_created ON snippetversion",
                 (
                     "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
                     "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
@@ -68,6 +69,23 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "CHECK (threshold >= 0 AND threshold <= 1)"
                 ),
                 (
+                    "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                    "AND CONSTRAINT_TYPE = 'CHECK'"
+                ),
+                "ALTER TABLE collection ADD CONSTRAINT ck_collection_name CHECK (length(name) > 0)",
+                (
+                    "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                    "AND CONSTRAINT_TYPE = 'CHECK'"
+                ),
+                "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key CHECK (length(key) > 0)",
+                (
+                    "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                    "AND CONSTRAINT_TYPE = 'CHECK'"
+                ),
+                (
                     "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE "
                     "FROM information_schema.REFERENTIAL_CONSTRAINTS "
                     "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
@@ -77,6 +95,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "FROM information_schema.KEY_COLUMN_USAGE "
                     "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s "
                     "AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY ORDINAL_POSITION"
+                ),
+                (
+                    "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_checksum "
+                    "CHECK (length(checksum) > 0)"
                 ),
                 (
                     "ALTER TABLE snippet ADD CONSTRAINT fk_snippet_collection "
@@ -135,13 +157,14 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
         """
         expected = [
             (
-                "CREATE INDEX ix_snippetversion_checksum_created "
-                "ON snippetversion (snippet_checksum, created_at(32))"
+                "CREATE INDEX ix_snippetversion_checksum_created_id "
+                "ON snippetversion (snippet_checksum, created_at(32), id)"
             ),
             "CREATE INDEX ix_snippet_collection_checksum ON snippet (collection, checksum)",
             "CREATE INDEX ix_lsh_bucket_checksum ON lsh_bucket (checksum)",
             "DROP INDEX ix_snippet_collection ON snippet",
             "DROP INDEX ix_snippetversion_snippet_checksum ON snippetversion",
+            "DROP INDEX ix_snippetversion_checksum_created ON snippetversion",
             (
                 "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
                 "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
@@ -154,10 +177,28 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "CHECK (threshold >= 0 AND threshold <= 1)"
             ),
             (
+                "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                "AND CONSTRAINT_TYPE = 'CHECK'"
+            ),
+            "ALTER TABLE collection ADD CONSTRAINT ck_collection_name CHECK (length(name) > 0)",
+            (
+                "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                "AND CONSTRAINT_TYPE = 'CHECK'"
+            ),
+            "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key CHECK (length(key) > 0)",
+            (
+                "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                "AND CONSTRAINT_TYPE = 'CHECK'"
+            ),
+            (
                 "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE "
                 "FROM information_schema.REFERENTIAL_CONSTRAINTS "
                 "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
             ),
+            "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_checksum CHECK (length(checksum) > 0)",
             (
                 "ALTER TABLE snippet ADD CONSTRAINT fk_snippet_collection "
                 "FOREIGN KEY (collection) REFERENCES collection (name) ON DELETE SET NULL"
@@ -318,6 +359,133 @@ class TestLSHBucketChecks(unittest.TestCase):
             session.add(LSHBucket(band=0, bucket="ab", checksum="a" * 64))
             session.commit()
         engine.dispose()
+
+
+class TestEmptyKeyChecks(unittest.TestCase):
+    """Empty primary keys are unreachable by every lookup; reject them at the write."""
+
+    def test_empty_collection_snippet_and_app_meta_keys_are_rejected(self):
+        from sqlalchemy.exc import IntegrityError
+        from sqlmodel import Session, SQLModel
+
+        from resembl.database import create_db_engine
+        from resembl.models import AppMeta, Collection, Snippet
+
+        engine = create_db_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        corrupt_writes = (
+            lambda: Collection(name="", description="", created_at="2024-01-01T00:00:00Z"),
+            lambda: Snippet(checksum="", names="[]", code="ret", minhash=b"x", tags="[]"),
+            lambda: AppMeta(key="", value="x"),
+        )
+        with Session(engine) as session:
+            for write in corrupt_writes:
+                session.add(write())
+                with self.assertRaises(IntegrityError):
+                    session.commit()
+                session.rollback()
+            # Ordinary rows still land: the checks reject only the empty key.
+            session.add(Collection(name="c1", description="", created_at="2024-01-01T00:00:00Z"))
+            session.add(AppMeta(key="stamp", value="v"))
+            session.add(Snippet(checksum="a" * 64, names="[]", code="ret", minhash=b"x", tags="[]"))
+            session.commit()
+        engine.dispose()
+
+    def test_legacy_database_gains_checks_and_version_index(self):
+        """db_create backfills the new CHECKs/index on a pre-constraint database.
+
+        Rows survive the rebuilds (including a non-SHA256 legacy checksum,
+        which the empty-key check must not refuse), the superseded
+        two-column version index is dropped, and re-running is a no-op.
+        """
+        import tempfile
+
+        from sqlalchemy import create_engine, inspect, text
+        from sqlalchemy.exc import IntegrityError
+        from sqlmodel import SQLModel
+
+        from resembl.database import _ensure_indexes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = f"{tmp}/legacy.db"
+            engine = create_engine(f"sqlite:///{path}")
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "CREATE TABLE collection (name VARCHAR(128) NOT NULL PRIMARY KEY, "
+                        "description TEXT NOT NULL, created_at TEXT NOT NULL)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE TABLE app_meta (key VARCHAR(64) NOT NULL PRIMARY KEY, "
+                        "value TEXT NOT NULL)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE TABLE snippet (checksum VARCHAR(64) NOT NULL PRIMARY KEY, "
+                        "names TEXT NOT NULL, code TEXT NOT NULL, minhash BLOB NOT NULL, "
+                        "tags TEXT NOT NULL, collection VARCHAR(128))"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE TABLE snippetversion (id INTEGER NOT NULL PRIMARY KEY, "
+                        "snippet_checksum VARCHAR(64) NOT NULL, code TEXT NOT NULL, "
+                        "minhash BLOB NOT NULL, created_at TEXT NOT NULL)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX ix_snippetversion_checksum_created "
+                        "ON snippetversion (snippet_checksum, created_at)"
+                    )
+                )
+                conn.execute(
+                    text("INSERT INTO collection VALUES ('c1','d','2024-01-01T00:00:00Z')")
+                )
+                conn.execute(text("INSERT INTO app_meta VALUES ('stamp','v')"))
+                conn.execute(
+                    text("INSERT INTO snippet VALUES ('legacy1','[]','ret',X'78','[]','c1')")
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO snippetversion VALUES (1,'legacy1','ret',X'78',"
+                        "'2024-01-01T00:00:00Z')"
+                    )
+                )
+            engine.dispose()
+
+            engine = create_engine(f"sqlite:///{path}")
+            SQLModel.metadata.create_all(engine)
+            _ensure_indexes(engine)
+            _ensure_indexes(engine)  # second run is a no-op
+            insp = inspect(engine)
+            version_indexes = {
+                idx["name"]: idx["column_names"] for idx in insp.get_indexes("snippetversion")
+            }
+            self.assertEqual(
+                version_indexes.get("ix_snippetversion_checksum_created_id"),
+                ["snippet_checksum", "created_at", "id"],
+            )
+            self.assertNotIn("ix_snippetversion_checksum_created", version_indexes)
+            with engine.begin() as conn:
+                self.assertEqual(conn.execute(text("SELECT name FROM collection")).all(), [("c1",)])
+                self.assertEqual(conn.execute(text("SELECT key FROM app_meta")).all(), [("stamp",)])
+                self.assertEqual(
+                    conn.execute(text("SELECT checksum FROM snippet")).all(), [("legacy1",)]
+                )
+                self.assertEqual(conn.execute(text("SELECT id FROM snippetversion")).all(), [(1,)])
+                for sql in (
+                    "INSERT INTO collection VALUES ('','d','2024-01-01T00:00:00Z')",
+                    "INSERT INTO snippet VALUES ('','[]','x',X'78','[]',NULL)",
+                    "INSERT INTO app_meta VALUES ('','v')",
+                ):
+                    with self.assertRaises(IntegrityError):
+                        with engine.begin() as conn2:
+                            conn2.execute(text(sql))
+            engine.dispose()
 
 
 if __name__ == "__main__":
