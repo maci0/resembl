@@ -21,7 +21,7 @@ Contracts pinned here (all stated exact in the package docstrings and
   odd and boundary permutation counts.  A clone that shared or
   truncated the template's hashvalues/permutation arrays, or drew
   them at the wrong seed, would corrupt every fingerprint built
-  through :func:`resembl.scoring.min_hash_from_tokens` while the
+  through :func:`resembl.scoring.minhash_from_tokens` while the
   template-cache tests (which only check boundedness/reuse) pass.
 - ``_find_candidate_raw_jaccards`` (the ``--no-normalization`` find
   lanes, chunked at ``_FIND_RAW_CANDIDATE_CHUNK``) returns
