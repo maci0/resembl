@@ -438,6 +438,10 @@ def corpus_digest(data_dir: str, num_files: int) -> str:
     separator = b"\0"
     join = os.path.join
     update = digest.update
+    # The chunk bound is the verbatim ``1024 * 1024`` the inner read
+    # already used; naming it once keeps the multiplication out of the
+    # per-chunk read. Same bound, same chunks, same digest.
+    chunk_size = 1024 * 1024
     # The directory is encoded once, outside the loop: bytes
     # %-formatting then names each file without building the str name
     # only to encode it into a second allocation per file.  Same bytes
@@ -450,7 +454,7 @@ def corpus_digest(data_dir: str, num_files: int) -> str:
         update(name_bytes)
         update(separator)
         with open(join(dir_bytes, name_bytes), "rb") as corpus_file:
-            while chunk := corpus_file.read(1024 * 1024):
+            while chunk := corpus_file.read(chunk_size):
                 update(chunk)
         update(separator)
     return digest.hexdigest()[:16]

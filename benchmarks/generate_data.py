@@ -128,7 +128,12 @@ _OPERAND_SHAPE = {
 _block_generators: list = []
 
 
-def _operand32(rand: Callable[[], float], randbelow: Callable[[int], int]) -> str:
+def _operand32(
+    rand: Callable[[], float],
+    randbelow: Callable[[int], int],
+    registers: list[str] = REGISTERS_32,
+    n_registers: int = _LEN_REGISTERS_32,
+) -> str:
     """Build one width-32 operand from bound RNG methods.
 
     The block generators always need width 32 for a whole block, so
@@ -138,13 +143,17 @@ def _operand32(rand: Callable[[], float], randbelow: Callable[[int], int]) -> st
     draws in branch order, so seeded output is byte-identical to
     routing every operand through the validating helper -- which
     re-checked the literal ``32`` and re-fetched ``rng._randbelow``
-    per operand for a value fixed for the block.
+    per operand for a value fixed for the block.  The register list
+    and its length ride as default arguments, bound once at definition
+    (they are never mutated in this module), so the per-operand body
+    reads locals instead of re-resolving two globals per operand --
+    the hottest generation call makes ~2 operands per instruction.
     """
     rand_value = rand()
     if rand_value < 0.6:  # 60% chance of a register
-        return REGISTERS_32[randbelow(_LEN_REGISTERS_32)]
+        return registers[randbelow(n_registers)]
     if rand_value < 0.9:  # 30% chance of a memory operand
-        base_reg = REGISTERS_32[randbelow(_LEN_REGISTERS_32)]
+        base_reg = registers[randbelow(n_registers)]
         return f"dword [{base_reg}+{4 + randbelow(253):#x}]"
     # 10% chance of an immediate value
     return f"{randbelow(0x10000):#x}"
@@ -217,14 +226,21 @@ def generate_arithmetic_block(num_instructions: int, rng: random.Random | None =
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     rand = rng.random
     operand = _operand32
+    # Bound once per block: ``ARITHMETIC_OPS``/``_UNARY_OPS`` are never
+    # mutated in this module and ``_LEN_ARITHMETIC_OPS`` is their
+    # import-time length, so each local is the same object/value the
+    # per-instruction global read resolved -- same op, same draws.
+    ops = ARITHMETIC_OPS
+    unary = _UNARY_OPS
+    n_ops = _LEN_ARITHMETIC_OPS
     for _ in range(num_instructions):
         # ``choice(seq)`` is ``seq[self._randbelow(len(seq))]``; indexing
         # directly spends the same draw without the call layer. Operands
         # are width 32 for the whole block: the bound methods are passed
         # directly, skipping the per-operand ``size`` re-validation and
         # RNG method re-fetch the public helper would repeat verbatim.
-        op = ARITHMETIC_OPS[randbelow(_LEN_ARITHMETIC_OPS)]
-        if op in _UNARY_OPS:
+        op = ops[randbelow(n_ops)]
+        if op in unary:
             append(f"    {op} {operand(rand, randbelow)}")
         else:
             append(f"    {op} {operand(rand, randbelow)}, {operand(rand, randbelow)}")
@@ -241,8 +257,13 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     rand = rng.random
     operand = _operand32
+    # Bound once per block, as in ``generate_arithmetic_block``: same
+    # objects/value (never mutated here), so same op, same draws.
+    ops = BITWISE_OPS
+    n_ops = _LEN_BITWISE_OPS
+    shift_amounts = _SHIFT_AMOUNTS
     for _ in range(num_instructions):
-        op = BITWISE_OPS[randbelow(_LEN_BITWISE_OPS)]
+        op = ops[randbelow(n_ops)]
         reg = operand(rand, randbelow)
         # Draw the number unconditionally (as the ``choice([...])`` form
         # did: the list was built, so its element was drawn, on every
@@ -253,7 +274,7 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
         # allocating a two-element list (and its ``str``) per
         # instruction.  ``randint`` precedes the coin, as it preceded
         # the ``choice`` in the list literal.
-        shift = _SHIFT_AMOUNTS[randbelow(7)]
+        shift = shift_amounts[randbelow(7)]
         amount = shift if randbelow(2) == 0 else "cl"
         append(f"    {op} {reg}, {amount}")
     return lines
@@ -269,8 +290,11 @@ def generate_stack_block(num_instructions: int, rng: random.Random | None = None
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     rand = rng.random
     operand = _operand32
+    # Bound once per block, as in ``generate_arithmetic_block``.
+    ops = STACK_OPS
+    n_ops = _LEN_STACK_OPS
     for _ in range(num_instructions):
-        op = STACK_OPS[randbelow(_LEN_STACK_OPS)]
+        op = ops[randbelow(n_ops)]
         append(f"    {op} {operand(rand, randbelow)}")
     return lines
 
@@ -285,8 +309,11 @@ def generate_data_block(num_instructions: int, rng: random.Random | None = None)
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     rand = rng.random
     operand = _operand32
+    # Bound once per block, as in ``generate_arithmetic_block``.
+    ops = DATA_OPS
+    n_ops = _LEN_DATA_OPS
     for _ in range(num_instructions):
-        op = DATA_OPS[randbelow(_LEN_DATA_OPS)]
+        op = ops[randbelow(n_ops)]
         append(f"    {op} {operand(rand, randbelow)}, {operand(rand, randbelow)}")
     return lines
 
@@ -338,6 +365,21 @@ _block_generators = [
 #: import-time length is the value every block would otherwise recompute.
 _LEN_BLOCK_GENERATORS = len(_block_generators)
 
+#: Fixed ``_generate_one_rng`` lines, the identical strings every file
+#: carries: the header lines around the per-name ones and the whole
+#: footer after the body.  Hoisted to module scope so the per-file
+#: list build does not re-list them; the per-name lines and the one
+#: ``randbelow`` draw still build per file, in the same order.
+_CONTENT_LINE_DESCRIPTION = "; Description: A highly randomized, auto-generated function."
+_CONTENT_LINE_SECTION = "section .text"
+_CONTENT_LINE_PUSH_EBP = "    push    ebp"
+_CONTENT_LINE_MOV_EBP_ESP = "    mov     ebp, esp"
+_CONTENT_TAIL = (
+    "    mov     esp, ebp",
+    "    pop     ebp",
+    "    ret",
+)
+
 
 def _generate_one(args: tuple[str, int, int, str, int | None]) -> None:
     """Worker: generate and write a single function file.
@@ -388,28 +430,38 @@ def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, dat
     append = body.append
     extend = body.extend
     num_blocks = 3 + randbelow(6)
+    # Per-file invariants bound once, before the block loop: the generator
+    # table and its length never mutate after import, and the two tail
+    # lines are the same strings for every file, so resolving these
+    # locals is verbatim -- same generator, same draws, same lines.
+    generators = _block_generators
+    n_generators = _LEN_BLOCK_GENERATORS
+    control_flow = generate_control_flow_block
 
     for j in range(num_blocks):
         if rand() < 0.3:  # 30% chance of a control flow block
-            extend(generate_control_flow_block(f"{i}_{j}", function_names_sample, rng))
+            extend(control_flow(f"{i}_{j}", function_names_sample, rng))
         else:
-            generator = _block_generators[randbelow(_LEN_BLOCK_GENERATORS)]
+            generator = generators[randbelow(n_generators)]
             extend(generator(1 + randbelow(3), rng))
         append("")
 
+    # The header up to the stack-size line and the footer after the body
+    # are the same strings in every file (only *name* and the one
+    # ``randbelow`` draw vary), so they live as module constants below
+    # instead of re-listing two literals per file; the list built here
+    # carries the identical strings in the identical order.
     content = [
         f"; Function: {name}",
-        "; Description: A highly randomized, auto-generated function.",
-        "section .text",
+        _CONTENT_LINE_DESCRIPTION,
+        _CONTENT_LINE_SECTION,
         f"global {name}",
         f"{name}:",
-        "    push    ebp",
-        "    mov     ebp, esp",
+        _CONTENT_LINE_PUSH_EBP,
+        _CONTENT_LINE_MOV_EBP_ESP,
         f"    sub     esp, {4 + randbelow(61)} ; Allocate stack space",
         *body,
-        "    mov     esp, ebp",
-        "    pop     ebp",
-        "    ret",
+        *_CONTENT_TAIL,
     ]
 
     file_path = os.path.join(data_dir, f"{name}.asm")
