@@ -695,7 +695,18 @@ class TestBatchConsistency(BaseScalingTest):
         self.assertEqual(before.jaccard(after), 1.0)
 
     def test_parallel_reindex_matches_sequential(self):
-        """db_reindex(jobs=N) must produce the same fingerprints as jobs=1."""
+        """db_reindex(jobs=N) must produce the same fingerprints as jobs=1.
+
+        The parallel arm runs through an inline counting executor so
+        the banded submit/apply protocol is proven to have run on
+        every host: with a real process pool this compares the
+        sequential fallback with itself wherever a pool cannot spawn
+        (a sandbox without POSIX semaphores), passing a banded
+        regression it never exercised.  The executor runs the real
+        ``_reindex_prepare`` worker per submission and records every
+        batch, so ``submitted`` proves each of the 3 batches ran
+        exactly once through the banded path.
+        """
         items = [
             snippet_prepare(f"fn_{i}", f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET", 3)
             for i in range(30)
@@ -705,7 +716,15 @@ class TestBatchConsistency(BaseScalingTest):
         checksums = sorted(self.session.exec(select(Snippet.checksum)).all())
         self.assertEqual(len(checksums), 30)
 
-        db_reindex(self.session, jobs=2, batch_size=10)
+        counting = _InlineCountingExecutor()
+        with patch(
+            "concurrent.futures.ProcessPoolExecutor",
+            lambda *a, _counting=counting, **k: _counting,
+        ):
+            db_reindex(self.session, jobs=2, batch_size=10)
+        # 30 rows at batch_size=10 is 3 batches through the banded
+        # path, each submitted exactly once.
+        self.assertEqual(len(counting.submitted), 3, "banded path did not submit every batch once")
         self.session.expire_all()
         par_blobs = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
 

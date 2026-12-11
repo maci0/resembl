@@ -80,6 +80,13 @@ _WIDE_LEVEL_RE = re.compile(
     # YAML ``:`` form (``GOEXPERIMENT: simd``).
     r"|GOEXPERIMENT(?:[ \t]*:=[ \t]*|[ \t]*:[ \t]*|[ \t]+=[ \t]*"
     r"|=(?=[\"']?[\w,]))[\"']?[\w,]"
+    # An indirect level (``GOAMD64=${GOAMD64:-v3}``, ``GOAMD64=$(cat
+    # level.txt)``, a backtick command substitution, or a workflow
+    # ``GOAMD64: ${{ vars.GOAMD64 }}`` expression) names its value at
+    # build time, so no literal ``v<N>`` arm can judge it: the shipped
+    # pins below are literal, and any indirect spelling is a reviewed
+    # change arriving with its own literal pin, never a drive-by.
+    r"|(?:GOAMD64|GOARM64|GOEXPERIMENT)\s*[:=]=?\s*[\"']?(?:\$\{|\$\(|`|\$\{\{)"
     # ``-march=native`` / ``-march = native`` / ``target-cpu=native``
     # and any non-baseline ``-march=x86-64-v<N>`` (N>1): ``\s*=\s*``
     # covers the spaced compiler-flag spellings a Makefile variable or
@@ -524,6 +531,16 @@ class CiImagePinTests(unittest.TestCase):
             "-mcpu=native\n",
             "--target-cpu=native\n",
             "-march=native_x\n",
+            # An indirect spelling names its level at build time, so
+            # the literal arms above cannot judge it: a shell default,
+            # a command substitution, or a workflow expression could
+            # widen the shipped level with no ``v<N>`` in the file at
+            # all, and the gate read it as the shipped pin.
+            "GOAMD64=${GOAMD64:-v3}\n",
+            "GOAMD64=$(cat level.txt)\n",
+            "GOAMD64=`cat level.txt`\n",
+            "GOAMD64: ${{ vars.GOAMD64 }}\n",
+            "GOEXPERIMENT=${GOEXPERIMENT:-simd}\n",
         ):
             stripped_widened = widened.strip()
             with self.subTest(widened=stripped_widened):
@@ -554,6 +571,18 @@ class CiImagePinTests(unittest.TestCase):
             self.assertIn("GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=", dockerfile)
         with self.subTest(file="Makefile shipped ISA pin"):
             self.assertEqual(makefile.count("GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT="), 3)
+        # The workflow env pins ride the same contract (service.yml and
+        # tests.yml both export the shipped levels so a runner image
+        # cannot widen test/benchmark codegen): pin them literally,
+        # since an indirect spelling (``${{ vars.... }}``, a shell
+        # default) would otherwise pass the not-wide scan above with
+        # no level named in the file at all.
+        for workflow_name in ("service.yml", "tests.yml"):
+            with self.subTest(file=f"{workflow_name} shipped ISA pin"):
+                workflow_text = texts[workflow_name]
+                self.assertIn("GOAMD64: v1", workflow_text)
+                self.assertIn("GOARM64: v8.0", workflow_text)
+                self.assertIn('GOEXPERIMENT: ""', workflow_text)
 
     def test_service_dockerfile_is_digest_pinned(self) -> None:
         text = _cached_text(_ROOT / "service" / "Dockerfile")
