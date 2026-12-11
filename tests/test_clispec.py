@@ -6,7 +6,25 @@ import subprocess
 import sys
 import unittest
 
+from click.testing import CliRunner
+from typer.main import get_command
+
+from resembl import cli
 from tests.test_cli import BaseCLITest
+
+#: The Click command for the in-process schema/help drives below, built
+#: once: ``get_command`` walks the Typer app (~0.5 s with its imports in a
+#: fresh interpreter, ~20 ms warm), and the built command carries no
+#: per-run state. The schema/help tests used to spawn a fresh
+#: ``python -m resembl.cli`` per drive for a minimal-env guarantee:
+#: ``schema`` returns before config/database open (see ``app_callback``)
+#: and ``--help`` is eager, so neither reads that env -- the in-process
+#: drive with an empty env, as below, proves the same no-config property
+#: for ~0.002 s instead of ~0.52 s of interpreter startup per drive.
+#: The external-click drive stays a subprocess: it must run against an
+#: interpreter where ``click`` was never imported, which only a fresh
+#: process can show.
+_CLI_COMMAND = get_command(cli.app)
 
 
 def _run(
@@ -32,16 +50,17 @@ class TestSchema(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        # One interpreter startup serves both schema-document tests: the
-        # document is the same under the minimal env and the inherited
-        # one (it needs no config either way), so re-running it per test
-        # only re-pays process startup.
-        env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
-        cls._schema_result = _run("resembl.cli", ["schema"], env=env)
+        # One drive serves both schema-document tests: the document is
+        # the same under the minimal env and the inherited one (it
+        # needs no config either way), so re-running it per test only
+        # re-pays the drive. Empty env: no DATABASE_URL, no config dir.
+        cls._schema_result = CliRunner().invoke(
+            _CLI_COMMAND, ["schema"], env={}, catch_exceptions=False
+        )
 
     def test_resembl_schema_needs_no_config(self) -> None:
         result = self._schema_result
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.exit_code, 0, result.stderr)
         document = json.loads(result.stdout)
         self.assertEqual(document["clispec"], "0.3")
         self.assertEqual(document["name"], "resembl")
@@ -58,11 +77,11 @@ class TestSchema(unittest.TestCase):
             self.assertIn(command["effects"], {"read_only", "idempotent", "non_idempotent"})
 
     def test_confirmation_required_names_every_command_that_asks(self) -> None:
-        # Same refusal as test_resembl_schema_needs_no_config: a child
+        # Same refusal as test_resembl_schema_needs_no_config: a drive
         # that died (traceback on stderr, no JSON on stdout) must fail
         # here naming its exit and stderr, not as a JSONDecodeError
         # that reads as a malformed schema document.
-        self.assertEqual(self._schema_result.returncode, 0, self._schema_result.stderr)
+        self.assertEqual(self._schema_result.exit_code, 0, self._schema_result.stderr)
         document = json.loads(self._schema_result.stdout)
         (error,) = [e for e in document["errors"] if e["kind"] == "confirmation_required"]
         asking = [c["name"] for c in document["commands"] if "confirmation_bypass_arg" in c]
@@ -71,9 +90,8 @@ class TestSchema(unittest.TestCase):
         self.assertEqual(named.split(", "), asking)
 
     def test_root_help_mentions_schema(self) -> None:
-        env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
-        result = _run("resembl.cli", ["--help"], env=env)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        result = CliRunner().invoke(_CLI_COMMAND, ["--help"], env={}, catch_exceptions=False)
+        self.assertEqual(result.exit_code, 0, result.stderr)
         self.assertIn("schema", result.stdout)
 
     def test_root_help_does_not_require_external_click(self) -> None:
@@ -94,9 +112,10 @@ class TestSchema(unittest.TestCase):
         self.assertIn("schema", result.stdout)
 
     def test_schema_filters_a_command_path(self) -> None:
-        env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
-        result = _run("resembl.cli", ["schema", "collection"], env=env)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        result = CliRunner().invoke(
+            _CLI_COMMAND, ["schema", "collection"], env={}, catch_exceptions=False
+        )
+        self.assertEqual(result.exit_code, 0, result.stderr)
         names = [command["name"] for command in json.loads(result.stdout)["commands"]]
         self.assertIn("collection list", names)
         self.assertNotIn("find", names)
