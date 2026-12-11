@@ -56,17 +56,24 @@ class TestHttpApiDoc(unittest.TestCase):
     def test_errors_table_lists_every_error_status_the_handler_answers(self):
         documented = {int(s) for s in _ERROR_STATUS_RE.findall(_section("## Errors"))}
         tree = _server_tree()
-        answered = {
-            node.args[0].value
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "_respond"
-            and node.args
-            and isinstance(node.args[0], ast.Constant)
-            and isinstance(node.args[0].value, int)
-            and node.args[0].value >= 400
-        }
+        # One walk collects both the answered statuses and the
+        # send_error definitions below: each extra ast.walk re-traverses
+        # every node in server.py (~11k nodes) for the same tree.
+        answered: set[int] = set()
+        send_error_bodies = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "send_error":
+                send_error_bodies.append(node)
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "_respond"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, int)
+                and node.args[0].value >= 400
+            ):
+                answered.add(node.args[0].value)
         # ``send_error`` is the stdlib hook for a malformed request line
         # (no handler runs); it forwards its code to ``_respond`` as a
         # variable, so the constant scan above cannot see it.  A status
@@ -75,11 +82,6 @@ class TestHttpApiDoc(unittest.TestCase):
         # Name the forwarder explicitly and require its body to pass
         # ``code`` through, so renaming or hard-coding it fails here
         # instead of silently uncoupling.
-        send_error_bodies = [
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.FunctionDef) and node.name == "send_error"
-        ]
         self.assertEqual(len(send_error_bodies), 1, "send_error override missing or duplicated")
         forwards_code = any(
             isinstance(node, ast.Call)
