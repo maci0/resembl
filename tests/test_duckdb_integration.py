@@ -26,6 +26,39 @@ except ImportError:
     _HAS_DUCKDB = False
 
 
+class _CountingExecutor:
+    """Runs each submitted batch in-process, deterministically.
+
+    A real ``ProcessPoolExecutor`` needs POSIX semaphores, which
+    sandboxed CI runners deny; the production code resolves the
+    executor from ``concurrent.futures`` at call time, so this
+    stands in without spawning.  It still exercises the real
+    submit / bounded-in-flight / apply-in-order loop and records
+    each batch's identities, so a sequential fallback (or a dropped
+    tail beside a duplicated band) cannot pass silently.
+    """
+
+    def __init__(self) -> None:
+        self.submitted: list[tuple[str, ...]] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def submit(self, fn, arg):
+        from concurrent.futures import Future
+
+        # ``db_reindex`` submits ``_reindex_prepare`` with one
+        # ``(codes, ngram, perm)`` tuple, so record the batch's
+        # code identities, not only the submission count.
+        self.submitted.append(tuple(arg[0]))
+        future: Future = Future()
+        future.set_result(fn(arg))
+        return future
+
+
 @unittest.skipUnless(_HAS_DUCKDB, "duckdb / duckdb-engine not installed")
 class TestDuckDBIntegration(unittest.TestCase):
     """Full cycle against a real DuckDB database."""
@@ -243,8 +276,6 @@ class TestDuckDBIntegration(unittest.TestCase):
         actually ran (else the test compares one-thread code with itself).
         """
         import json as _json
-        from concurrent.futures import Future
-        from typing import Self
         from unittest.mock import patch
 
         from sqlalchemy.orm import Session as _OrmSession
@@ -286,38 +317,12 @@ class TestDuckDBIntegration(unittest.TestCase):
         # every code a second time here.
         expected = {cs: mh for cs, _n, _code, mh in prepared}
 
-        submitted: list[tuple[str, ...]] = []
-
-        class _CountingExecutor:
-            """Runs each submitted batch in-process, deterministically.
-
-            A real ``ProcessPoolExecutor`` needs POSIX semaphores, which
-            sandboxed CI runners deny; the production code resolves the
-            executor from ``concurrent.futures`` at call time, so this
-            stands in without spawning.  It still exercises the real
-            submit / bounded-in-flight / apply-in-order loop and counts
-            submissions, so a sequential fallback cannot pass silently.
-            """
-
-            def __enter__(self) -> Self:
-                return self
-
-            def __exit__(self, *exc: object) -> None:
-                return None
-
-            def submit(self, fn, arg):
-                # Record the batch's identities, not only its count:
-                # ``db_reindex`` submits ``_reindex_prepare`` with one
-                # ``(codes, ngram, perm)`` tuple, so a duplicated band
-                # beside a dropped tail keeps the count at 4 while
-                # a row runs twice and another never runs.
-                submitted.append(tuple(arg[0]))
-                future: Future = Future()
-                future.set_result(fn(arg))
-                return future
+        pools: list[_CountingExecutor] = []
 
         def make_pool(*_args: object, **_kwargs: object) -> _CountingExecutor:
-            return _CountingExecutor()
+            pool = _CountingExecutor()
+            pools.append(pool)
+            return pool
 
         # Every row starts with a stale blob, so an unwritten row is
         # detected by the byte comparison below.
@@ -328,17 +333,17 @@ class TestDuckDBIntegration(unittest.TestCase):
         # must reach the pool.  A count of >=1 would pass a pool that
         # dropped the tail and let the sequential retry in db_reindex
         # hide it, comparing one-thread code with itself.
-        self.assertEqual(len(submitted), 4, "parallel path must submit every batch")
+        self.assertEqual(len(pools[0].submitted), 4, "parallel path must submit every batch")
         # Every job exactly once, by identity: the submitted bands
         # must partition the 31 codes (10, 10, 10, 1 in submission
         # order), so a replayed band can no longer hide behind the
         # count above, matching the PostgreSQL twin's partition check.
         self.assertEqual(
-            [len(band) for band in submitted],
+            [len(band) for band in pools[0].submitted],
             [10, 10, 10, 1],
             "parallel path submitted band sizes differ from batch_size=10 over 31 rows",
         )
-        flat_submitted = [code for band in submitted for code in band]
+        flat_submitted = [code for band in pools[0].submitted for code in band]
         # Bands partition the corpus; iteration is keyset-ordered by
         # checksum, so compare as a set (sorted), not seeding order.
         self.assertEqual(
@@ -367,8 +372,6 @@ class TestDuckDBIntegration(unittest.TestCase):
         visible; the counting executor proves both bands submitted.
         """
         import json as _json
-        from concurrent.futures import Future
-        from typing import Self
         from unittest.mock import patch
 
         from sqlalchemy.orm import Session as _OrmSession
@@ -404,33 +407,22 @@ class TestDuckDBIntegration(unittest.TestCase):
         )
         self.session.commit()
         expected = {cs: mh for cs, _n, _code, mh in prepared}
-        submitted: list[tuple[str, ...]] = []
-
-        class _CountingExecutor:
-            def __enter__(self) -> Self:
-                return self
-
-            def __exit__(self, *exc: object) -> None:
-                return None
-
-            def submit(self, fn, arg):
-                submitted.append(tuple(arg[0]))
-                future: Future = Future()
-                future.set_result(fn(arg))
-                return future
+        pools: list[_CountingExecutor] = []
 
         def make_pool(*_args: object, **_kwargs: object) -> _CountingExecutor:
-            return _CountingExecutor()
+            pool = _CountingExecutor()
+            pools.append(pool)
+            return pool
 
         with patch("concurrent.futures.ProcessPoolExecutor", make_pool):
             result = db_reindex(self.session, ngram_size=3, batch_size=5, jobs=4)
-        self.assertEqual(len(submitted), 2, "parallel path must submit both short bands")
+        self.assertEqual(len(pools[0].submitted), 2, "parallel path must submit both short bands")
         self.assertEqual(
-            [len(band) for band in submitted],
+            [len(band) for band in pools[0].submitted],
             [5, 1],
             "parallel path submitted band sizes differ from batch_size=5 over 6 rows",
         )
-        flat_submitted = [code for band in submitted for code in band]
+        flat_submitted = [code for band in pools[0].submitted for code in band]
         self.assertEqual(
             sorted(flat_submitted), sorted(codes), "parallel path bands do not cover every row once"
         )

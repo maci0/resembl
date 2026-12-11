@@ -364,6 +364,16 @@ def _echo(message: object, **kwargs: Any) -> None:
         console.print(message, **kwargs)
 
 
+def _error_print(message: str) -> None:
+    """Print one ``Error:`` line to stderr (display-safe).
+
+    The plain-text counterpart of ``_fail``/``_emit_kept_error``: callers
+    that already raised ``typer.Exit`` themselves print here directly,
+    bypassing the JSON envelope ``_fail`` writes.
+    """
+    err_console.print(f"[red]Error:[/red] {_display(message)}")
+
+
 def _display(text: str) -> str:
     """Return *text* safe to embed in a rich-markup string.
 
@@ -1194,7 +1204,7 @@ def serve(
     try:
         serve_token_check(token, stateless=stateless)
     except ValueError as e:
-        err_console.print(f"[red]Error:[/red] {_display(str(e))}")
+        _error_print(str(e))
         raise typer.Exit(code=1) from e
 
     db_url: str | None = None
@@ -1246,7 +1256,7 @@ def serve(
     except (ValueError, IndexBuildError) as e:
         # ValueError: another serve process already owns this database;
         # IndexBuildError: the warm-up migration/index build failed.
-        err_console.print(f"[red]Error:[/red] {_display(str(e))}")
+        _error_print(str(e))
         raise typer.Exit(code=1) from e
     except OverflowError:
         # A port outside 0-65535 reaches the socket layer as OverflowError
@@ -1323,7 +1333,7 @@ def _fail(
     if _output_choice.get() == "json":
         _write_error(resolved, message, hint)
     else:
-        err_console.print(f"[red]Error:[/red] {_display(message)}")
+        _error_print(message)
     raise typer.Exit(code=code)
 
 
@@ -1332,7 +1342,7 @@ def _emit_kept_error(message: str) -> None:
     if _output_choice.get() == "json":
         _write_error("failure", message, "")
         return
-    err_console.print(f"[red]Error:[/red] {_display(message)}")
+    _error_print(message)
 
 
 def _require_query_utf8(text: str) -> None:
@@ -1365,7 +1375,7 @@ def _backup_before_delete(backup_dir: str, no_backup: bool, *, label: str = "Pre
     try:
         db_backup_for_delete(state.session, backup_dir)
     except (ValueError, OSError) as e:
-        err_console.print(f"[red]Error:[/red] {label} backup failed: {_display(str(e))}")
+        _error_print(f"{label} backup failed: {e!s}")
         raise typer.Exit(code=1) from e
 
 
@@ -1506,7 +1516,7 @@ def _apply_snippet_field_mutation(
         if state.format in ("json", "csv"):
             _fail(failure_message)
         elif not state.quiet:
-            err_console.print(f"[red]Error:[/red] {_display(failure_message)}")
+            _error_print(failure_message)
         raise typer.Exit(code=1)
     values = get_values(snippet)
     if state.format in ("json", "csv"):
@@ -1678,7 +1688,7 @@ def app_callback(
         # stderr, while `config set` on the same file exits 1.  load_config
         # keeps its report-and-default contract for library callers; the
         # CLI boundary is where the fail-fast belongs.
-        err_console.print(f"[red]Error:[/red] {_display(str(e))}")
+        _error_print(str(e))
         raise typer.Exit(code=USAGE_ERROR) from e
     state.config = load_config()
     if format_opt is not None:
@@ -1710,7 +1720,7 @@ def app_callback(
     try:
         state.tz = _zone_get(tz_name)
     except ValueError as e:
-        err_console.print(f"[red]Error:[/red] {_display(str(e))}.")
+        _error_print(f"{e!s}.")
         raise typer.Exit(code=2) from e
     # serve opens the database itself, and not at all under --stateless; verify-backup reads only
     # the backup, and opening the configured database would create the default one in the cwd.
@@ -1804,7 +1814,7 @@ def export_cmd(
     try:
         result = snippet_export(state.session, directory)
     except OSError as e:
-        err_console.print(f"[red]Error:[/red] Export failed: {_display(str(e))}")
+        _error_print(f"Export failed: {e!s}")
         raise typer.Exit(code=1) from e
 
     if state.format in ("json", "csv"):
@@ -1835,7 +1845,7 @@ def export_yara_cmd(
     try:
         result = snippet_export_yara(state.session, output_file)
     except OSError as e:
-        err_console.print(f"[red]Error:[/red] YARA export failed: {_display(str(e))}")
+        _error_print(f"YARA export failed: {e!s}")
         raise typer.Exit(code=1) from e
 
     if state.format in ("json", "csv"):
@@ -2282,7 +2292,7 @@ def stats() -> None:
         # e.g. fingerprints written at mixed permutation counts (a merge
         # clears the stamps; the healing reindex runs on `find`, not here).
         # Report cleanly instead of a traceback — same contract as compare.
-        err_console.print(f"[red]Error:[/red] {_display(str(e))}")
+        _error_print(str(e))
         raise typer.Exit(code=1) from e
     if state.format in ("json", "csv"):
         _echo_format(result)
@@ -2386,7 +2396,7 @@ def reindex(
         ),
     )
     if "error" in result:
-        err_console.print(f"[red]Error:[/red] {_display(str(result['error']))}")
+        _error_print(str(result["error"]))
         raise typer.Exit(code=1)
     if state.format in ("json", "csv"):
         _echo_format(result)
@@ -2513,7 +2523,7 @@ def find(
             progress=build_progress,
         )
     except IndexBuildError as e:
-        err_console.print(f"[red]Error:[/red] {_display(str(e))}")
+        _error_print(str(e))
         raise typer.Exit(code=1) from e
 
     _render_find_payload(snippet_matches_payload(num_candidates, matches))
@@ -2598,7 +2608,7 @@ def find_batch(
                     }
                 )
         except IndexBuildError as e:
-            err_console.print(f"[red]Error:[/red] {_display(str(e))}")
+            _error_print(str(e))
             raise typer.Exit(code=1) from e
 
     if state.format in ("json", "csv"):
@@ -2668,10 +2678,10 @@ def compare(
         )
     except ValueError as e:
         # e.g. a corrupt fingerprint (disk rot) — report cleanly, no traceback.
-        err_console.print(f"[red]Error:[/red] {_display(str(e))}")
+        _error_print(str(e))
         raise typer.Exit(code=1) from e
     if not comparison:
-        err_console.print("[red]Error:[/red] One or both snippets could not be found.")
+        _error_print("One or both snippets could not be found.")
         raise typer.Exit(code=1)
 
     if state.format in ("json", "csv"):
@@ -2713,7 +2723,7 @@ def compare(
     snip1 = snippet_get(state.session, resolved1)
     snip2 = snippet_get(state.session, resolved2)
     if snip1 is None or snip2 is None:
-        err_console.print("[red]Error:[/red] One or both snippets could not be found.")
+        _error_print("One or both snippets could not be found.")
         raise typer.Exit(code=1)
     diff = list(
         difflib.unified_diff(
@@ -2783,7 +2793,7 @@ def backup(
     try:
         result = db_backup(state.session, directory, keep=keep)
     except (ValueError, OSError) as e:
-        err_console.print(f"[red]Error:[/red] Backup failed: {_display(str(e))}")
+        _error_print(f"Backup failed: {e!s}")
         raise typer.Exit(code=1) from e
     if state.format in ("json", "csv"):
         _echo_format(result)
@@ -2863,7 +2873,7 @@ def restore(
     try:
         result = db_restore(state.session, backup_path, dest)
     except (ValueError, OSError) as e:
-        err_console.print(f"[red]Error:[/red] Restore failed: {_display(str(e))}")
+        _error_print(f"Restore failed: {e!s}")
         raise typer.Exit(code=1) from e
     # db_restore closed the old session/engine and rebuilt them; rebind
     # state.session so the atexit closer does not touch a dead session.
@@ -2913,7 +2923,7 @@ def merge(
     result = db_merge(state.session, source_path)
 
     if "error" in result:
-        err_console.print(f"[red]Error:[/red] {_display(str(result['error']))}")
+        _error_print(str(result["error"]))
         raise typer.Exit(code=1)
 
     if state.format in ("json", "csv"):
@@ -3020,7 +3030,7 @@ def collection_create_cmd(
         col = collection_create(state.session, name, description)
     except ValueError as e:
         logger.error("Could not create collection %r: %s", name, e)
-        err_console.print(f"[red]Error:[/red] {_display(str(e))}")
+        _error_print(str(e))
         raise typer.Exit(code=1) from e
     except SQLAlchemyError as e:
         # Driver text carries the SQL statement and its bind parameters, which
@@ -3295,7 +3305,7 @@ def config_set_cmd(
     try:
         new_config = update_config(key, typed_value)
     except OSError as e:
-        err_console.print(f"[red]Error:[/red] cannot write the config file: {_display(str(e))}")
+        _error_print(f"cannot write the config file: {e!s}")
         raise typer.Exit(code=1) from e
     _echo(f"[green]✓[/green] Set [bold]{_display(key)}[/bold] to {_display(str(new_config[key]))}")
     state.config.update(new_config)
@@ -3315,7 +3325,7 @@ def config_unset_cmd(
     try:
         new_config = remove_config_key(key)
     except OSError as e:
-        err_console.print(f"[red]Error:[/red] cannot write the config file: {_display(str(e))}")
+        _error_print(f"cannot write the config file: {e!s}")
         raise typer.Exit(code=1) from e
     _echo(f"[green]✓[/green] Unset [bold]{_display(key)}[/bold], returning to default.")
     state.config.update(new_config)

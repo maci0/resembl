@@ -27,6 +27,74 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 _CLI_COMMAND = cli.app
 
 
+class _ReversedCompletionPool:
+    """Holds work pending; ``wait_latest`` finishes the newest first.
+
+    ``submit`` only records; the patched ``wait`` runs the real worker
+    for the latest pending future on every call, exactly as the
+    window-refill fake in ``tests/test_cli_extended.py`` does.
+    """
+
+    def __init__(self) -> None:
+        from collections.abc import Callable
+        from concurrent.futures import Future
+
+        self.pending: list[
+            tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
+        ] = []
+        self.submitted: list[tuple[str, int, int]] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def submit(self, fn, arg):
+        from concurrent.futures import Future
+
+        future: Future = Future()
+        self.pending.append((future, fn, arg))
+        self.submitted.append(arg)
+        return future
+
+
+def _reversed_completion_wait(
+    test: unittest.TestCase,
+    pools: list[_ReversedCompletionPool],
+    finished: list[str],
+    futures,
+    return_when: str,
+):
+    """Finish the newest in-flight future first; record its file stem.
+
+    ``pending`` never shrinks, and the newest entry is always in
+    ``futures`` (production submits before it waits), so walking it
+    backwards and stopping after ``len(futures)`` matches bounds the
+    scan to the in-flight window instead of every submission so far
+    (a full scan per call is O(n^2) over a 10k-file corpus).
+    """
+    from concurrent.futures import FIRST_COMPLETED
+
+    test.assertEqual(return_when, FIRST_COMPLETED)
+    test.assertEqual(len(pools), 1)
+    wanted = set(futures)
+    waiting: list[tuple] = []
+    seen: set = set()
+    for entry in reversed(pools[0].pending):
+        if entry[0] in wanted and entry[0] not in seen:
+            waiting.append(entry)
+            seen.add(entry[0])
+            if len(waiting) >= len(futures):
+                break
+    waiting.reverse()
+    future, fn, arg = next(entry for entry in reversed(waiting) if not entry[0].done())
+    future.set_result(fn(arg))
+    finished.append(os.path.basename(arg[0]))
+    done = {entry[0] for entry in waiting if entry[0].done()}
+    return done, {entry[0] for entry in waiting} - done
+
+
 class TestMain(unittest.TestCase):
     """Tests for the main entry point."""
 
@@ -358,9 +426,8 @@ class TestParallelImportRejectedFilesKeepOrder(unittest.TestCase):
 
     def test_parallel_import_rejected_files_match_sequential(self) -> None:
         import inspect
-        from collections.abc import Callable, Collection
-        from concurrent.futures import FIRST_COMPLETED, Future
-        from typing import Self
+        from collections.abc import Collection
+        from concurrent.futures import Future
 
         from sqlalchemy.orm import Session as _OrmSession
         from sqlmodel import Session as _Session
@@ -382,61 +449,18 @@ class TestParallelImportRejectedFilesKeepOrder(unittest.TestCase):
             ("s05.asm", b""),
         ]
 
-        class _ReversedCompletionPool:
-            """Holds work pending; ``wait_latest`` finishes the newest first."""
-
-            def __init__(self) -> None:
-                self.pending: list[
-                    tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
-                ] = []
-                self.submitted: list[tuple[str, int, int]] = []
-
-            def __enter__(self) -> Self:
-                return self
-
-            def __exit__(self, *exc: object) -> None:
-                return None
-
-            def submit(
-                self, fn: Callable[[tuple[str, int, int]], object], arg: tuple[str, int, int]
-            ) -> Future:
-                future: Future = Future()
-                self.pending.append((future, fn, arg))
-                self.submitted.append(arg)
-                return future
-
         pools: list[_ReversedCompletionPool] = []
         finished: list[str] = []
 
         def make_pool(*_args: object, **_kwargs: object) -> _ReversedCompletionPool:
-            pools.append(_ReversedCompletionPool())
-            return pools[-1]
+            pool = _ReversedCompletionPool()
+            pools.append(pool)
+            return pool
 
         def wait_latest(
             futures: Collection[Future], return_when: str
         ) -> tuple[set[Future], set[Future]]:
-            self.assertEqual(return_when, FIRST_COMPLETED)
-            self.assertEqual(len(pools), 1)
-            # Walking ``pending`` backwards mirrors the alias-order pool
-            # below: ``pending`` never shrinks, and the newest entry is
-            # always in ``futures`` (production submits before it waits),
-            # so stopping after ``len(futures)`` matches bounds the scan
-            # to the in-flight window instead of every submission so far.
-            wanted = set(futures)
-            waiting: list[tuple] = []
-            seen: set[Future] = set()
-            for entry in reversed(pools[0].pending):
-                if entry[0] in wanted and entry[0] not in seen:
-                    waiting.append(entry)
-                    seen.add(entry[0])
-                    if len(waiting) >= len(futures):
-                        break
-            waiting.reverse()
-            future, fn, arg = next(entry for entry in reversed(waiting) if not entry[0].done())
-            future.set_result(fn(arg))
-            finished.append(os.path.basename(arg[0]))
-            done = {entry[0] for entry in waiting if entry[0].done()}
-            return done, {entry[0] for entry in waiting} - done
+            return _reversed_completion_wait(self, pools, finished, futures, return_when)
 
         def snapshot(db_path: str) -> list[tuple[tuple[str, ...], str, bytes]]:
             engine = _create_engine(f"sqlite:///{db_path}")
@@ -569,9 +593,8 @@ class TestParallelImportAliasOrderAcrossFlush(unittest.TestCase):
     """
 
     def test_parallel_import_alias_merge_matches_sequential(self) -> None:
-        from collections.abc import Callable, Collection
-        from concurrent.futures import FIRST_COMPLETED, Future
-        from typing import Self
+        from collections.abc import Collection
+        from concurrent.futures import Future
 
         from sqlmodel import Session as _Session
         from sqlmodel import create_engine as _create_engine
@@ -595,71 +618,18 @@ class TestParallelImportAliasOrderAcrossFlush(unittest.TestCase):
         # both names land on the first row in submission order.
         padded_twin = duplicate_body + "; pad\n" * 64
 
-        class _ReversedCompletionPool:
-            """Holds work pending; ``wait_latest`` finishes the newest first.
-
-            ``submit`` only records; the patched ``wait`` below runs
-            the real worker for the latest pending future on every
-            call, exactly as the window-refill fake in
-            ``tests/test_cli_extended.py`` does.
-            """
-
-            def __init__(self) -> None:
-                self.pending: list[
-                    tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
-                ] = []
-                self.submitted: list[tuple[str, int, int]] = []
-
-            def __enter__(self) -> Self:
-                return self
-
-            def __exit__(self, *exc: object) -> None:
-                return None
-
-            def submit(
-                self, fn: Callable[[tuple[str, int, int]], object], arg: tuple[str, int, int]
-            ) -> Future:
-                future: Future = Future()
-                self.pending.append((future, fn, arg))
-                self.submitted.append(arg)
-                return future
-
         pools: list[_ReversedCompletionPool] = []
         finished: list[str] = []
 
         def make_pool(*_args: object, **_kwargs: object) -> _ReversedCompletionPool:
-            pools.append(_ReversedCompletionPool())
-            return pools[-1]
+            pool = _ReversedCompletionPool()
+            pools.append(pool)
+            return pool
 
         def wait_latest(
             futures: Collection[Future], return_when: str
         ) -> tuple[set[Future], set[Future]]:
-            self.assertEqual(return_when, FIRST_COMPLETED)
-            self.assertEqual(len(pools), 1)
-            # ``pending`` never shrinks, so scanning it per call made
-            # this O(n^2) over the 10k-file corpus (one full scan per
-            # wait). The in-flight window is ``max(jobs * 4, 16)``
-            # (16 here), so walking ``pending`` backwards stopping at
-            # the first ``len(futures)`` matches finds newest-first
-            # work over the window alone: the newest pending entry is
-            # always in ``futures`` (production submits before it
-            # waits), so the walk visits only that window.
-            wanted = set(futures)
-            waiting: list[tuple] = []
-            seen: set[Future] = set()
-            for entry in reversed(pools[0].pending):
-                if entry[0] in wanted and entry[0] not in seen:
-                    waiting.append(entry)
-                    seen.add(entry[0])
-                    if len(waiting) >= len(futures):
-                        break
-            waiting.reverse()
-            # ``waiting`` is in submission order; finish newest first.
-            future, fn, arg = next(entry for entry in reversed(waiting) if not entry[0].done())
-            future.set_result(fn(arg))
-            finished.append(os.path.basename(arg[0]))
-            done = {entry[0] for entry in waiting if entry[0].done()}
-            return done, {entry[0] for entry in waiting} - done
+            return _reversed_completion_wait(self, pools, finished, futures, return_when)
 
         def snapshot(db_path: str) -> list[tuple[str, tuple[str, ...], str, bytes]]:
             from sqlalchemy.orm import Session as _OrmSession

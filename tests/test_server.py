@@ -3339,21 +3339,18 @@ class TestStatelessServe(unittest.TestCase):
         with patch.dict(os.environ, {"RESEMBL_NOW": "2026-01-01T00:00:00Z"}):
             status, payload = self._get_status(port, "/health")
             self.assertEqual(status, 200)
-            self.assertTrue(math.isfinite(payload["uptime_seconds"]))
-            self.assertGreaterEqual(payload["uptime_seconds"], 0.0)
+            # Pinned clock: ``uptime_seconds`` is omitted, not shipped as
+            # a false 0.0 -- the ``clock`` marker names why (see the
+            # stateless branch in ``_handle_health``).
+            self.assertNotIn("uptime_seconds", payload)
+            self.assertEqual(payload["clock"], "pinned (durations read 0.0)")
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=10) as response:
                 metrics_body = response.read().decode()
-            uptime_line = next(
-                line
-                for line in metrics_body.splitlines()
-                if line.startswith("resembl_server_uptime_seconds ")
-            )
-            # ``float("inf") >= 0.0`` passes, so finiteness needs its
-            # own assert: an ``inf`` gauge is the poisoned reading
-            # ``uptime_seconds`` exists to refuse.
-            uptime_value = float(uptime_line.rsplit(" ", 1)[1])
-            self.assertTrue(math.isfinite(uptime_value))
-            self.assertGreaterEqual(uptime_value, 0.0)
+            # Same omission on the metrics side: no uptime sample under a
+            # pinned clock, and the pinned gauge names the mode instead
+            # of rendering a false 0.000.
+            self.assertNotIn("\nresembl_server_uptime_seconds ", "\n" + metrics_body)
+            self.assertIn("resembl_clock_pinned 1", metrics_body)
         status, _ = self._get_status(port, "/scheme")
         self.assertEqual(status, 200)
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=10) as response:
