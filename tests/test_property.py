@@ -248,6 +248,117 @@ class TestPropertyMinHash(unittest.TestCase):
         self.assertEqual(m1.jaccard(m2), 1.0)
 
 
+class TestPropertyMinHashTemplate(unittest.TestCase):
+    """Template-cloned ``minhash_new`` lanes equal a fresh ``MinHash``.
+
+    ``minhash_new`` clones a cached template instead of drawing
+    permutations per call; the contract is byte-identical lanes to a
+    fresh ``MinHash(seed=MINHASH_SEED)`` through both the scalar
+    ``update`` and the batched ``update_batch`` lanes, at odd and
+    boundary widths.  A shared ``hashvalues`` array, a wrong-seed
+    redraw, or a truncated copy survives one fold but fails here:
+    the pristine-sentinel and in-place-write checks run on a fresh
+    clone before any fold (a fold rebinds ``hashvalues``, hiding
+    aliasing), and the permutation arrays must be distinct objects
+    with non-collapsed lanes so the compare cannot pass vacuously.
+    """
+
+    def test_minhash_new_template_lanes_match_fresh_draw(self) -> None:
+        """Cloned lanes, batched lanes and template isolation match fresh."""
+        import threading
+
+        from resembl.minhash import MinHash
+        from resembl.scoring import MINHASH_SEED, minhash_new
+
+        items = [b"", b"\xff" * 32, b"MOV EAX, 1", b"cpuid", b"MOV EAX, 1"]
+        for num_perm in (2, 3, 97, 128, 4096):
+            with self.subTest(num_perm=num_perm):
+                template_clone = minhash_new(num_perm)
+                fresh = MinHash(num_perm=num_perm, seed=MINHASH_SEED)
+                self.assertNotEqual(
+                    template_clone.permutations[0].tolist(),
+                    template_clone.permutations[1].tolist(),
+                    f"num_perm={num_perm}: permutation lanes collapsed; check vacuous",
+                )
+                batched = minhash_new(num_perm)
+                for item in items:
+                    template_clone.update(item)
+                    fresh.update(item)
+                batched.update_batch(items)
+                self.assertEqual(
+                    template_clone.digest().tolist(),
+                    fresh.digest().tolist(),
+                    f"num_perm={num_perm}: minhash_new scalar fold diverged from fresh",
+                )
+                self.assertEqual(
+                    batched.digest().tolist(),
+                    fresh.digest().tolist(),
+                    f"num_perm={num_perm}: minhash_new batch fold diverged from fresh",
+                )
+                self.assertEqual(
+                    template_clone.permutations[0].tolist(),
+                    fresh.permutations[0].tolist(),
+                    f"num_perm={num_perm}: permutation-a lanes diverged",
+                )
+                self.assertEqual(
+                    template_clone.permutations[1].tolist(),
+                    fresh.permutations[1].tolist(),
+                    f"num_perm={num_perm}: permutation-b lanes diverged",
+                )
+                # Template isolation, checked before any fold on the
+                # pristine clone: an aliased clone folds by rebinding
+                # ``hashvalues``, so identity after a fold would hide
+                # the sharing.  The in-place write must not move the
+                # template or any later clone.
+                pristine = minhash_new(num_perm)
+                self.assertEqual(
+                    pristine.digest().tolist(),
+                    [2**32 - 1] * num_perm,
+                    f"num_perm={num_perm}: template mutated through a clone",
+                )
+                fresh_clone = minhash_new(num_perm)
+                fresh_clone.hashvalues[0] = 0
+                perm_a, perm_b = fresh_clone.permutations
+                pristine_a, pristine_b = pristine.permutations
+                self.assertIsNot(perm_a, pristine_a)
+                self.assertIsNot(perm_b, pristine_b)
+                after_write = minhash_new(num_perm)
+                self.assertEqual(
+                    after_write.digest().tolist(),
+                    [2**32 - 1] * num_perm,
+                    f"num_perm={num_perm}: in-place write through a clone moved template",
+                )
+                # Concurrent folds on one clone must compose to the
+                # sequential digest: the per-lane minimum is
+                # commutative, so a lost update (snapshot straddle)
+                # shows as a diverged lane, never as a reordering.
+                shared = minhash_new(num_perm)
+                sequential = MinHash(num_perm=num_perm, seed=MINHASH_SEED)
+                disjoint: list[list[bytes]] = [
+                    [f"lane{lane}-{i}".encode() for i in range(40)] for lane in range(4)
+                ]
+                for group in disjoint:
+                    for value in group:
+                        sequential.update(value)
+
+                def _fold(group: list[bytes], target: MinHash) -> None:
+                    for value in group:
+                        target.update(value)
+
+                threads = [
+                    threading.Thread(target=_fold, args=(group, shared)) for group in disjoint
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+                self.assertEqual(
+                    shared.digest().tolist(),
+                    sequential.digest().tolist(),
+                    f"num_perm={num_perm}: concurrent folds diverged from sequential",
+                )
+
+
 class TestPropertyUpdateBatch(unittest.TestCase):
     """Randomized parity: NumPy ``update_batch`` lanes equal scalar ``update``.
 

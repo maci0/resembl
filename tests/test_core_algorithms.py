@@ -1448,6 +1448,171 @@ class TestBandedReindexExactness(unittest.TestCase):
                 engine.dispose()
 
 
+class TestBandedReindexAtCapExactness(unittest.TestCase):
+    """Bands at the in-flight cap apply in submission order, not completion.
+
+    ``db_reindex(jobs>1)`` keeps ``jobs * 2`` bands in flight; a sibling
+    pin completes every band at submit time in order, so a consumer
+    that applied completions instead of the oldest band cannot be
+    caught there.  This pin holds each band pending and finishes the
+    newest first (reverse completion within each window) while running
+    the real ``_reindex_prepare`` worker, over more bands than the cap
+    (13 rows / batch 2 / jobs 2 = 7 bands, cap 4) so refills run too.
+    Destinations start as noise over distinct expected blobs, every
+    band must be submitted exactly once in keyset order, and the pool
+    must be built at ``jobs`` -- a silent sequential fallback compares
+    the one-thread code with itself and fails the submission count.
+    """
+
+    def test_banded_reindex_at_cap_applies_bands_in_submission_order(self):
+        """Drive real ``db_reindex`` at cap through a reverse-completion pool."""
+        import concurrent.futures  # pylint: disable=import-outside-toplevel
+        import json  # pylint: disable=import-outside-toplevel
+        from collections.abc import Callable  # pylint: disable=import-outside-toplevel
+        from unittest.mock import patch  # pylint: disable=import-outside-toplevel
+
+        from sqlmodel import Session, SQLModel, create_engine, select
+
+        from resembl.core import _reindex_prepare, db_reindex, snippet_prepare
+        from resembl.models import Snippet
+        from resembl.scoring import code_create_minhash, minhash_pack
+
+        class _ReverseCompletionFuture(concurrent.futures.Future):
+            """Future that finishes later siblings before answering its own result."""
+
+            def __init__(self, pool: object, index: int) -> None:
+                super().__init__()
+                self._pool = cast("_ReverseCompletionPool", pool)
+                self._index = index
+
+            def result(self, timeout: float | None = None) -> object:  # type: ignore[override]
+                self._pool.finish_through(self._index)
+                return super().result(timeout)
+
+        class _ReverseCompletionPool(concurrent.futures.ProcessPoolExecutor):
+            """Pool stand-in: work runs lazily, newest pending band first."""
+
+            # pylint: disable=arguments-differ,super-init-not-called,unused-argument
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                self.requested_workers: object = kwargs.get("max_workers")
+                self.pending: list[
+                    tuple[_ReverseCompletionFuture, Callable[..., object], tuple[object, ...]]
+                ] = []
+                self.submitted: list[object] = []
+                self.finished: list[int] = []
+
+            def submit(
+                self, fn: Callable[..., object], *args: object, **kwargs: object
+            ) -> concurrent.futures.Future:
+                self.submitted.append(args[0] if args else None)
+                future = _ReverseCompletionFuture(self, len(self.pending))
+                self.pending.append((future, fn, args))
+                return future
+
+            def finish_one(self, entry: int) -> None:
+                future, fn, args = self.pending[entry]
+                if future.done():
+                    return
+                self.finished.append(entry)
+                try:
+                    value = fn(*args)
+                except BaseException as exc:  # pylint: disable=broad-exception-caught
+                    future.set_exception(exc)
+                else:
+                    future.set_result(value)  # type: ignore[arg-type]
+
+            def finish_through(self, index: int) -> None:
+                """Finish every band up to *index*, newest first (reverse order)."""
+                for entry in range(len(self.pending) - 1, index - 1, -1):
+                    self.finish_one(entry)
+
+            def shutdown(self, wait: bool = True, **kwargs: object) -> None:
+                return None
+
+            # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
+        num_rows, batch_size, jobs = 13, 2, 2
+        self.assertGreaterEqual(
+            -(-num_rows // batch_size),
+            2 * jobs,
+            "fixture never reaches the in-flight cap; cap path untested",
+        )
+        codes = [
+            "\n".join(
+                [f"mov eax, {j % (i % 7 + 3)}" for j in range(12)]
+                + [f"op_{i % 11} reg{j}" for j in range(i % 13)]
+                + [f"extra_{i} eax"]
+            )
+            for i in range(num_rows)
+        ]
+        expected_by_code = {code: minhash_pack(code_create_minhash(code)) for code in codes}
+        self.assertEqual(
+            len(set(expected_by_code.values())),
+            num_rows,
+            "distinctness collapsed; byte compare would be vacuous",
+        )
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            noise = b"noise-not-a-fingerprint"
+            expected: dict[str, bytes] = {}
+            for index, code in enumerate(codes):
+                item = snippet_prepare(f"cap_{index}", code, 3)
+                self.assertIsNotNone(item, "snippet_prepare rejected a fixture code")
+                assert item is not None
+                checksum, name, stored_code = item[0], item[1], item[2]
+                session.add(
+                    Snippet(
+                        checksum=checksum,
+                        names=json.dumps([name]),
+                        code=stored_code,
+                        minhash=noise,
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+                expected[checksum] = expected_by_code[code]
+            session.commit()
+            ordered_rows = list(session.exec(select(Snippet).order_by(Snippet.checksum)).all())
+            seq_codes = [row.code for row in ordered_rows]
+            self.assertEqual(
+                _reindex_prepare((seq_codes, 3, 128)),
+                [expected[row.checksum] for row in ordered_rows],
+                "sequential worker already diverges; cap check would be vacuous",
+            )
+            pool = _ReverseCompletionPool(max_workers=jobs)
+            with patch(
+                "concurrent.futures.ProcessPoolExecutor",
+                lambda *a, **k: pool,
+            ):
+                result = db_reindex(session, batch_size=batch_size, jobs=jobs)
+            self.assertIsNone(result.get("error"), result)
+            self.assertEqual(pool.requested_workers, jobs, "banded shape named here never ran")
+            self.assertEqual(len(pool.submitted), 7, "every band must submit exactly once")
+            submitted_codes: list[str] = []
+            for job in pool.submitted:
+                self.assertIsInstance(job, tuple)
+                assert isinstance(job, tuple) and len(job) == 3, f"malformed band job: {job!r}"
+                submitted_codes.extend(job[0])
+            self.assertEqual(submitted_codes, seq_codes)
+            self.assertTrue(pool.finished, "fake pool never finished a job")
+            self.assertNotEqual(
+                pool.finished,
+                sorted(pool.finished),
+                "fake pool never reordered completions; ordering check vacuous",
+            )
+            self.assertEqual(result["num_reindexed"], num_rows)
+            session.expire_all()
+            stored = dict(session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+            self.assertEqual(
+                stored,
+                expected,
+                "cap-shaped reindex bytes diverged from one-thread order",
+            )
+            self.assertNotIn(noise, stored.values())
+        engine.dispose()
+
+
 class TestSimilarityEstimateLanes(unittest.TestCase):
     """Pairwise NumPy lanes equal the exact rational mean, bit-for-bit.
 
