@@ -2941,6 +2941,46 @@ class TestScoreEndpoints(_ServeTestCase):
         # repr round-trips it, so equality is exact, not to 7 places.
         self.assertEqual(text_only["scores"][0], float(fuzz.ratio(source, other)))
 
+    def test_score_extreme_weight_snap_matches_scalar_hybrid_bits(self):
+        """Endpoint snap at extreme weights equals ``score_hybrid`` bits.
+
+        ``_score_one`` snaps a perfect match (``jaccard == 1`` and
+        ``levenshtein == 100``) to exactly 100.0 -- without it a perfect
+        match at a weight like 0.00011 ships 99.99999999999999 from the
+        inline ``(jaccard*100*weight) + (lev*(1-weight))`` sum.  Each
+        reply score is compared bit-for-bit against ``score_hybrid`` of
+        the same jaccard/ratio floats (JSON repr round-trips float64),
+        never against the endpoint snap itself.
+        """
+        import struct
+
+        from rapidfuzz import fuzz
+
+        from resembl.scoring import (
+            code_create_minhash,
+            minhash_jaccard,
+            minhash_pack,
+            score_hybrid,
+        )
+
+        port = self._start_server()
+        source = self._stored(1).code
+        packed = minhash_pack(code_create_minhash(source))
+        jaccard = minhash_jaccard(packed, packed)
+        ratio = float(fuzz.ratio(source, source))
+        for weight in (0.00011, 0.5, 1.0):
+            with self.subTest(weight=weight):
+                reply = _post_json(
+                    port,
+                    "/score",
+                    {"source": source, "candidates": [source], "jaccard_weight": weight},
+                )
+                expected = score_hybrid(jaccard, ratio, weight)
+                self.assertEqual(
+                    struct.pack(">d", reply["scores"][0]),
+                    struct.pack(">d", expected),
+                )
+
     def test_score_scores_a_blank_candidate_zero_or_prunes_it(self):
         port = self._start_server()
         source = self._stored(1).code

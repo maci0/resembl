@@ -961,6 +961,42 @@ class TestDBCoreFunctions(_IsolatedDBTest):
         got = db_calculate_average_similarity(self.session, sample_size=1000)
         self.assertEqual(struct.pack(">d", got), struct.pack(">d", expected))
 
+    def test_minhash_object_jaccard_lanes_match_scalar_count_bits(self):
+        """Object MinHash lane bits equal the scalar equality count.
+
+        ``MinHash.jaccard`` counts equal lanes over either a numpy
+        ``count_nonzero`` reduction or the pure-Python oracle loop and
+        divides once. At odd permutation counts (1, 97) a float32 or
+        blocked reduction would round the quotient differently, so
+        compare the float64 bits (``struct.pack``) against
+        ``float(Fraction(count, perm))`` with the count taken by direct
+        integer comparison -- never via a float round-trip. Small-domain
+        lanes force ties so a one-lane drift moves the quotient at 97.
+        """
+        import random
+        from fractions import Fraction
+
+        from resembl.minhash import MinHash
+
+        rng = random.Random(11)
+        for perm in (1, 97, 128):
+            with self.subTest(perm=perm):
+                left_values = [rng.randrange(4) for _ in range(perm)]
+                right_values = [rng.randrange(4) for _ in range(perm)]
+                left = MinHash(hashvalues=left_values)
+                right = MinHash(hashvalues=right_values)
+                count = sum(a == b for a, b in zip(left_values, right_values, strict=True))
+                self.assertTrue(0 < count < perm or perm == 1)
+                expected = float(Fraction(count, perm))
+                self.assertEqual(
+                    struct.pack(">d", left.jaccard(right)),
+                    struct.pack(">d", expected),
+                )
+                self.assertEqual(
+                    struct.pack(">d", right.jaccard(left)),
+                    struct.pack(">d", expected),
+                )
+
 
 class TestSnippetCoreFunctions(_IsolatedDBTest):
     """Tests for core snippet functions."""
