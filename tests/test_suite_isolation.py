@@ -122,11 +122,12 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             # a Go-driving workflow must name the shipped level.
             shipped = {"GOAMD64": "v1", "GOARM64": "v8.0", "GOEXPERIMENT": '""'}
             for _indent, var, value in _GO_ASSIGN_RE.findall(text):
-                with self.subTest(workflow=workflow.name, assignment=f"{var}={value.strip()}"):
+                stripped_value = value.strip()
+                with self.subTest(workflow=workflow.name, assignment=f"{var}={stripped_value}"):
                     self.assertEqual(
-                        value.strip(),
+                        stripped_value,
                         shipped[var],
-                        f"{workflow.name}: {var}={value.strip()!r} widens the shipped level",
+                        f"{workflow.name}: {var}={stripped_value!r} widens the shipped level",
                     )
             # Every job that drives Go must itself or its workflow
             # carry all three pins before its go/make-service steps:

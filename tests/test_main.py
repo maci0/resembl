@@ -232,13 +232,14 @@ class TestParallelImportMatchesSequential(unittest.TestCase):
                         witness_log.exists(),
                         "pool witness missing: no interpreter recorded a start, so no worker ran",
                     )
+                    worker_pid = str(os.getpid())
                     worker_pids = {
                         pid
                         for line in witness_log.read_text(encoding="utf-8").splitlines()
-                        for parts in [line.split()]
-                        if len(parts) == 2
-                        for pid, ppid in [parts]
-                        if ppid != str(os.getpid())
+                        for fields in [line.split()]
+                        if len(fields) == 2
+                        for pid, ppid in [fields]
+                        if ppid != worker_pid
                     }
                     self.assertTrue(
                         worker_pids,
@@ -402,13 +403,14 @@ class TestParallelImportBandEdges(unittest.TestCase):
             f"pool witness missing at {witness_log}: no interpreter "
             "recorded a start, so no worker ran",
         )
+        worker_pid = str(os.getpid())
         worker_pids = {
             pid
             for line in witness_log.read_text(encoding="utf-8").splitlines()
-            for parts in [line.split()]
-            if len(parts) == 2
-            for pid, ppid in [parts]
-            if ppid != str(os.getpid())
+            for fields in [line.split()]
+            if len(fields) == 2
+            for pid, ppid in [fields]
+            if ppid != worker_pid
         }
         self.assertTrue(
             worker_pids,

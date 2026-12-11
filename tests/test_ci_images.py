@@ -346,11 +346,12 @@ class CiImagePinTests(unittest.TestCase):
                         # indent carrying ``- label`` are the labels.
                         indent = len(line) - len(line.lstrip())
                         for following in lines[idx + 1 :]:
-                            if not following.strip():
+                            stripped_following = following.strip()
+                            if not stripped_following:
                                 continue
                             if len(following) - len(following.lstrip()) <= indent:
                                 break
-                            item = following.strip()
+                            item = stripped_following
                             if item.startswith("- "):
                                 label = item[2:].strip().strip("'\"")
                                 self.assertRegex(
@@ -458,8 +459,9 @@ class CiImagePinTests(unittest.TestCase):
             "--target-cpu=native\n",
             "-march=native_x\n",
         ):
-            with self.subTest(widened=widened.strip()):
-                self.assertIsNotNone(wide_level.search(widened), widened.strip())
+            stripped_widened = widened.strip()
+            with self.subTest(widened=stripped_widened):
+                self.assertIsNotNone(wide_level.search(widened), stripped_widened)
         for shipped in (
             "GOAMD64=v1\n",
             "GOAMD64: v1\n",
@@ -472,8 +474,9 @@ class CiImagePinTests(unittest.TestCase):
             "GOEXPERIMENT= GOFLAGS=-mod=readonly go build ./...\n",
             "GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build ./...\n",
         ):
-            with self.subTest(shipped=shipped.strip()):
-                self.assertIsNone(wide_level.search(shipped), shipped.strip())
+            stripped_shipped = shipped.strip()
+            with self.subTest(shipped=stripped_shipped):
+                self.assertIsNone(wide_level.search(shipped), stripped_shipped)
         # The shipped pins must be present, not merely not-wide: a
         # dropped pin reopens the ambient-env widening above while
         # this check stays green. The Dockerfile ENV, both
@@ -1103,11 +1106,12 @@ class CiImagePinTests(unittest.TestCase):
         """
 
         def patterns(path: Path) -> set[str]:
-            return {
-                line.strip()
-                for line in _cached_text(path).splitlines()
-                if line.strip() and not line.lstrip().startswith("#")
-            }
+            result: set[str] = set()
+            for line in _cached_text(path).splitlines():
+                stripped = line.strip()
+                if stripped and not line.lstrip().startswith("#"):
+                    result.add(stripped)
+            return result
 
         root = patterns(_ROOT / ".dockerignore")
         service = patterns(_ROOT / "service" / ".dockerignore")
