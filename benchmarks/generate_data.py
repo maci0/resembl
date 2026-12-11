@@ -1,9 +1,13 @@
 """Utility script to generate random assembly files for testing."""
 
 import argparse
+import contextlib
+import functools
 import os
 import random
 import sys
+import tempfile
+import time
 
 # --- Configuration ---
 DEFAULT_NUM_FILES = 1000
@@ -31,29 +35,50 @@ _UNARY_OPS = ("inc", "dec", "neg")
 _block_generators: list = []
 
 
-def get_random_operand(size: int = 32) -> str:
-    """Returns a random operand (register, memory, or immediate)."""
-    rand = random.random()
+def get_random_operand(size: int = 32, rng: random.Random | None = None) -> str:
+    """Returns a random operand (register, memory, or immediate).
+
+    Draws from *rng* when given (the per-file stream _generate_one
+    builds), else from the module RNG.  Threading the stream through
+    keeps concurrent generation in threads -- and reused pool workers --
+    from interleaving draws on the one process-wide generator: the
+    module RNG is shared mutable state with no lock, and random.Random
+    draws are not atomic, so two builders racing it produce files no
+    seed can reproduce and, when a seed is set, files whose content
+    depends on scheduling instead of on seed + index.
+    """
+    if rng is None:
+        # Unseeded direct callers keep the historical module-RNG stream;
+        # _generate_one always passes its per-file stream explicitly.
+        rng = _module_rng()
+    rand = rng.random()
     if rand < 0.6:  # 60% chance of a register
-        return random.choice(REGISTERS_32 if size == 32 else REGISTERS_8)
+        return rng.choice(REGISTERS_32 if size == 32 else REGISTERS_8)
     if rand < 0.9:  # 30% chance of a memory operand
-        base_reg = random.choice(REGISTERS_32)
-        offset = random.randint(4, 256)
+        base_reg = rng.choice(REGISTERS_32)
+        offset = rng.randint(4, 256)
         prefix = "dword" if size == 32 else "byte"
         return f"{prefix} [{base_reg}+{offset:#x}]"
     # 10% chance of an immediate value
-    return f"{random.randint(0, 0xFFFF):#x}"
+    return f"{rng.randint(0, 0xFFFF):#x}"
+
+
+def _module_rng() -> random.Random:
+    """Return the module-level random generator as a Random."""
+    return random._inst  # pylint: disable=protected-access
 
 
 # --- Code Block Generators ---
 
 
-def generate_arithmetic_block(num_instructions: int) -> list[str]:
+def generate_arithmetic_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random arithmetic operations."""
+    if rng is None:
+        rng = _module_rng()
     lines = ["; --- Arithmetic Block ---"]
     append = lines.append
-    choice = random.choice
-    operand = get_random_operand
+    choice = rng.choice
+    operand = functools.partial(get_random_operand, rng=rng)
     for _ in range(num_instructions):
         op = choice(ARITHMETIC_OPS)
         if op in _UNARY_OPS:
@@ -63,13 +88,15 @@ def generate_arithmetic_block(num_instructions: int) -> list[str]:
     return lines
 
 
-def generate_bitwise_block(num_instructions: int) -> list[str]:
+def generate_bitwise_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random bitwise shift/rotate operations."""
+    if rng is None:
+        rng = _module_rng()
     lines = ["; --- Bitwise Block ---"]
     append = lines.append
-    choice = random.choice
-    randint = random.randint
-    operand = get_random_operand
+    choice = rng.choice
+    randint = rng.randint
+    operand = functools.partial(get_random_operand, rng=rng)
     for _ in range(num_instructions):
         op = choice(BITWISE_OPS)
         reg = operand()
@@ -78,47 +105,55 @@ def generate_bitwise_block(num_instructions: int) -> list[str]:
     return lines
 
 
-def generate_stack_block(num_instructions: int) -> list[str]:
+def generate_stack_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random stack operations."""
+    if rng is None:
+        rng = _module_rng()
     lines = ["; --- Stack Manipulation ---"]
     append = lines.append
-    choice = random.choice
-    operand = get_random_operand
+    choice = rng.choice
+    operand = functools.partial(get_random_operand, rng=rng)
     for _ in range(num_instructions):
         op = choice(STACK_OPS)
         append(f"    {op} {operand()}")
     return lines
 
 
-def generate_data_block(num_instructions: int) -> list[str]:
+def generate_data_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random data movement operations."""
+    if rng is None:
+        rng = _module_rng()
     lines = ["; --- Data Movement ---"]
     append = lines.append
-    choice = random.choice
-    operand = get_random_operand
+    choice = rng.choice
+    operand = functools.partial(get_random_operand, rng=rng)
     for _ in range(num_instructions):
         op = choice(DATA_OPS)
         append(f"    {op} {operand()}, {operand()}")
     return lines
 
 
-def generate_control_flow_block(label_id: str, function_names: list[str]) -> list[str]:
+def generate_control_flow_block(
+    label_id: str, function_names: list[str], rng: random.Random | None = None
+) -> list[str]:
     """Generates a conditional jump block."""
+    if rng is None:
+        rng = _module_rng()
     lines = ["; --- Control Flow Block ---"]
-    op = random.choice(TEST_OPS)
-    lines.append(f"    {op} {get_random_operand()}, {get_random_operand()}")
-    jump_op = random.choice(CONDITIONAL_JUMPS)
+    op = rng.choice(TEST_OPS)
+    lines.append(f"    {op} {get_random_operand(rng=rng)}, {get_random_operand(rng=rng)}")
+    jump_op = rng.choice(CONDITIONAL_JUMPS)
     lines.append(f"    {jump_op} .label_{label_id}")
 
-    lines.extend(generate_arithmetic_block(random.randint(1, 2)))
+    lines.extend(generate_arithmetic_block(rng.randint(1, 2), rng))
 
-    if random.random() < 0.5 and function_names:
-        lines.append(f"    call {random.choice(function_names)}")
+    if rng.random() < 0.5 and function_names:
+        lines.append(f"    call {rng.choice(function_names)}")
     else:
         lines.append(f"    jmp .end_{label_id}")
 
     lines.append(f".label_{label_id}:")
-    lines.extend(generate_data_block(1))
+    lines.extend(generate_data_block(1, rng))
     lines.append(f".end_{label_id}:")
     return lines
 
@@ -131,9 +166,6 @@ _block_generators = [
 ]
 
 
-# --- Main Generation Logic ---
-
-
 def _generate_one(args: tuple[str, int, int, str, int | None]) -> None:
     """Worker: generate and write a single function file.
 
@@ -142,23 +174,47 @@ def _generate_one(args: tuple[str, int, int, str, int | None]) -> None:
     the output is deterministic regardless of pool scheduling.
     """
     name, i, num_files, data_dir, seed = args
-    if seed is not None:
-        random.seed(seed + i)
-    function_names_sample = [f"generated_func_{random.randrange(num_files):04d}" for _ in range(20)]
+    # Per-file generator, not ``random.seed`` on the module RNG: pool
+    # workers are reused across files (spawn) and threads share the
+    # module RNG, so re-seeding it races any concurrent ``_generate_one``
+    # running in another thread of this process (a caller generation
+    # thread alongside the serial fallback, or two ``generate_files``
+    # calls in threads).  The block helpers below draw from the module
+    # ``random`` functions, so they must draw from this private stream
+    # instead while this file is built.
+    rng = random.Random(seed + i) if seed is not None else random.Random()
+    _generate_one_rng(rng, name, i, num_files, data_dir)
+
+
+def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, data_dir: str) -> None:
+    """Build one file's content from *rng* and publish it atomically.
+
+    Every draw comes from *rng* (never the module RNG), so concurrent
+    calls in threads or reused pool workers cannot interleave generator
+    state.  The file is written to a unique temp in the same directory
+    and ``os.replace``d onto its final name: an in-place ``open(..., "w")``
+    truncates the destination on open, so a reader (the timed ``import``,
+    a second generator) racing the write sees an empty or half-written
+    ``.asm``, and a crash mid-write leaves that truncated file behind
+    with the right name and the right count -- the count check in
+    :func:`generate_files` passes over corrupt content.  The rename
+    publishes complete content or none.
+    """
+    function_names_sample = [f"generated_func_{rng.randrange(num_files):04d}" for _ in range(20)]
 
     # --- Build the function body ---
     body = []
     append = body.append
     extend = body.extend
-    choice = random.choice
-    num_blocks = random.randint(3, 8)
+    choice = rng.choice
+    num_blocks = rng.randint(3, 8)
 
     for j in range(num_blocks):
-        if random.random() < 0.3:  # 30% chance of a control flow block
-            extend(generate_control_flow_block(f"{i}_{j}", function_names_sample))
+        if rng.random() < 0.3:  # 30% chance of a control flow block
+            extend(generate_control_flow_block(f"{i}_{j}", function_names_sample, rng))
         else:
             generator = choice(_block_generators)
-            extend(generator(random.randint(1, 3)))
+            extend(generator(rng.randint(1, 3), rng))
         append("")
 
     # --- Assemble the final file content ---
@@ -170,7 +226,7 @@ def _generate_one(args: tuple[str, int, int, str, int | None]) -> None:
         f"{name}:",
         "    push    ebp",
         "    mov     ebp, esp",
-        f"    sub     esp, {random.randint(4, 64)} ; Allocate stack space",
+        f"    sub     esp, {rng.randint(4, 64)} ; Allocate stack space",
         *body,
         "    mov     esp, ebp",
         "    pop     ebp",
@@ -184,11 +240,97 @@ def _generate_one(args: tuple[str, int, int, str, int | None]) -> None:
     # line (``"".isspace()`` is False, so emptiness is tested separately).
     # ``content`` holds single lines only, so the per-line test is exact.
     indented = ["    " + line if line and not line.isspace() else line for line in content]
-    with open(file_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(indented))
+    payload = "\n".join(indented)
+    # Unique temp (mkstemp is O_EXCL) in the target directory: two workers
+    # writing the same name (a pool fallback redoing a file a failed pool
+    # already wrote) publish complete content either way, instead of
+    # truncating each other's destination.  Same-directory keeps the
+    # rename on one filesystem (atomic).
+    fd, tmp_path = tempfile.mkstemp(dir=data_dir, prefix=f".{name}-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+        os.replace(tmp_path, file_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
-def generate_files(
+@contextlib.contextmanager
+def _data_dir_lock(data_dir: str):
+    """Hold an exclusive advisory lock on *data_dir* for one generation.
+
+    ``generate_files`` sweeps ``generated_func_*``, refuses on foreign
+    ``.asm`` files, writes ``num_files`` files and counts them -- all
+    assuming exclusive access to the directory.  Two concurrent
+    generations into one directory (two benchmark processes given the
+    same ``--data-dir``, or two callers in threads) interleave those
+    steps: both sweep, both write the same names, and the count check
+    reads the other's files (``wrote 19, expected 20`` while 20 land
+    anyway) or dies on ``os.makedirs`` racing ``os.path.exists``.
+    The lock is a sidecar file in the parent directory, never replaced,
+    so ``os.replace`` of data files cannot swap the inode out from
+    under it (the same pattern as ``resembl.config``'s config lock).
+    Bounded wait (30s, poll) like that lock: an unbounded flock wedges
+    forever behind a holder that never exits.  Platforms with neither
+    ``fcntl`` nor ``msvcrt`` fall back to unlocked, as there.
+
+    Yields ``True`` when the lock is held, ``False`` on the unlocked
+    fallback.
+    """
+    parent = os.path.dirname(os.path.abspath(data_dir))
+    os.makedirs(parent, exist_ok=True)
+    fd = os.open(os.path.join(parent, ".generate_data.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    locked = False
+    try:
+        try:
+            import fcntl
+
+            deadline = time.monotonic() + 30.0
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(
+                            f"timed out waiting to generate into {data_dir!r}: "
+                            "another generation holds it"
+                        ) from None
+                    time.sleep(0.05)
+        except ImportError:
+            try:
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
+                    os.lseek(fd, 0, os.SEEK_SET)
+                deadline = time.monotonic() + 30.0
+                while True:
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+                        locked = True
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"timed out waiting to generate into {data_dir!r}: "
+                                "another generation holds it"
+                            ) from None
+                        time.sleep(0.05)
+            except ImportError:
+                pass
+        yield locked
+    finally:
+        os.close(fd)
+
+
+def _generate_files_body(
     data_dir: str = DEFAULT_DATA_DIR,
     num_files: int = DEFAULT_NUM_FILES,
     jobs: int | None = None,
@@ -286,6 +428,22 @@ def generate_files(
             f"generation wrote {written} files into {data_dir}, expected {num_files}"
         )
     print(f"Successfully generated {num_files} new, more random assembly files in '{data_dir}/'")
+
+
+def generate_files(
+    data_dir: str = DEFAULT_DATA_DIR,
+    num_files: int = DEFAULT_NUM_FILES,
+    jobs: int | None = None,
+    seed: int | None = None,
+):
+    """Generate random assembly files in data_dir under an exclusive lock.
+
+    See :func:`_data_dir_lock`: concurrent generations into one
+    directory are serialized instead of interleaving sweep/write/count.
+    Refusals (bad counts, foreign files, short writes) are unchanged.
+    """
+    with _data_dir_lock(data_dir):
+        _generate_files_body(data_dir=data_dir, num_files=num_files, jobs=jobs, seed=seed)
 
 
 if __name__ == "__main__":

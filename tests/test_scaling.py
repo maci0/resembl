@@ -1015,11 +1015,24 @@ class TestIncrementalIndexSync(BaseScalingTest):
                 self.assertTrue(paused.wait(timeout=60), "build never reached its scan")
 
                 added = threading.Event()
+                add_errors: list[BaseException] = []
 
                 def add_late() -> None:
-                    with Session(engine) as session:
-                        snippet_add(session, "late", "mov ecx, 99\nret\n")
-                    added.set()
+                    # Unguarded, an exception here (e.g. SQLite locked past
+                    # its busy timeout while the rebuild holds the fence)
+                    # dies in this thread: ``added`` stays unset, so the
+                    # mid-scan assertion below passes for the wrong reason
+                    # and the failure surfaces later as a missing-row
+                    # mismatch with the real error only on stderr.  Capture
+                    # it like the builder's, and set ``added`` either way so
+                    # the join below cannot hang on a dead adder.
+                    try:
+                        with Session(engine) as session:
+                            snippet_add(session, "late", "mov ecx, 99\nret\n")
+                    except BaseException as exc:  # surfaced in the main thread
+                        add_errors.append(exc)
+                    finally:
+                        added.set()
 
                 adder = threading.Thread(target=add_late)
                 adder.start()
@@ -1035,6 +1048,7 @@ class TestIncrementalIndexSync(BaseScalingTest):
                 self.assertFalse(builder.is_alive(), "index build did not finish")
                 self.assertFalse(adder.is_alive(), "concurrent add did not finish")
                 self.assertEqual(build_errors, [])
+                self.assertEqual(add_errors, [])
 
                 with Session(engine) as session:
                     self.assertIsNotNone(lsh_meta_get(session))
@@ -2578,6 +2592,76 @@ class TestBenchmarkWorkload(BaseScalingTest):
                 generate_files(data_dir=tmp_dir, num_files=5, jobs=2, seed=1)
             self.assertIn("process pool unavailable", err.getvalue())
             self.assertEqual(len(os.listdir(tmp_dir)), 5)
+
+    def test_generation_seeded_output_ignores_scheduling(self):
+        """Seeded generation is per-file, not a race on the module RNG.
+
+        _generate_one used to random.seed(seed + index) the
+        process-wide generator and draw every block from it.  Pool
+        workers are processes, but the serial fallback and any threaded
+        caller share that one generator without a lock in one process:
+        two builders racing it interleave draws, so seeded output
+        depended on scheduling and two generate_files calls into one
+        directory interleaved sweep/write/count (one reporting
+        wrote 19, expected 20).  The per-file stream plus the
+        directory lock make both orders byte-identical to the serial
+        seeded run, and the atomic publish leaves no truncated or temp
+        .asm behind.
+        """
+        from benchmarks.generate_data import _generate_one, generate_files
+
+        with tempfile.TemporaryDirectory() as work:
+            serial_dir = os.path.join(work, "serial")
+            threaded_dir = os.path.join(work, "threaded")
+            generate_files(data_dir=serial_dir, num_files=20, jobs=1, seed=7)
+
+            # Same seeded files built concurrently in threads.
+            os.makedirs(threaded_dir)
+            args = [(f"generated_func_{i:04d}", i, 20, threaded_dir, 7) for i in range(20)]
+            barrier = threading.Barrier(20)
+            errors: list[BaseException] = []
+
+            def build_one(one_arg) -> None:
+                try:
+                    barrier.wait(timeout=30)
+                    _generate_one(one_arg)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            workers = [threading.Thread(target=build_one, args=(a,)) for a in args]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(timeout=60)
+                self.assertFalse(worker.is_alive())
+            self.assertEqual(errors, [])
+            for name in sorted(os.listdir(serial_dir)):
+                with open(os.path.join(serial_dir, name), encoding="utf-8") as handle:
+                    expected = handle.read()
+                with open(os.path.join(threaded_dir, name), encoding="utf-8") as handle:
+                    self.assertEqual(handle.read(), expected, name)
+            # Atomic publish: no temp files survive a completed build.
+            self.assertEqual([n for n in os.listdir(threaded_dir) if n.endswith(".tmp")], [])
+
+            # Two whole generations into one directory serialize on the
+            # directory lock instead of interleaving sweep/write/count.
+            shared_dir = os.path.join(work, "shared")
+            gen_errors: list[BaseException] = []
+
+            def generate() -> None:
+                try:
+                    generate_files(data_dir=shared_dir, num_files=20, jobs=1, seed=7)
+                except BaseException as exc:
+                    gen_errors.append(exc)
+
+            racers = [threading.Thread(target=generate) for _ in range(2)]
+            for racer in racers:
+                racer.start()
+            for racer in racers:
+                racer.join(timeout=60)
+                self.assertFalse(racer.is_alive())
+            self.assertEqual(gen_errors, [])
+            self.assertEqual(len(os.listdir(shared_dir)), 20)
 
 
 if __name__ == "__main__":

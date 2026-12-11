@@ -202,11 +202,21 @@ def main() -> None:
         **env,
         "PYTHONPATH": REPO_ROOT,
     }
+    # stderr to a temp file, not DEVNULL: a serve that dies at startup
+    # (bad cache dir, port taken) must leave its reason where the
+    # RuntimeError below can quote it.  DEVNULL discarded it and the
+    # benchmark reported only 'serve exited with N before its port
+    # file' -- an orphan diagnosis with the actual error thrown away.
+    # The file is unlinked on every exit path below; the child holds
+    # its own fd, so unlinking before join is safe on POSIX.
+    import tempfile
+
+    serve_err = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     serve_proc = subprocess.Popen(
         [sys.executable, "-m", "resembl.cli", "--quiet", "serve"],
         env=serve_env,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=serve_err,
     )
     try:
         from resembl.paths import cache_dir_get, server_port_allowed, server_port_path
@@ -226,8 +236,12 @@ def main() -> None:
             except OSError, ValueError:
                 pass
             if serve_proc.poll() is not None:
+                serve_err.flush()
+                serve_err.seek(0)
+                detail = serve_err.read().strip()
                 raise RuntimeError(
                     f"serve exited with {serve_proc.returncode} before its port file"
+                    + (f": {detail}" if detail else "")
                 )
             # Poll the port file on a doubling interval (0.1s up to 1s):
             # the file appears within the first second in practice, so
@@ -282,12 +296,20 @@ def main() -> None:
             f"({n_runs} runs, client startup included)"
         )
     finally:
+        # Join before the temp file closes: terminate() alone leaves a
+        # zombie until wait collects it, and on the timeout path the
+        # child must be reaped (kill + wait) or it outlives the
+        # benchmark holding the port file and the DB.  A second
+        # TimeoutExpired from the kill-wait is not swallowed: the
+        # child is unkillable then, and masking it would report a
+        # clean finish over a still-running serve.
         serve_proc.terminate()
         try:
             serve_proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             serve_proc.kill()
             serve_proc.wait(timeout=5)
+        serve_err.close()
 
     print("\n--- Reindex ---")
     t_reindex = run_command(["--quiet", "reindex", "--force"], env)
