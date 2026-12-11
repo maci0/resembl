@@ -1692,6 +1692,15 @@ def _snippet_primary_name(snippet: Snippet) -> str:
     return snippet.name_list[0] if snippet.name_list else f"snippet_{snippet.checksum[:16]}"
 
 
+#: Characters still needing a ``\\xNN`` escape once ``\\``, ``"``, ``\\r``,
+#: ``\\n`` and ``\\t`` have been rewritten: the remaining C0 controls, the
+#: C1 controls (U+007F-U+009F) and lone surrogates.  ``\\xNN`` in the
+#: replacement text cannot match it (the backslash precedes ``x``/``n``/
+#: ``r``/``t``, never a raw control), so the fast-path test on the escaped
+#: string and the slow-path test on the input agree.
+_YARA_REMAINING_SPECIALS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
 def _yara_string_escape(text: str) -> str:
     """Escape *text* for embedding in a quoted YARA string literal.
 
@@ -1705,6 +1714,13 @@ def _yara_string_escape(text: str) -> str:
     """
     escaped = text.replace("\\", "\\\\").replace('"', '\\"')
     escaped = escaped.replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+    # Fast path: ordinary snippet code (the overwhelming bulk of a YARA
+    # export) has nothing left to escape once the five rewrites above are
+    # done, and the per-character loop below cost ~65 ns/char against
+    # ~3 ns/char for this C regex scan.  Only text carrying a remaining
+    # control or a lone surrogate takes the loop.
+    if _YARA_REMAINING_SPECIALS.search(escaped) is None:
+        return escaped
     parts: list[str] = []
     for ch in escaped:
         code = ord(ch)

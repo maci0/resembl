@@ -876,7 +876,15 @@ def _has_lone_surrogate(text: str) -> bool:
     server must too — otherwise the same bytes mean two different things on
     two paths to the same corpus.
     """
-    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+    # A strict UTF-8 encode fails exactly on a lone surrogate half (every
+    # other code point is encodable), so the C encoder scans the whole
+    # string at ~0.5 ns/char where the per-character Python loop above
+    # cost ~39 ns/char; this runs on every text field of every request.
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
 
 
 def _query_field_error(query: object) -> str | None:
@@ -952,28 +960,105 @@ _SCHEME_PROBE = (
 #: Hex digits of the SHA-256 kept as the scheme id.
 _SCHEME_ID_HEX = 32
 
+#: Memoized probe fingerprints and scheme ids, keyed by the inputs that
+#: determine them.  The probe fingerprint depends only on ``normalize``,
+#: ``ngram_size`` and ``num_permutations`` (plus the module-level seed and
+#: weighting functions, which a test may patch), and the scheme id on the
+#: canonical fields.  Both are recomputed on every request that answers a
+#: ``scheme`` member (``/scheme``, ``/score``, ``/band-keys``); the probe
+#: lex + fingerprint cost ~0.6 ms against a whole warm find's ~1.4 ms, so
+#: re-deriving it per request was a large share of those endpoints' CPU.
+#: The caches are bounded (see ``_SCHEME_CACHE_MAX`` and the template
+#: cache's own cap): a client cycling parameters cannot grow process
+#: memory without limit, and no entry survives a seed/weighting change
+#: that empties the template cache (see ``_scheme_probe_packed``).
+_SCHEME_PROBE_CACHE: dict[tuple[bool, int, int], bytes] = {}
+_SCHEME_ID_CACHE: dict[str, str] = {}
+_SCHEME_CACHE_MAX = 128
+
+#: The seed the probe cache was keyed under.  A patched ``MINHASH_SEED``
+#: (tests do this; production never changes it) forks every fingerprint,
+#: so the caches are dropped whenever it differs.  ``None`` until the
+#: first probe is computed.  A patched shingle weighting (also test-only)
+#: changes the fingerprint without changing the seed, so the caches are
+#: keyed on the weighting function object as well: an unpatched call
+#: always resolves to the same function, a patched one to a different
+#: object, and either switch misses and recomputes.
+_SCHEME_PROBE_GENERATION: tuple[int, object] | None = None
+
+
+def _scheme_probe_packed(normalize: bool, ngram_size: int, num_perm: int) -> bytes:
+    """Return the packed probe fingerprint for these fingerprint inputs.
+
+    Memoized per ``(normalize, ngram_size, num_permutations)``: the probe
+    listing never changes, so the fingerprint is a pure function of the
+    three inputs, the process seed and the shingle weighting.  When the
+    seed or weighting changes, both caches are dropped instead of serving
+    ids computed under the old regime.
+    """
+    global _SCHEME_PROBE_GENERATION
+    from .scoring import _shingle_weight_tokens
+
+    generation = (MINHASH_SEED, _shingle_weight_tokens)
+    if generation != _SCHEME_PROBE_GENERATION:
+        _SCHEME_PROBE_CACHE.clear()
+        _SCHEME_ID_CACHE.clear()
+        _SCHEME_PROBE_GENERATION = generation
+    key = (normalize, ngram_size, num_perm)
+    packed = _SCHEME_PROBE_CACHE.get(key)
+    if packed is None:
+        tokens = code_tokenize(_SCHEME_PROBE, normalize=normalize)
+        packed = minhash_pack(minhash_from_tokens(tokens, ngram_size, num_perm))
+        if len(_SCHEME_PROBE_CACHE) >= _SCHEME_CACHE_MAX:
+            try:
+                _SCHEME_PROBE_CACHE.pop(next(iter(_SCHEME_PROBE_CACHE)))
+            except KeyError, StopIteration:
+                pass  # a concurrent thread evicted or cleared it first
+        _SCHEME_PROBE_CACHE[key] = packed
+    return packed
+
 
 def _scheme_id(canonical: str) -> str:
     """Return the id of the scheme whose fields are the JSON *canonical*.
-
-    Computed per request so a client cycling ``normalize``, ``bands`` and
-    ``rows`` cannot grow process memory with distinct cached parameter sets.
 
     The digest covers the fields and what they produce: the probe listing's
     packed fingerprint and, for a band layout, its band keys.  Two schemes
     share an id only when they name the same parameters and compute the same
     bytes from them.
+
+    Memoized on the canonical string (bounded, ``_SCHEME_CACHE_MAX``
+    entries) with the probe fingerprint memoized separately: the common
+    case is one parameter set repeated for the life of the process, and
+    the cache is keyed on the exact fields hashed, so a changed
+    ``version`` or ``seed`` field is a different key and never reuses an
+    id.  The id cache entry is dropped whenever the probe cache is
+    (see ``_scheme_probe_packed``), so a changed *weighting* under
+    identical fields recomputes here too.
     """
     fields = json.loads(canonical)
+    # Resolve the probe first: it owns generation invalidation (a seed or
+    # weighting change drops this cache), so a hit here is only served
+    # after that check has run for these fields.
+    packed = _scheme_probe_packed(
+        fields["normalize"], fields["ngram_size"], fields["num_permutations"]
+    )
+    cached = _SCHEME_ID_CACHE.get(canonical)
+    if cached is not None:
+        return cached
     num_perm = fields["num_permutations"]
-    tokens = code_tokenize(_SCHEME_PROBE, normalize=fields["normalize"])
-    packed = minhash_pack(minhash_from_tokens(tokens, fields["ngram_size"], num_perm))
     digest = hashlib.sha256(canonical.encode("utf-8"))
     digest.update(packed)
     if "bands" in fields:
         keys = band_buckets(packed, num_perm, fields["bands"], fields["rows"])
         digest.update(",".join(keys).encode("ascii"))
-    return digest.hexdigest()[:_SCHEME_ID_HEX]
+    scheme_id = digest.hexdigest()[:_SCHEME_ID_HEX]
+    if len(_SCHEME_ID_CACHE) >= _SCHEME_CACHE_MAX:
+        try:
+            _SCHEME_ID_CACHE.pop(next(iter(_SCHEME_ID_CACHE)))
+        except KeyError, StopIteration:
+            pass  # a concurrent thread evicted or cleared it first
+    _SCHEME_ID_CACHE[canonical] = scheme_id
+    return scheme_id
 
 
 def _scheme_payload(
