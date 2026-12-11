@@ -43,6 +43,15 @@ Contracts pinned here (all stated exact in the package docstrings and
   code with itself).  Destinations are pre-filled with noise over
   odd row/batch shapes, so an unwritten row or a band starting one
   row late shows as wrong bytes.
+- ``import`` with ``--jobs > 1`` (the file-preparation process pool)
+  stores byte-identical rows to the ``--jobs 0`` one-thread run, in
+  submission order, with every file submitted exactly once: a
+  recording fake pool runs the real ``_import_prepare_file`` worker
+  and finishes each window latest-first (completion order reversed,
+  refills included), so consuming completions instead of the ready
+  prefix would reverse row order and the alias merge of a duplicate
+  pair straddling the window, and a refill that skipped or repeated
+  a file would move the submitted list and the stored rows.
 - ``_find_candidate_raw_jaccards`` (the ``--no-normalization`` find
   lanes, chunked at ``_FIND_RAW_CANDIDATE_CHUNK``) returns
   ``(keys, jaccards)`` positionally aligned with the candidates,
@@ -521,6 +530,189 @@ def test_banded_reindex_matches_one_thread_bytes_every_job_once() -> None:
                 "banded bytes differ from sequential (noise left = unwritten row)"
             )
             assert noise not in stored.values(), "noise survived: a row was never written"
+
+
+def test_banded_import_matches_one_thread_bytes_every_job_once() -> None:
+    """Banded ``import --jobs > 1`` equals ``--jobs 0`` bytes, every job once.
+
+    Drives the real ``import`` entry point twice over one directory:
+    ``--jobs 0`` (the one-thread reference) and ``--jobs 4`` through a
+    recording fake pool whose ``wait`` finishes the latest pending
+    future first on every call -- completion order reversed inside
+    each submission window, refills included -- while ``submit`` runs
+    the real ``_import_prepare_file`` worker.  Every stored row
+    (checksum, names in order, code, MinHash bytes) must equal the
+    one-thread snapshot byte-for-byte, and every file must be
+    submitted exactly once in sorted order, so a consumer applying
+    completions instead of the submission-order ready prefix, a
+    refill that skipped or repeated a file, or a silent sequential
+    fallback (nothing submitted) fails instead of comparing the
+    one-thread code with itself.  The duplicate pair straddles the
+    in-flight window (``max(jobs * 4, 16)`` = 16 at jobs=4): the twin
+    of file 0 sits at index 16, so its alias merge lands in a later
+    window than its first copy -- a reversed consumer would record
+    the merged names twin-first.
+    """
+    import json as _json
+    import os
+    import tempfile
+    from collections import deque
+    from collections.abc import Callable, Collection
+    from concurrent.futures import FIRST_COMPLETED, Future
+    from typing import Self
+
+    from sqlalchemy.orm import Session as _OrmSession
+    from sqlmodel import Session as _Session
+    from sqlmodel import create_engine as _create_engine
+    from sqlmodel import text as _text
+
+    from resembl import cli as cli_module
+    from resembl import database as database_module
+
+    class _LatestFirstPool:
+        """Holds work pending; the patched ``wait`` finishes the newest first."""
+
+        def __init__(self) -> None:
+            self.pending: deque[
+                tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
+            ] = deque()
+            self.submitted: list[tuple[str, int, int]] = []
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def submit(self, fn, arg: tuple[str, int, int]) -> Future:
+            future: Future = Future()
+            self.pending.append((future, fn, arg))
+            self.submitted.append(arg)
+            return future
+
+    pools: list[_LatestFirstPool] = []
+    finished: list[str] = []
+
+    def make_pool(*_args: object, **_kwargs: object) -> _LatestFirstPool:
+        pools.append(_LatestFirstPool())
+        return pools[-1]
+
+    def wait_latest(
+        futures: Collection[Future], return_when: str
+    ) -> tuple[set[Future], set[Future]]:
+        assert return_when == FIRST_COMPLETED, "import must wait for the first completion"
+        assert len(pools) == 1, "import must open exactly one pool"
+        waiting = [entry for entry in pools[0].pending if entry[0] in futures]
+        assert waiting, "import waited with nothing in flight"
+        entry = next(e for e in reversed(waiting) if not e[0].done())
+        future, fn, arg = entry
+        future.set_result(fn(arg))
+        finished.append(os.path.basename(arg[0]))
+        done = {e[0] for e in waiting if e[0].done()}
+        return done, {e[0] for e in waiting} - done
+
+    def snapshot(db_path: str) -> list[tuple[str, tuple[str, ...], str, bytes]]:
+        engine = _create_engine(f"sqlite:///{db_path}")
+        try:
+            with _Session(engine) as session:
+                rows = _OrmSession.execute(
+                    session,
+                    _text("SELECT checksum, names, code, minhash FROM snippet ORDER BY rowid"),
+                ).all()
+        finally:
+            engine.dispose()
+        return [(r[0], tuple(_json.loads(r[1])), r[2], bytes(r[3])) for r in rows]
+
+    def run_import(db_path: str, jobs: int, src: str, *, parallel: bool) -> None:
+        """Drive the real ``import_cmd`` against *db_path* with patched pool seams."""
+        patches = [
+            patch.object(database_module, "_engine", None),
+            patch.object(cli_module, "state", cli_module.State()),
+            patch.object(cli_module, "_active_session", None),
+        ]
+        if parallel:
+            patches.extend(
+                [
+                    patch.object(cli_module, "ProcessPoolExecutor", make_pool),
+                    patch.object(cli_module, "wait", wait_latest),
+                ]
+            )
+        else:
+
+            def forbidden_pool(*_args: object, **_kwargs: object) -> object:
+                raise AssertionError("sequential import must not open a pool")
+
+            patches.append(patch.object(cli_module, "ProcessPoolExecutor", forbidden_pool))
+        for patcher in patches:
+            patcher.start()
+        try:
+            with patch.dict(os.environ, {"DATABASE_URL": f"sqlite:///{db_path}"}):
+                # The Typer callback would normally open the database and
+                # bind ``state.session``; drive that seam directly so the
+                # real command body below runs unchanged.
+                cli_module._db_open()  # pylint: disable=protected-access
+                cli_module.import_cmd(src, force=True, jobs=jobs)
+        finally:
+            cli_module._close_active_session()  # pylint: disable=protected-access
+            engine = database_module._engine  # pylint: disable=protected-access
+            if engine is not None:
+                engine.dispose()
+                database_module._engine = None  # pylint: disable=protected-access
+            for patcher in reversed(patches):
+                patcher.stop()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "src")
+        os.makedirs(src)
+        num_files = 21  # window is 16 at jobs=4: forces refills
+        bodies = [
+            f"MOV EAX, {i}\nPUSH EBX\nADD EAX, EBX\nMOV ECX, {i % 5}\nRET\n"
+            for i in range(num_files)
+        ]
+        bodies[0] = "MOV EAX, 700001\nPUSH EBX\nADD EAX, 1\nRET\n"
+        # File 16 twins file 0: same normalized tokens (comment padding),
+        # so snippet_add_batch aliases the second name onto file 0's row.
+        bodies[16] = bodies[0] + "; pad\n" * 64
+        paths: list[str] = []
+        for index, body in enumerate(bodies):
+            path = os.path.join(src, f"s{index:02d}.asm")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(body)
+            paths.append(path)
+        # Non-vacuity: every non-twin body fingerprints distinctly, or a
+        # dropped/duplicated job could hide behind a collapsed corpus.
+        from resembl.cli import _import_prepare_file
+
+        prepared = [_import_prepare_file((path, 3, 128)) for path in paths]
+        assert all(item is not None for item in prepared), "fixture file rejected; vacuous"
+        checksums = [item[0] for item in prepared if item is not None]
+        assert checksums[16] == checksums[0], "twin must alias file 0"
+        assert len(set(checksums)) == num_files - 1, "fixture checksums collapsed; vacuous"
+
+        seq_db = os.path.join(tmp, "seq.db")
+        run_import(seq_db, 0, src, parallel=False)
+        expected = snapshot(seq_db)
+        assert len(expected) == num_files - 1, "sequential reference row count drifted"
+
+        par_db = os.path.join(tmp, "par.db")
+        run_import(par_db, 4, src, parallel=True)
+
+        assert len(pools) == 1, "banded import must open exactly one pool"
+        submitted_paths = [arg[0] for arg in pools[0].submitted]
+        assert submitted_paths == sorted(paths), (
+            "banded import submitted files other than exactly once in order "
+            f"({len(submitted_paths)} submitted, {len(paths)} expected)"
+        )
+        assert finished and finished != sorted(
+            os.path.basename(p) for p in paths
+        ), "fake pool never reordered completions; ordering check would be vacuous"
+        stored = snapshot(par_db)
+        assert stored == expected, (
+            "banded import bytes diverged from the one-thread run "
+            "(row order, alias merge or a stored lane differs)"
+        )
+        twin_names = next(names for _c, names, _code, _mh in stored if "s00" in names)
+        assert twin_names == ("s00", "s16"), f"alias merge order flipped: {twin_names}"
 
 
 def _packed_lanes(values: list[int]) -> bytes:
@@ -1524,6 +1716,7 @@ _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
     test_normalized_find_jaccards_chunk_independent_and_bit_exact,
     test_banded_reindex_matches_one_thread_bytes_every_job_once,
+    test_banded_import_matches_one_thread_bytes_every_job_once,
     test_raw_find_jaccards_chunk_independent_and_bit_exact,
     test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes,
     test_jaccard_batch_refuses_malformed_candidates_like_scalar,
