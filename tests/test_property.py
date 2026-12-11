@@ -1083,6 +1083,150 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         )
 
 
+class TestPropertyHybridBound(unittest.TestCase):
+    """Interior ``_hybrid_upper_bound`` lanes equal scalar ``score_hybrid`` bits.
+
+    The find ranking loop prunes and ranks with this bound (and its
+    inlined twin in ``snippet_find_matches``); the contract is
+    bit-identity with ``score_hybrid(jaccard, 100.0, weight)`` term for
+    term, sign of zero included.  Nothing in the normal suite drove
+    the interior lanes (the pin lived in
+    :mod:`resembl._lane_contract_selftest`, which the suite does not
+    collect), so a reassociated product (``jaccard * (100 * weight)``)
+    would prune against a bound a few ulps off while every endpoint
+    still snaps.  The regrouped form is asserted to differ on this
+    fixture, so the bit compare cannot pass vacuously; the hoisted
+    ``_lev_term`` the ranking loop passes must not move a bit either.
+    """
+
+    def test_hybrid_bound_interior_lanes_match_scalar_bits(self) -> None:
+        """Every interior lane matches ``score_hybrid`` as raw float64 bits."""
+        import random
+
+        from resembl.core import _hybrid_upper_bound
+        from resembl.scoring import score_hybrid
+
+        def regrouped(jaccard: float, weight: float) -> float:
+            return min(100.0, max(0.0, (jaccard * (100 * weight)) + (100.0 * (1 - weight))))
+
+        jaccards = [0.0, 0.1, 1 / 3, 0.5, 0.9, 0.999999, 1.0]
+        weights = [0.0, 0.00011, 0.1, 0.4, 1 / 3, 0.9, 1.0]
+        judged = 0
+        reassociated_differs = False
+        for weight in weights:
+            hoisted = 100.0 * (1 - weight)
+            for jaccard in jaccards:
+                want = score_hybrid(jaccard, 100.0, weight)
+                self.assertEqual(
+                    _float_bits([_hybrid_upper_bound(jaccard, weight)]),
+                    _float_bits([want]),
+                    f"bound bits diverged: jaccard={jaccard!r} weight={weight!r}",
+                )
+                self.assertEqual(
+                    _float_bits([_hybrid_upper_bound(jaccard, weight, hoisted)]),
+                    _float_bits([want]),
+                    f"hoisted-term bound bits diverged: jaccard={jaccard!r} weight={weight!r}",
+                )
+                judged += 1
+                if jaccard not in (0.0, 1.0) and _float_bits(
+                    [regrouped(jaccard, weight)]
+                ) != _float_bits([want]):
+                    reassociated_differs = True
+        rng = random.Random(7)
+        for _ in range(512):
+            jaccard = rng.random()
+            weight = rng.random()
+            want = score_hybrid(jaccard, 100.0, weight)
+            self.assertEqual(
+                _float_bits([_hybrid_upper_bound(jaccard, weight)]),
+                _float_bits([want]),
+                f"random bound lane diverged: jaccard={jaccard!r} weight={weight!r}",
+            )
+            judged += 1
+            if _float_bits([regrouped(jaccard, weight)]) != _float_bits([want]):
+                reassociated_differs = True
+        self.assertTrue(
+            reassociated_differs,
+            "regrouped bound already matches on this fixture; bit check would be vacuous",
+        )
+        self.assertEqual(
+            _float_bits([_hybrid_upper_bound(-0.0, 0.4)]),
+            _float_bits([score_hybrid(-0.0, 100.0, 0.4)]),
+        )
+        self.assertEqual(judged, 7 * 7 + 512, f"judged {judged} bound lanes, want {7 * 7 + 512}")
+
+
+class TestPropertyWorkerBands(unittest.TestCase):
+    """Worker band counts respect the affinity cap, never machine CPUs.
+
+    ``available_cpu_count`` sizes every pooled form (reindex, import,
+    serve reindex); a pinned process (``taskset``, cgroup mask) must
+    get bands from the CPUs it may run on, not ``os.cpu_count()``.
+    The pin lived only in :mod:`resembl._lane_contract_selftest`,
+    which the suite does not collect, so a fallback to ``cpu_count``
+    ahead of the affinity mask would ship green here.
+    """
+
+    def test_worker_band_count_respects_affinity_cap(self) -> None:
+        """Affinity mask wins; indeterminable counts fall through; never below 1."""
+        from unittest.mock import patch
+
+        from resembl.core import adaptive_worker_count, available_cpu_count
+
+        judged = 0
+        # Zero from the preferred source floors at 1, never a 0-band pool.
+        with patch("resembl.core.os.process_cpu_count", return_value=0, create=True):
+            self.assertEqual(available_cpu_count(), 1)
+            judged += 1
+        # Missing process_cpu_count: the affinity mask wins over cpu_count.
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value={0, 1, 2}, create=True),
+            patch("resembl.core.os.cpu_count", return_value=64),
+        ):
+            self.assertEqual(available_cpu_count(), 3)
+            judged += 1
+        # Indeterminable (None) preferred count falls through to the mask.
+        with (
+            patch("resembl.core.os.process_cpu_count", return_value=None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value={0, 1, 2, 3}, create=True),
+            patch("resembl.core.os.cpu_count", return_value=64),
+        ):
+            self.assertEqual(available_cpu_count(), 4)
+            judged += 1
+        # Raising/empty mask falls through to cpu_count; zero floors at 1.
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch(
+                "resembl.core.os.sched_getaffinity",
+                side_effect=OSError("no affinity"),
+                create=True,
+            ),
+            patch("resembl.core.os.cpu_count", return_value=9),
+        ):
+            self.assertEqual(available_cpu_count(), 9)
+            judged += 1
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value=set(), create=True),
+            patch("resembl.core.os.cpu_count", return_value=0),
+        ):
+            self.assertEqual(available_cpu_count(), 1)
+            judged += 1
+        # Threshold and cap: ~100 items per band, capped, floored.
+        self.assertEqual(adaptive_worker_count(10_000, 3), 3)
+        judged += 1
+        self.assertEqual(adaptive_worker_count(99, 8), 1)
+        judged += 1
+        self.assertEqual(adaptive_worker_count(100, 8), 2)
+        judged += 1
+        self.assertEqual(adaptive_worker_count(0, 8), 1)
+        judged += 1
+        self.assertEqual(adaptive_worker_count(10_000, 0), 1)
+        judged += 1
+        self.assertEqual(judged, 10, f"judged {judged} band cases, want 10")
+
+
 class TestPropertyPackedStorage(unittest.TestCase):
     """Property-based tests for the packed fingerprint format."""
 
