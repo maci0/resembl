@@ -1186,6 +1186,16 @@ def _score_payload(body: dict, params: ResemblConfig) -> dict:
     request = _parse_find_request(body, params)
     from rapidfuzz import fuzz
 
+    # Validate the weight once, here, with the same call the per-candidate
+    # hybrids below would have made: ``_parse_find_request`` already
+    # range-checks it, so this cannot fail on a parsed request, and it puts
+    # the loop on the inlined arithmetic (the same hoist
+    # ``snippet_find_matches`` does for its ranking loop).  ``jaccard`` is a
+    # count divided by ``num_permutations`` and ``fuzz.ratio`` returns
+    # [0, 100], so both inputs are in domain by construction and the
+    # per-candidate re-validation in ``score_hybrid`` bought nothing.
+    weight = request.jaccard_weight
+    score_hybrid(0.0, 100.0, weight)
     packed = _text_fingerprint(source, request)
     scores: list[float | None] = []
     for candidate in candidates:
@@ -1196,9 +1206,8 @@ def _score_payload(body: dict, params: ResemblConfig) -> dict:
         if jaccard < floor:
             scores.append(None)
             continue
-        scores.append(
-            score_hybrid(jaccard, float(fuzz.ratio(source, candidate)), request.jaccard_weight)
-        )
+        levenshtein = float(fuzz.ratio(source, candidate))
+        scores.append(min(100.0, max(0.0, (jaccard * 100 * weight) + (levenshtein * (1 - weight)))))
     return {"scores": scores, "scheme": _scheme_payload(request)}
 
 
