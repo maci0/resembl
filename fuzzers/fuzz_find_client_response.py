@@ -224,7 +224,11 @@ def _build_response(fdp: atheris.FuzzedDataProvider) -> tuple[Any, int]:
                     {
                         "checksum": fdp.ConsumeUnicodeNoSurrogates(16),
                         "names": [fdp.ConsumeUnicodeNoSurrogates(8)],
-                        "score": fdp.ConsumeFloat(),
+                        # Finite only: ``ConsumeFloat`` can return
+                        # NaN/inf, which ``json.dumps`` emits as bare
+                        # ``NaN``/``Infinity`` tokens — not well-formed
+                        # JSON on the wire this mode claims to split.
+                        "score": fdp.ConsumeFloatInRange(0.0, 100.0),
                     }
                 ],
             }

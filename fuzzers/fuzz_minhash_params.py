@@ -48,7 +48,10 @@ of a crash:
   ``b``-ascending, ``r``-ascending tie order, so a reassociated
   reduction that flips a near-tie winner fails here even though both
   sides use the same quadrature nodes - the scalar side reduces one
-  candidate at a time with ``fsum``, never a lane reduction;
+  candidate at a time with ``fsum``, never a lane reduction (a pick
+  differing only within ``pow``-backend noise of the scalar optimum
+  is accepted: vectorized and scalar ``pow`` differ by 1 ulp, which
+  flips winners within a few ulp of a crossing);
 
 Parameter values are drawn from an edge set (zero, negatives, the
 ``MAX_NUM_PERM`` bounds, floats, bools, numeric strings, huge ints)
@@ -195,6 +198,7 @@ def _check_optimal_param_lanes(
     nodes, weights = _quad_nodes_weights()
     best: tuple[int, int] | None = None
     best_error: float | None = None
+    result_error: float | None = None
     thr = float(threshold)
     for b in range(1, num_perm + 1):
         for r in range(1, num_perm // b + 1):
@@ -209,13 +213,35 @@ def _check_optimal_param_lanes(
                 for x, w in zip(nodes, weights, strict=True)
             ]
             error = math.fsum(fp_terms) * fp_weight + math.fsum(fn_terms) * fn_weight
+            if (b, r) == result:
+                result_error = error
             if best_error is None or error < best_error:
                 best_error = error
                 best = (b, r)
-    assert best is not None
-    assert result == best, (
+    assert best is not None and best_error is not None
+    # Backend-noise tie: production's matrix ``pow`` (vectorized NumPy)
+    # differs from this oracle's scalar libm ``pow`` by 1 ulp on some
+    # nodes, and NumPy's ``pow`` result also depends on the array shape
+    # (the full ``(128, N)`` candidate matrix production builds is not
+    # bit-identical to a ``(128,)`` per-candidate pow), so the two
+    # searches' per-candidate errors differ by up to ~1 ulp of ``1.0``
+    # (measured max 2.3e-16 over random draws).  Within a few ulp of a
+    # winner crossing the picks can therefore legitimately differ:
+    # at ``thr=0.14060032360532881``, ``num_perm=128``, weights
+    # ``0.5/0.5``, production picks ``(58, 2)`` and this search picks
+    # ``(59, 2)`` with oracle errors 3e-18 apart.  Accept a differing
+    # pick only when production's pick is within that noise of the
+    # oracle optimum (16 ulp of ``1.0`` — 16x the measured backend
+    # divergence, still far below any genuine winner gap away from a
+    # crossing); a reassociated reduction that flips a winner by more
+    # than noise still fails.  Exact equality is required whenever
+    # the gap exceeds the noise.
+    noise = 16.0 * math.ulp(1.0)
+    assert result_error is not None, "production pick is not a divisor split"
+    assert result == best or result_error - best_error <= noise, (
         f"optimal_param({threshold!r}, {num_perm}, {fp_weight!r}, {fn_weight!r}) "
-        f"lanes picked {result}, scalar fsum search picked {best}"
+        f"lanes picked {result} (oracle error {result_error!r}), scalar fsum "
+        f"search picked {best} (oracle error {best_error!r})"
     )
     b, r = result
     assert b >= 1 and r >= 1 and b * r <= num_perm, "banding is not a divisor split"
