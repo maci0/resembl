@@ -360,6 +360,29 @@ def _gc_paused():
                 gc.enable()
 
 
+def _gc_set_enabled(enabled: bool) -> None:
+    """Set the process GC switch under the pause lock, pause-aware.
+
+    A direct ``gc.enable()`` while a pause is open on another thread
+    re-enabled GC inside its timed region (the pause lock is released
+    across the yield, so holding it around the direct write alone
+    does not stop the overlap): record the intent in
+    ``_GC_PAUSED_WAS_ENABLED`` instead, which the outermost pause
+    exit already honours, and leave GC disabled until it runs. At
+    count 0 there is no open pause, so the switch applies at once.
+    """
+    global _GC_PAUSED_WAS_ENABLED
+    with _GC_PAUSE_LOCK:
+        if _GC_PAUSE_COUNT > 0:
+            _GC_PAUSED_WAS_ENABLED = enabled
+            return
+        if enabled:
+            gc.enable()
+        else:
+            gc.disable()
+        _GC_PAUSED_WAS_ENABLED = enabled
+
+
 # --- Pure function benchmarks (no DB) ---
 
 
@@ -747,14 +770,19 @@ def _check_harness_pins() -> None:
     floor = _FakeBenchmark(_MIN_ROUNDS)
     _check_enabled(floor)
     assert floor.extra_info["rounds_timed"] == str(_MIN_ROUNDS)
-    gc.enable()
+    # Direct GC writes go through _gc_set_enabled, not gc.enable()/
+    # disable() bare: the process GC switch is the same shared state
+    # _gc_paused guards, and a bare write re-enabled GC inside an
+    # overlapping pause on another thread (proven: holder saw
+    # isenabled()==True mid-pause after a bare gc.enable()).
+    _gc_set_enabled(True)
     with _gc_paused():
         assert not gc.isenabled()
     assert gc.isenabled()
-    gc.disable()
+    _gc_set_enabled(False)
     try:
         with _gc_paused():
             assert not gc.isenabled()
         assert not gc.isenabled(), "prior disabled state must be restored"
     finally:
-        gc.enable()
+        _gc_set_enabled(True)
