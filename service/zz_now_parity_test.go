@@ -37,6 +37,12 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		"2024-06-01T12:00:00+235959",
 		"2024-06-01T12:00:00+00:00:01",
 		"2024-06-01T12:00:00+00:00:00.9999999",
+		// Compact HHMMSS offsets take a fractional offset second in
+		// Python (fromisoformat), unlike the hour/minute forms in
+		// the divergence block below.
+		"2024-06-01T12:00:00+000000.5",
+		"2024-06-01T12:00:00-000000.5",
+		"2024-06-01T12:00:00+235959.5",
 		// Shape forms Python's gate accepts: naive (read as UTC by
 		// callers), lowercase t/z, and space separator. All were
 		// verified valid in Go as well; pinning them stops a future
@@ -93,6 +99,18 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		"2024-06-01T12:00:00+00:00:00.5junk",
 		"2024-06-01T12:00:00+0000.5junk",
 		"2024-06-01T12:00:00+000000.5junk",
+		// The truncation is sign-blind: negative spellings diverge
+		// identically (Python rejects, Go accepts), and a tightening
+		// that only fixed the positive forms would leave these.
+		"2024-06-01T12:00:00-00.5",
+		"2024-06-01T12:00:00-00.",
+		"2024-06-01T12:00:00-0000.5",
+		"2024-06-01T12:00:00-0000.",
+		"2024-06-01T12:00:00-000000.",
+		"2024-06-01T12:00:00-00:00:00.",
+		"2024-06-01T12:00:00-00:00:00.5junk",
+		"2024-06-01T12:00:00-000000.5junk",
+		"2024-06-01T12:00:00+00.5junk",
 	} {
 		t.Setenv("RESEMBL_NOW", v)
 		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err != nil {
