@@ -728,7 +728,11 @@ class LSHMeta(SQLModel, table=True):
     __table_args__ = (
         CheckConstraint("id = 1", name="ck_lsh_meta_id"),
         CheckConstraint("threshold >= 0 AND threshold <= 1", name="ck_lsh_meta_threshold"),
-        CheckConstraint("num_perm >= 2", name="ck_lsh_meta_num_perm_min2"),
+        # Upper bound matches `scoring.MAX_NUM_PERM` (4096), the range every
+        # writer validates (`ResemblLSH`, config, CLI, server): a stored count
+        # above it can never be banded (`band_buckets` refuses it), so the row
+        # would only route every find through the corrupt-row rebuild.
+        CheckConstraint("num_perm >= 2 AND num_perm <= 4096", name="ck_lsh_meta_num_perm_range"),
     )
 
     id: int = Field(default=1, primary_key=True)
@@ -757,6 +761,11 @@ class AppMeta(SQLModel, table=True):
         CheckConstraint("length(key) > 0", name="ck_app_meta_key"),
         # SQLite ignores VARCHAR(64); see `ck_collection_name_len`.
         CheckConstraint("length(key) <= 64", name="ck_app_meta_key_len"),
+        # `_stamp_set` always writes `str(int)`; an empty value can only be
+        # a corrupt row, and `_stamp_get`/`fingerprint_stamps_get` read it
+        # back as unset (int('') fails) — so a stamp that looks present but
+        # can never match. Reject it at the write, like the empty key.
+        CheckConstraint("length(value) > 0", name="ck_app_meta_value"),
     )
 
     key: str = Field(primary_key=True, max_length=64)

@@ -79,8 +79,8 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 ),
                 "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_id CHECK (id = 1)",
                 (
-                    "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_num_perm_min2 "
-                    "CHECK (num_perm >= 2)"
+                    "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_num_perm_range "
+                    "CHECK (num_perm >= 2 AND num_perm <= 4096)"
                 ),
                 (
                     "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_threshold "
@@ -110,6 +110,7 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key_len "
                     "CHECK (length(key) <= 64)"
                 ),
+                "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_value CHECK (length(value) > 0)",
                 (
                     "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
                     "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
@@ -255,8 +256,8 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             ),
             "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_id CHECK (id = 1)",
             (
-                "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_num_perm_min2 "
-                "CHECK (num_perm >= 2)"
+                "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_num_perm_range "
+                "CHECK (num_perm >= 2 AND num_perm <= 4096)"
             ),
             (
                 "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_threshold "
@@ -286,6 +287,7 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key_len "
                 "CHECK (length(key) <= 64)"
             ),
+            "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_value CHECK (length(value) > 0)",
             (
                 "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
                 "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
@@ -539,7 +541,7 @@ class TestLSHMetaChecks(unittest.TestCase):
                                     "AND name='lsh_meta'"
                                 ).scalar()
                             )
-                        self.assertIn("ck_lsh_meta_num_perm_min2", ddl)
+                        self.assertIn("ck_lsh_meta_num_perm_range", ddl)
                         self.assertNotIn("num_perm >= 1", ddl)
                     else:
                         SQLModel.metadata.create_all(eng)
@@ -606,6 +608,57 @@ class TestPoolRecycle(unittest.TestCase):
             self.assertEqual(memory.pool._recycle, -1)  # pylint: disable=protected-access
         finally:
             memory.dispose()
+
+    def test_bare_and_uri_memory_urls_are_not_rejected(self):
+        """`sqlite://` and `?mode=memory` spellings use SingletonThreadPool too."""
+        import tempfile
+
+        from resembl.database import create_db_engine
+
+        for url in (
+            "sqlite://",
+            "sqlite:///:memory:?cache=shared",
+            "sqlite:///file.db?mode=memory&uri=true",
+        ):
+            engine = create_db_engine(url)
+            try:
+                self.assertEqual(type(engine.pool).__name__, "SingletonThreadPool", url)
+            finally:
+                engine.dispose()
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = create_db_engine(f"sqlite:///{tmp}/pool.db", pool_size=7, max_overflow=9)
+            try:
+                self.assertEqual(engine.pool.__dict__["_pool"].maxsize, 7)
+            finally:
+                engine.dispose()
+        with self.assertRaisesRegex(ValueError, "not supported for in-memory SQLite"):
+            create_db_engine("sqlite://", pool_size=5)
+
+    def test_num_perm_above_max_and_empty_app_meta_value_are_rejected(self):
+        """num_perm > 4096 and app_meta value='' can never be read back."""
+        from sqlalchemy.exc import IntegrityError
+        from sqlmodel import Session, SQLModel
+
+        from resembl.database import create_db_engine
+        from resembl.models import AppMeta, LSHMeta
+
+        engine = create_db_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            for num_perm in (4097, 10**9):
+                session.add(LSHMeta(id=1, threshold=0.5, num_perm=num_perm))
+                with self.assertRaises(IntegrityError, msg=f"num_perm={num_perm}"):
+                    session.commit()
+                session.rollback()
+            session.add(LSHMeta(id=1, threshold=0.5, num_perm=4096))
+            session.commit()
+            session.add(AppMeta(key="k", value=""))
+            with self.assertRaises(IntegrityError):
+                session.commit()
+            session.rollback()
+            session.add(AppMeta(key="k", value="3"))
+            session.commit()
+        engine.dispose()
 
 
 class TestEmptyCodeChecks(unittest.TestCase):

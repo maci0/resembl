@@ -24,6 +24,32 @@ from .paths import _ASCII_LOWER_TABLE, db_url_get
 _CONSTRAINT_NAME_RE = re.compile(r"CONSTRAINT\s+(\w+)", re.IGNORECASE)
 
 
+def _sqlite_memory_url(db_url: str) -> bool:
+    """Return whether *db_url* opens an in-memory SQLite database.
+
+    Covers the bare ``sqlite://``, ``sqlite:///:memory:`` (with any query
+    string), and ``file:`` URIs with ``mode=memory`` -- every spelling
+    SQLAlchemy's pysqlite dialect routes to SingletonThreadPool, which
+    rejects the pool knobs :func:`create_db_engine` otherwise passes.
+    """
+    if not db_url.startswith("sqlite"):
+        return False
+    from sqlalchemy.engine.url import make_url
+
+    try:
+        url = make_url(db_url)
+    except Exception:  # pylint: disable=broad-exception-caught
+        return db_url.startswith(("sqlite:///:memory:", "sqlite://"))
+    database = url.database or ""
+    if not database or database == ":memory:":
+        return True
+    query = url.query or {}
+    # SQLAlchemy's pysqlite memory detection also treats a bare
+    # `?mode=memory` query (no `file:` prefix in the database part) as
+    # in-memory: its pool choice keys off the query alone.
+    return str(query.get("mode", "")).lower() == "memory"
+
+
 def create_db_engine(
     url: str | None = None,
     *,
@@ -58,13 +84,30 @@ def create_db_engine(
     # between requests (NullPool / SingletonThreadPool reject it too, so
     # it rides the same non-memory branch).
     kwargs: dict[str, object] = {"echo": False, "pool_pre_ping": True}
-    if not db_url.startswith("sqlite:///:memory:"):
+    # The in-memory SQLite pool (SingletonThreadPool) rejects every pool
+    # knob below. Its URL spellings are not only `sqlite:///:memory:`: a
+    # bare `sqlite://` and a `sqlite:///file:...?mode=memory` URI (and the
+    # `sqlite:///:memory:` query variants `db_url_get` may build) also use
+    # it, so probe the parsed URL rather than one literal prefix — a prefix
+    # miss passed pool_timeout/pool_size to SingletonThreadPool and engine
+    # creation failed outright. File SQLite keeps QueuePool with the knobs.
+    _is_sqlite_memory = _sqlite_memory_url(db_url)
+    if not _is_sqlite_memory:
         kwargs["pool_timeout"] = 30
         kwargs["pool_recycle"] = 1800
-    if pool_size is not None:
-        kwargs["pool_size"] = pool_size
-    if max_overflow is not None:
-        kwargs["max_overflow"] = max_overflow
+    if not _is_sqlite_memory:
+        if pool_size is not None:
+            kwargs["pool_size"] = pool_size
+        if max_overflow is not None:
+            kwargs["max_overflow"] = max_overflow
+    # A caller passing explicit pool sizes for a memory database gets
+    # the singleton pool's fixed shape; silently dropping the request
+    # would hide a serve misconfiguration, so fail at creation.
+    elif pool_size is not None or max_overflow is not None:
+        raise ValueError(
+            "pool_size/max_overflow are not supported for in-memory SQLite "
+            "(SingletonThreadPool); use a file or server database URL, or omit them"
+        )
     eng = create_engine(db_url, **kwargs)
 
     if db_url.startswith("sqlite"):
@@ -658,13 +701,13 @@ def _ensure_constraints_sqlite(eng: Engine) -> None:
         ("lsh_bucket", LSHBucket),
     )
     expected = {
-        "lsh_meta": {"ck_lsh_meta_id", "ck_lsh_meta_threshold", "ck_lsh_meta_num_perm_min2"},
+        "lsh_meta": {"ck_lsh_meta_id", "ck_lsh_meta_threshold", "ck_lsh_meta_num_perm_range"},
         "collection": {
             "ck_collection_name",
             "ck_collection_name_len",
             "ck_collection_created_at",
         },
-        "app_meta": {"ck_app_meta_key", "ck_app_meta_key_len"},
+        "app_meta": {"ck_app_meta_key", "ck_app_meta_key_len", "ck_app_meta_value"},
         "snippet": {
             "fk_snippet_collection",
             "ck_snippet_checksum",

@@ -8,6 +8,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The database now rejects stored LSH parameters above the
+  4096-permutation cap and empty `app_meta` stamp values at write
+  time (existing databases gain the checks on the next `table_ensure`),
+  and `create_db_engine` opens bare `sqlite://` / `?mode=memory`
+  in-memory databases instead of failing on pool options the
+  singleton pool does not accept.
+
 - Documentation now matches the code on three points: the defaults
   comment in `resembl/find_client.py` sits on `_CFG_DEFAULTS` again
   instead of the unrelated `_MAX_RESPONSE_BYTES` ceiling below it, and
