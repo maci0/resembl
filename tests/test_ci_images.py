@@ -594,8 +594,19 @@ class CiImagePinTests(unittest.TestCase):
         assert image is not None
         minor, patch = image.group(1), image.group(2)
         major, minor_number = minor.split(".")
+        # The "other patch" must differ from the patch service.yml pins,
+        # not just from the Dockerfile's: a minor-only image (no patch)
+        # with pinned patch 1 would generate 0+1 == the pinned patch,
+        # which agrees and falsely fails this test.
+        pinned_match = re.search(
+            r"go-version:\s*'(\d+\.\d+\.\d+)'", texts[".github/workflows/service.yml"]
+        )
+        pinned_patch = int(pinned_match.group(1).rsplit(".", 1)[1]) if pinned_match else -1
+        other_patch = int(patch or 0) + 1
+        if other_patch == pinned_patch:
+            other_patch += 1
         for label, replacement in (
-            ("other patch", f"golang:{minor}.{int(patch or 0) + 1}-alpine"),
+            ("other patch", f"golang:{minor}.{other_patch}-alpine"),
             ("other minor", f"golang:{major}.{int(minor_number) + 1}-alpine"),
         ):
             with self.subTest(label):

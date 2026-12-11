@@ -261,8 +261,13 @@ class MakefileShellTests(unittest.TestCase):
             (backup_dir / "assembly-29991231T235959-999999.db").write_bytes(b"corrupt-not-a-db")
             older = backup_dir / "assembly-20000101T000000-000000.db"
             shutil.copyfile(good, older)
-            later = good.stat().st_mtime + 60
-            os.utime(older, (later, later))
+            # Integer nanoseconds, not float seconds: a float st_mtime
+            # (~1.8e9) cannot represent nanoseconds (ulp ~238ns, and the
+            # float round-trip already loses sub-second digits), so
+            # +60s in float can land on the good file's own tick on a
+            # coarse filesystem.  ns arithmetic is exact.
+            later_ns = good.stat().st_mtime_ns + 60 * 1_000_000_000
+            os.utime(older, ns=(later_ns, later_ns))
             result = subprocess.run(
                 [make, "backup-restore-drill", f"BACKUP_DIR={backup_dir}"],
                 cwd=root,
