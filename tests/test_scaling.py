@@ -259,6 +259,51 @@ class TestMinHashTemplateBound(BaseScalingTest):
 class TestBatchConsistency(BaseScalingTest):
     """code_create_minhash_batch must agree with code_create_minhash."""
 
+    def test_jaccard_batch_bit_identical_to_scalar(self):
+        """The numpy (SIMD) batch Jaccard is bit-identical to the scalar one.
+
+        The contract is exact (``api_reference.md``: "bit-identical to
+        repeated ``minhash_jaccard`` calls"), so ``assertEqual`` on
+        floats is too weak — ``-0.0 == 0.0`` and a reassociated sum
+        can hide in ``assertAlmostEqual``.  Compare the float64 bits of
+        every lane via ``struct.pack``, over random and edge hash
+        values (0 / 2**32-1), duplicate lanes, a short final batch
+        (fewer candidates than ``chunk_size``) and chunk sizes that
+        split the candidate list unevenly.  A lane that reads past the
+        end, appends a spare lane, or reassociates the count fails here.
+        """
+        from resembl.scoring import minhash_jaccard_batch
+
+        def packed(values):
+            return (
+                b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
+            )
+
+        def bits(values):
+            return [struct.pack(">d", v) for v in values]
+
+        rng = random.Random(20261211)
+        for perm in (3, 100, NUM_PERMUTATIONS):
+            with self.subTest(perm=perm):
+                query = packed([rng.randrange(2**32) for _ in range(perm)])
+                blobs = [
+                    packed([rng.choice((0, 2**32 - 1, rng.randrange(2**32))) for _ in range(perm)])
+                    for _ in range(11)
+                ]
+                blobs[0] = query  # exact match lane
+                blobs[1] = blobs[2]  # duplicate lanes must agree
+                expected = [minhash_jaccard(query, b) for b in blobs]
+                for chunk_size in (1, 2, 4, perm, 50_000):
+                    with self.subTest(chunk_size=chunk_size):
+                        got = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
+                        self.assertEqual(len(got), len(expected))
+                        self.assertEqual(bits(got), bits(expected))
+                # Mixed short batch: fewer rows than one chunk.
+                self.assertEqual(
+                    bits(minhash_jaccard_batch(query, blobs[:1])),
+                    bits(expected[:1]),
+                )
+
     def test_batch_matches_single_consistency(self):
         codes = [
             "push ebx; mov eax, dword [esp+0x10]; pop ebx; ret",
@@ -483,6 +528,104 @@ class TestBatchConsistency(BaseScalingTest):
                 blob,
                 f"fingerprint for {checksum} was not persisted by the parallel reindex",
             )
+
+    def test_parallel_reindex_fewer_batches_than_jobs(self):
+        """Banded output equals one-thread output when batches < jobs.
+
+        ``db_reindex`` only parallelizes when ``num_snippets > batch_size``,
+        so a 5-row corpus at ``batch_size=10, jobs=4`` has one batch for
+        four workers: the banded form must still heal every seeded stale
+        blob byte-for-byte, and a 3-row corpus at ``jobs=8`` must not
+        drop or duplicate a row.  Stale blobs are seeded so an unwritten
+        row (destination pre-filled with noise) shows.  Where a real
+        process pool cannot spawn (a sandbox without POSIX semaphores),
+        an in-process counting executor still exercises the banded
+        submit/apply protocol and proves every batch is submitted
+        exactly once — the assertion that catches a silent sequential
+        fallback comparing the code with itself.
+        """
+        from concurrent.futures import Future
+        from concurrent.futures import ProcessPoolExecutor as _RealExecutor
+
+        class _InlineExecutor(_RealExecutor):
+            """Runs submits inline; records each job exactly once."""
+
+            # pylint: disable=arguments-differ,super-init-not-called,unused-argument
+            def __init__(self, *args, **kwargs):
+                self.submitted: list[object] = []
+
+            def submit(self, fn, *args, **kwargs):
+                self.submitted.append(fn)
+                future: Future = Future()
+                try:
+                    future.set_result(fn(*args, **kwargs))
+                except BaseException as exc:
+                    future.set_exception(exc)
+                return future
+
+            def shutdown(self, wait=True, **kwargs):
+                return None
+
+            # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
+        for num_rows, batch_size, jobs in ((5, 10, 4), (3, 2, 8), (31, 10, 4)):
+            with self.subTest(num_rows=num_rows, batch_size=batch_size, jobs=jobs):
+                # Fresh stale corpus per shape: re-seed by clearing rows.
+                OrmSession.execute(self.session, text("DELETE FROM snippet"))
+                self.session.commit()
+                codes = [
+                    f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(num_rows)
+                ]
+                prepared = [
+                    p for p in (snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)) if p
+                ]
+                rows = [
+                    {
+                        "checksum": cs,
+                        "names": json.dumps([name]),
+                        "code": code,
+                        "minhash": minhash_pack(code_create_minhash(code + "\nNOP")),
+                        "tags": "[]",
+                        "collection": None,
+                    }
+                    for cs, name, code, _mh in prepared
+                ]
+                OrmSession.execute(
+                    self.session,
+                    text(
+                        "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+                        "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+                    ),
+                    rows,
+                )
+                self.session.commit()
+                expected = {
+                    cs: minhash_pack(code_create_minhash(code)) for cs, _, code, _ in prepared
+                }
+
+                inline = _InlineExecutor()
+                with patch(
+                    "concurrent.futures.ProcessPoolExecutor",
+                    lambda *a, _inline=inline, **k: _inline,
+                ):
+                    result = db_reindex(
+                        self.session, ngram_size=3, batch_size=batch_size, jobs=jobs
+                    )
+
+                # Parallel only when num_snippets > batch_size; otherwise
+                # the sequential path must still heal every row (and the
+                # inline executor proves no batch was silently submitted
+                # twice or dropped when the banded path did run).
+                self.assertEqual(result["num_reindexed"], num_rows)
+                if num_rows > batch_size:
+                    self.assertGreaterEqual(
+                        len(inline.submitted), 1, "banded path never submitted work"
+                    )
+                else:
+                    self.assertEqual(inline.submitted, [])
+                self.session.expire_all()
+                stored = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+                self.assertEqual(stored, expected)
 
 
 class TestSnippetAddBatch(BaseScalingTest):

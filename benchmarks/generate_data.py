@@ -174,6 +174,8 @@ def generate_files(
     import multiprocessing as _mp
     from concurrent.futures import ProcessPoolExecutor
 
+    from resembl.core import available_cpu_count
+
     if not os.path.exists(data_dir):
         os.makedirs(data_dir)
 
@@ -185,8 +187,10 @@ def generate_files(
 
     # Generation is now O(n); the process pool only pays off for large runs
     # (spawning workers costs a couple of seconds regardless of size).
+    # ``available_cpu_count``, not ``os.cpu_count()``: a pinned process
+    # (``taskset``/cgroup) must not spawn one worker per machine CPU.
     if jobs is None:
-        jobs = max(1, os.cpu_count() or 1) if num_files > 50_000 else 1
+        jobs = available_cpu_count() if num_files > 50_000 else 1
     jobs = min(jobs, max(1, num_files))
 
     args = [(name, i, num_files, data_dir, seed) for i, name in enumerate(function_names)]
@@ -195,14 +199,14 @@ def generate_files(
         for a in args:
             _generate_one(a)
     else:
+        # No silent sequential fallback: a pool failure mid-run has already
+        # written some files, and re-running every job here would redo them
+        # (wasted work the benchmark then times as generation) and hide a
+        # broken pool behind a successful-looking run. ``executor.map``
+        # propagates the first worker failure; the caller sees it.
         ctx = _mp.get_context("spawn")
-        try:
-            with ProcessPoolExecutor(max_workers=jobs, mp_context=ctx) as executor:
-                list(executor.map(_generate_one, args))
-        except Exception:
-            # Fall back to in-process generation if the pool is unavailable.
-            for a in args:
-                _generate_one(a)
+        with ProcessPoolExecutor(max_workers=jobs, mp_context=ctx) as executor:
+            list(executor.map(_generate_one, args))
 
     print(f"Successfully generated {num_files} new, more random assembly files in '{data_dir}/'")
 
