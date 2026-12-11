@@ -568,6 +568,46 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("git archive", dist_block)
         self.assertIn("tar -xf -", dist_block)
 
+    def test_dist_guards_the_build_inputs_the_snapshot_executes(self) -> None:
+        """`make dist` refuses a dirty Makefile/.python-version, not only dirty payloads.
+
+        The snapshot archives only the pathspec, but the *working tree's*
+        Makefile runs the recipe, whose normalization (tar flags, gzip
+        level, wheel rewrite,
+        interpreter pin) shapes the bytes, while the snapshot holds the
+        committed payload. A dirty `Makefile` or `.python-version` was
+        outside the pathspec, so the gate passed and the artifact was
+        labelled HEAD while its normalization was uncommitted -- a second
+        builder on clean HEAD produced different bytes dist-verify (which
+        rebuilds the same dirty tree) could not see. Both files must be
+        guarded, and the snapshot must carry the committed copies so the
+        refusal is about the tree, not a silent substitution.
+        """
+        text = _makefile_text()
+        match = re.search(r"(?m)^DIST_PATHSPEC := (.+)$", text)
+        if match is None:
+            self.fail("Makefile names no DIST_PATHSPEC")
+        pathspec = match.group(1)
+        for guarded in ("Makefile", ".python-version"):
+            with self.subTest(guarded=guarded):
+                self.assertIn(guarded, pathspec.split())
+        archive = re.search(r"git archive HEAD -- \$\(DIST_PATHSPEC\)", text)
+        self.assertIsNotNone(archive)
+
+    def test_dist_build_ignores_ambient_uv_and_go_env(self) -> None:
+        """`make dist` / `service-check` pin the env that shapes the bytes.
+
+        An exported ``UV_PYTHON=3.14`` (a workflow-matrix leftover) reaches
+        the ``uv build`` line and builds the release on another interpreter
+        while the line still names ``--python 3.15.2``; ``GOEXPERIMENT``
+        likewise widens the service binary past the shipped ISA level the
+        Dockerfile pins empty. Both builds name the pin on the command
+        line, so an ambient value cannot silently win.
+        """
+        text = _makefile_text()
+        self.assertIn("UV_PYTHON=3.15.2 PYTHONHASHSEED=0 uv build --python 3.15.2", text)
+        self.assertIn("GOEXPERIMENT= GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build", text)
+
     def test_dist_verify_second_build_runs_elsewhere(self) -> None:
         """The comparison build comes from a different absolute path.
 

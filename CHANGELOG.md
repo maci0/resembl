@@ -55,6 +55,17 @@ project follows [Semantic Versioning](https://semver.org/).
   `build-constraints.txt` instead of trusting the index. Migration: none
   for consumers; a release now starts from a clean tree (`git stash` or
   commit the packaging inputs first).
+- The `dist` guard now covers the build inputs the snapshot executes, not
+  only the payload: an uncommitted `Makefile` edit (the tar/gzip/wheel
+  normalization) or `.python-version` change previously passed the gate
+  and shipped bytes labelled HEAD that a clean checkout could not
+  reproduce. `make dist` also pins `UV_PYTHON=3.15.2` on its build line,
+  so an exported matrix leftover cannot build the release on another
+  interpreter. Build only.
+- The setup-uv cache restores the directory each platform's uv writes:
+  macOS builders now cache `~/Library/Caches/uv` instead of the Linux XDG
+  roots the macOS build never read, so a restored cache is one the build
+  actually uses. Build only.
 - `make check` is green again: the concurrent-fold test's loop closures
   now pass their shared state as arguments (the loop-variable binding
   the linter flagged), the schema/help tests drive the Typer app through

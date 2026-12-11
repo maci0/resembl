@@ -697,8 +697,15 @@ check: sync  ## Run every check CI runs, plus the commit-gate file checks
 # untracked note at the root) cannot enter either artifact, so they do
 # not block a release. Files the sdist needs but the pathspec does not
 # name would fail closed here as "differs from HEAD", which the message
-# spells out.
-DIST_PATHSPEC := pyproject.toml build-constraints.txt MANIFEST.in README.md LICENSE NOTICE resembl docs tests
+# spells out. `Makefile` and `.python-version` are guard inputs, not
+# payload: the working tree's Makefile runs the recipe (its tar/gzip/
+# wheel-rewrite normalization shapes the bytes) and `.python-version`
+# is what a bare `uv build` would read, so an uncommitted edit to either
+# changed the artifact while the pathspec gate passed and the claim
+# "same commit, same sums" held only for the payload. Archiving them
+# also puts the committed copies in the snapshot, so `dist-verify`'s
+# second build executes the committed Makefile, not the editor's.
+DIST_PATHSPEC := pyproject.toml build-constraints.txt MANIFEST.in README.md LICENSE NOTICE Makefile .python-version resembl docs tests
 #
 # `build/lib`, `build/bdist.*` and `resembl.egg-info/` in the snapshot go
 # first because setuptools stages the wheel in `build/lib` and would
@@ -733,7 +740,7 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 	abs_snap=$$(cd "$$snap" && pwd); \
 	cd "$$snap" && rm -rf build/lib build/bdist.* resembl.egg-info dist && \
 	umask 022; \
-	SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" LC_ALL=C TZ=UTC PYTHONHASHSEED=0 uv build --python 3.15.2 --build-constraints build-constraints.txt --require-hashes --out-dir dist; \
+	SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" LC_ALL=C TZ=UTC UV_PYTHON=3.15.2 PYTHONHASHSEED=0 uv build --python 3.15.2 --build-constraints build-constraints.txt --require-hashes --out-dir dist; \
 	cd "$(CURDIR)"; \
 	for sdist in "$$abs_snap"/dist/*.tar.gz; do \
 		unpack=$$(mktemp -d .scratch/sdist-XXXXXX); \

@@ -38,18 +38,30 @@ runs:
         HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install make
         echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
 
-    # uv's cache root is platform-specific: the XDG roots on Linux and macOS,
-    # %LOCALAPPDATA%\uv on Windows.  One step per platform, because
-    # actions/cache validates that every listed path exists and fails the
-    # step on a missing one, so a combined list would break the runners that
-    # do not have the other's directory.
-    - name: Restore the uv cache (posix)
-      if: runner.os != 'Windows'
+    # uv's cache root is platform-specific: the XDG roots on Linux,
+    # ~/Library/Caches/uv on macOS, %LOCALAPPDATA%\uv on Windows.  One step
+    # per platform, because actions/cache validates that every listed path
+    # exists and fails the step on a missing one, so a combined list would
+    # break the runners that do not have the other's directory -- and on
+    # macOS the Linux roots are never read by uv at all, so caching them
+    # restored a directory the build ignores.
+    - name: Restore the uv cache (linux)
+      if: runner.os == 'Linux'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cache/uv
           ~/.local/share/uv
+        key: uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}
+        restore-keys: |
+          uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
+
+    - name: Restore the uv cache (macos)
+      if: runner.os == 'macOS'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/Library/Caches/uv
         key: uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}
         restore-keys: |
           uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-

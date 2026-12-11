@@ -437,6 +437,23 @@ class CiImagePinTests(unittest.TestCase):
         makefile = _cached_text(_ROOT / "Makefile")
         self.assertIn(f"--python {default}", makefile, "Makefile fuzz python")
 
+    def test_uv_cache_paths_exist_on_their_platform(self) -> None:
+        """The setup-uv cache paths name the dirs uv actually writes.
+
+        actions/cache fails the step on a listed path that does not exist,
+        and on macOS uv keeps its cache under ``~/Library/Caches/uv`` --
+        the POSIX step listed the Linux XDG roots (``~/.cache/uv``,
+        ``~/.local/share/uv``) for every non-Windows runner, so the macOS
+        portability leg carried paths macOS uv never reads, and the cache
+        it restored was keyed for directories the macOS build ignores.
+        Each platform lists its own cache root, and the macOS step names
+        the Library path.
+        """
+        text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")
+        self.assertIn("runner.os == 'macOS'", text)
+        self.assertIn("~/Library/Caches/uv", text)
+        self.assertIn("~/.cache/uv", text)
+
     def test_documented_docker_build_pins_the_epoch(self) -> None:
         """The documented `docker build` passes the commit-clock epoch through.
 
