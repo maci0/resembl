@@ -35,13 +35,16 @@ class TestCLITags(BaseCLITest):
         """Corrupt stored tags raise ValueError, as corrupt names do."""
         from resembl.models import Snippet
 
+        judged = 0
         for stored in ("not-json", '{"a": 1}', '["ok", 1]'):
+            judged += 1
             with self.subTest(stored=stored):
                 snippet = Snippet(
                     checksum="0" * 64, names='["x"]', code="RET", minhash=b"", tags=stored
                 )
                 with self.assertRaises(ValueError):
                     _ = snippet.tag_list
+        self.assertEqual(judged, 3, f"judged {judged} corrupt tag forms, want 3")
 
     def test_tag_invalid_snippet(self):
         """Test adding a tag to a non-existent snippet."""

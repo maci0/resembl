@@ -135,8 +135,13 @@ class TestScoreHybrid(unittest.TestCase):
         # Boundary weights only: the clamp is exact at the ends and
         # monotone between them, so sweeping all 10001 weights repeated
         # the same validation 100x over for no added coverage.
+        judged = 0
         for jaccard_weight in (0.0, 0.0001, 0.0004, 0.001, 0.01, 0.5, 0.99, 0.9999, 1.0):
+            judged += 1
             self.assertLessEqual(score_hybrid(1.0, 100.0, jaccard_weight=jaccard_weight), 100.0)
+        # Vacuity guard: an emptied weight table would pass the loop
+        # having judged no boundary weight past the single exact pin.
+        self.assertEqual(judged, 9, f"judged {judged} boundary weights, want 9 (table truncated?)")
 
     def test_pure_jaccard(self):
         """Weight 1.0 should give pure Jaccard (scaled to 100)."""
@@ -164,6 +169,7 @@ class TestScoreHybrid(unittest.TestCase):
 
     def test_out_of_domain_rejected(self):
         """Out-of-range / non-finite inputs must raise, not silently score."""
+        judged = 0
         for args, kwargs in [
             ((2.0, 50.0), {}),
             ((-0.1, 50.0), {}),
@@ -180,8 +186,15 @@ class TestScoreHybrid(unittest.TestCase):
             ((0.5, 10**400), {}),
             ((0.5, 50.0), {"jaccard_weight": 10**400}),
         ]:
-            with self.assertRaises(ValueError):
-                cast("Any", score_hybrid)(*args, **kwargs)
+            judged += 1
+            with self.subTest(args=args, kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    cast("Any", score_hybrid)(*args, **kwargs)
+        # Vacuity guard, as in the lex tables: an emptied case table
+        # would enter no assertRaises and pass having refused nothing.
+        self.assertEqual(
+            judged, 12, f"judged {judged} out-of-domain cases, want 12 (table truncated?)"
+        )
 
     def test_signed_zero_and_subnormal_weight(self):
         """-0.0 is in range and scores +0.0; a subnormal weight is kept.
@@ -212,6 +225,7 @@ class TestScoreHybrid(unittest.TestCase):
         BadRequestError.  A string reached math.isfinite as TypeError,
         contradicting the documented ValueError contract.
         """
+        judged = 0
         for args, kwargs in [
             ((True, 50.0), {}),
             ((0.5, True), {}),
@@ -221,8 +235,13 @@ class TestScoreHybrid(unittest.TestCase):
             ((0.5, 50.0), {"jaccard_weight": "0.4"}),
             ((None, 50.0), {}),
         ]:
-            with self.assertRaises(ValueError):
-                cast("Any", score_hybrid)(*args, **kwargs)
+            judged += 1
+            with self.subTest(args=args, kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    cast("Any", score_hybrid)(*args, **kwargs)
+        self.assertEqual(
+            judged, 7, f"judged {judged} bool/non-numeric cases, want 7 (table truncated?)"
+        )
 
 
 # CFG Extraction
@@ -277,13 +296,16 @@ class TestCfgExtract(unittest.TestCase):
 
     def test_inline_label_branch_matches_separate_label(self):
         """An instruction on a label line has the same control flow."""
+        judged = 0
         for instruction in ("JMP end", "JZ end", "RET"):
+            judged += 1
             with self.subTest(instruction=instruction):
                 inline = f"start: {instruction}\nMOV EAX, 1\nend: RET"
                 separate = f"start:\n{instruction}\nMOV EAX, 1\nend:\nRET"
                 self.assertEqual(cfg_extract(inline), cfg_extract(separate))
                 compact = f"start:{instruction}\nMOV EAX, 1\nend:RET"
                 self.assertEqual(cfg_extract(compact), cfg_extract(separate))
+        self.assertEqual(judged, 3, f"judged {judged} instructions, want 3 (table truncated?)")
 
     def test_segment_override_not_a_label(self):
         """Memory operands with segment overrides must not split blocks.
@@ -500,6 +522,7 @@ class TestCfgSimilarity(unittest.TestCase):
     def test_non_integer_counts_rejected(self):
         """NaN/inf/bool/float counts and sizes raise instead of yielding NaN."""
         good = {"num_blocks": 1, "num_edges": 1, "block_sizes": [1], "adj": {}}
+        judged = 0
         for bad in (
             {"num_blocks": float("nan"), "num_edges": 1, "block_sizes": [1], "adj": {}},
             {"num_blocks": float("inf"), "num_edges": 1, "block_sizes": [1], "adj": {}},
@@ -510,10 +533,13 @@ class TestCfgSimilarity(unittest.TestCase):
             {"num_blocks": 1, "num_edges": 1, "block_sizes": [float("inf")], "adj": {}},
             {"num_blocks": 1, "num_edges": 1, "block_sizes": [True], "adj": {}},
         ):
-            with self.assertRaises(ValueError):
-                cfg_similarity(bad, good)
-            with self.assertRaises(ValueError):
-                cfg_similarity(good, bad)
+            judged += 1
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    cfg_similarity(bad, good)
+                with self.assertRaises(ValueError):
+                    cfg_similarity(good, bad)
+        self.assertEqual(judged, 8, f"judged {judged} bad-count cases, want 8 (table truncated?)")
 
     def test_identical_distinct_sizes_stays_in_range(self):
         """Identical CFGs with distinct block sizes score exactly 1.0.
@@ -523,9 +549,12 @@ class TestCfgSimilarity(unittest.TestCase):
         for ``S=3`` it is ``1.0000000000000002`` — both must still land
         in ``[0, 1]`` with a self-score of 1.0.
         """
+        judged = 0
         for sizes in ([1, 2], [1, 2, 3], [1, 1, 2, 2, 3, 3]):
+            judged += 1
             cfg = {"num_blocks": len(sizes), "num_edges": 1, "block_sizes": sizes, "adj": {}}
             self.assertEqual(cfg_similarity(cfg, cfg), 1.0)
+        self.assertEqual(judged, 3, f"judged {judged} size shapes, want 3 (table truncated?)")
 
 
 # Integration: snippet_compare with new metrics
@@ -643,11 +672,13 @@ class TestSnippetLex(unittest.TestCase):
         # sys.modules lookup and binding nine times for one name.
         from resembl.models import minhash_unpack
 
+        judged = 0
         for code in self._sample():
             # The checksum does not depend on ``ngram``: lex it once per
             # code instead of once per (ngram, code) pair.
             expected_checksum = string_checksum(code)
             for ngram in (2, 3, 5):
+                judged += 1
                 with self.subTest(ngram=ngram, code=code):
                     prepared = snippet_prepare("fn", code, ngram)
                     expected = code_create_minhash(code, ngram_size=ngram)
@@ -661,6 +692,9 @@ class TestSnippetLex(unittest.TestCase):
                     # fail, but a wider signature rounding would not
                     # be caught either) -- pin exact identity.
                     self.assertEqual(minhash_unpack(prepared[3]).jaccard(expected), 1.0)
+        # 3 samples x 3 ngrams: an emptied sample or ngram table would
+        # pass having judged no fingerprint parity.
+        self.assertEqual(judged, 9, f"judged {judged} prepare cases, want 9 (table truncated?)")
 
 
 class TestSnippetMatchesPayload(unittest.TestCase):
@@ -730,7 +764,10 @@ class TestBatchJaccardBitParity(unittest.TestCase):
             )
 
         rng = random.Random(20261211)
+        judged_widths = 0
+        judged_chunks = 0
         for num_perm in (3, 7, 127, 129):
+            judged_widths += 1
             with self.subTest(num_perm=num_perm):
                 query_values = [rng.randrange(1 << 32) for _ in range(num_perm)]
                 query = pack(query_values)
@@ -753,6 +790,7 @@ class TestBatchJaccardBitParity(unittest.TestCase):
                 )
                 expected_bits = [struct.pack(">d", value) for value in expected]
                 for chunk_size in (1, 2, 3, 7, 50_000):
+                    judged_chunks += 1
                     with self.subTest(num_perm=num_perm, chunk_size=chunk_size):
                         batch = minhash_jaccard_batch(query, candidates, chunk_size=chunk_size)
                         self.assertEqual(len(batch), len(candidates))
@@ -777,6 +815,10 @@ class TestBatchJaccardBitParity(unittest.TestCase):
                     [struct.pack(">d", value) for value in minhash_jaccard_batch(query, [query])],
                     [struct.pack(">d", 1.0)],
                 )
+        # Vacuity guards: emptied width/chunk tables would pass having
+        # judged no lane (4 widths x 5 chunks = 20 batch comparisons).
+        self.assertEqual(judged_widths, 4, f"judged {judged_widths} widths, want 4")
+        self.assertEqual(judged_chunks, 20, f"judged {judged_chunks} chunk cases, want 20")
 
     def test_batch_matches_scalar_bits_at_width_edges_and_fallback(self):
         """Batch lanes equal scalar at width edges; non-packed hands back.
@@ -810,6 +852,7 @@ class TestBatchJaccardBitParity(unittest.TestCase):
 
         rng = random.Random(4096)
         judged_widths = 0
+        judged_chunks = 0
         for num_perm in (2, 8, 16, 128, 4096):
             judged_widths += 1
             with self.subTest(num_perm=num_perm):
@@ -827,6 +870,7 @@ class TestBatchJaccardBitParity(unittest.TestCase):
                 self.assertEqual(expected[1], 0.0)
                 self.assertTrue(any(0.0 < value < 1.0 for value in expected))
                 for chunk_size in (1, 2, 3, 50_000):
+                    judged_chunks += 1
                     with self.subTest(chunk_size=chunk_size):
                         batch = minhash_jaccard_batch(query, candidates, chunk_size=chunk_size)
                         self.assertEqual(len(batch), len(candidates))
@@ -849,6 +893,7 @@ class TestBatchJaccardBitParity(unittest.TestCase):
         self.assertEqual(
             judged_widths, 5, f"judged {judged_widths} widths, want 5 (table truncated?)"
         )
+        self.assertEqual(judged_chunks, 20, f"judged {judged_chunks} chunk cases, want 20")
 
         # Scalar fallback: a non-packed candidate (legacy pickle bytes)
         # raises the scalar error, whether alone or after a packed lane.
@@ -1087,8 +1132,10 @@ class TestFindCandidateJaccardsChunkAlignment(unittest.TestCase):
             )
             # pylint: disable-next=protected-access  # chunk size is the knob under test
             original = core_module._FIND_CANDIDATE_CHUNK
+            judged_chunks = 0
             try:
                 for chunk_size in (1, 3, original):
+                    judged_chunks += 1
                     with self.subTest(chunk_size=chunk_size):
                         # pylint: disable-next=protected-access
                         core_module._FIND_CANDIDATE_CHUNK = chunk_size
@@ -1097,6 +1144,7 @@ class TestFindCandidateJaccardsChunkAlignment(unittest.TestCase):
                         self.assertEqual(
                             [struct.pack(">d", value) for value in jaccards], expected_bits
                         )
+                self.assertEqual(judged_chunks, 3, f"judged {judged_chunks} chunk sizes, want 3")
             finally:
                 # pylint: disable-next=protected-access
                 core_module._FIND_CANDIDATE_CHUNK = original
@@ -1119,6 +1167,7 @@ class TestDbUrlMask(unittest.TestCase):
     def test_leaves_clean_urls_unchanged(self):
         from resembl.paths import db_url_mask
 
+        judged = 0
         for url in (
             "sqlite:///assembly.db",
             "sqlite:////absolute/path/db.sqlite",
@@ -1126,7 +1175,9 @@ class TestDbUrlMask(unittest.TestCase):
             "postgresql+pg8000://db.example.com/resembl",
             "postgresql+pg8000://user@host:5432/db",
         ):
+            judged += 1
             self.assertEqual(db_url_mask(url), url)
+        self.assertEqual(judged, 5, f"judged {judged} clean urls, want 5 (table truncated?)")
 
     def test_masks_password_and_query_values_and_keeps_path(self):
         from resembl.paths import db_url_mask
@@ -1219,8 +1270,10 @@ class TestRawFindCandidateJaccardsChunkAlignment(unittest.TestCase):
             expected_bits = [struct.pack(">d", value) for value in expected]
             # pylint: disable-next=protected-access  # chunk size is the knob under test
             original = core_module._FIND_RAW_CANDIDATE_CHUNK
+            judged_chunks = 0
             try:
                 for chunk_size in (1, 3, 5, original):
+                    judged_chunks += 1
                     with self.subTest(chunk_size=chunk_size):
                         # pylint: disable-next=protected-access
                         core_module._FIND_RAW_CANDIDATE_CHUNK = chunk_size
@@ -1231,6 +1284,7 @@ class TestRawFindCandidateJaccardsChunkAlignment(unittest.TestCase):
                         self.assertEqual(
                             [struct.pack(">d", value) for value in jaccards], expected_bits
                         )
+                self.assertEqual(judged_chunks, 4, f"judged {judged_chunks} chunk sizes, want 4")
                 # pylint: disable-next=protected-access
                 core_module._FIND_RAW_CANDIDATE_CHUNK = 3
                 keys, jaccards = _find_candidate_raw_jaccards(session, ordered, query, 1.0, 3, 97)
@@ -1317,9 +1371,12 @@ class TestDocumentedRegistersNormalize(unittest.TestCase):
         # future doc rewording that shrinks the extracted set cannot
         # pass having tested only a handful of registers.
         self.assertGreater(len(names), 100)
+        judged = 0
         for name in sorted(names):
+            judged += 1
             with self.subTest(register=name):
                 self.assertEqual(code_tokenize(f"mov {name}, r0"), ["MOV", "REG", "REG"])
+        self.assertEqual(judged, len(names))
 
 
 class TestCfgDuplicateEdge(unittest.TestCase):
@@ -1381,7 +1438,9 @@ class TestBandedReindexExactness(unittest.TestCase):
 
             # pylint: enable=arguments-differ,super-init-not-called,unused-argument
 
+        judged = 0
         for num_rows, batch_size, jobs in ((11, 5, 2), (3, 2, 8)):
+            judged += 1
             with self.subTest(num_rows=num_rows, batch_size=batch_size, jobs=jobs):
                 codes = [
                     "\n".join(
@@ -1449,6 +1508,7 @@ class TestBandedReindexExactness(unittest.TestCase):
                     self.assertEqual(stored, expected)
                     self.assertNotIn(noise, stored.values())
                 engine.dispose()
+        self.assertEqual(judged, 2, f"judged {judged} band shapes, want 2 (table truncated?)")
 
 
 class TestBandedReindexAtCapExactness(unittest.TestCase):

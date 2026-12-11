@@ -152,7 +152,9 @@ func TestNewServerAppliesFlags(t *testing.T) {
 }
 
 func TestNewServerRequiresTokenForNonLoopback(t *testing.T) {
+	judged := 0
 	for _, addr := range []string{"0.0.0.0:8080", ":8080", "[::]:8080", "192.168.1.10:8080"} {
+		judged++
 		_, engine, err := newServer(args(t, map[string]string{"listen": addr}))
 		if engine != nil {
 			engine.CloseIdleConnections()
@@ -167,12 +169,19 @@ func TestNewServerRequiresTokenForNonLoopback(t *testing.T) {
 		}
 	}
 	for _, addr := range []string{"127.0.0.1:8080", "localhost:8080", "[::1]:8080"} {
+		judged++
 		_, engine, err := newServer(args(t, map[string]string{"listen": addr}))
 		if err != nil {
 			t.Errorf("%s: loopback should not require a token: %v", addr, err)
 		} else {
 			engine.CloseIdleConnections()
 		}
+	}
+	// Vacuity guard, as in TestNewServerRejectsBadConfiguration: an
+	// emptied address table would iterate zero times and pass having
+	// judged no token requirement (4 non-loopback + 3 loopback).
+	if judged != 7 {
+		t.Fatalf("judged %d listen-address cases, want 7 (table truncated?)", judged)
 	}
 }
 

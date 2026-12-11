@@ -426,7 +426,9 @@ class TestParallelImportBandEdges(unittest.TestCase):
                 pass
         except OSError as exc:
             self.skipTest(f"spawn semaphore unavailable on this runner: {exc!r}")
+        judged = 0
         for file_count, jobs in ((21, 4), (3, 8)):
+            judged += 1
             with (
                 self.subTest(file_count=file_count, jobs=jobs),
                 tempfile.TemporaryDirectory() as tmp,
@@ -447,6 +449,7 @@ class TestParallelImportBandEdges(unittest.TestCase):
                     tmp, src, jobs, "par.db", parallel=True, witness_log=witness_log
                 )
                 self.assertEqual(parallel, sequential)
+        self.assertEqual(judged, 2, f"judged {judged} band-edge shapes, want 2")
 
 
 class TestParallelImportRejectedFilesKeepOrder(unittest.TestCase):

@@ -157,6 +157,10 @@ class TestPostgresIntegration(unittest.TestCase):
             31,
             "distinctness: expected blobs collapsed; byte compare would be vacuous",
         )
+        # Judged-case guard: the 31-case table above is the unit count
+        # for every row/band verdict below; pin it here so a truncated
+        # codes list fails at the count, not as a smaller passing run.
+        self.assertEqual(len(codes), 31, f"judged {len(codes)} codes, want 31")
         expected = {cs: mh for cs, _n, _code, mh in prepared}
 
         # Stale blobs derived from the prepared ones (flip one hash byte
@@ -439,10 +443,12 @@ class TestPostgresIntegration(unittest.TestCase):
         # sequentially.  Re-seed the same stale blobs before each shape
         # so an unwritten row shows at every shape.
         self.assertEqual(sequential, expected)
+        judged_shapes = 0
         for num_rows, batch_size, jobs, expected_submits in (
             (5, 10, 4, 0),
             (3, 2, 8, 2),
         ):
+            judged_shapes += 1
             with self.subTest(num_rows=num_rows, batch_size=batch_size, jobs=jobs):
                 shape_codes = codes[:num_rows]
                 # ``prepared`` is already in ``codes`` order (built by
@@ -547,6 +553,7 @@ class TestPostgresIntegration(unittest.TestCase):
                     dict(shape_rows),
                     {cs: mh for cs, _n, _code, mh in shape_prepared},
                 )
+        self.assertEqual(judged_shapes, 2, f"judged {judged_shapes} shapes, want 2")
 
 
 if __name__ == "__main__":

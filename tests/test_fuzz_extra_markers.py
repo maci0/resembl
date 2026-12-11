@@ -80,7 +80,9 @@ class FuzzExtraMarkerTests(unittest.TestCase):
             ),
             ({**cpython_linux, "python_version": "3.14", "platform_machine": "x86_64"}, "upstream"),
         )
+        judged = 0
         for environment, kind in cases:
+            judged += 1
             with self.subTest(environment=environment):
                 req = _selected(environment)
                 url = "" if req.url is None else req.url
@@ -96,15 +98,22 @@ class FuzzExtraMarkerTests(unittest.TestCase):
                 else:
                     self.assertIsNone(req.url)
                     self.assertEqual(str(req).split(";", 1)[0].strip(), "atheris>=3.1.0")
+        self.assertEqual(judged, 7, f"judged {judged} marker cases, want 7 (table truncated?)")
 
     def test_markers_parse(self) -> None:
         requirements = _requirements()
         # An empty fuzz extra would loop over nothing: the matrix test
         # above would then fail in _selected, but this test alone must
         # not read as "every marker parsed" over zero requirements.
-        self.assertGreater(len(requirements), 0, "no fuzz-extra requirements parsed")
+        # Exactly 3: upstream (<3.15), qualified wheel (3.15 linux
+        # x86_64), source (everything else); a dropped or added
+        # requirement changes the selected set the matrix pins.
+        self.assertEqual(len(requirements), 3, "fuzz-extra requirement count changed")
+        judged = 0
         for req in requirements:
+            judged += 1
             self.assertIsInstance(req.marker, Marker)
+        self.assertEqual(judged, 3, f"judged {judged} markers, want 3")
 
 
 if __name__ == "__main__":
