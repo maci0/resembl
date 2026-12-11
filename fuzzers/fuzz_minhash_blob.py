@@ -32,6 +32,7 @@ of a crash:
 
 import struct
 import sys
+import threading
 from unittest import mock
 
 import atheris
@@ -257,11 +258,13 @@ def test_one_input(data):
     # never intercepted a scoring-internal call, so the guard passed
     # vacuously even when the batch took the scalar path for every lane.
     scalar_calls = 0
+    count_lock = threading.Lock()
     original_scalar = _scoring_module.minhash_jaccard
 
     def _counting_scalar(a: bytes, b: bytes) -> float:
         nonlocal scalar_calls
-        scalar_calls += 1
+        with count_lock:
+            scalar_calls += 1
         return original_scalar(a, b)
 
     with mock.patch.object(_scoring_module, "minhash_jaccard", _counting_scalar):

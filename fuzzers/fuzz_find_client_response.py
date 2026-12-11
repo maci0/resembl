@@ -50,6 +50,7 @@ import math
 import os
 import sys
 import tempfile
+import threading
 from typing import Any
 from unittest import mock
 
@@ -304,9 +305,13 @@ def _build_document(fdp: atheris.FuzzedDataProvider) -> bytes:
 #: path is resolved per process (see :func:`_config_path`) because
 #: libFuzzer's ``-fork`` pool forks workers after import: a path
 #: fixed at import would be shared by every worker, and concurrent
-#: writes would read back torn bytes as a spurious crash.
+#: writes would read back torn bytes as a spurious crash.  A lock
+#: serializes the write/read pair (and the module-global
+#: ``config_path_get`` patch): two threads interleaving would read
+#: each other's bytes and each other's patched path.
 _CONFIG_PATH: str | None = None
 _CONFIG_PID = -1
+_FILE_LOCK = threading.Lock()
 
 
 def _config_path() -> str:
@@ -327,6 +332,12 @@ def _config_path() -> str:
 
 def _test_config_file(fdp: atheris.FuzzedDataProvider) -> None:
     """Drive ``_load_config`` over one fuzzed file."""
+    with _FILE_LOCK:
+        _test_config_file_locked(fdp)
+
+
+def _test_config_file_locked(fdp: atheris.FuzzedDataProvider) -> None:
+    """Body of ``_test_config_file``; caller holds ``_FILE_LOCK``."""
     data = _build_document(fdp)
     config_path = _config_path()
     with open(config_path, "wb") as fh:

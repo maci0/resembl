@@ -46,6 +46,7 @@ import json
 import math
 import random
 import sys
+import threading
 
 import atheris
 
@@ -149,17 +150,21 @@ def _rows_digest(rows: list[tuple]) -> str:
     One shared in-memory connection (see ``_connection``) holds the
     real schema; each call replaces the snippet rows, the only table
     this harness varies, so a run spends its time hashing values
-    instead of creating file databases and DDL per input.
+    instead of creating file databases and DDL per input.  The reset,
+    insert and digest run as one critical section: another thread's
+    reset between this call's insert and digest would hash a corrupted
+    row set.
     """
-    connection = _connection()
-    _reset_tables(connection)
-    for row in rows:
-        connection.exec_driver_sql(
-            "INSERT INTO snippet (checksum,names,code,minhash,tags,collection) "
-            "VALUES (?,?,?,?,?,?)",
-            tuple(row),
-        )
-    return index_digest(connection)
+    with _CONNECTION_LOCK:
+        connection = _connection()
+        _reset_tables(connection)
+        for row in rows:
+            connection.exec_driver_sql(
+                "INSERT INTO snippet (checksum,names,code,minhash,tags,collection) "
+                "VALUES (?,?,?,?,?,?)",
+                tuple(row),
+            )
+        return index_digest(connection)
 
 
 def _check_rows(rows: list[tuple]) -> None:
@@ -220,19 +225,32 @@ def _check_blob_vs_text() -> None:
 #: would spend the run on DDL instead of covering value shapes.
 _CONNECTION = None
 
+#: Serializes lazy init and every use of ``_CONNECTION``: two threads
+#: racing the check-then-act would build two engines and leak one, and
+#: the shared connection's reset/insert/digest sequence is not atomic,
+#: so concurrent inputs would hash each other's rows.  ``check_same_thread``
+#: is off because the connection is shared by design (under this lock).
+#: An ``RLock`` because ``_connection`` is called inside locked sections.
+_CONNECTION_LOCK = threading.RLock()
+
 
 def _connection():
     """Return a shared in-memory SQLite connection with the real schema."""
     global _CONNECTION  # pylint: disable=global-statement
-    if _CONNECTION is None:
-        from sqlmodel import SQLModel, create_engine
+    with _CONNECTION_LOCK:
+        if _CONNECTION is None:
+            from sqlmodel import SQLModel, create_engine
 
-        import resembl.models  # noqa: F401
+            import resembl.models  # noqa: F401
 
-        engine = create_engine("sqlite:///:memory:")
-        SQLModel.metadata.create_all(engine)
-        _CONNECTION = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
-    return _CONNECTION
+            engine = create_engine(
+                "sqlite:///:memory:",
+                connect_args={"check_same_thread": False},
+                poolclass=None,
+            )
+            SQLModel.metadata.create_all(engine)
+            _CONNECTION = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+        return _CONNECTION
 
 
 #: Text values worth spending runs on: empty, realistic, and the
@@ -387,7 +405,19 @@ def _test_value(fdp: atheris.FuzzedDataProvider) -> None:
 
 
 def _test_digest(fdp: atheris.FuzzedDataProvider) -> None:
-    """Drive ``index_digest`` over a real database holding fuzzed rows."""
+    """Drive ``index_digest`` over a real database holding fuzzed rows.
+
+    The whole reset/insert/digest/tamper sequence holds
+    ``_CONNECTION_LOCK`` (via the wrapper below): the shared connection
+    is one database, so an interleaved input's reset would hash --
+    and a tamper update would move -- the wrong row set.
+    """
+    with _CONNECTION_LOCK:
+        _test_digest_locked(fdp)
+
+
+def _test_digest_locked(fdp: atheris.FuzzedDataProvider) -> None:
+    """Body of ``_test_digest``; caller holds ``_CONNECTION_LOCK``."""
     connection = _connection()
     # Reset the decision rows: the digest must answer for exactly
     # the rows this input placed, never for leftovers of the last.

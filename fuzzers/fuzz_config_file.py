@@ -43,6 +43,7 @@ import math
 import os
 import sys
 import tempfile
+import threading
 from unittest import mock
 
 import atheris
@@ -177,9 +178,13 @@ def _check_config(cfg: ResemblConfig) -> None:
 #: path is resolved per process (see :func:`_config_path`) because
 #: libFuzzer's ``-fork`` pool forks workers after import: a path
 #: fixed at import would be shared by every worker, and concurrent
-#: writes would read back torn bytes as a spurious crash.
+#: writes would read back torn bytes as a spurious crash.  A lock
+#: serializes the write/read pair (and the module-global
+#: ``config_path_get`` patch): two threads interleaving would read
+#: each other's bytes and each other's patched path.
 _CONFIG_PATH: str | None = None
 _CONFIG_PID = -1
+_FILE_LOCK = threading.Lock()
 
 
 def _config_path() -> str:
@@ -200,6 +205,12 @@ def _config_path() -> str:
 
 def _test_bytes(data: bytes) -> None:
     """Drive ``_read_config_file`` over *data* via a real config file."""
+    with _FILE_LOCK:
+        _test_bytes_locked(data)
+
+
+def _test_bytes_locked(data: bytes) -> None:
+    """Body of ``_test_bytes``; caller holds ``_FILE_LOCK``."""
     # ``_read_config_file`` resolves its path through
     # ``config_path_get``; point it at a scratch file holding the
     # fuzzed bytes so the real reader sees them.

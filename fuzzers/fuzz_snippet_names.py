@@ -40,6 +40,7 @@ owns and deletes.
 
 import json
 import sys
+import threading
 
 import atheris
 
@@ -47,7 +48,6 @@ with atheris.instrument_imports():
     from sqlmodel import Session, SQLModel
 
     from resembl.core import snippet_search_by_name
-    from resembl.database import create_db_engine
     from resembl.models import Snippet, name_normalize
 
 #: One in-memory database reused by every input: creating a file
@@ -55,6 +55,15 @@ with atheris.instrument_imports():
 #: of on the readers.  ``test_one_input`` deletes the row it
 #: inserted, so the next input starts empty.
 _ENGINE = None
+
+#: Serializes lazy init and every session over ``_ENGINE``: racing
+#: threads would each build an engine on the same ``:memory:`` URL
+#: (distinct databases, one leaked), and two interleaved cases would
+#: delete/insert/read each other's single ``fuzz-checksum`` row.  The
+#: engine uses a ``StaticPool`` (one shared connection) so every
+#: session sees the same in-memory database; the lock is what makes
+#: sharing that connection across threads safe.
+_ENGINE_LOCK = threading.Lock()
 
 #: Realistic alias spellings worth spending runs on.
 _INTERESTING_NAMES = (
@@ -177,11 +186,32 @@ def test_one_input(data):
 
     # The database readers share the same stored value; the reused
     # in-memory database keeps them off the operator's real database
-    # (see ``_ENGINE``).
+    # (see ``_ENGINE``).  The lock covers init and the whole
+    # delete/insert/check/delete case: the single shared row is the
+    # case's fixture, and an interleaved case would replace it
+    # mid-check.
     global _ENGINE  # pylint: disable=global-statement
-    if _ENGINE is None:
-        _ENGINE = create_db_engine("sqlite:///:memory:")
-        SQLModel.metadata.create_all(_ENGINE)
+    with _ENGINE_LOCK:
+        if _ENGINE is None:
+            # ``create_db_engine``'s SQLite pool is a singleton-thread
+            # pool: each thread would get its own empty ``:memory:``
+            # database (no tables -- the ``no such table`` failure).
+            # A ``StaticPool`` hands every session the one shared
+            # connection; the lock above serializes its use.
+            from sqlalchemy.pool import StaticPool
+            from sqlmodel import create_engine as _create_engine
+
+            _ENGINE = _create_engine(
+                "sqlite:///:memory:",
+                connect_args={"check_same_thread": False},
+                poolclass=StaticPool,
+            )
+            SQLModel.metadata.create_all(_ENGINE)
+        _run_stored_case(fdp, stored, names)
+
+
+def _run_stored_case(fdp, stored: str, names: list[str]) -> None:
+    """Run one stored-row case; caller holds ``_ENGINE_LOCK``."""
     with Session(_ENGINE) as session:
         # Drop the previous input's row, if any: the reused database
         # must hold exactly this input's row.  The row is removed

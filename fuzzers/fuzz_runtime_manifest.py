@@ -51,6 +51,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -70,6 +71,14 @@ _DIGEST_SPELLINGS = ("real", "wrong", "short", "nonhex", "empty")
 #: every input spent the run on bytes that cannot change.  The scratch
 #: module is the one file the harness rewrites, so it stays uncached.
 _FILE_DIGESTS: dict[str, str] = {}
+
+#: Serializes the digest cache (a racing pair would both hash the
+#: interpreter, hundreds of MiB, twice) and the ``_MUST_ACCEPT`` flag
+#: (written by ``_build_document``, read inside ``_drive``): an
+#: interleaved case would carry one input's must-accept verdict into
+#: another's verify.
+_CACHE_LOCK = threading.Lock()
+_CASE_LOCK = threading.Lock()
 
 #: Modules imported before the cleared ``sys.modules`` mapping is
 #: installed, and kept inside it, so a lazy import during verification
@@ -131,11 +140,12 @@ def _cached_digest(path: str) -> str:
     warm modules' files); the scratch module the harness rewrites per
     input is hashed fresh by its caller.
     """
-    digest = _FILE_DIGESTS.get(path)
-    if digest is None:
-        digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-        _FILE_DIGESTS[path] = digest
-    return digest
+    with _CACHE_LOCK:
+        digest = _FILE_DIGESTS.get(path)
+        if digest is None:
+            digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+            _FILE_DIGESTS[path] = digest
+        return digest
 
 
 # Set by ``_build_document`` when it built mode 0, the only shape
@@ -349,6 +359,16 @@ def _refuse_tampered(path: str, tmp: str, expected: str) -> None:
 
 def test_one_input(data):
     fdp = atheris.FuzzedDataProvider(data)
+    # One case at a time: ``_drive`` clears and restores the process-wide
+    # ``sys.modules`` and ``_build_document``/``_drive`` share the
+    # ``_MUST_ACCEPT`` flag, so two concurrent cases would corrupt each
+    # other's module set (``unverified runtime module``) and verdict.
+    with _CASE_LOCK:
+        _run_case(fdp)
+
+
+def _run_case(fdp: atheris.FuzzedDataProvider) -> None:
+    """Run one manifest case; caller holds ``_CASE_LOCK``."""
     with tempfile.TemporaryDirectory() as tmp:
         # Warm before building digests: ``_drive`` clears
         # ``sys.modules`` to the warm set and ``verify_runtime``

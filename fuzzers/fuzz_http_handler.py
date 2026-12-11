@@ -364,6 +364,15 @@ def _ensure_server() -> tuple[_FindServer, int]:
     no acceptor takes the port with it when the parent exits.  A
     changed pid forgets the inherited server (closing the child's
     copy of its fd; the parent's stays open) and binds a fresh one.
+
+    The listen socket is bound by the constructor, so the port is
+    valid before ``serve_forever`` runs; the thread is started and
+    only then are the globals published, so a concurrent caller under
+    ``_LOCK`` can never observe a half-initialized server.  The
+    thread is a daemon only in the sense that ``atexit`` must not
+    wait for it: ``_shutdown_server`` drains and joins it at
+    interpreter exit, so no handler thread outlives the harness
+    silently.
     """
     global _SERVER, _SERVER_THREAD, _PORT, _PID
     with _LOCK:
@@ -382,10 +391,10 @@ def _ensure_server() -> tuple[_FindServer, int]:
         # Unrestricted Host: the fuzzed hosts above must reach the
         # gates, not be refused by a bind-specific allowlist.
         server.allowed_hosts = frozenset()
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+        serve_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        serve_thread.start()
         _SERVER = server
-        _SERVER_THREAD = thread
+        _SERVER_THREAD = serve_thread
         _PORT = int(server.server_address[1])
         _PID = pid
         atexit.register(_shutdown_server)
@@ -411,18 +420,18 @@ def _shutdown_server() -> None:
         return
     try:
         server.shutdown()
-    except OSError, RuntimeError:
+    except Exception:  # pylint: disable=broad-exception-caught  # atexit must not raise
         pass
     try:
-        server.drain(timeout=5)
-    except OSError, RuntimeError:
+        server.drain(timeout=5.0)
+    except Exception:  # pylint: disable=broad-exception-caught  # atexit must not raise
         pass
     try:
         server.server_close()
-    except OSError:
+    except Exception:  # pylint: disable=broad-exception-caught  # atexit must not raise
         pass
     if thread is not None:
-        thread.join(timeout=5)
+        thread.join(timeout=5.0)
 
 
 def test_one_input(data):

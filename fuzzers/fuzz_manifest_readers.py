@@ -46,6 +46,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 
 import atheris
 
@@ -171,6 +172,12 @@ def _check_backup_reuse(raw: bytes, tmp: str) -> None:
 #: The schema-carrying backup built once per process (see ``_seed_backup``).
 _TEMPLATE_BACKUP: str | None = None
 
+#: Guards the lazy ``_TEMPLATE_BACKUP`` build: racing threads would
+#: each build a template (one leaked) and one could copy from a
+#: half-built template another thread is still creating (``copyfile``
+#: of a 0-byte or partial file, then a schema check against junk).
+_TEMPLATE_LOCK = threading.Lock()
+
 
 def _seed_backup(backup: str) -> None:
     """Write a backup file holding the schema ``db_verify_backup`` checks for.
@@ -179,6 +186,12 @@ def _seed_backup(backup: str) -> None:
     read-only, so no input can write into the copy or carry state to
     the next input.
     """
+    with _TEMPLATE_LOCK:
+        _seed_backup_locked(backup)
+
+
+def _seed_backup_locked(backup: str) -> None:
+    """Body of ``_seed_backup``; caller holds ``_TEMPLATE_LOCK``."""
     global _TEMPLATE_BACKUP  # pylint: disable=global-statement
     if _TEMPLATE_BACKUP is None:
         fd, template = tempfile.mkstemp(suffix=".db")

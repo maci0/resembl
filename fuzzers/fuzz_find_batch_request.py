@@ -41,6 +41,7 @@ shape, not from captured traffic.
 
 import json
 import sys
+import threading
 from typing import Any
 from unittest.mock import patch
 
@@ -161,9 +162,18 @@ def _build_body(fdp: atheris.FuzzedDataProvider) -> dict[str, Any]:
 _ANSWERS: list[tuple[int, Any]] = []
 _SEARCHED: list[Any] = []
 
+#: Serializes ``_answer``: its clear/run/copy sequence over the two
+#: shared lists is one case's recorder, and an interleaved run would
+#: clear or copy the other's answers mid-case (``answered 2 times``).
+_ANSWER_LOCK = threading.Lock()
+
 
 def _searched(
-    _session: Session, _body: dict, query: str, _params: ResemblConfig | None = None
+    _session: Session,
+    _body: dict,
+    query: str,
+    _params: ResemblConfig | None = None,
+    request: Any = None,  # pylint: disable=unused-argument  # handler passes it; recorder ignores it
 ) -> dict:
     """Stand in for the database find: record the entry that reached it."""
     _SEARCHED.append(query)
@@ -200,10 +210,11 @@ patch.object(server_mod, "_find_one", _searched).start()
 
 def _answer(body: dict[str, Any]) -> tuple[list[tuple[int, Any]], list[Any]]:
     """Run ``_handle_find_batch`` on *body*; return its answers and the searched entries."""
-    _ANSWERS.clear()
-    _SEARCHED.clear()
-    _RecordingHandler()._handle_find_batch(body)  # pylint: disable=protected-access
-    return list(_ANSWERS), list(_SEARCHED)
+    with _ANSWER_LOCK:
+        _ANSWERS.clear()
+        _SEARCHED.clear()
+        _RecordingHandler()._handle_find_batch(body)  # pylint: disable=protected-access
+        return list(_ANSWERS), list(_SEARCHED)
 
 
 def test_one_input(data):

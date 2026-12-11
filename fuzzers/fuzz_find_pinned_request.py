@@ -45,6 +45,7 @@ traffic.
 import json
 import re
 import sys
+import threading
 from typing import Any
 from unittest.mock import patch
 
@@ -168,6 +169,13 @@ _ANSWERS: list[tuple[int, Any]] = []
 _VERIFIED: list[tuple[str, str]] = []
 #: The manifest path ``runtime_manifest_path_get`` returns for this run.
 _MANIFEST: list[str | None] = [None]
+
+#: Serializes one case's manifest/answer/verified recording: the
+#: manifest slot is written before the run and read inside it, and the
+#: two recorder lists follow the same clear/run/copy pattern, so an
+#: interleaved case would swap manifests or merge answers mid-run.
+_CASE_LOCK = threading.Lock()
+
 #: The answer the runtime-check stub produces; no gate answers it.
 _STOPPED = "stopped at the runtime check"
 
@@ -216,7 +224,12 @@ patch.object(runtime_attestation, "verify_runtime", _verified).start()
 
 
 def _answer(body: dict[str, Any]) -> tuple[list[tuple[int, Any]], list[tuple[str, str]]]:
-    """Run ``_handle_find_pinned`` on *body*; return its answers and runtime checks."""
+    """Run ``_handle_find_pinned`` on *body*; return its answers and runtime checks.
+
+    Callers hold ``_CASE_LOCK`` across the manifest write and both
+    ``_answer`` calls of one case, so the manifest the handler reads
+    is the one the case set.
+    """
     _ANSWERS.clear()
     _VERIFIED.clear()
     _RecordingHandler()._handle_find_pinned(body)  # pylint: disable=protected-access
@@ -232,7 +245,13 @@ def test_one_input(data):
     # bug, not a case to skip.
     body = json.loads(json.dumps(body))
     assert isinstance(body, dict)
-    _MANIFEST[0] = "manifest.json" if fdp.ConsumeBool() else None
+    with _CASE_LOCK:
+        _run_case(body, "manifest.json" if fdp.ConsumeBool() else None)
+
+
+def _run_case(body: dict[str, Any], manifest: str | None) -> None:
+    """Assert one pinned case; caller holds ``_CASE_LOCK``."""
+    _MANIFEST[0] = manifest
 
     answers, verified = _answer(body)
     assert len(answers) == 1, f"answered {len(answers)} times"
