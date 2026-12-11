@@ -2854,5 +2854,210 @@ class TestWorkerBandSizing(unittest.TestCase):
         self.assertEqual(adaptive_worker_count(-5, -5), 1)
 
 
+class TestGoldenFingerprintLanes(unittest.TestCase):
+    """Fingerprint constants pinned to golden lanes, not only parity.
+
+    Every parity pin compares two forms sharing ``_MERSENNE_PRIME``,
+    ``_MAX_HASH`` and the seed-1 draw, so a one-lane change to any
+    shared constant passes parity while silently changing every
+    stored fingerprint.  Golden literals (the datasketch-legacy
+    bytes) catch that drift here, in the collected suite.
+    """
+
+    def test_fingerprint_constants_match_golden_lanes(self):
+        """sha1 lanes, permutation endpoints and packed bytes are golden."""
+        from resembl.minhash import MinHash, sha1_hash32
+        from resembl.scoring import (
+            code_create_minhash,
+            minhash_pack,
+        )
+
+        self.assertEqual(sha1_hash32(b""), 0xEEA339DA)
+        self.assertEqual(sha1_hash32(b"MOV EAX, 1"), 0xB02AC19F)
+        # Each tuple is seed, width, then first/last permutation lanes.
+        golden_perms = [
+            (
+                1,
+                128,
+                775_169_054_918_279_404,
+                1_758_426_461_858_698_312,
+                1_931_671_111_240_692_334,
+                1_454_448_473_341_514_576,
+            ),
+            (
+                1,
+                2,
+                775_169_054_918_279_404,
+                1_758_426_461_858_698_312,
+                2_109_959_069_025_162,
+                965_365_488_286_768_773,
+            ),
+            (
+                42,
+                3,
+                2_297_359_619_001_564_596,
+                1_396_682_528_897_996_046,
+                572_192_888_165_898_362,
+                571_748_048_327_668_950,
+            ),
+            (
+                0,
+                3,
+                900_450_186_894_289_456,
+                1_663_700_137_427_455_168,
+                897_522_586_993_417_940,
+                385_428_395_403_958_002,
+            ),
+        ]
+        for seed, num_perm, a_first, b_first, a_last, b_last in golden_perms:
+            with self.subTest(seed=seed, num_perm=num_perm):
+                perm_a, perm_b = MinHash(num_perm=num_perm, seed=seed).permutations
+                self.assertEqual(
+                    (int(perm_a[0]), int(perm_b[0]), int(perm_a[-1]), int(perm_b[-1])),
+                    (a_first, b_first, a_last, b_last),
+                )
+        self.assertEqual(
+            minhash_pack(code_create_minhash("MOV EAX, 1", num_perm=4)).hex(),
+            "524d4c4800000004893f1dbecb0c35cd018ba10e5cf50ff5",
+        )
+        # The 97-perm endpoint differs from the 128-perm tail: a draw
+        # truncated or extended by lane count must not reuse it.
+        perm_a, perm_b = MinHash(num_perm=97, seed=1).permutations
+        self.assertEqual(
+            (int(perm_a[-1]), int(perm_b[-1])),
+            (2_030_358_702_377_275_717, 409_112_435_725_675_790),
+        )
+
+    def test_quad_nodes_weights_lanes_match_golden_bits(self):
+        """Quadrature lanes equal golden float64 bits, cached once.
+
+        ``optimal_param`` reduces these 128 lanes to a banding winner;
+        a drifted node/weight lane passes the scalar-reference pin
+        (which recomputes from the same cached lanes) while silently
+        moving bandings.  Raw-bit compares on pinned lanes plus
+        structural symmetry/positivity/sum pins cover the rest.
+        """
+        import math
+
+        from resembl.minhash import (
+            _quad_nodes_weights,
+            optimal_param,
+        )
+
+        nodes, weights = _quad_nodes_weights()
+        self.assertEqual((nodes.shape, weights.shape), ((128,), (128,)))
+        again_nodes, again_weights = _quad_nodes_weights()
+        self.assertIs(again_nodes, nodes)
+        self.assertIs(again_weights, weights)
+
+        def bits(value: float) -> bytes:
+            return struct.pack(">d", value)
+
+        golden = {
+            0: (-0.9998248879471319, 0.00044938096029840415),
+            1: (-0.999077459977376, 0.001045812679339503),
+            63: (-0.012223698960615766, 0.024446180196262345),
+            64: (0.012223698960615766, 0.024446180196262345),
+            126: (0.999077459977376, 0.001045812679339503),
+            127: (0.9998248879471319, 0.00044938096029840415),
+        }
+        for index, (want_node, want_weight) in golden.items():
+            with self.subTest(index=index):
+                self.assertEqual(bits(float(nodes[index])), bits(want_node))
+                self.assertEqual(bits(float(weights[index])), bits(want_weight))
+                # Non-vacuity: a one-ulp drift must differ on this lane.
+                self.assertNotEqual(
+                    bits(math.nextafter(want_node, math.inf)), bits(float(nodes[index]))
+                )
+        node_list = nodes.tolist()
+        weight_list = weights.tolist()
+        self.assertTrue(all(node_list[i] < node_list[i + 1] for i in range(127)))
+        self.assertTrue(all(weight > 0.0 for weight in weight_list))
+        self.assertEqual(node_list, [-value for value in reversed(node_list)])
+        self.assertEqual(weight_list, list(reversed(weight_list)))
+        self.assertEqual(math.fsum(weight_list), 2.0)
+        self.assertEqual(optimal_param(0.5, 128, 0.5, 0.5), (25, 5))
+
+    def test_candidate_blobs_scorable_refuses_unusable_counts(self):
+        """Unusable permutation counts drop every candidate, never raise.
+
+        The fast header path decides most candidates by one length
+        plus header compare; outside the accepted count range (0, 1,
+        above 4096) every candidate is stale/corrupt and dropped,
+        and a non-integer count (bool, float, str, None) must drop
+        every candidate the same way instead of leaking a bare
+        ``TypeError``/``AttributeError``.  A genuine int at the
+        query width, and a numpy integer naming the same width,
+        keep their one lane exactly.
+        """
+        import numpy as np
+
+        from resembl.core import (
+            _candidate_blobs_scorable,
+        )
+
+        def packed(values: list[int]) -> bytes:
+            return (
+                b"RMLH"
+                + len(values).to_bytes(4, "big")
+                + b"".join(value.to_bytes(4, "big") for value in values)
+            )
+
+        genuine = packed(list(range(128)))
+        stale = packed([7] * 64)
+        bad_header = genuine[:4] + (9999).to_bytes(4, "big") + genuine[8:]
+        blobs = {"g": genuine, "s": stale, "b": bad_header, "m": None}
+        keys = ["g", "s", "b", "m", "missing"]
+        kept, kept_keys = _candidate_blobs_scorable(keys, blobs, 128)
+        self.assertEqual(kept_keys, ["g"])
+        self.assertEqual(kept, [genuine])
+        self.assertEqual(
+            _candidate_blobs_scorable(keys, blobs, np.int64(128)),
+            ([genuine], ["g"]),
+        )
+        for unusable in (0, 1, 4097, True, False, 128.0, "128", None):
+            with self.subTest(unusable=repr(unusable)):
+                self.assertEqual(_candidate_blobs_scorable(keys, blobs, unusable), ([], []))
+
+    def test_packed_lane_forms_match_scalar_bits_at_uint32_extremes(self):
+        """uint32 extreme lanes score bit-equal in scalar and batch forms.
+
+        Lanes at 0, 1, 2**31-1, 2**31, 2**32-2 and the 2**32-1 empty
+        sentinel exercise signed-overflow and mask edges in both the
+        scalar and vector Jaccard forms at odd width 97, so a signed
+        reinterpretation or off-by-one mask in either form fails on
+        bits, not on a reducing checksum that would hide the lane.
+        """
+        from resembl.scoring import (
+            minhash_jaccard,
+            minhash_jaccard_batch,
+        )
+
+        def packed(values: list[int]) -> bytes:
+            return (
+                b"RMLH"
+                + len(values).to_bytes(4, "big")
+                + b"".join(value.to_bytes(4, "big") for value in values)
+            )
+
+        def bits(value: float) -> bytes:
+            return struct.pack(">d", value)
+
+        extremes = [0, 1, 2**31 - 1, 2**31, 2**32 - 2, 2**32 - 1]
+        query_lanes = [extremes[i % len(extremes)] for i in range(97)]
+        query = packed(query_lanes)
+        candidate_lanes = [[extremes[(i + k) % len(extremes)] for i in range(97)] for k in range(6)]
+        candidates = [packed(lanes) for lanes in candidate_lanes]
+        batch = minhash_jaccard_batch(query, candidates, chunk_size=4)
+        self.assertEqual(len(batch), len(candidates))
+        for index, lanes in enumerate(candidate_lanes):
+            with self.subTest(index=index):
+                scalar = minhash_jaccard(query, candidates[index])
+                self.assertEqual(bits(batch[index]), bits(scalar))
+                # Independent integer oracle: equality count / width.
+                hits = sum(1 for a, b in zip(query_lanes, lanes, strict=True) if a == b)
+                self.assertEqual(bits(batch[index]), bits(hits / 97))
+
+
 if __name__ == "__main__":
     unittest.main()

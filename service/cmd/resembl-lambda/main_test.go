@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -116,6 +117,59 @@ func TestScrubbedBuildEnvCopiesAreIsolated(t *testing.T) {
 	}
 	if got := ran.Load(); got != 8 {
 		t.Fatalf("concurrent scrubbed env: %d of 8 workers ran", got)
+	}
+}
+
+// TestBootstrapNamesWideInstructionSetLevel pins at the shipped
+// lambda entry point that a wide-level bootstrap names itself
+// not-the-shipped-mode in its startup log, while a shipped-level
+// build keeps the shipped claim. The lambda binary ships at the
+// same level as resembl-service (Makefile pins GOAMD64=v1 /
+// GOARM64=v8.0 for both) and logs buildinfo.String() before the
+// runtime loop, so a timing from a wide-level bootstrap must not
+// read as the shipped level. The plain-build shipped claim is
+// already pinned by TestBootstrapRuntimeDenyAll; this test judges
+// only the wide side, on the bootstrap's own log line.
+func TestBootstrapNamesWideInstructionSetLevel(t *testing.T) {
+	level := map[string]string{
+		"amd64": "GOAMD64",
+		"arm64": "GOARM64",
+	}[runtime.GOARCH]
+	if level == "" {
+		t.Fatalf("shipped instruction-set level not named for GOARCH=%s", runtime.GOARCH)
+	}
+	wide := map[string]string{
+		"GOAMD64": "v3",
+		"GOARM64": "v8.2",
+	}[level]
+	binary := filepath.Join(t.TempDir(), "bootstrap-wide")
+	build := exec.Command("go", "build", "-o", binary, ".")
+	build.Env = append(scrubbedBuildEnv(),
+		"GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local", "CGO_ENABLED=0",
+		level+"="+wide)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("wide-level build failed: %s", out)
+	}
+	// The bootstrap prints its build line before entering the
+	// runtime loop; point it at a dead runtime endpoint so it exits
+	// on the first poll instead of blocking, then judge the log.
+	cmd := exec.Command(binary)
+	cmd.Env = append(scrubbedBuildEnv(),
+		"AWS_LAMBDA_RUNTIME_API=127.0.0.1:1", "_HANDLER=bootstrap")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	_ = cmd.Run() // a dead endpoint may exit nonzero; the log line is the verdict
+	line := out.String()
+	if !strings.Contains(line, "resembl-service build: go ") {
+		t.Fatalf("wide-level startup log does not name the build mode: %q", line)
+	}
+	if !strings.Contains(line, "instruction-set level "+level+"="+wide) ||
+		!strings.Contains(line, "not the shipped mode") {
+		t.Fatalf("wide-level bootstrap reads as shipped mode: %q", line)
+	}
+	if strings.Contains(line, "optimized (shipped mode") {
+		t.Fatalf("wide-level bootstrap wrongly claims shipped mode: %q", line)
 	}
 }
 
