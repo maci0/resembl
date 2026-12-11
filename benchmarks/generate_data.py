@@ -14,14 +14,20 @@ DEFAULT_NUM_FILES = 1000
 DEFAULT_DATA_DIR = "data"
 
 # Threads of this process currently inside ``_data_dir_lock`` for a canonical
-# data directory, keyed by thread ident.  ``flock`` excludes separate open file
-# descriptions, so a thread re-entering for its own directory would otherwise
-# wait the full 30s against itself and fail; the guard makes that re-entry a
-# no-op (the outer flock already excludes every other holder).  Guarded by
-# ``_held_lock``; entries are removed on exit, so the map stays bounded by
-# live generations.
+# data directory, keyed by the ``Thread`` object itself.  ``flock`` excludes
+# separate open file descriptions, so a thread re-entering for its own
+# directory would otherwise wait the full 30s against itself and fail; the
+# guard makes that re-entry a no-op (the outer flock already excludes every
+# other holder).  Keying on the ``Thread`` object -- held alive in the map's
+# counts for the hold's lifetime -- rather than on ``threading.get_ident()``:
+# idents are recycled when a thread exits, so a thread started after a
+# holder died without exiting its lock (its fd still flocking) reused the
+# dead holder's ident and falsely re-entered unlocked instead of flocking.
+# Guarded by ``_held_lock``; the value is a per-directory re-entry count
+# (nested entries in one thread recount, never double-count presence), and
+# entries are removed on exit, so the map stays bounded by live generations.
 _held_lock = threading.Lock()
-_held_dirs: dict[int, set[str]] = {}
+_held_dirs: dict[threading.Thread, dict[str, int]] = {}
 
 REGISTERS_32 = ["eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp"]
 REGISTERS_8 = ["al", "ah", "bl", "bh", "cl", "ch", "dl", "dh"]
@@ -345,16 +351,40 @@ def _data_dir_lock(data_dir: str):
     # already excludes every other thread and process, so nothing is
     # weakened.  Registration happens before any blocking so concurrent
     # same-thread re-entry cannot race past the check.
-    ident = threading.get_ident()
+    # The Thread object itself, not its ident: idents recycle at thread
+    # exit, so a later thread reusing a dead holder's ident would falsely
+    # re-enter (see ``_held_dirs``).  ``current_thread()`` creates the
+    # main-thread object on demand and returns the same object for the
+    # thread's whole life, so one thread's entries always meet.
+    owner = threading.current_thread()
+
+    def _held_release() -> None:
+        """Drop one (re-)entry for *owner*/*canonical*; forget empty threads."""
+        with _held_lock:
+            counts = _held_dirs.get(owner)
+            if counts is None:
+                return
+            remaining = counts.get(canonical, 0) - 1
+            if remaining > 0:
+                counts[canonical] = remaining
+            else:
+                counts.pop(canonical, None)
+            if not counts:
+                del _held_dirs[owner]
+
     with _held_lock:
-        held = _held_dirs.setdefault(ident, set())
+        held = _held_dirs.setdefault(owner, {})
         if canonical in held:
+            held[canonical] += 1
             reentrant = True
         else:
-            held.add(canonical)
+            held[canonical] = 1
             reentrant = False
     if reentrant:
-        yield True
+        try:
+            yield True
+        finally:
+            _held_release()
         return
     parent = os.path.dirname(canonical)
     try:
@@ -366,10 +396,7 @@ def _data_dir_lock(data_dir: str):
         # flocks -- two generations from this thread and a contender
         # thread then run unserialized into one directory, the exact
         # interleaving this lock exists to prevent.
-        with _held_lock:
-            _held_dirs[ident].discard(canonical)
-            if not _held_dirs[ident]:
-                del _held_dirs[ident]
+        _held_release()
         raise
     # One sidecar per target directory: a single parent-wide lockfile would
     # serialize generations into *different* directories under one parent
@@ -387,10 +414,7 @@ def _data_dir_lock(data_dir: str):
     try:
         fd = os.open(os.path.join(parent, lock_name), os.O_CREAT | os.O_RDWR, 0o600)
     except BaseException:
-        with _held_lock:
-            _held_dirs[ident].discard(canonical)
-            if not _held_dirs[ident]:
-                del _held_dirs[ident]
+        _held_release()
         raise
     locked = False
     try:
@@ -435,13 +459,12 @@ def _data_dir_lock(data_dir: str):
                 pass
         yield locked
     finally:
-        try:
-            os.close(fd)
-        finally:
-            with _held_lock:
-                _held_dirs[ident].discard(canonical)
-                if not _held_dirs[ident]:
-                    del _held_dirs[ident]
+        # Deregister before closing the fd: a thread reusing this thread
+        # object cannot exist yet (the object stays this live thread), and
+        # closing first would open a window where the flock is gone but
+        # this owner still reads as reentrant to its own nested entry.
+        _held_release()
+        os.close(fd)
 
 
 def _generate_files_body(

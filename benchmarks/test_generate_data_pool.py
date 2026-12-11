@@ -49,7 +49,7 @@ _LABEL_SUFFIX_RE = re.compile(r"\.(label|end)_\d+_")
 def _require_registered(thread: threading.Thread, canonical: str) -> None:
     """Wait until *thread* has registered *canonical* in ``_held_dirs``.
 
-    ``_data_dir_lock`` registers the caller's ident before it blocks on
+    ``_data_dir_lock`` registers the caller's thread before it blocks on
     ``flock``, so registration proves the contender reached the blocking
     wait (not merely that ``Thread.start`` returned).  Polling the
     registration under ``_held_lock`` replaces ``time.sleep(0.3)`` +
@@ -64,9 +64,7 @@ def _require_registered(thread: threading.Thread, canonical: str) -> None:
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         with _held_lock:
-            registered = any(
-                canonical in dirs for ident, dirs in _held_dirs.items() if ident == thread.ident
-            )
+            registered = canonical in _held_dirs.get(thread, {})
         if registered:
             return
         if not thread.is_alive():
@@ -463,14 +461,25 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
             alias = os.path.join(work, "alias")
             os.symlink(first, alias)
             blocked: list[bool] = []
+            # Set inside the lock, immediately before the append the old
+            # 0.3s sleep guessed at: blocked == [] after the holder exits
+            # is the verdict, and this event proves the contender reached
+            # the flock attempt (it cannot append until the holder
+            # releases), so the alive check below no longer depends on
+            # the contender being scheduled within a fixed sleep.
+            attempting = threading.Event()
 
             def acquire_alias() -> None:
+                attempting.set()
                 with _data_dir_lock(alias) as locked:
                     blocked.append(locked)
 
             with _data_dir_lock(first):
                 contender = threading.Thread(target=acquire_alias)
                 contender.start()
+                self.assertTrue(
+                    attempting.wait(timeout=10), "contender never attempted the alias lock"
+                )
                 _require_registered(contender, os.path.realpath(first))
                 self.assertTrue(contender.is_alive(), "symlink alias did not contend")
                 self.assertEqual(blocked, [])
@@ -505,8 +514,12 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
             os.makedirs(poisoned)
 
             entered: list[bool] = []
+            # As in the alias test above: set at attempt entry rather
+            # than sleeping to guess the contender was scheduled.
+            attempting = threading.Event()
 
             def acquire_other() -> None:
+                attempting.set()
                 with _data_dir_lock(poisoned) as locked:
                     entered.append(locked)
 
@@ -514,6 +527,9 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                 self.assertTrue(locked)
                 contender = threading.Thread(target=acquire_other)
                 contender.start()
+                self.assertTrue(
+                    attempting.wait(timeout=10), "contender never attempted the recovered lock"
+                )
                 _require_registered(contender, os.path.realpath(poisoned))
                 self.assertTrue(
                     contender.is_alive(),

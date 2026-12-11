@@ -104,7 +104,11 @@ def run_command(command: list[str], extra_env: dict | None = None) -> float:
 # ``OpenerDirector`` carries no per-request state between ``open`` calls (the
 # handlers here are stateless), so reusing one sends byte-identical requests;
 # the per-poll ``Request`` stays fresh (urllib mutates it as the request runs).
-_health_opener = None  # pylint: disable=invalid-name  # mutable module state, built once
+# Built eagerly at import, not lazily on first probe: a check-then-build
+# ``if _health_opener is None`` raced concurrent first callers (each built
+# and published its own opener, last store winning mid-poll), while import
+# is single-threaded by construction in every caller here.
+_health_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _serve_health_ok(port: int) -> bool:
@@ -121,9 +125,6 @@ def _serve_health_ok(port: int) -> bool:
     # ``json``/``urllib.request`` are module imports: this probe runs per
     # poll (doubling interval, up to 120 polls), so per-call imports would
     # re-pay the ``sys.modules`` lookup on every retry.
-    global _health_opener
-    if _health_opener is None:
-        _health_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         health = urllib.request.Request(
             f"http://127.0.0.1:{port}/health",

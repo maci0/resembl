@@ -140,13 +140,37 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
     _THREADS = 8
 
     def setUp(self):
-        saved = scoring._type_flags
-        self.addCleanup(setattr, scoring, "_type_flags", saved)
+        # One cleanup that joins any racer the test body left running
+        # BEFORE it restores the shared snapshot or the switch interval:
+        # cleanups run LIFO, so registering the restores separately (and
+        # the snapshot restore first) ran them while a hung racer was
+        # still live -- it then published into the restored snapshot
+        # (or read the interval another test had since narrowed),
+        # corrupting the next test's cache.  Joining first, here, under
+        # the narrowed interval the racer was started with, bounds that
+        # to this test: a racer that will not finish fails the test
+        # instead of leaking into its successor.
+        self._racers: list[threading.Thread] = []
+
+        def _restore_snapshot_and_interval() -> None:
+            for thread in self._racers:
+                thread.join(timeout=60)
+            self.assertFalse(
+                any(thread.is_alive() for thread in self._racers),
+                "racer thread outlived its test; snapshot left unrestored",
+            )
+            scoring._type_flags = saved_flags
+            sys.setswitchinterval(previous_interval)
+
+        saved_flags = scoring._type_flags
         # A thread switch per bytecode, so the racers genuinely interleave
-        # rather than happening to run one at a time.
-        previous = sys.getswitchinterval()
+        # rather than happening to run one at a time.  The interval is
+        # process-wide, so it is restored by the cleanup above only after
+        # every racer has joined: restoring it under live racers would
+        # silently de-fang the interleaving they were started to prove.
+        previous_interval = sys.getswitchinterval()
         sys.setswitchinterval(1e-6)
-        self.addCleanup(sys.setswitchinterval, previous)
+        self.addCleanup(_restore_snapshot_and_interval)
         # A private, empty starting snapshot, so the test neither depends on
         # nor disturbs the process-wide cache.
         scoring._type_flags = {}
@@ -189,6 +213,9 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
             threading.Thread(target=publish, args=(i,), name=f"type-flags-{i}")
             for i in range(self._THREADS)
         ]
+        # Registered before start so the setUp cleanup joins every racer
+        # even when a start fails part-way or an assertion below fires.
+        self._racers.extend(threads)
         for thread in threads:
             thread.start()
         for thread in threads:
