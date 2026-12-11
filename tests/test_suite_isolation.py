@@ -496,6 +496,13 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
         it refuses (or accepts a padded shipped level) instead of
         raising. Planted fault: judging by string equality makes
         every padded case below read widened and this test fails.
+        The go tool accepts and records ``GOAMD64=v01``,
+        ``GOARM64=v8.00`` and ``GOARM=007`` verbatim and builds the
+        shipped level with them, so a padded spelling of the shipped
+        number is the shipped level, not a wider one -- string
+        equality refused them while buildinfo read them shipped, the
+        same level judged two ways across the gate. ``<indirect>``
+        is refused for every variable.
         """
         shipped_cases = [
             ("GOARM", "7"),
@@ -507,9 +514,12 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
             ("GOAMD64", "v01"),
             ("GOAMD64", "v001"),
             ("GOAMD64", "v1.0"),
+            ("GOAMD64", "v1.00"),
+            ("GOAMD64", "v" + "0" * 5000 + "1"),
             ("GOARM64", "v8.0"),
             ("GOARM64", "v8.00"),
             ("GOARM64", "v8"),
+            ("GOARM64", "v08.0"),
             ("GO386", "sse2"),
             ("GOEXPERIMENT", ""),
             ("GOWASM", ""),
@@ -529,12 +539,18 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
             ("GOAMD64", "v01.1"),
             ("GOAMD64", "v-1"),
             ("GOAMD64", "v+1"),
+            ("GOAMD64", "v02"),
+            ("GOAMD64", "v1."),
+            ("GOAMD64", "<indirect>"),
             ("GOARM64", "v8.-1"),
             ("GOARM64", "v8."),
             ("GOARM64", "v8.0.1"),
             ("GOARM64", "v08.1"),
+            ("GOARM64", "v8.01"),
             ("GOARM64", "v9.0"),
+            ("GOARM", "008"),
             ("GO386", "softfloat"),
+            ("GO386", "sse3"),
             ("GOEXPERIMENT", "simd"),
             ("GOWASM", "satconv"),
         ]
