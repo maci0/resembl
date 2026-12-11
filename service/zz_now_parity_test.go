@@ -87,8 +87,13 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		// after a fractional offset second: Python's parse_instant
 		// rejects all of these (fromisoformat refuses the fractional
 		// tail on the HH and HHMM spellings, and any non-digit tail on
-		// HHMMSS/HH:MM:SS). Go's normalizeOffset once truncated at the
-		// dot and accepted them; rejecting them now.
+		// HHMMSS/HH:MM:SS), and Go's validator now does too (it
+		// previously truncated at the dot and accepted; Go's
+		// normalizeOffset once truncated at the dot and accepted
+		// them; rejecting them now). The negative spellings diverge
+		// identically, and truncation at the FIRST dot also swallowed
+		// a second dot (".5.5", "..5"): all are rejects here now, not
+		// a separate known-divergence block.
 		"2024-06-01T12:00:00+00.5",
 		"2024-06-01T12:00:00+00.",
 		"2024-06-01T12:00:00+0000.5",
