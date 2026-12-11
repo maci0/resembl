@@ -151,12 +151,28 @@ class MinHash:
         return state
 
     def __setstate__(self, state: dict[str, object]) -> None:
-        """Restore state from :meth:`__getstate__`, rebuilding the lock."""
+        """Restore state from :meth:`__getstate__`, rebuilding the lock if absent.
+
+        A pickled instance loads into a fresh object with no lock yet, so
+        one is built here.  Restoring into a *live* shared instance (any
+        caller may invoke this directly) must keep the existing lock
+        object: replacing it splits exclusion in two — a thread that
+        already took the old lock and one taking the new lock then fold
+        concurrently against one snapshot of ``hashvalues``, and the last
+        rebind silently discards the other's lanes.  The dict update runs
+        under the retained lock for the same reason, so a concurrent
+        ``update`` cannot straddle the restore.
+        """
         clean = {
             key: value for key, value in state.items() if key not in ("_lock", "_permutations_lock")
         }
-        self.__dict__.update(clean)
-        self._lock = threading.Lock()
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            self.__dict__.update(clean)
+            self._lock = threading.Lock()
+        else:
+            with lock:
+                self.__dict__.update(clean)
 
     def __deepcopy__(self, memo: dict[int, object]) -> MinHash:
         """Return a deep copy with a fresh lock (locks cannot be copied)."""

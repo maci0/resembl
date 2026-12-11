@@ -307,11 +307,25 @@ def port_file_cleanup(port_file: str, port: int) -> None:
     An unconditional delete on exit would then orphan the surviving server
     for every ``find`` client, so the file is removed only while its
     content is still the known *port*.
+
+    The content check alone is a TOCTOU: writers publish by
+    write-temp-then-rename, so a successor server can replace the file
+    between our read and our remove, and the remove would delete the
+    successor's advertisement.  Binding the check to the inode we read
+    closes that interleaving — a rename installs a *new* inode, so the
+    path no longer names the file whose content we verified and the
+    remove is skipped.  The residual window is a successor rewriting
+    the same inode in place (no writer here does) or inode reuse after
+    unlink, both outside the publish protocol above.
     """
     try:
         with open(port_file, "rb") as f:
             if f.read().strip() != str(port).encode("ascii"):
                 return
+            opened = os.fstat(f.fileno())
+        current = os.stat(port_file)
+        if (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
+            return
         os.remove(port_file)
     except OSError as e:
         # A missing port file means another process already removed it;

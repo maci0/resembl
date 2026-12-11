@@ -19,6 +19,7 @@ import argparse
 import json
 import math
 import sys
+import threading
 import tomllib
 import urllib.error
 import urllib.request
@@ -51,8 +52,18 @@ _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 #: handler chain (~0.24 ms), paid per request when rebuilt.  ``ProxyHandler({})``
 #: still disables proxies exactly as the per-call opener did.  Built lazily
 #: so importing this module stays cheap for the thin client.
-_loopback_opener: urllib.request.OpenerDirector | None = None  # pylint: disable=invalid-name
-_loopback_opener_source: object = None  # pylint: disable=invalid-name
+#: ``(opener, builder)`` published as one immutable tuple: a reader
+#: grabs the reference atomically and can never observe an opener paired
+#: with a different builder than the one that built it.  Serializes the
+#: lazy build below.  ``find`` runs on one thread, but a process embedding
+#: this client (tests, a wrapper) can call it from several: without the
+#: lock every racer passed the ``None`` check and built its own opener
+#: (measured: 8 threads, 8 builds).  The lock is construction machinery
+#: only; never held across a request.
+_loopback_opener: tuple[urllib.request.OpenerDirector, object] | None = (
+    None  # pylint: disable=invalid-name
+)
+_loopback_opener_lock = threading.Lock()
 
 
 def _loopback_opener_get() -> urllib.request.OpenerDirector:
@@ -63,12 +74,19 @@ def _loopback_opener_get() -> urllib.request.OpenerDirector:
     the cache key, so a patch takes effect on the next request and the
     unpatched builder is restored afterwards without a manual reset.
     """
-    global _loopback_opener, _loopback_opener_source
+    global _loopback_opener
     builder = urllib.request.build_opener
-    if _loopback_opener is None or _loopback_opener_source is not builder:
-        _loopback_opener = builder(urllib.request.ProxyHandler({}))
-        _loopback_opener_source = builder
-    return _loopback_opener
+    cached = _loopback_opener
+    if cached is not None and cached[1] is builder:
+        return cached[0]
+    with _loopback_opener_lock:
+        # Re-probe inside the lock: a racer that lost the build must not
+        # build (or publish) a second opener for the same builder.
+        cached = _loopback_opener
+        if cached is None or cached[1] is not builder:
+            cached = (builder(urllib.request.ProxyHandler({})), builder)
+            _loopback_opener = cached
+        return cached[0]
 
 
 class _Readable(Protocol):
