@@ -455,6 +455,50 @@ class TestPropertyJaccardBatch(unittest.TestCase):
             self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
             self.assertEqual(bits(batch), bits(expected), f"chunk_size={chunk_size}")
 
+    def test_batch_default_chunk_boundary_keeps_short_tail_lane(self):
+        """Default 50_000 chunk: 50_001st lane kept, bit-identical to scalar.
+
+        Every other batch parity test passes an explicit ``chunk_size``
+        (1, 2, 3, 4, 16) or relies on a corpus far below the default, so
+        a fault in the shipped default's ``range`` step (an off-by-one
+        stride, a ``<`` instead of ``<=``, a dropped short final batch)
+        would leave the last candidate unscored while all explicit-chunk
+        tests stay green.  50_001 perm-4 blobs at the *default* chunk
+        size leaves a 1-lane second batch whose spare lanes must not be
+        stored; that tail lane (one match in four) and an interior
+        exact lane are compared as raw float64 bits against scalar,
+        with length pinned so a dropped tail cannot hide behind a
+        matching prefix.
+        """
+        import struct as _struct
+
+        from resembl.models import minhash_jaccard, minhash_jaccard_batch
+
+        def packed(values):
+            return (
+                b"RMLH"
+                + _struct.pack(">I", len(values))
+                + _struct.pack(f">{len(values)}I", *values)
+            )
+
+        def bits(values):
+            return [_struct.pack(">d", v) for v in values]
+
+        query = packed([10, 20, 30, 40])
+        # 50_001 = default chunk (50_000) + a 1-lane tail.  Interior
+        # lanes rotate so no lane is a trivial repeat of its neighbour.
+        blobs = [
+            packed([(10 + i) % 97 + 1, (20 + i) % 89 + 3, (30 + i) % 83 + 5, (40 + i) % 79 + 7])
+            for i in range(50_001)
+        ]
+        blobs[40_000] = query  # exact lane: 1.0
+        blobs[-1] = packed([10, 99, 99, 99])  # tail lane: exactly one match
+        batch = minhash_jaccard_batch(query, blobs)  # default chunk_size
+        self.assertEqual(len(batch), len(blobs))
+        expected = [minhash_jaccard(query, blobs[i]) for i in (0, 40_000, 50_000)]
+        self.assertEqual(expected, [0.0, 1.0, 0.25])
+        self.assertEqual(bits([batch[i] for i in (0, 40_000, 50_000)]), bits(expected))
+
     def test_batch_rejects_non_positive_or_non_integer_chunk_size(self) -> None:
         """An invalid chunk band is refused before any lane is scored.
 
