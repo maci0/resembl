@@ -51,7 +51,6 @@ import sys
 import tempfile
 import threading
 from typing import Any
-from unittest import mock
 
 import atheris
 
@@ -361,12 +360,23 @@ def _test_config_file_locked(fdp: atheris.FuzzedDataProvider) -> None:
     config_path = _config_path()
     with open(config_path, "wb") as fh:
         fh.write(data)
-    with mock.patch.object(_find_client_module, "config_path_get", return_value=config_path):
+    # Point the reader at the scratch file by direct assignment, not
+    # ``mock.patch.object``: that built a MagicMock (with attribute
+    # magic installation) on every input, outspending the TOML parse
+    # it gates.  The caller holds ``_FILE_LOCK``, so no concurrent
+    # case reads the patched global, and the save/restore keeps the
+    # shipped default between cases (and across fork, whose children
+    # inherit the restored value).
+    _real_config_path_get = _find_client_module.config_path_get
+    _find_client_module.config_path_get = lambda: config_path
+    try:
         config = _load_config()
         # The same file read twice yields the same table, compared
         # through JSON below so a NaN the TOML decoder produced
         # (nan != nan) does not read as a changed file.
         again = _load_config()
+    finally:
+        _find_client_module.config_path_get = _real_config_path_get
     assert isinstance(config, dict), f"config is not a dict: {config!r}"
     for key, value in config.items():
         assert isinstance(key, str), f"non-string key: {key!r}"
@@ -454,8 +464,12 @@ def _check_control() -> None:
             path = _config_path()
             with open(path, "wb") as fh:
                 fh.write(b"top_n = 7\nlsh_threshold = 0.7\n")
-            with mock.patch.object(_find_client_module, "config_path_get", return_value=path):
+            _real_config_path_get = _find_client_module.config_path_get
+            _find_client_module.config_path_get = lambda: path
+            try:
                 config = _load_config()
+            finally:
+                _find_client_module.config_path_get = _real_config_path_get
         assert config == {
             "top_n": 7,
             "lsh_threshold": 0.7,

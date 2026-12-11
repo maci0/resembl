@@ -43,7 +43,6 @@ import os
 import sys
 import tempfile
 import threading
-from unittest import mock
 
 import atheris
 
@@ -225,8 +224,19 @@ def _test_bytes_locked(data: bytes) -> None:
     config_path = _config_path()
     with open(config_path, "wb") as fh:
         fh.write(data)
-    with mock.patch.object(_config_module, "config_path_get", return_value=config_path):
+    # Point the reader at the scratch file by direct assignment, not
+    # ``mock.patch.object``: that built a MagicMock (with attribute
+    # magic installation) on every input, outspending the TOML parse
+    # it gates.  The caller holds ``_FILE_LOCK``, so no concurrent
+    # case reads the patched global, and the save/restore keeps the
+    # shipped default between cases (and across fork, whose children
+    # inherit the restored value).
+    _real_config_path_get = _config_module.config_path_get
+    _config_module.config_path_get = lambda: config_path
+    try:
         config, error = _read_config_file()
+    finally:
+        _config_module.config_path_get = _real_config_path_get
     assert isinstance(config, dict), f"reader returned non-dict: {config!r}"
     assert error is None or isinstance(error, Exception)
     # Keys are strings, values are TOML-typed scalars or tables; a
@@ -295,8 +305,12 @@ def _check_control() -> None:
             path = _config_path()
             with open(path, "wb") as fh:
                 fh.write(b'top_n = 7\nlsh_threshold = 0.7\nformat = "csv"\n')
-            with mock.patch.object(_config_module, "config_path_get", return_value=path):
+            _real_config_path_get = _config_module.config_path_get
+            _config_module.config_path_get = lambda: path
+            try:
                 config, error = _read_config_file()
+            finally:
+                _config_module.config_path_get = _real_config_path_get
         assert error is None, f"control config read reported {error!r}"
         assert config == {
             "top_n": 7,
