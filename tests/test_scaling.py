@@ -405,6 +405,47 @@ class TestBatchConsistency(BaseScalingTest):
             # 1.0 (count == num_perm), not merely close to it.
             self.assertEqual(m1.jaccard(m2), 1.0)
 
+    def test_batch_digests_match_scalar_lanes_positionally(self):
+        """Batch lanes equal scalar digests, lane for lane, in order.
+
+        A self-Jaccard of 1.0 (above) reduces the lanes before the
+        comparison: a batch that permuted its lanes, duplicated one
+        snippet's fingerprint onto another, or dropped the short
+        tail still reports 1.0 against itself paired positionally
+        only if the pairing is re-derived from the same permuted
+        list.  Compare every digest lane as integers against the
+        scalar ``code_create_minhash`` lane at the same position,
+        including the empty-code sentinel lane, and require the
+        batch digests distinct (except that sentinel) so a collapsed
+        batch cannot pass.
+        """
+        codes = [
+            "push ebx; mov eax, dword [esp+0x10]; pop ebx; ret",
+            "cpuid; mov ecx, 0x1a; rdtsc",
+            "nop",
+            "",
+            "MOV EAX, 1",
+            "push ebx; mov eax, dword [esp+0x10]; pop ebx; ret",
+        ]
+        singles = [code_create_minhash(c) for c in codes]
+        batch = code_create_minhash_batch(codes)
+        self.assertEqual(len(batch), len(singles))
+        for lane, (got, want) in enumerate(zip(batch, singles, strict=True)):
+            self.assertEqual(
+                got.digest().tolist(),
+                want.digest().tolist(),
+                f"lane={lane}: batch digest diverged from scalar",
+            )
+        distinct = {tuple(m.digest().tolist()) for m in batch}
+        # Five distinct codes (one duplicate) plus the empty sentinel
+        # lane: a batch that collapsed every lane to one fingerprint
+        # would show a single digest here.
+        self.assertEqual(len(distinct), 5)
+        # The duplicate code must land on the duplicate lane, not the
+        # first: positional identity, not set membership.
+        self.assertEqual(batch[5].digest().tolist(), batch[0].digest().tolist())
+        self.assertNotEqual(batch[5].digest().tolist(), batch[1].digest().tolist())
+
     def test_batch_weighted_shingling(self):
         """Weighted insertion must apply in batch mode too (rare instrs)."""
         rare = "cpuid; mov ecx, 0x1a; rdtsc; ret"
