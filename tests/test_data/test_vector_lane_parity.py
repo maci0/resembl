@@ -383,15 +383,17 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             any(value == 0.0 for value in scalar_values),
             "no zero-match pair; the zero lane of object parity is untested",
         )
+        # Scalar lanes' bits once (through ``_float_bits``, not a bare
+        # ``struct.pack``, so a NaN lane on both sides cannot pass on
+        # equal canonical NaN bits): the pair loop below re-reads each
+        # scalar lane once per comparison instead of re-packing it.
+        scalar_bits = [[_float_bits([value])[0] for value in row] for row in scalar_matrix]
         for i, first in enumerate(objects):
             for j, second in enumerate(objects):
                 with self.subTest(pair=(i, j)):
-                    # Through ``_float_bits`` (not a bare ``struct.pack``)
-                    # so a NaN lane on both sides cannot pass on equal
-                    # canonical NaN bits.
                     self.assertEqual(
                         _float_bits([first.jaccard(second)]),
-                        _float_bits([scalar_matrix[i][j]]),
+                        [scalar_bits[i][j]],
                     )
 
     def test_update_batch_matches_scalar_update_on_corpus_tokens(self):
@@ -436,9 +438,13 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             with self.subTest(file=name):
                 tokens = code_tokenize(_read(name))
                 self.assertTrue(tokens, f"{name} tokenized to nothing; lane check would be vacuous")
+                # Encoded once: the full, single-pass and without-pass
+                # folds below re-fold the same tokens many times, so a
+                # fresh encode per fold repeats invariant work verbatim.
+                encoded = [token.encode("utf-8") for token in tokens]
                 scalar = MinHash(num_perm=128)
-                for token in tokens:
-                    scalar.update(token.encode("utf-8"))
+                for value in encoded:
+                    scalar.update(value)
                 full_digest = scalar.digest().tolist()
                 if name == largest:
                     self.assertGreater(
@@ -460,8 +466,8 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     # every pass uniquely contributes a lane.
                     for start in range(0, len(tokens), _BATCH_PASS):
                         single_pass = MinHash(num_perm=128)
-                        for token in tokens[start : start + _BATCH_PASS]:
-                            single_pass.update(token.encode("utf-8"))
+                        for value in encoded[start : start + _BATCH_PASS]:
+                            single_pass.update(value)
                         self.assertNotEqual(
                             full_digest,
                             single_pass.digest().tolist(),
@@ -469,8 +475,8 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                             "multi-pass accumulation is vacuous over this token stream",
                         )
                         without_pass = MinHash(num_perm=128)
-                        for token in tokens[:start] + tokens[start + _BATCH_PASS :]:
-                            without_pass.update(token.encode("utf-8"))
+                        for value in encoded[:start] + encoded[start + _BATCH_PASS :]:
+                            without_pass.update(value)
                         self.assertNotEqual(
                             full_digest,
                             without_pass.digest().tolist(),
@@ -479,7 +485,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                             "so a skipped middle pass would pass vacuously",
                         )
                 batched = MinHash(num_perm=128)
-                batched.update_batch(token.encode("utf-8") for token in tokens)
+                batched.update_batch(iter(encoded))
                 self.assertEqual(full_digest, batched.digest().tolist())
 
     def test_weighted_shingle_lanes_match_scalar_expansion_on_corpus(self):
@@ -518,16 +524,17 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 scalar.update(item)
             return scalar.digest().tolist()
 
-        def expansions(shingles: list[tuple[str, ...]]) -> dict[str, list[bytes]]:
+        def expansions(
+            weighted_shingles: list[tuple[tuple[str, ...], int]],
+        ) -> dict[str, list[bytes]]:
             forms: dict[str, list[bytes]] = {
                 "reference": [],
                 "unweighted": [],
                 "k_plus_one": [],
                 "repeated": [],
             }
-            for shingle in shingles:
+            for shingle, weight in weighted_shingles:
                 base = " ".join(shingle).encode("utf-8", errors="surrogatepass")
-                weight = _shingle_weight_tokens(shingle)
                 forms["unweighted"].append(base)
                 forms["repeated"].extend([base] * (max(1, weight)))
                 if weight <= 1:
@@ -553,15 +560,18 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     # pick and the expansion below; building it twice
                     # re-zips the token stream for the same answer.
                     shingle_set = set(zip(*[tokens[i:] for i in range(ngram_size)], strict=False))
-                    weighted = [
-                        shingle for shingle in shingle_set if _shingle_weight_tokens(shingle) > 1
+                    # Weight each shingle once: the non-vacuity pick and
+                    # the expansion below read the same weight, so a
+                    # second call per shingle repeats invariant work
+                    # (set iteration order is unchanged verbatim).
+                    weighted_shingles = [
+                        (shingle, _shingle_weight_tokens(shingle)) for shingle in shingle_set
                     ]
                     self.assertTrue(
-                        weighted,
+                        any(weight > 1 for _shingle, weight in weighted_shingles),
                         f"{name} at ngram {ngram_size} has no weighted shingle; check vacuous",
                     )
-                    shingles = list(shingle_set)
-                    forms = expansions(shingles)
+                    forms = expansions(weighted_shingles)
                     reference = folded(forms["reference"])
                     if name == largest and ngram_size == 5:
                         self.assertGreater(
@@ -732,12 +742,15 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     num_perm,
                     "banding now uses every lane; the ignored-tail lanes are untested",
                 )
+                # Format strings hoisted out of the per-blob/per-band
+                # loops: ``(num_perm, rows)`` fix them for this shape.
                 lanes = [
                     struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm]) for blob in blobs
                 ]
+                band_format = f">{rows}I"
                 expected = [
                     [
-                        struct.pack(f">{rows}I", *band).hex()
+                        struct.pack(band_format, *band).hex()
                         for band in (lane[i * rows : (i + 1) * rows] for i in range(bands))
                     ]
                     for lane in lanes
