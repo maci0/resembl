@@ -160,15 +160,23 @@ class ReachedLock:
 
     def _check_releasable(self) -> None:
         """Refuse a release from a thread that does not hold the lock."""
+        # Check and decrement together under ``_guard`` (see ``release``):
+        # splitting them let a successor -- blocked in ``acquire`` --
+        # record itself as holder in the gap, after which this thread's
+        # bookkeeping cleared the successor's holder identity and the
+        # successor's own release was refused as foreign.
         current = threading.current_thread()
         with self._guard:
-            holder = self._state.holder
-        if holder is not current:
-            raise AssertionError(
-                "ReachedLock.release called from a thread that does not "
-                "hold the wrapped lock: a plain Lock has no owner, and a "
-                "foreign release would unlock another thread's section"
-            )
+            if self._state.holder is not current:
+                raise AssertionError(
+                    "ReachedLock.release called from a thread that does not "
+                    "hold the wrapped lock: a plain Lock has no owner, and a "
+                    "foreign release would unlock another thread's section"
+                )
+            self._state.holds -= 1
+            if self._state.holds <= 0:
+                self._state.holds = 0
+                self._state.holder = None
 
     def wait_reached(self, timeout: float) -> bool:
         """Wait up to *timeout* seconds for the first arrival; return whether it came."""
@@ -238,13 +246,18 @@ class ReachedLock:
         names that by ``AssertionError``; an ``RLock`` released by
         its owner delegates normally.
         """
+        # Bookkeeping first, still under ``_guard`` in
+        # ``_check_releasable``: the wrapped lock is released only after
+        # the books say nobody holds it. Releasing the lock first let a
+        # queued successor acquire and record itself as holder before
+        # this thread's decrement ran, so the decrement then cleared the
+        # successor's holder (``holds`` went 2 -> 1 -> 0/``None``) and
+        # the successor's legitimate ``release`` was refused as foreign.
+        # The reverse order is safe against it: while this thread still
+        # records as holder, a successor's ``_record_outcome`` cannot
+        # run -- it is blocked inside the wrapped ``acquire``.
         self._check_releasable()
         self._lock.release()
-        with self._guard:
-            self._state.holds -= 1
-            if self._state.holds <= 0:
-                self._state.holds = 0
-                self._state.holder = None
 
     def __enter__(self):
         self._record_arrival()
