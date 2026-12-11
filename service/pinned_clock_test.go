@@ -261,7 +261,7 @@ func TestRecordLargeFloatSaturatesNsSum(t *testing.T) {
 	if got, ok := m.snapshotNs(key); !ok || got != math.MaxInt64 {
 		t.Fatalf("ns sum after ordinary sample = %d (recorded=%v), want saturated %d", got, ok, int64(math.MaxInt64))
 	}
-	if out := m.render(); !strings.Contains(out, "9223372036.854775") || strings.Contains(out, "-9223372036") {
+	if out := m.render(); !strings.Contains(out, "9223372036.854776") || strings.Contains(out, "-9223372036") {
 		t.Fatalf("saturated render must spell MaxInt64 ns, not a negative:\n%s", out)
 	}
 	m2 := &serviceMetrics{
@@ -311,5 +311,46 @@ func TestRecordSampleRefusesNegativeNsWithUsableFloat(t *testing.T) {
 	}
 	if out := m.render(); !strings.Contains(out, "} 0.000000\n") {
 		t.Fatalf("planted negative sum must clamp, not digit-render garbage:\n%s", out)
+	}
+}
+
+// TestAppendDurationSecondsRoundsHalfEven pins the display rounding
+// of the integer-ns render lanes against the float lane and the
+// Python mirror: both format with round-half-even, so a truncating
+// ns lane rendered the same total differently depending on the entry
+// path (1999999ns read 0.001999 through the ns lane, 0.002000 through
+// the float lane). Exact decimal ties round to the even last kept
+// digit, and a carry out of the fraction folds into the whole
+// seconds without overflowing at MaxInt64.
+func TestAppendDurationSecondsRoundsHalfEven(t *testing.T) {
+	for _, tc := range []struct {
+		ns   int64
+		want string
+	}{
+		{1999999, "0.002000"},
+		{1499999, "0.001500"},
+		{1500, "0.000002"},
+		{2500, "0.000002"},
+		{3500, "0.000004"},
+		{999999500, "1.000000"},
+		{9223372036854775807, "9223372036.854776"},
+	} {
+		if got := string(appendDurationSeconds(nil, tc.ns)); got != tc.want {
+			t.Fatalf("appendDurationSeconds(%d) = %q, want %q", tc.ns, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		ns   int64
+		want string
+	}{
+		{1500000, "0.002"},
+		{2500000, "0.002"},
+		{1999999, "0.002"},
+		{999500000, "1.000"},
+		{9223372036854775807, "9223372036.855"},
+	} {
+		if got := string(appendDurationSecondsMs(nil, tc.ns)); got != tc.want {
+			t.Fatalf("appendDurationSecondsMs(%d) = %q, want %q", tc.ns, got, tc.want)
+		}
 	}
 }

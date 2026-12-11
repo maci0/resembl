@@ -397,8 +397,9 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	// ns >= 0, and a negative total both breaks that proof and renders
 	// a negative duration sum. Saturate at MaxInt64 instead, the same
 	// cap recordSample applies to accumulated totals and the Python
-	// server applies to its float ceiling. Sub-microsecond remainders
-	// truncate, matching appendDurationSeconds rendering.
+	// server applies to its float ceiling. The float-to-ns cast
+	// truncates sub-nanosecond remainders; render rounding is
+	// appendDurationSeconds' half-even step.
 	ns := int64(0)
 	if seconds > 0 {
 		if scaled := seconds * 1e9; scaled >= 9223372036854775807.0 {
@@ -666,9 +667,9 @@ func (m *serviceMetrics) render() string {
 
 // appendDurationSeconds appends ns nanoseconds as decimal seconds
 // with exactly six fractional digits, computed in integers:
-// whole = ns / 1e9, frac = ns % 1e9 zero-padded to six digits by
-// truncating past microseconds (the same 'f', 6 rendering the
-// float sum used, without binary rounding of the total).
+// whole = ns / 1e9, frac = ns % 1e9 zero-padded to six digits,
+// rounded half-even past microseconds (the same 'f', 6 rendering
+// the float sum uses, without binary rounding of the total).
 // Callers guarantee ns >= 0 (recordSample refuses a negative ns
 // alongside a negative float sample; render clamps uptime at zero
 // for the Ms sibling). The clamp below keeps that guarantee at
@@ -680,7 +681,20 @@ func appendDurationSeconds(buf []byte, ns int64) []byte {
 		ns = 0
 	}
 	whole := ns / 1_000_000_000
-	fracMicros := (ns % 1_000_000_000) / 1_000
+	subSecond := ns % 1_000_000_000
+	fracMicros := subSecond / 1_000
+	// Round the sub-microsecond remainder half-even into the last
+	// kept digit, as the float lane's AppendFloat and the Python
+	// mirror's f"{x:.6f}" do: truncating here rendered the same
+	// total 1us low through this lane alone (1999999ns read
+	// 0.001999 here and 0.002000 through the float lane).
+	if rem := subSecond % 1_000; rem > 500 || (rem == 500 && fracMicros%2 == 1) {
+		fracMicros++
+		if fracMicros == 1_000_000 {
+			fracMicros = 0
+			whole++
+		}
+	}
 	buf = strconv.AppendInt(buf, whole, 10)
 	buf = append(buf, '.')
 	var frac [6]byte
@@ -693,18 +707,27 @@ func appendDurationSeconds(buf []byte, ns int64) []byte {
 }
 
 // appendDurationSecondsMs appends ns nanoseconds as decimal seconds
-// with exactly three fractional digits (whole milliseconds,
-// truncating sub-millisecond), integer-only. This replaces
+// with exactly three fractional digits, rounded half-even past
+// whole milliseconds, integer-only. This replaces
 // uptime.Seconds() float formatting, which rounded a max-duration
 // uptime (9223372036854775807ns = 9223372036.854775807s) through
 // float64 and could print a millisecond the integer value never
-// had on large readings.
+// had on large readings; rounding in integers keeps that bound
+// exact while matching the Python mirror's round(..., 3).
 func appendDurationSecondsMs(buf []byte, ns int64) []byte {
 	if ns < 0 {
 		ns = 0
 	}
 	whole := ns / 1_000_000_000
-	fracMs := (ns % 1_000_000_000) / 1_000_000
+	subSecond := ns % 1_000_000_000
+	fracMs := subSecond / 1_000_000
+	if rem := subSecond % 1_000_000; rem > 500_000 || (rem == 500_000 && fracMs%2 == 1) {
+		fracMs++
+		if fracMs == 1_000 {
+			fracMs = 0
+			whole++
+		}
+	}
 	buf = strconv.AppendInt(buf, whole, 10)
 	buf = append(buf, '.')
 	var frac [3]byte
