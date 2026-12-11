@@ -980,10 +980,14 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("FuzzHandle", result.stdout)
         self.assertIn("FuzzServeHTTP", result.stdout)
         self.assertIn("( cd $d", result.stdout)
-        # Same toolchain pin as every other Go recipe: without it the
-        # fuzz build resolves go.mod's toolchain over the network and
-        # drifts from the patch service-check and the image build use.
-        self.assertIn("GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test", result.stdout)
+        # Same toolchain and shipped-ISA pins as every other Go recipe:
+        # without them the fuzz build resolves go.mod's toolchain over the
+        # network and drifts from the patch and level service-check and
+        # the image build use.
+        self.assertIn(
+            "GOFLAGS=-mod=readonly GOTOOLCHAIN=local GOAMD64=v1 GOARM64=v8.0 go test",
+            result.stdout,
+        )
 
     def test_service_fuzz_no_match_fails(self) -> None:
         """A FUZZER matching nothing fails instead of passing with nothing fuzzed.
@@ -1007,6 +1011,46 @@ class MakefileShellTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("matched no fuzz test", result.stdout + result.stderr)
+
+    def test_service_targets_pin_shipped_isa_levels(self) -> None:
+        """Local Go gates pin v1/v8.0 like service.yml; service-bench refuses instead.
+
+        CI names GOAMD64=v1/GOARM64=v8.0 explicitly, but the Makefile's Go
+        recipes inherited the contributor shell's level: a shell exporting
+        GOAMD64=v3 gated wider code than ships. The dry runs name the pin
+        on the go command line; service-bench keeps refusing, because a
+        pinned bench would report a figure its refusal policy exists to
+        keep out of records.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        pin = "GOAMD64=v1 GOARM64=v8.0"
+        for args in (
+            ["service-check"],
+            ["service-test-one", "TEST=TestBoundaryAndLocalAdapter"],
+            ["service-fuzz", "FUZZ_SECONDS=1"],
+        ):
+            with self.subTest(target=args[0]):
+                result = subprocess.run(
+                    [make, "-n", *args],
+                    cwd=_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(pin, result.stdout)
+        bench = subprocess.run(
+            [make, "-n", "service-bench", "BENCH=BenchmarkServeFind"],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(bench.returncode, 0, bench.stderr)
+        self.assertNotIn(pin, bench.stdout)
+        self.assertIn("GOAMD64", bench.stdout)
 
     @unittest.skipIf(os.name == "nt", "the fake go is a POSIX shell script")
     def test_service_check_cross_compiles_named_goos(self) -> None:

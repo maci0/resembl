@@ -82,6 +82,20 @@ GO_CHECK = if ! command -v go >/dev/null 2>&1; then \
 		exit 1 ;; \
 	esac
 
+# The shipped instruction-set levels, pinned for every local Go invocation
+# the way .github/workflows/service.yml pins them in CI
+# (GOAMD64=v1 / GOARM64=v8.0, Go's generic defaults). A contributor shell
+# that exports a wider level (a v3 GOAMD64 from a distro Go config, say)
+# otherwise tests and builds wider code than ships: green locally, fault
+# on an older CPU in production, and the reverse divergence in CI. Prefix
+# on the go command line, not exported: a Makefile export would also
+# require the variables to be set for the host's own arch validation in
+# recipes that name a GOOS/GOARCH pair, and prefixing keeps the pin
+# visible in `make -n` next to GOFLAGS/GOTOOLCHAIN. service-bench refuses
+# a wider inherited level instead of pinning, because its whole point is
+# that no wider figure is ever reported; the gates and the edit loop pin.
+GO_ISA := GOAMD64=v1 GOARM64=v8.0
+
 .DEFAULT_GOAL := help
 
 .PHONY: help sync install format lint types hygiene test test-one bench benchmarks coverage db-test service-check service-test-one service-bench service-fuzz fuzz check dist dist-verify sbom backup backup-drill backup-restore-drill
@@ -392,7 +406,7 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	@$(GO_CHECK)
 	@unformatted=$$(gofmt -l service); \
 	if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi
-	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go vet ./...
+	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go vet ./...
 	@# -v names every test and its verdict in the CI log: without it an
 	@# env-gated test (RESEMBL_TEST_ENGINE_URL, a GOARCH this runner is not)
 	@# reads as a plain `ok` line, so a skip whose condition holds in every
@@ -404,7 +418,7 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	@# own on every shell (no pipefail, no PIPESTATUS) and a failure
 	@# still prints its full output before the target exits nonzero.
 	@mkdir -p build; \
-	out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -race -count=1 -v -json ./... 2>&1); status=$$?; \
+	out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go test -race -count=1 -v -json ./... 2>&1); status=$$?; \
 	printf '%s\n' "$$out" > build/junit-go.json; \
 	printf '%s\n' "$$out"; \
 	if [ "$$status" -ne 0 ]; then exit "$$status"; fi
@@ -416,7 +430,7 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	@for target in "windows amd64" "darwin arm64" "js wasm" "wasip1 wasm"; do \
 		set -- $$target; \
 		echo "== cross-compile GOOS=$$1 GOARCH=$$2"; \
-		( cd service && GOOS=$$1 GOARCH=$$2 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go vet ./... ) || exit 1; \
+		( cd service && GOOS=$$1 GOARCH=$$2 GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go vet ./... ) || exit 1; \
 	done
 	@# Build the deployment artifacts the README documents so a broken
 	@# link/layout fails here instead of on an operator's host. `go vet`
@@ -424,8 +438,8 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	@# GOOS=linux. Both binaries go to a scratch dir so nothing lands in
 	@# the tree; the service binary leaves no trace once built.
 	@mkdir -p .scratch/service-check && \
-	cd service && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags='-s -w' -o ../.scratch/service-check/resembl-service ./cmd/resembl-service && \
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags='-s -w' -o ../.scratch/service-check/bootstrap ./cmd/resembl-lambda && \
+	cd service && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go build -trimpath -buildvcs=false -ldflags='-s -w' -o ../.scratch/service-check/resembl-service ./cmd/resembl-service && \
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go build -trimpath -buildvcs=false -ldflags='-s -w' -o ../.scratch/service-check/bootstrap ./cmd/resembl-lambda && \
 	rm -rf ../.scratch/service-check
 
 # One-test shortcut for the Go service, without the race detector: `go test
@@ -473,7 +487,7 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 		echo "Use 'make service-bench BENCH=<name>' (shipped mode only) for a figure."; exit 1 ;; \
 	esac
 	@$(GO_CHECK)
-	@out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -count=1 -run '$(TEST)' -v $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
+	@out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go test -count=1 -run '$(TEST)' -v $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
 	echo "$$out"; \
 	case "$$out" in *"no tests to run"*) echo "service-test-one: TEST='$(TEST)' matched no test in PKG='$(PKG)' (nothing ran)"; exit 1 ;; esac
 
@@ -561,7 +575,7 @@ service-fuzz:  ## Fuzz the Go service targets for FUZZ_SECONDS, or one via FUZZE
 	@for t in $(if $(FUZZER),$(FUZZER),FuzzHandle FuzzServeHTTP); do \
 		case $$t in FuzzHandle) d=service/internal/lambdaproxy ;; *) d=service ;; esac; \
 		echo "== fuzz $$t in $$d for $(FUZZ_SECONDS)s"; \
-		out=$$( ( cd $$d && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -run=$$t -fuzz=$$t -fuzztime=$(FUZZ_SECONDS)s . ) 2>&1 ) || { status=$$?; echo "$$out"; exit $$status; }; \
+		out=$$( ( cd $$d && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go test -run=$$t -fuzz=$$t -fuzztime=$(FUZZ_SECONDS)s . ) 2>&1 ) || { status=$$?; echo "$$out"; exit $$status; }; \
 		echo "$$out"; \
 		case "$$out" in *"no fuzz tests to fuzz"*) echo "service-fuzz: FUZZER='$$t' matched no fuzz test in $$d (nothing fuzzed)"; exit 1 ;; esac; \
 	done
