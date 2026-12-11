@@ -7,6 +7,8 @@ these properties does not depend on speed.  A genuinely hung example is
 bounded by the CI job timeout, not by an in-test deadline.
 """
 
+import hashlib
+import struct
 import threading
 import unittest
 
@@ -22,6 +24,8 @@ from resembl.core import (
 )
 from resembl.minhash import MinHash
 from resembl.scoring import (
+    MINHASH_MAGIC,
+    MINHASH_SEED,
     code_tokenize_normalize_lexed,
     get_lexer,
     minhash_from_tokens,
@@ -123,10 +127,20 @@ class TestPropertyChecksum(unittest.TestCase):
     @given(code=asm_text)
     @settings(max_examples=200, deadline=None)
     def test_checksum_deterministic(self, code: str) -> None:
-        """The same input must always produce the same checksum."""
-        c1 = string_checksum(code)
-        c2 = string_checksum(code)
-        self.assertEqual(c1, c2)
+        """The same input must always produce the same checksum.
+
+        Pinned to an independent oracle, not c1 == c2: a constant or
+        input-blind checksum is trivially deterministic and would pass
+        a self-equality while every stored row key is wrong. The oracle
+        recomputes the documented recipe (sha256 of the normalized
+        text, utf-8/surrogatepass) from string_normalize, so a fault in
+        the hashing or encoding step fails here even when repeatable.
+        """
+        expected = hashlib.sha256(
+            string_normalize(code).encode("utf-8", errors="surrogatepass")
+        ).hexdigest()
+        self.assertEqual(string_checksum(code), expected)
+        self.assertEqual(string_checksum(code), expected)
 
     @given(code=asm_text)
     @settings(max_examples=200, deadline=None)
@@ -211,9 +225,17 @@ class TestPropertyMinHash(unittest.TestCase):
     @given(code=asm_text)
     @settings(max_examples=100, deadline=None)
     def test_minhash_deterministic(self, code: str) -> None:
-        """The same input must produce equivalent MinHash objects."""
+        """The same input must produce equivalent MinHash objects.
+
+        Pinned on the digest integers, not jaccard == 1.0: a constant
+        fingerprint (every lane the same sentinel) is identical to
+        itself and scores 1.0 against itself, so a self-Jaccard passes
+        while every distinct input collides. Digest equality fails on
+        that fault; the jaccard self-check stays as the cheap form.
+        """
         m1 = code_create_minhash(code)
         m2 = code_create_minhash(code)
+        self.assertEqual(m1.digest().tolist(), m2.digest().tolist())
         self.assertEqual(m1.jaccard(m2), 1.0)
 
 
@@ -838,13 +860,30 @@ class TestPropertyPackedStorage(unittest.TestCase):
     @given(code=asm_text)
     @settings(max_examples=100, deadline=None)
     def test_pack_unpack_roundtrip(self, code: str) -> None:
-        """minhash_pack -> minhash_unpack must round-trip any fingerprint."""
+        """minhash_pack -> minhash_unpack must round-trip any fingerprint.
+
+        Pinned on the header, the exact lane bytes and the restored
+        digest integers, not on jaccard == 1.0 twice: a pack that
+        zero-filled every lane (or an unpack that discarded the lanes)
+        restores a constant fingerprint that is 1.0 against itself on
+        both checks below, so the self-equalities passed while the
+        stored bytes carried no fingerprint at all. The header and
+        lane-bytes pins fail on that fault, and the digest pin fails
+        on any lane permutation the pack/unpack pair shares.
+        """
         from resembl.models import minhash_pack, minhash_unpack
 
         m = code_create_minhash(code)
         raw = minhash_pack(m)
-        self.assertTrue(raw.startswith(b"RMLH"))
+        self.assertTrue(raw.startswith(MINHASH_MAGIC))
+        num_perm = m.digest().shape[0]
+        self.assertEqual(raw[4:8], struct.pack(">I", num_perm))
+        self.assertEqual(len(raw), 8 + 4 * num_perm)
+        self.assertEqual(raw[8:], m.digest().astype(">u4").tobytes())
         restored = minhash_unpack(raw)
+        self.assertEqual(restored.num_perm, num_perm)
+        self.assertEqual(restored.seed, MINHASH_SEED)
+        self.assertEqual(restored.digest().tolist(), m.digest().tolist())
         self.assertEqual(m.jaccard(restored), 1.0)
         # Packed Jaccard agrees with the object-based Jaccard.
         from resembl.models import minhash_jaccard
@@ -861,10 +900,12 @@ class TestPropertyPackedStorage(unittest.TestCase):
         from resembl.models import Snippet
 
         # A fresh in-memory engine per example paid create_all + pool
-        # teardown 100 times (~0.18s/20). One shared engine with the
+        # teardown 100 times. One shared engine with the
         # snippet table cleared per example exercises the same stored
-        # row for ~5x less setup; engines are per-example isolated by
-        # the clear, not by identity.
+        # row with less setup; engines are per-example isolated by
+        # the clear, not by identity. No figure is claimed for the
+        # sharing: it was never recorded with a base, rounds or noise
+        # floor, so it decides nothing.
         engine = _shared_memory_engine()
         # Whole clear/add/read sequence under the use lock: every session
         # on this StaticPool engine shares one connection/transaction,

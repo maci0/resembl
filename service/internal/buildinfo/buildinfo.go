@@ -182,7 +182,11 @@ func String() string {
 	if v := stringAtomic.Load(); v != nil {
 		return v.(string)
 	}
-	return ""
+	// Unreachable while buildOnce.Do above stores the line (Do runs
+	// its func before returning, and the func always stores), but a
+	// bare "" here would read as no mode named at all beside a timed
+	// figure: name the refusal so a reader cannot credit it shipped.
+	return "resembl-service build: unknown mode (no build settings recorded; not known to be the shipped mode); race=false; module devel"
 }
 
 var stringAtomic atomic.Value // holds string
@@ -209,8 +213,12 @@ func buildStringWith(info *debug.BuildInfo, ok bool, shipped bool, reason string
 		// Not shipped with readable settings: name the first
 		// recorded reason ("-cover" included -- nonShippedReason
 		// owns it, so no second rule here can drift from it), as
-		// recovered by the shared verdict scan.
-		mode = "optimized (shipped mode: no race detector)"
+		// recovered by the shared verdict scan. The fallback text
+		// names the refusal, never the shipped claim: reaching here
+		// with shipped=false and no recorded reason means the scans
+		// disagreed, and crediting the shipped mode would pass a
+		// wrong-mode figure as shipped.
+		mode = "unknown mode (no build settings recorded; not known to be the shipped mode)"
 		if reason != "" {
 			mode = fmt.Sprintf("%s (not the shipped mode; timings are not comparable)", reason)
 		}
@@ -403,7 +411,10 @@ func externalLink(ldflags string) bool {
 		switch name {
 		case "-linkmode":
 			if hasEq {
-				if value != "" && value != "internal" {
+				// An empty recorded value ("-linkmode=") names
+				// no linkmode at all: fail closed and name it
+				// rather than read it as the internal default.
+				if value != "internal" {
 					return true
 				}
 				continue
@@ -477,15 +488,28 @@ func nonShippedReason(key, value string) (string, bool) {
 	case "-msan":
 		return "memory-sanitizer-instrumented (-msan=true)", true
 	case "-cover":
+		// Only the exact recorded "false" is clean (the go tool
+		// records "-cover=false" not at all, verified go1.27.4, so
+		// a recorded clean spelling is already unusual): empty,
+		// "true", "0" and any unclassified spelling all name the
+		// instrumented mode rather than guess clean or instrumented.
 		if value != "false" {
 			return "coverage-instrumented (-cover=true)", true
 		}
 	case "-race":
 		// Defensive: race is a build tag too, so raceEnabled normally
 		// wins above; a recorded -race=false (or empty) is not a race
-		// build and must not misname a shipped build.
+		// build and must not misname a shipped build. Only the exact
+		// recorded spellings the go tool emits ("true"/"false", plus
+		// empty for a value-less record) are evidence either way: any
+		// other spelling ("True", "1", "TRUE") is a flag the scan
+		// cannot classify, so fail closed and name it rather than
+		// read it as clean.
 		if value == "true" {
 			return "race-instrumented", true
+		}
+		if value != "" && value != "false" {
+			return fmt.Sprintf("race-instrumented (-race=%s; recorded value not classified)", value), true
 		}
 	case "GOAMD64":
 		if levelDiffers(value, "v1") {
@@ -528,8 +552,16 @@ func nonShippedReason(key, value string) (string, bool) {
 			return fmt.Sprintf("link-mode build (-buildmode %s)", value), true
 		}
 	case "CGO_ENABLED":
+		// Shipped builds pin CGO_ENABLED=0. Only the exact recorded
+		// "0" is that build: "1" is named as before, and any other
+		// recorded value ("1 ", "true") is a spelling the scan
+		// cannot classify as the pinned 0, so fail closed on it
+		// too rather than read it as the shipped static build.
 		if value == "1" {
 			return "cgo-enabled build (CGO_ENABLED=1; shipped builds pin CGO_ENABLED=0)", true
+		}
+		if value != "0" {
+			return fmt.Sprintf("cgo-enabled build (CGO_ENABLED=%s; shipped builds pin CGO_ENABLED=0)", value), true
 		}
 	case "-compiler":
 		// A default build records "-compiler"="gc" (verified

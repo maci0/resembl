@@ -450,11 +450,12 @@ func validHeaderValue(value string) bool {
 // The specials are a switch, not strings.IndexByte over the token
 // string: IndexByte was a library call per specials byte on the
 // per-request path, while the switch compiles to compares in one leaf
-// function. No figure is claimed for the switch: the 2026 build-host
-// timing (~470ns to ~290ns per five names) was never recorded with
-// its base, rounds or noise floor, so it decides nothing. The verdict
-// is byte-identical -- alphanumerics plus the fifteen specials --
-// pinned for all 256 byte values by TestValidHeaderByteVerdicts.
+// function. No figure is claimed for the switch, and no timing is
+// recorded for it: an unrecorded figure with no base, rounds or noise
+// floor decides nothing and must not be quoted as a speed-up. The
+// verdict is byte-identical -- alphanumerics plus the fifteen
+// specials -- pinned for all 256 byte values by
+// TestValidHeaderByteVerdicts.
 func headerToken(c byte) bool {
 	if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
 		return true

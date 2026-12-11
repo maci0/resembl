@@ -114,7 +114,10 @@ func TestValidHeaderByteVerdicts(t *testing.T) {
 	// Every byte value, in a name and in a value: the header-token test
 	// must keep the exact verdicts the previous scan gave (token chars
 	// and alphanumerics pass; every other name byte fails; value bytes
-	// fail only at 127 and below 32 except tab).
+	// fail only at 127 and below 32 except tab). The expected set is
+	// the fifteen specials spelled out here, not derived from
+	// headerToken's own switch, so a fault in that switch (a dropped
+	// or added special) fails this pin instead of moving with it.
 	token := map[byte]bool{}
 	for _, c := range []byte("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") {
 		token[c] = true
