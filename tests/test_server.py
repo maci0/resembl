@@ -1386,6 +1386,40 @@ class TestServerMode(_ServeTestCase):
             single = _post_json(port, "/find", {"query": query, "top_n": 5})
             self.assertEqual(result["lsh_candidates"], single["lsh_candidates"])
 
+    def test_find_batch_entries_equal_single_finds_byte_for_byte(self):
+        """Every /find-batch entry equals its serial /find payload exactly.
+
+        The batch handler scores queries one after another in a single
+        session (the one-thread reference); each entry must carry that
+        serial result unchanged apart from the echoed ``query`` field.
+        The two-entry pin above compares only ``lsh_candidates``, so a
+        batch-local score drift in ``matches`` (or a dropped field)
+        passes it. Here odd sizes (1, 3) plus empty/non-string entries
+        interleave valid queries, and each valid entry is compared as
+        parsed JSON against the single-find reference for the same
+        query and parameters -- never against the batch code itself.
+        """
+        port = self._start_server()
+        q1 = "push ebx\nmov eax, 5\npop ebx\nret"
+        q2 = "push ebx\nmov eax, 99\npop ebx\nret"
+        q3 = "xor eax, eax\npop ebx\nret"
+        cases = (
+            [q1],
+            [q1, "", 7, q2, q3],
+            [q2],
+        )
+        for queries in cases:
+            with self.subTest(queries=queries):
+                payload = _post_json(port, "/find-batch", {"queries": queries, "top_n": 5})
+                self.assertEqual(len(payload["results"]), len(queries))
+                for query, entry in zip(queries, payload["results"], strict=True):
+                    self.assertEqual(entry["query"], query)
+                    if not isinstance(query, str) or query == "":
+                        continue
+                    single = _post_json(port, "/find", {"query": query, "top_n": 5})
+                    expected = {"query": query, **single}
+                    self.assertEqual(entry, expected)
+
     def test_find_batch_isolates_bad_queries(self):
         """A malformed query fails itself, not the whole batch."""
         port = self._start_server()
