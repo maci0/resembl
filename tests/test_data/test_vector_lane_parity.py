@@ -61,6 +61,7 @@ from resembl.core import (
     code_tokenize,
     db_reindex,
     snippet_add_batch,
+    snippet_find_matches,
     snippet_prepare,
 )
 from resembl.lsh import band_buckets, banding_params
@@ -4067,6 +4068,257 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                             _bound_bits([_hybrid_upper_bound(jaccard, weight)]),
                             _bound_bits([score_hybrid(jaccard, 100.0, weight)]),
                         )
+
+    def test_find_matches_lanes_match_scalar_bits_on_corpus(self):
+        """``snippet_find_matches`` lanes equal scalar ``score_hybrid`` bits.
+
+        The find ranking loop inlines two copies the scalar oracle
+        never delegates to: the hoisted bound term
+        ``100.0 * (1 - weight)`` fed to ``_hybrid_upper_bound`` for
+        its batch prune and per-candidate prune, and the survivors'
+        weighted sum ``jaccard * 100 * weight + lev * (1 - weight)``
+        with its endpoint snap.  The synthetic selftest and the two
+        pins above drive ``_hybrid_upper_bound`` (default form) and
+        ``/score`` over corpus lanes, but nothing in the suite drives
+        the real find entry point over the corpus at a weight where
+        a regrouped hoisted term (``100.0 - 100.0 * weight``) or a
+        regrouped survivor sum (``jaccard * (100 * weight)``) diverges
+        from scalar ``score_hybrid`` on this fixture -- both faults
+        are asserted divergent below, so a clean pass here would be
+        vacuous.  Every returned lane is compared as raw float64 bits
+        against the scalar oracle (``score_hybrid`` over scalar
+        ``minhash_jaccard`` and ``fuzz.ratio``), in ranked order with
+        checksum identity, at ``top_n`` sizes that also sweep the
+        prune (once the heap fills, later candidates are pruned by
+        the hoisted bound and never reach ``fuzz.ratio`` -- the
+        oracle scores everything, so a bound a few ulps low that
+        pruned a genuine top-n candidate shows as a missing or
+        reordered lane).
+        """
+        from rapidfuzz import fuzz
+        from sqlmodel import Session, SQLModel, create_engine
+
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        picked = files[::37]
+        texts = [_read(name) for name in picked]
+        blobs = _corpus_blobs(picked, num_perm=128)
+        self.assertEqual(
+            len(set(blobs)),
+            len(blobs),
+            "picked corpus blobs are not distinct; find parity would be vacuous",
+        )
+        self.assertGreaterEqual(len(picked), 8, "find pick too small; prune sweep would be vacuous")
+        # Both fault-sensitive weights the hybrid-bound pin uses.
+        # At each, the regrouped hoisted bound term and the regrouped
+        # survivor sum are asserted to diverge somewhere on this
+        # fixture (non-vacuity), and the oracle must carry interior
+        # lanes beside the perfect-match snap lane.
+        for weight in (0.0646, 0.8839):
+            with self.subTest(weight=weight):
+                jaccards = [minhash_jaccard(blobs[0], blob) for blob in blobs]
+                levenshteins = [float(fuzz.ratio(texts[0], text)) for text in texts]
+                oracle = [
+                    (
+                        score_hybrid(jaccard, levenshtein, weight),
+                        index,
+                    )
+                    for index, (jaccard, levenshtein) in enumerate(
+                        zip(jaccards, levenshteins, strict=True)
+                    )
+                ]
+                bound_fault_differs = any(
+                    jaccard != 1
+                    and _PACK_LANE(
+                        min(
+                            100.0,
+                            max(
+                                0.0,
+                                (jaccard * 100 * weight) + (100.0 - 100.0 * weight),
+                            ),
+                        )
+                    )
+                    != _PACK_LANE(score_hybrid(jaccard, 100.0, weight))
+                    for jaccard in jaccards
+                )
+                self.assertTrue(
+                    bound_fault_differs,
+                    f"regrouped hoisted bound term agrees everywhere at "
+                    f"weight {weight} on this fixture; find bit check "
+                    "would be vacuous for the hoisted-term copy",
+                )
+                hybrid_fault_differs = any(
+                    not (
+                        (jaccard == 1 and levenshtein == 100) or (jaccard == 0 and levenshtein == 0)
+                    )
+                    and _PACK_LANE(
+                        min(
+                            100.0,
+                            max(
+                                0.0,
+                                (jaccard * (100 * weight)) + (levenshtein * (1 - weight)),
+                            ),
+                        )
+                    )
+                    != _PACK_LANE(score_hybrid(jaccard, levenshtein, weight))
+                    for jaccard, levenshtein in zip(jaccards, levenshteins, strict=True)
+                )
+                self.assertTrue(
+                    hybrid_fault_differs,
+                    f"regrouped survivor sum agrees everywhere at weight "
+                    f"{weight} on this fixture; find bit check would be "
+                    "vacuous for the inlined hybrid copy",
+                )
+                self.assertTrue(
+                    any(0.0 < value < 100.0 for value, _index in oracle),
+                    "no interior oracle lane; find bit check would be vacuous",
+                )
+                self.assertEqual(
+                    _bound_bits([oracle[0][0]]),
+                    _bound_bits([100.0]),
+                    "identical corpus lane must score exactly 100.0; fixture would be vacuous",
+                )
+                engine = create_engine("sqlite:///:memory:")
+                SQLModel.metadata.create_all(engine)
+                with Session(engine) as session:
+                    for index, (name, text, blob) in enumerate(
+                        zip(picked, texts, blobs, strict=True)
+                    ):
+                        session.add(
+                            Snippet(
+                                checksum=f"{index:064d}",
+                                names=json.dumps([name]),
+                                code=text,
+                                minhash=blob,
+                                tags="[]",
+                                collection=None,
+                            )
+                        )
+                    session.commit()
+                    # top_n=1 keeps only the snap lane (the prune
+                    # cannot be wrong there); top_n=len(picked)
+                    # scores every lane with no eviction but the
+                    # prune still runs once the heap fills; the
+                    # middle size evicts and prunes genuine
+                    # candidates.  Threshold 0.0 bands at 128x1, so
+                    # the LSH still only returns rows sharing a
+                    # single-permutation bucket with the query --
+                    # score the oracle over exactly that population
+                    # (the index production built) instead of every
+                    # stored row, and rank by position in that
+                    # sorted candidate list, which is the tie-break
+                    # index the production heap uses.
+                    from resembl.lsh import ResemblLSH
+
+                    # Prime the index through the real entry point
+                    # (top_n=0 returns the candidate count without
+                    # scoring): a direct query before any build
+                    # answers over an empty bucket table.
+                    primed_count, primed_matches = snippet_find_matches(
+                        session,
+                        texts[0],
+                        top_n=0,
+                        threshold=0.0,
+                        num_permutations=128,
+                        jaccard_weight=weight,
+                    )
+                    self.assertEqual(primed_matches, [])
+                    candidate_keys = ResemblLSH(session, 0.0, 128).query(blobs[0])
+                    self.assertEqual(
+                        len(candidate_keys),
+                        primed_count,
+                        "primed candidate count diverged from the index "
+                        "population; oracle would grade a different set",
+                    )
+                    self.assertGreaterEqual(
+                        len(candidate_keys),
+                        8,
+                        "LSH returned too few candidates; find prune sweep would be vacuous",
+                    )
+                    # Checksums are decimal indices zero-padded, so
+                    # recover the row index by exact key lookup --
+                    # ``int(key, 16)`` would misread index 16 as 22.
+                    key_to_index = {f"{index:064d}": index for index in range(len(picked))}
+                    candidate_oracle = [
+                        (
+                            score_hybrid(
+                                jaccards[key_to_index[key]],
+                                levenshteins[key_to_index[key]],
+                                weight,
+                            ),
+                            position,
+                            key_to_index[key],
+                        )
+                        for position, key in enumerate(candidate_keys)
+                    ]
+                    self.assertTrue(
+                        any(
+                            _PACK_LANE(
+                                min(
+                                    100.0,
+                                    max(
+                                        0.0,
+                                        (jaccards[_index] * (100 * weight))
+                                        + (levenshteins[_index] * (1 - weight)),
+                                    ),
+                                )
+                            )
+                            != _PACK_LANE(value)
+                            for value, _position, _index in candidate_oracle
+                            if not (jaccards[_index] == 1 and levenshteins[_index] == 100)
+                            and not (jaccards[_index] == 0 and levenshteins[_index] == 0)
+                        ),
+                        "regrouped survivor sum agrees on every LSH "
+                        "candidate; find bit check would be vacuous "
+                        "for the inlined hybrid copy",
+                    )
+                    ranked_candidates = sorted(
+                        candidate_oracle, key=lambda lane: (-lane[0], lane[1])
+                    )
+                    for top_n in (1, 3, len(candidate_keys)):
+                        with self.subTest(top_n=top_n):
+                            num_candidates, matches = snippet_find_matches(
+                                session,
+                                texts[0],
+                                top_n=top_n,
+                                threshold=0.0,
+                                num_permutations=128,
+                                jaccard_weight=weight,
+                            )
+                            self.assertEqual(
+                                num_candidates,
+                                len(candidate_keys),
+                                "find candidate count diverged from the "
+                                "index population at threshold 0.0; oracle "
+                                "would grade lanes production never scored",
+                            )
+                            want = ranked_candidates[:top_n]
+                            self.assertEqual(
+                                len(matches),
+                                len(want),
+                                f"find returned {len(matches)} lanes, "
+                                f"want {len(want)} at top_n={top_n}",
+                            )
+                            for lane, (
+                                (got_snippet, got_score),
+                                (want_value, _position, want_index),
+                            ) in enumerate(zip(matches, want, strict=True)):
+                                with self.subTest(lane=lane):
+                                    self.assertEqual(
+                                        got_snippet.checksum,
+                                        f"{want_index:064d}",
+                                        f"find lane {lane} ranked the wrong "
+                                        f"candidate (got {got_snippet.checksum!r}, "
+                                        f"want index {want_index})",
+                                    )
+                                    self.assertEqual(
+                                        _bound_bits([got_score]),
+                                        _bound_bits([want_value]),
+                                        f"find lane {lane} bits diverged from "
+                                        f"scalar score_hybrid (got {got_score!r}, "
+                                        f"want {want_value!r}, weight {weight!r})",
+                                    )
 
 
 if __name__ == "__main__":
