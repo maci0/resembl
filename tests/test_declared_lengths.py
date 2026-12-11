@@ -39,7 +39,7 @@ class TestDeclaredLengthChecks(unittest.TestCase):
                     tags="[]",
                     collection="x" * 129,
                 ),
-                lambda: LSHBucket(band=0, bucket="ab" * 321, checksum="a" * 64),
+                lambda: LSHBucket(band=0, bucket="ab" * 320 + "a", checksum="a" * 64),
                 lambda: AppMeta(key="k" * 65, value="v"),
             )
             for make in attempts:
@@ -47,8 +47,14 @@ class TestDeclaredLengthChecks(unittest.TestCase):
                 with self.assertRaises(IntegrityError):
                     session.commit()
                 session.rollback()
-            # At the bound exactly: still accepted.
+            # At the bound exactly: still accepted. Every bound in the
+            # overlong attempts above needs its at-bound accept, or a
+            # CHECK off by one the wrong way (``<= 641`` for a 640
+            # column) passes: the 642-char bucket attempt refused even
+            # a 641 bound, and no attempt here pinned 640/64 at all.
             session.add(Collection(name="x" * 128, description="d"))
+            session.add(LSHBucket(band=0, bucket="ab" * 320, checksum="a" * 64))
+            session.add(AppMeta(key="k" * 64, value="v"))
             session.commit()
         engine.dispose()
 
@@ -76,6 +82,20 @@ class TestDeclaredLengthChecks(unittest.TestCase):
                     text("INSERT INTO lsh_bucket (band, bucket, checksum) VALUES (0, 'ab', :c)"),
                     {"c": "d" * 65},
                 )
+            # At the bound exactly: still accepted (pins ``<= 64``, so a
+            # ``<= 63`` child CHECK cannot pass by refusal alone).
+            conn.execute(
+                text(
+                    "INSERT INTO snippetversion "
+                    "(id, snippet_checksum, code, minhash, created_at) VALUES "
+                    "(1, :c, 'ret', x'01', '2024-01-01T00:00:00Z')"
+                ),
+                {"c": "c" * 64},
+            )
+            conn.execute(
+                text("INSERT INTO lsh_bucket (band, bucket, checksum) VALUES (0, 'ab', :c)"),
+                {"c": "d" * 64},
+            )
         engine.dispose()
 
 

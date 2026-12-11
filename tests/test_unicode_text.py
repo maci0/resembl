@@ -669,8 +669,9 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
                 struct.pack(">d", db_calculate_average_similarity(session, 100)),
                 struct.pack(">d", expected),
             )
-            # No-pairs guard: one row -> None from the estimate and
-            # the historical 1.0 from the wrapper, in that order.
+            # No-pairs guard: one row -> None from both the estimate
+            # and the wrapper (never the historical 1.0, which read as
+            # measured perfect similarity over zero pairs).
             # Second return is the usable snippet count (0 pairs).
             session.delete(rows[1])
             session.delete(rows[2])
@@ -687,7 +688,7 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             none_got, none_compared = _similarity_estimate(session, 100)
             self.assertIsNone(none_got)
             self.assertEqual(none_compared, 1)
-            self.assertEqual(db_calculate_average_similarity(session, 100), 1.0)
+            self.assertIsNone(db_calculate_average_similarity(session, 100))
             # Out-of-domain sample sizes raise ValueError, never a
             # silently wrong mean: 0/-1 would divide by the pair count
             # of an empty sample, bool is an int subclass (True == 1),

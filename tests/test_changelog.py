@@ -17,8 +17,15 @@ import unittest
 from itertools import pairwise
 from pathlib import Path
 
-#: Every `## [X.Y.Z] - date` heading, in the order they appear.
-_SECTION_RE = re.compile(r"^## \[(?P<version>\d+\.\d+\.\d+)\] - (?P<date>\d{4}-\d{2}-\d{2})\s*$")
+#: Every `## [X.Y.Z] - date` heading, in the order they appear.  ASCII
+#: ``[0-9]``, not ``\d``: ``\d`` also matches non-ASCII decimal digits
+#: (Arabic-Indic, Devanagari), so a heading spelled with those digits
+#: parsed as a release ``int()`` happily reads -- and its date then
+#: crashed ``fromisoformat`` -- while the manifest, the link block and
+#: the supported-versions table all spell ASCII.
+_SECTION_RE = re.compile(
+    r"^## \[(?P<version>[0-9]+\.[0-9]+\.[0-9]+)\] - (?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})\s*$"
+)
 
 #: The marker a consumer-facing note uses to flag a breaking change.
 _BREAKING_RE = re.compile(r"^[ \t]*-[ \t]+\*\*Breaking:\*\*", re.MULTILINE)
@@ -30,10 +37,10 @@ _LINK_RE = re.compile(r"^\[(?P<version>[^\]]+)\]:\s+\S+", re.MULTILINE)
 _CATEGORY_RE = re.compile(r"^### (Added|Changed|Deprecated|Removed|Fixed|Security)\s*$")
 
 #: The sentence in SECURITY.md that names the release the project supports.
-_CURRENT_RELEASE_RE = re.compile(r"The current release is (?P<version>\d+\.\d+\.\d+)\.")
+_CURRENT_RELEASE_RE = re.compile(r"The current release is (?P<version>[0-9]+\.[0-9]+\.[0-9]+)\.")
 
 #: One row of the SECURITY.md supported-versions table, e.g. ``| 2.x (...) | yes |``.
-_SUPPORTED_ROW_RE = re.compile(r"^\| (?P<major>\d+)\.x[^|]*\| yes \|\s*$", re.MULTILINE)
+_SUPPORTED_ROW_RE = re.compile(r"^\| (?P<major>[0-9]+)\.x[^|]*\| yes \|\s*$", re.MULTILINE)
 
 #: The ``## [Unreleased]`` heading, searched once per helper below.
 _UNRELEASED_RE = re.compile(r"^## \[Unreleased\]\s*$", re.MULTILINE)
@@ -97,6 +104,32 @@ def parse_sections(text: str) -> list[tuple[str, str, str]]:
     return sections
 
 
+def _version_component(digits: str) -> int:
+    """One version component as an int, capped past six significant digits.
+
+    ``int()`` on a >4300-digit run raises ``ValueError`` (the int-string
+    conversion limit), so a heading carrying a 5000-digit component
+    crashed the descending/breaking checks here instead of deciding.
+    Strip leading zeros, then cap: any run still longer than six digits
+    exceeds every real release component, so the ``>``/``<=`` verdicts
+    against a real neighbour are unchanged, and two absurd components
+    compare equal (refused as not strictly descending) rather than
+    crashing.  Same shaping as the runtime gate's ``_capped``.
+    """
+    stripped = digits.lstrip("0") or "0"
+    return int(stripped) if len(stripped) <= 6 else 10**6
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    """``version`` as a comparable tuple of capped components."""
+    return tuple(_version_component(part) for part in version.split("."))
+
+
+def _major_of(version: str) -> int:
+    """The major component of ``version``, capped like ``_version_key``."""
+    return _version_component(version.split(".")[0])
+
+
 def audited_break_notes_read(text: str) -> str:
     """Return the changelog notes owning the audited behavior changes."""
     return next(body for version, _, body in parse_sections(text) if version == "5.0.0")
@@ -119,8 +152,8 @@ def breaking_major_violations(sections: list[tuple[str, str, str]]) -> list[str]
             )
         if not _BREAKING_RE.search(body):
             continue
-        current_major = int(version.split(".")[0])
-        previous_major = int(previous.split(".")[0])
+        current_major = _major_of(version)
+        previous_major = _major_of(previous)
         # A major bump is a higher major, not exactly the next one: a
         # release may skip a major number (8.0.0 over 6.0.0), and
         # ``previous + 1`` would refuse that valid jump while a
@@ -196,8 +229,8 @@ def unmarked_break_violations(sections: list[tuple[str, str, str]]) -> list[str]
     """
     violations: list[str] = []
     for (version, _, body), (previous, _, _) in pairwise(sections):
-        current_major = int(version.split(".")[0])
-        previous_major = int(previous.split(".")[0])
+        current_major = _major_of(version)
+        previous_major = _major_of(previous)
         if current_major > previous_major:
             continue
         for bullet, category in parse_bullets(body):
@@ -276,9 +309,7 @@ class TestChangelog(unittest.TestCase):
         # and the loop below pass vacuously over a changelog whose
         # headings stopped matching _SECTION_RE.
         self.assertGreater(len(self.sections), 1, "no released sections parsed")
-        parsed = [
-            tuple(int(part) for part in version.split(".")) for version, _, _ in self.sections
-        ]
+        parsed = [_version_key(version) for version, _, _ in self.sections]
         for newer, older in pairwise(parsed):
             self.assertGreater(newer, older, f"sections out of order: {self.sections}")
 

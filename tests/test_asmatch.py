@@ -1246,9 +1246,16 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
         self.assertIsNone(result)
 
     def test_get_average_similarity_empty_db(self):
-        """Test getting average similarity for an empty database."""
+        """An empty database has no pair to average: the verdict is None.
+
+        The historical 1.0 read as measured perfect similarity over
+        zero pairs; ``db_calculate_average_similarity`` returns None
+        deciding nothing, exactly as ``_similarity_estimate`` does.
+        A genuine perfect sample still returns 1.0 (see
+        ``test_get_average_similarity``).
+        """
         similarity = db_calculate_average_similarity(self.session)
-        self.assertEqual(similarity, 1.0)
+        self.assertIsNone(similarity)
 
     def test_snippet_name_add_quiet(self):
         """Test the quiet flag in snippet_name_add."""

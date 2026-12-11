@@ -43,7 +43,13 @@ def _go_version_too_old(token: str) -> bool:
     would invert them) and ``go10.0`` reads newer.  Leading digit runs
     only, so ``go1.26rc1`` is 1.26.
     """
-    if len(token) < 3 or not token.startswith("go") or not token[2].isdigit():
+    # ASCII digit only, matching ``_LEADING_DIGITS`` below: ``isdigit``
+    # also accepts non-ASCII digits (Arabic-Indic, superscripts), whose
+    # leading run then reads empty -- ``go1.<Arabic 27>`` decided minor
+    # 0 (too old, a clean skip of a new-enough toolchain) instead of
+    # undecided.  ``go version`` prints ASCII; anything else is a shim
+    # spelling this gate must not read as a version.
+    if len(token) < 3 or not token.startswith("go") or not "0" <= token[2] <= "9":
         return False
     parts = token[2:].split(".")[:2]
 
@@ -68,6 +74,13 @@ def _go_version_too_old(token: str) -> bool:
     if not major_digits:
         return False
     minor_digits = _leading(parts[1]) if len(parts) > 1 else ""
+    if len(parts) > 1 and not minor_digits:
+        # A dot with no ASCII digit after it (``go1.`` or a non-ASCII
+        # minor): undecided like an empty major, not minor 0.  Reading
+        # it as 0 made ``go1.<non-ASCII 27>`` too old and skipped a
+        # new-enough toolchain.  A bare major (no dot) still decides
+        # as minor 0 above.
+        return False
     major = _capped(major_digits)
     minor = _capped(minor_digits) if minor_digits else 0
     return (major, minor) < (1, 27)
@@ -95,6 +108,15 @@ def test_go_version_gate_reads_bare_major_and_components() -> None:
     assert _go_version_too_old("go") is False
     assert _go_version_too_old("devel") is False
     assert _go_version_too_old("linux/amd64") is False
+    # Non-ASCII digits decide nothing either: ``isdigit`` accepted
+    # Arabic-Indic/superscript digits, whose ASCII leading run is
+    # empty, so ``go1.<Arabic 27>`` read as minor 0 (too old) and
+    # skipped a new-enough toolchain instead of letting ``go test``
+    # answer.  Real ``go version`` output is ASCII.
+    assert _go_version_too_old("go1.\u0662\u0667") is False
+    assert _go_version_too_old("go\u0661.27") is False
+    assert _go_version_too_old("go\u00b2.27") is False
+    assert _go_version_too_old("go1.\u00b27") is False
 
 
 def _file_sha256(path: str | Path) -> str:
