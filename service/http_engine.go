@@ -20,7 +20,15 @@ const maxEngineResponseBytes = 8 << 20
 // is optional; other runtimes supply Engine without a process or socket.
 type LocalEngine struct {
 	endpoint string
-	client   *http.Client
+	// findURL and findBatchURL are endpoint+"/find" and
+	// endpoint+"/find-batch" computed once at construction -- the same
+	// strings find() concatenated per request. find() takes the
+	// precomputed URL so the per-request path does no concatenation.
+	// (/find-pinned is dispatched by PinnedSQLiteEngine, which still
+	// passes its path literal; the concat there belongs to that file.)
+	findURL      string
+	findBatchURL string
+	client       *http.Client
 	// transport is kept so CloseIdleConnections can retire pooled
 	// connections when the engine is discarded.
 	transport *http.Transport
@@ -78,10 +86,13 @@ func newLocalEngine(endpoint string, timeout time.Duration) (*LocalEngine, error
 		MaxIdleConnsPerHost: 8,
 		IdleConnTimeout:     30 * time.Second,
 	}
+	base := strings.TrimRight(u.String(), "/")
 	return &LocalEngine{
-		endpoint:  strings.TrimRight(u.String(), "/"),
-		client:    &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		transport: transport,
+		endpoint:     base,
+		findURL:      base + "/find",
+		findBatchURL: base + "/find-batch",
+		client:       &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		transport:    transport,
 	}, nil
 }
 
@@ -95,13 +106,23 @@ func (e *LocalEngine) CloseIdleConnections() {
 	}
 }
 func (e *LocalEngine) Find(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
-	return e.find(ctx, "/find", body)
+	return e.post(ctx, e.findURL, body)
 }
 func (e *LocalEngine) FindBatch(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
-	return e.find(ctx, "/find-batch", body)
+	return e.post(ctx, e.findBatchURL, body)
 }
+
+// find posts body to endpoint+path. PinnedSQLiteEngine (outside this
+// file) dispatches /find-pinned through it; that path still pays the
+// one concatenation Find/FindBatch now skip via their precomputed URLs.
 func (e *LocalEngine) find(ctx context.Context, path string, body json.RawMessage) (json.RawMessage, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint+path, bytes.NewReader(body))
+	return e.post(ctx, e.endpoint+path, body)
+}
+
+// post posts body to url, a precomputed endpoint+path string (see
+// LocalEngine) or one assembled by find.
+func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage) (json.RawMessage, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}

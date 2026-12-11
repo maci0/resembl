@@ -21,10 +21,10 @@ type Custody interface{ Claim() (func() error, error) }
 // Orphaned slots require independently verified physical stop and operator repair.
 type FileCustody struct {
 	directory string
-	capacity  int
 	// slots holds the precomputed slot-%02d paths, one per capacity
 	// index, so Claim does not re-Join and re-format the same strings
-	// on every request (capacity is fixed at construction).
+	// on every request (capacity is fixed at construction). Its length
+	// is the capacity bound Claim iterates.
 	slots []string
 }
 
@@ -36,19 +36,11 @@ func NewFileCustody(directory string, capacity int) (*FileCustody, error) {
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("custody directory must be private and pre-created")
 	}
-	f := &FileCustody{directory: directory, capacity: capacity, slots: make([]string, capacity)}
+	f := &FileCustody{directory: directory, slots: make([]string, capacity)}
 	for i := range f.slots {
 		f.slots[i] = filepath.Join(directory, fmt.Sprintf("slot-%02d", i))
 	}
 	return f, nil
-}
-
-// slotPath returns the precomputed directory entry for slot i.
-func (f *FileCustody) slotPath(i int) string {
-	if i >= 0 && i < len(f.slots) {
-		return f.slots[i]
-	}
-	return filepath.Join(f.directory, fmt.Sprintf("slot-%02d", i))
 }
 
 // syncDir flushes directory entries; Windows directory sync remains best effort.
@@ -66,15 +58,21 @@ func syncDir(dir string) error {
 }
 
 func (f *FileCustody) Claim() (func() error, error) {
-	for i := 0; i < f.capacity; i++ {
-		slot := f.slotPath(i)
+	// Verbatim hoists: capacity, the slot paths and the directory are
+	// fixed at construction and never mutated, so copying them to
+	// locals keeps the loop and the release closure off repeated
+	// field loads through f. Same strings, same order, same errors.
+	directory := f.directory
+	slots := f.slots
+	for i := 0; i < len(slots); i++ {
+		slot := slots[i]
 		if err := os.Mkdir(slot, 0700); err != nil {
 			if os.IsExist(err) {
 				continue
 			}
 			return nil, err
 		}
-		if err := syncDir(f.directory); err != nil {
+		if err := syncDir(directory); err != nil {
 			return nil, err
 		}
 		var once sync.Once
@@ -85,7 +83,7 @@ func (f *FileCustody) Claim() (func() error, error) {
 					releaseErr = err
 					return
 				}
-				releaseErr = syncDir(f.directory)
+				releaseErr = syncDir(directory)
 			})
 			return releaseErr
 		}, nil
