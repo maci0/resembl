@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -112,6 +113,7 @@ func benchSvcLog(b *testing.B) (*Service, *benchEngine) {
 func BenchmarkServeFind(b *testing.B) {
 	s, eng := benchSvcLog(b)
 	body := `{"query":"ret"}`
+	wantBody := []byte(`{"matches":[]}`)
 	b.ReportAllocs()
 	var w *httptest.ResponseRecorder
 	for i := 0; i < b.N; i++ {
@@ -127,7 +129,11 @@ func BenchmarkServeFind(b *testing.B) {
 		// with a substituted body on earlier iterations (and the right
 		// body on the last) would otherwise time a shorter path and
 		// read as a speed-up under a post-loop check of w alone.
-		if got := w.Body.String(); got != `{"matches":[]}` {
+		// Bytes, not Body.String(): the proof stays per-iteration and
+		// byte-exact, but String() copied the whole body into a fresh
+		// allocation inside the timed loop, charging the harness's
+		// copy to the handler figure on every iteration.
+		if got := w.Body.Bytes(); !bytes.Equal(got, wantBody) {
 			b.Fatalf("iteration %d response body %q, want the engine result", i, got)
 		}
 	}
@@ -156,6 +162,7 @@ func BenchmarkServeHealthz(b *testing.B) {
 
 func BenchmarkServeUnknownPath(b *testing.B) {
 	s, eng := benchSvcLog(b)
+	wantEcho := []byte("unknown path: /nopeevil")
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		req, _ := http.NewRequest("GET", "http://x/nope", nil)
@@ -170,7 +177,7 @@ func BenchmarkServeUnknownPath(b *testing.B) {
 		// status still reads 404. Check every iteration, not only the
 		// last, or an echo that sanitizes only when b.N is reached
 		// times the unsanitized path under the sanitized name.
-		if got := w.Body.String(); !strings.Contains(got, "unknown path: /nopeevil") {
+		if got := w.Body.Bytes(); !bytes.Contains(got, wantEcho) {
 			b.Fatalf("iteration %d timed 404 body %q, want it to contain the sanitized echo", i, got)
 		}
 	}
@@ -226,6 +233,12 @@ func BenchmarkMetricsRender(b *testing.B) {
 		s.metrics.record("/v1/find", 200, 0.001)
 	}
 	b.ReportAllocs()
+	// The 1000 pre-loop records are fixture setup, not the measured
+	// render: without this reset they sit inside the timer, so a
+	// short run reported mostly seeding cost against the same render
+	// at a longer bound -- the figure moved with the requested run
+	// bound, not with the code under test.
+	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		benchSink = s.metrics.render()
 		// Every render, and the recorded series, not only the up
@@ -286,6 +299,12 @@ func BenchmarkFindPinnedSingle(b *testing.B) {
 	if _, err := pinned.Find(context.Background(), body); err != nil {
 		b.Fatal(err)
 	}
+	// Warm-up said "untimed" but nothing stopped the timer: the dial
+	// stayed inside the measured region, so short runs reported the
+	// connection setup as dispatch cost (481us/op at 10x against
+	// 83us/op at 1000x for the same code). Reset after the warm-up
+	// so every bound times dispatches only.
+	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		raw, err := pinned.Find(context.Background(), body)
 		if err != nil {

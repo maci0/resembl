@@ -18,16 +18,29 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		seconds float64
+		// wantSum is the exact sum after the bad sample plus the
+		// 0.001 follow-up; wantFirstBucket is the cumulative le=0.001
+		// count. Finite-and-non-negative alone (the previous check)
+		// passed a record that silently dropped the follow-up sample
+		// or clamped a max-finite observation to a small value: the
+		// sum then read plausible while the histogram lied. Max
+		// finite saturates the sum at MaxFloat64 (Max+0.001 rounds
+		// back), every other case leaves the sum at the follow-up
+		// alone. NaN/+Inf/-Inf/max land only above the top bucket
+		// (le=0.001 stays at the follow-up's 1); a finite negative
+		// clamps to 0 and lands in the first bucket (2).
+		wantSum         float64
+		wantFirstBucket int64
 	}{
-		{"NaN", math.NaN()},
-		{"+Inf", math.Inf(1)},
-		{"-Inf", math.Inf(-1)},
-		{"negative", -3},
-		{"max finite", math.MaxFloat64},
+		{"NaN", math.NaN(), 0.001, 1},
+		{"+Inf", math.Inf(1), 0.001, 1},
+		{"-Inf", math.Inf(-1), 0.001, 1},
+		{"negative", -3, 0.001, 2},
+		{"max finite", math.MaxFloat64, math.MaxFloat64, 1},
 		// Negative zero is not < 0, so record's clamp leaves it;
 		// adding it to the zero sum must still render
 		// "0.000000", never "-0.000000".
-		{"negative zero", math.Copysign(0, -1)},
+		{"negative zero", math.Copysign(0, -1), 0.001, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &serviceMetrics{
@@ -47,14 +60,22 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 			if math.IsNaN(sum) || math.IsInf(sum, 0) {
 				t.Fatalf("sum poisoned by %v sample: %v", tc.seconds, sum)
 			}
-			if sum < 0 {
-				t.Fatalf("sum negative after %v sample: %v", tc.seconds, sum)
+			if sum != tc.wantSum {
+				t.Fatalf("sum after %v sample + 0.001 follow-up = %v, want %v", tc.seconds, sum, tc.wantSum)
 			}
 			if n != 2 {
 				t.Fatalf("count = %d, want 2 (requests still counted)", n)
 			}
 			if strings.Contains(out, "NaN") {
 				t.Fatalf("NaN in exposition:\n%s", out)
+			}
+			// Cumulative le=0.001 line: pins where the bad sample
+			// landed (see wantFirstBucket), so a clamp change that
+			// moved NaN/-Inf/max between the first bucket and +Inf
+			// fails here instead of passing on a finite sum.
+			wantFirst := `path="/v1/find",status_class="2xx",le="0.001"} ` + strconv.FormatInt(tc.wantFirstBucket, 10)
+			if !strings.Contains(out, wantFirst) {
+				t.Fatalf("after %v sample + 0.001 follow-up, want cumulative %q:\n%s", tc.seconds, wantFirst, out)
 			}
 			// The sum line must be a finite decimal, never +Inf/-Inf/NaN.
 			// Parse it: a prefix check alone would miss a value like
