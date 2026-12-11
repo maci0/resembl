@@ -95,7 +95,11 @@ func newServer(args []string) (*http.Server, *service.PinnedSQLiteEngine, error)
 	// unauthenticated /healthz. Require a token file for any
 	// non-loopback listen address so the operator must make the exposure
 	// deliberate.
-	if *tokenFile == "" && !isLoopbackListen(*address) {
+	// isLoopbackListen parses the address (split host/port, parse IP);
+	// compute it once here and reuse the result for the warning below
+	// instead of paying that parse a second time on the startup path.
+	loopback := isLoopbackListen(*address)
+	if *tokenFile == "" && !loopback {
 		return nil, nil, fmt.Errorf("-token-file is required when -listen %s is not loopback", *address)
 	}
 	engine, err := service.NewPinnedSQLiteEngineWithTimeout(*engineURL, *index, *artifact, *generation, *timeout)
@@ -124,7 +128,7 @@ func newServer(args []string) (*http.Server, *service.PinnedSQLiteEngine, error)
 		engine.CloseIdleConnections()
 		return nil, nil, err
 	}
-	if *tokenFile == "" && isLoopbackListen(*address) {
+	if *tokenFile == "" && loopback {
 		log.Print("warning: no -token-file configured; all queries will be denied")
 	}
 	// Saturate instead of wrapping: time.Duration is int64 nanoseconds,

@@ -50,13 +50,21 @@ class TestReorderedLexerEquivalence(unittest.TestCase):
         # ``zip_longest`` with a sentinel also pins equal lengths, which a
         # bare ``zip`` would silently truncate.
         missing = object()
+        assert_equal = self.assertEqual
         for name in files:
             with open(os.path.join(_TEST_DATA, name), encoding="utf-8", errors="replace") as f:
                 code = f.read()
+            # Hoist the per-file message verbatim out of the per-token loop:
+            # ``assertEqual`` evaluates its ``msg`` argument before the call,
+            # so an f-string there paid a format per token for a string read
+            # only on mismatch.  Built once per file here and passed only
+            # when tokens differ; compared tokens and failure text unchanged.
+            mismatch_msg = f"token mismatch in {name}"
             for fast_token, stock_token in zip_longest(
                 fast.get_tokens(code), stock.get_tokens(code), fillvalue=missing
             ):
-                self.assertEqual(fast_token, stock_token, f"token mismatch in {name}")
+                if fast_token != stock_token:
+                    assert_equal(fast_token, stock_token, mismatch_msg)
 
     def test_whitespace_rules_are_tried_first(self):
         """The reorder must have applied, or the speedup silently disappears."""
