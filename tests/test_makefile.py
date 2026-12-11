@@ -1429,6 +1429,74 @@ class MakefileShellTests(unittest.TestCase):
                 self.assertIn("only the shipped mode is timed here", out)
                 self.assertNotIn("ns/op", out)
 
+    def test_go_steps_refuse_flag_like_pkg_and_quote_breakout(self) -> None:
+        """PKG flags and quote-breakout splice flags past every refusal.
+
+        PKG is unquoted on the `go test` line, so
+        ``PKG='./ -bench=...'`` timed another benchmark under
+        ``BENCH=BenchmarkServeFind`` (rc 0, other figure) and, in
+        service-test-one, timed a benchmark through the edit loop.
+        TEST/BENCH are spliced inside single quotes, so a quote in
+        either breaks out and appends flags the GO_TEST_ARGS
+        refusals never see. Both refuse like a flagged GO_TEST_ARGS.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        cases = [
+            (
+                [
+                    "service-bench",
+                    "BENCH=BenchmarkServeFind",
+                    "PKG=./ -bench=BenchmarkServeHealthz",
+                ],
+                "carries a flag",
+            ),
+            (
+                [
+                    "service-bench",
+                    "BENCH=BenchmarkServeFind",
+                    "PKG=./ -gcflags=all=-N",
+                ],
+                "carries a flag",
+            ),
+            (
+                [
+                    "service-bench",
+                    "BENCH=BenchmarkServeFind' -gcflags=all=-N -bench='BenchmarkServeFind",
+                ],
+                "single quote",
+            ),
+            (
+                [
+                    "service-test-one",
+                    "TEST=TestServeHealthz",
+                    "PKG=./ -bench=BenchmarkServeFind",
+                ],
+                "carries a flag",
+            ),
+            (
+                [
+                    "service-test-one",
+                    "TEST=TestServeHealthz' -bench=BenchmarkServeFind -run='TestServeHealthz",
+                ],
+                "single quote",
+            ),
+        ]
+        for argv, want in cases:
+            with self.subTest(argv=argv):
+                result = subprocess.run(
+                    [make, *argv],
+                    cwd=_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                out = result.stdout + result.stderr
+                self.assertIn(want, out)
+                self.assertNotIn("ns/op", out)
+
     def test_service_bench_no_match_fails(self) -> None:
         """A BENCH matching nothing fails instead of passing untimed."""
         go = _which("go")
@@ -1779,6 +1847,33 @@ class MakefileShellTests(unittest.TestCase):
         )
         self.assertEqual(enabled.returncode, 0, enabled.stdout + enabled.stderr)
         self.assertIn("--benchmark-enable", enabled.stdout)
+
+    def test_test_one_refuses_enable_then_disable(self) -> None:
+        """Enable followed by disable times nothing; last flag wins.
+
+        ``PYTEST_ARGS='--benchmark-enable --benchmark-disable'``
+        satisfied the presence check and ran 6 passed with every
+        benchmark disabled (1 iteration each), the same vacuous
+        pass ``make bench`` refuses for its own PYTEST_ARGS.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        result = subprocess.run(
+            [
+                make,
+                "test-one",
+                "TEST=tests/test_bench.py::test_bench_tokenize",
+                "PYTEST_ARGS=--benchmark-enable --benchmark-disable",
+            ],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("times nothing", result.stdout + result.stderr)
 
     def test_test_one_allows_nonbenchmark_test_bench_name(self) -> None:
         """A non-benchmark test whose name starts `test_bench_` runs here.

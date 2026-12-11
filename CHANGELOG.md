@@ -87,6 +87,13 @@ project follows [Semantic Versioning](https://semver.org/).
   `-run`/`-count` in `GO_TEST_ARGS` (`go test` takes the last, so
   `-run=<other>` ran a different test under TEST's name and
   `-count=0` served the cache its `-count=1` exists to bypass).
+  Both Go steps likewise refuse a flag in `PKG` (unquoted on the
+  `go test` line, so `PKG='./ -bench=...'` timed the wrong benchmark
+  or profiled through a step that times nothing) and a single quote
+  in `TEST`/`BENCH` (spliced inside single quotes, so a quote broke
+  out and appended flags past every refusal), and `make test-one`
+  refuses `--benchmark-disable` after `--benchmark-enable` in
+  `PYTEST_ARGS` (last flag wins, so a named benchmark passed untimed).
 
 ### Fixed
 

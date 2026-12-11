@@ -314,6 +314,9 @@ test-one:  ## Run one test file or one test (make test-one TEST=tests/test_cli.p
 	@case " $(TEST) $(PYTEST_ARGS) " in \
 	*test_bench.py*) \
 		case " $(PYTEST_ARGS) " in \
+		*" --benchmark-disable "*) \
+			echo "make test-one: PYTEST_ARGS carries --benchmark-disable after --benchmark-enable (last flag wins), so this named benchmark run times nothing."; \
+			echo "Drop it to time the benchmarks, or use 'make bench'."; exit 1 ;; \
 		*" --benchmark-enable "*) ;; \
 		*) echo "make test-one: '$(TEST)' is a benchmark test; it runs benchmark-disabled (nothing timed) here."; \
 			echo "Re-run with PYTEST_ARGS='--benchmark-enable', or use 'make bench'."; exit 1 ;; \
@@ -588,6 +591,16 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 		echo "'make service-check' for the full race-detector gate."; \
 		exit 1; \
 	fi
+	@case " $(PKG) " in \
+	*" -"*|*" --"*) \
+		echo "make service-test-one: PKG='$(PKG)' carries a flag; PKG selects the package only, like GO_TEST_ARGS checked below."; \
+		echo "A flag in PKG (e.g. -bench, instrumented modes, -gcflags) is unquoted on the go test line, so it would override TEST or time a figure this step must never report."; exit 1 ;; \
+	esac
+	@case "$(TEST)" in \
+	*"'"*) \
+		echo "make service-test-one: TEST contains a single quote; it is spliced into the go test line inside single quotes, so a quote would break out and splice flags (e.g. -bench) this step times nothing with."; \
+		echo "Name the test without a quote."; exit 1 ;; \
+	esac
 	@case " $(TEST) " in \
 	*" Benchmark"*) echo "make service-test-one: TEST='$(TEST)' names a benchmark; -run never runs one (nothing timed)." ; \
 		echo "Use 'make service-bench BENCH=<name>' for a shipped-mode figure."; exit 1 ;; \
@@ -668,6 +681,16 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 		echo "Refusing the default -bench=. so an unnamed run cannot time every benchmark."; \
 		exit 1; \
 	fi
+	@case " $(PKG) " in \
+	*" -"*|*" --"*) \
+		echo "make service-bench: PKG='$(PKG)' carries a flag; PKG selects the package only, like GO_TEST_ARGS checked below."; \
+		echo "Only the shipped mode is timed here; a flag in PKG is unquoted on the go test line, so it would override BENCH or time a non-shipped figure."; exit 1 ;; \
+	esac
+	@case "$(BENCH)" in \
+	*"'"*) \
+		echo "make service-bench: BENCH contains a single quote; it is spliced into the go test line inside single quotes, so a quote would break out and splice flags (e.g. -race) beside only the shipped mode timed here."; \
+		echo "Name the benchmark without a quote."; exit 1 ;; \
+	esac
 	@case " $(BENCH) " in \
 	*" Benchmark"*) ;; \
 	*) echo "make service-bench: BENCH='$(BENCH)' names no benchmark (want Benchmark*); refusing to time a test or nothing."; exit 1 ;; \
