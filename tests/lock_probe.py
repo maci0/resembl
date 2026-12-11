@@ -6,7 +6,12 @@ a thread to arrive at the guard, instead of sleeping and hoping it did.
 The verdicts built on it are only as honest as its counts: ``all_reached``
 must mean *threads* distinct threads arrived, not one thread re-entering
 *threads* times, and a wait that never arrives must fail closed rather
-than being reported as reached.
+than being reported as reached. Distinctness is counted on the ``Thread``
+objects themselves, held alive in a set for the probe's lifetime: thread
+idents are recycled when a thread exits and worker threads routinely
+share a name, so counting idents or names either undercounts distinct
+arrivals (``all_reached`` never fires and the test hangs to its timeout)
+or, for name-changing threads, overcounts them.
 """
 
 import math
@@ -45,29 +50,24 @@ class ReachedLock:
     def __init__(self, lock, threads: int = 1) -> None:
         self._lock = lock
         self._threads = threads
-        self._seen_ids: set[int] = set()
-        self._seen_names: set[str] = set()
+        # The Thread objects themselves, kept alive for the probe's
+        # lifetime. Holding them pins each arrival to one distinct
+        # thread: an ident can be recycled by a later thread once its
+        # owner exits, and pooled workers commonly share one name, so
+        # neither ident nor name counts distinct threads reliably.
+        # ``Thread`` hashes by identity, so re-entry by the same thread
+        # counts once, as required.
+        self._seen: set[threading.Thread] = set()
         self._guard = threading.Lock()
         self.reached = threading.Event()
         self.all_reached = threading.Event()
 
     def _record_arrival(self) -> None:
-        """Count this thread's arrival once, by ident and by name.
-
-        ``threading.get_ident()`` values are recycled after a thread
-        exits, so a short-lived thread's ident can be reused by a later
-        thread within one test; counting idents alone could then report
-        *threads* arrivals for fewer distinct threads. Names are unique
-        among live threads, so requiring ``len(seen) >= threads`` on both
-        sets keeps ``all_reached`` honest about distinct threads.
-        """
-        ident = threading.get_ident()
-        name = threading.current_thread().name
+        """Count this thread's arrival once, by ``Thread`` identity."""
         with self._guard:
-            self._seen_ids.add(ident)
-            self._seen_names.add(name)
+            self._seen.add(threading.current_thread())
             self.reached.set()
-            if len(self._seen_ids) >= self._threads and len(self._seen_names) >= self._threads:
+            if len(self._seen) >= self._threads:
                 self.all_reached.set()
 
     def wait_reached(self, timeout: float) -> bool:
@@ -92,12 +92,20 @@ class ReachedLock:
         """Fail unless *threads* distinct threads reach the lock within *timeout* seconds."""
         if not self.all_reached.wait(_valid_timeout(timeout)):
             with self._guard:
-                seen_ids = len(self._seen_ids)
-                seen_names = len(self._seen_names)
+                seen = len(self._seen)
             raise AssertionError(
-                f"only {seen_ids} distinct thread idents ({seen_names} names) "
-                f"reached the lock within {timeout:g}s; expected {self._threads}"
+                f"only {seen} distinct threads reached the lock "
+                f"within {timeout:g}s; expected {self._threads}"
             )
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        """Record arrival, then delegate to the wrapped lock's ``acquire``."""
+        self._record_arrival()
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        """Delegate to the wrapped lock's ``release``."""
+        self._lock.release()
 
     def __enter__(self):
         self._record_arrival()

@@ -2,6 +2,7 @@
 
 import ast
 import re
+import threading
 import unittest
 from pathlib import Path
 
@@ -16,14 +17,26 @@ _METRICS_SENTENCE_RE = re.compile(r"a path outside (.*?) is folded into", re.DOT
 
 def _server_tree():
     """Parse ``server.py`` once; the errors test is its only caller, so a
-    module-global parse avoids re-reading/re-parsing on repeat runs."""
+    module-global parse avoids re-reading/re-parsing on repeat runs.
+
+    The check-then-set runs under a lock: two threads racing the first
+    call would otherwise both parse (and, off the GIL, could publish
+    interleaved). The parsed tree is immutable in practice — callers
+    only walk it — so one publication serves every caller.
+    """
     global _SERVER_TREE
+    # pylint: disable-next=used-before-assignment  # double-checked against the module-level None below
     if _SERVER_TREE is None:
-        _SERVER_TREE = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
-    return _SERVER_TREE
+        with _SERVER_TREE_LOCK:
+            if _SERVER_TREE is None:
+                _SERVER_TREE = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
+    tree = _SERVER_TREE
+    assert tree is not None  # populated above, under the lock if it was empty
+    return tree
 
 
 _SERVER_TREE = None
+_SERVER_TREE_LOCK = threading.Lock()
 
 
 def _section(heading: str) -> str:

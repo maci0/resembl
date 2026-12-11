@@ -1453,7 +1453,21 @@ class TestServerFallback(unittest.TestCase):
         self.addCleanup(engine.dispose)
         self._session = Session(engine)
         self.addCleanup(self._session.close)
+        # cli.state is process-global shared state: save whatever
+        # session was there (State.session is a bare annotation with
+        # no default, so absence is a real prior state) and restore
+        # it on cleanup, instead of leaking this test's by-then-closed
+        # session into every later test that drives the CLI directly.
+        self._prior_session = getattr(cli.state, "session", None)
         cli.state.session = self._session
+
+        def _restore_session() -> None:
+            if self._prior_session is None:
+                cli.state.__dict__.pop("session", None)
+            else:
+                cli.state.session = self._prior_session
+
+        self.addCleanup(_restore_session)
 
         digest = hashlib.sha256(str(engine.url).encode("utf-8")).hexdigest()[:12]
         self.port_file = os.path.join(self._cache.name, f"server_{digest}.port")

@@ -9,10 +9,12 @@ work, and a missing figure fails instead of passing silently.
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 from benchmarks.benchmark import REPO_ROOT, benchmark_mode_line
 
@@ -54,15 +56,12 @@ class TestBenchmarkModeLine(unittest.TestCase):
         self.assertIn(f"debug={flags.debug}", line)
 
     def test_pinned_clock_is_named(self):
-        old = os.environ.get("RESEMBL_NOW")
-        os.environ["RESEMBL_NOW"] = "2024-01-01T00:00:00+00:00"
-        try:
+        # patch.dict restores the prior value (or absence) atomically
+        # with respect to this thread's set/read pair; a hand-rolled
+        # set/restore across a bare environ left the pinned value
+        # visible to any concurrent reader if the assertion raised.
+        with unittest.mock.patch.dict(os.environ, {"RESEMBL_NOW": "2024-01-01T00:00:00+00:00"}):
             self.assertIn("RESEMBL_NOW pinned", benchmark_mode_line())
-        finally:
-            if old is None:
-                os.environ.pop("RESEMBL_NOW", None)
-            else:
-                os.environ["RESEMBL_NOW"] = old
 
 
 class TestBenchmarkScript(unittest.TestCase):
@@ -71,16 +70,25 @@ class TestBenchmarkScript(unittest.TestCase):
     def test_benchmark_script_runs_and_leaves_existing_files_alone(self):
         """The run works in its own directory: the repository's data/ and the
         exported user database are untouched (the README's generate_data example
-        writes data/)."""
-        data_dir = os.path.join(REPO_ROOT, "data")
-        created_dir = not os.path.exists(data_dir)
-        os.makedirs(data_dir, exist_ok=True)
-        if created_dir:  # cleanups run last-in first-out: the file goes before the directory
-            self.addCleanup(os.rmdir, data_dir)
+        writes data/).
+
+        The data directory is this test's own temporary directory, not
+        the repository's ``data/``: a fixed shared path raced any
+        concurrent run (the second run's ``makedirs``/file write/remove
+        and ``rmdir`` cleanup interleaved with the first's, so one run
+        could delete the other's fixture or fail on a vanished
+        directory) and could delete a real user ``data/`` if a run was
+        interrupted between creating the keeper file and registering
+        its cleanup. The benchmark script itself works in its own
+        temporary directory (see ``benchmarks/benchmark.py``), so the
+        property under test — a pre-existing file survives the run —
+        is proved against a keeper file no other run touches.
+        """
+        data_dir = tempfile.mkdtemp(prefix="resembl-benchmark-data-")
+        self.addCleanup(shutil.rmtree, data_dir, ignore_errors=True)
         kept_file = os.path.join(data_dir, "kept-by-test-benchmark.asm")
         with open(kept_file, "w", encoding="utf-8") as handle:
             handle.write("ret\n")
-        self.addCleanup(os.remove, kept_file)
         with tempfile.TemporaryDirectory() as decoy_dir:
             decoy = os.path.join(decoy_dir, "user.db")
             env = os.environ.copy()
@@ -94,6 +102,7 @@ class TestBenchmarkScript(unittest.TestCase):
                 check=False,
                 env=env,
                 cwd=REPO_ROOT,
+                timeout=300,
             )
             decoy_written = os.path.exists(decoy)
 
@@ -112,7 +121,7 @@ class TestBenchmarkScript(unittest.TestCase):
         _timing_seconds(r"Import took: ([0-9.]+) seconds", result.stdout, "import")
         _timing_seconds(r"Find took: ([0-9.]+) seconds", result.stdout, "find")
         self.assertIn("Successfully generated 1000", result.stdout)
-        self.assertTrue(os.path.exists(kept_file), "The run deleted the repository's data/.")
+        self.assertTrue(os.path.exists(kept_file), "The run deleted the pre-existing file.")
         self.assertFalse(os.path.exists(os.path.join(REPO_ROOT, "benchmark.db")))
         self.assertFalse(decoy_written, "The run wrote to RESEMBL_DATABASE_URL.")
 
