@@ -980,11 +980,18 @@ class TestFindCandidateJaccardsChunkAlignment(unittest.TestCase):
             checksums = [item[0] for item in prepared]
             dropped = {checksums[i] for i in corrupt_at}
             stale = minhash_pack(code_create_minhash("NOP", num_perm=2))
-            rows = {row.checksum: row for row in session.exec(select(Snippet)).all()}
-            self.assertEqual(len(rows), 23)
-            rows[checksums[4]].minhash = b"garbage-not-packed"
-            rows[checksums[9]].minhash = stale
-            rows[checksums[16]].minhash = b"RMLH" + struct.pack(">I", 128) + b"short"
+            # Only checksum+minhash are read or mutated below; fetching
+            # full Snippet rows pulled each row's code column through the
+            # ORM for nothing (the same over-fetch get_by_name avoids).
+            blobs = dict(session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+            self.assertEqual(len(blobs), 23)
+            blobs[checksums[4]] = b"garbage-not-packed"
+            blobs[checksums[9]] = stale
+            blobs[checksums[16]] = b"RMLH" + struct.pack(">I", 128) + b"short"
+            for key in corrupt_at:
+                row = session.get(Snippet, checksums[key])
+                assert row is not None
+                row.minhash = blobs[checksums[key]]
             session.commit()
             session.expire_all()
 
@@ -992,8 +999,7 @@ class TestFindCandidateJaccardsChunkAlignment(unittest.TestCase):
             packed = minhash_pack(code_create_minhash(codes[0]))
             expected_keys = [key for key in candidates if key not in dropped and key != "0" * 64]
             expected_bits = [
-                struct.pack(">d", minhash_jaccard(packed, rows[key].minhash))
-                for key in expected_keys
+                struct.pack(">d", minhash_jaccard(packed, blobs[key])) for key in expected_keys
             ]
             self.assertEqual(len(expected_keys), 20)
             expected_values = [struct.unpack(">d", bits)[0] for bits in expected_bits]

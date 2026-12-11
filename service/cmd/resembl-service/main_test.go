@@ -53,6 +53,56 @@ func scrubbedBuildEnv() []string {
 	return out
 }
 
+// plainServiceBin builds the plain (shipped-mode) resembl-service
+// binary once per test-binary run and hands each caller its own
+// copy. Three version tests each built the identical plain binary
+// (same flags, same scrubbed env): one for the shipped-level side,
+// one for the "plain" build-mode side, one for the -version grammar
+// forms. Each build is about a second of link work for the same
+// bytes, so the repeat paid the link three times per run. The build
+// lands in a package-level temp dir (not any caller's TempDir, which
+// a -count>1 rerun replaces) and is copied per caller so consumers
+// cannot overwrite one another's binary. A build failure is cached
+// and replayed to every caller, so a broken tree fails each consumer
+// under its own name instead of only the first.
+var (
+	plainServiceBinOnce sync.Once
+	plainServiceBinPath string
+	plainServiceBinErr  error
+)
+
+func plainServiceBin(t *testing.T) string {
+	t.Helper()
+	plainServiceBinOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "resembl-service-plainbin-")
+		if err != nil {
+			plainServiceBinErr = err
+			return
+		}
+		bin := filepath.Join(dir, "resembl-service-plain")
+		command := exec.Command("go", "build", "-o", bin, ".")
+		command.Env = append(scrubbedBuildEnv(),
+			"GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
+		if out, err := command.CombinedOutput(); err != nil {
+			plainServiceBinErr = &buildError{out: out, err: err}
+			return
+		}
+		plainServiceBinPath = bin
+	})
+	if plainServiceBinErr != nil {
+		t.Fatalf("plain build: %v", plainServiceBinErr)
+	}
+	dst := filepath.Join(t.TempDir(), "resembl-service-testbin")
+	data, err := os.ReadFile(plainServiceBinPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
 // args returns a valid flag set with the overrides applied; an empty override
 // value drops the flag.
 func args(t *testing.T, overrides map[string]string) []string {
@@ -196,12 +246,23 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 	// below are cheap once a binary exists, so the set cost is the slower
 	// build, not the sum. Failures are collected per build and reported on
 	// the test goroutine after the joins — t.Fatal from a worker would not
-	// stop the test and would race the reporting.
+	// stop the test and would race the reporting. The shipped-level build
+	// is the one plain binary every version test shares (plainServiceBin);
+	// building it here as well paid the identical link again per test.
 	bins := make(map[string]string, len(builds))
 	errs := make(map[string]error, len(builds))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	// The shared plain build runs before (not inside) the fan-out:
+	// its map write below would race a worker's locked write if the
+	// per-caller copy were taken mid-loop.
+	if _, ok := builds["shipped level"]; ok {
+		bins["shipped level"] = plainServiceBin(t)
+	}
 	for name, build := range builds {
+		if name == "shipped level" {
+			continue
+		}
 		wg.Add(1)
 		go func(name string, build struct {
 			env  string
@@ -286,16 +347,25 @@ func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 		"race":     {[]string{"-race"}, "race-instrumented (not the shipped mode"},
 		"cover":    {[]string{"-cover"}, "coverage-instrumented (-cover=true) (not the shipped mode"},
 	}
-	// Build all five binaries in parallel (per-build TempDir, as above):
-	// the sequential loop paid the slowest-mode build five times over
-	// (~5.7s of this package's ~7.5s), while the modes share no state.
-	// Errors are collected and reported on the test goroutine after the
-	// joins, never via t.Fatal from a worker.
+	// Build the remaining binaries in parallel (per-build TempDir, as
+	// above): the sequential loop paid the slowest-mode build five
+	// times over (~5.7s of this package's ~7.5s), while the modes share
+	// no state. Errors are collected and reported on the test goroutine
+	// after the joins, never via t.Fatal from a worker. The plain build
+	// is the shared plainServiceBin, so four builds fan out here.
 	bins := make(map[string]string, len(builds))
 	errs := make(map[string]error, len(builds))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	// Shared plain build before the fan-out, as above: its map write
+	// must not race a worker's locked write.
+	if _, ok := builds["plain"]; ok {
+		bins["plain"] = plainServiceBin(t)
+	}
 	for name, build := range builds {
+		if name == "plain" {
+			continue
+		}
 		wg.Add(1)
 		go func(name string, build struct {
 			flags []string
@@ -364,13 +434,9 @@ func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 // flag. A raw exact-args check passed `-version=true` as undefined,
 // so a figure taken with that spelling named no mode at all.
 func TestVersionFlagGrammarForms(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
-	command := exec.Command("go", "build", "-o", bin, ".")
-	command.Env = append(scrubbedBuildEnv(),
-		"GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
-	if out, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	// The plain binary is the shared build: this test judged the
+	// same bytes the shipped-level and plain-mode sides already built.
+	bin := plainServiceBin(t)
 	for _, tc := range []struct {
 		arg      string
 		wantOK   bool

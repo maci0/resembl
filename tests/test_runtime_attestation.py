@@ -67,7 +67,12 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
     engine = create_engine(f"sqlite:///{database}")
     SQLModel.metadata.create_all(engine)
     httpd = server.serve(f"sqlite:///{database}", port=0)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    # poll_interval=0.01: shutdown() blocks until the serve loop notices
+    # (default poll is 0.5s), so the default left ~0.5s of pure wait per
+    # run here; every other scoped serve_forever thread already passes it.
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     try:
         url = f"http://127.0.0.1:{httpd.server_address[1]}"
