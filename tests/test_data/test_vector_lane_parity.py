@@ -20,6 +20,7 @@ lanes are compared element-wise as integers, not through a reducing
 checksum that could hide differing lanes.
 """
 
+import hashlib
 import os
 import struct
 import unittest
@@ -42,9 +43,57 @@ def _read(name: str) -> str:
         return handle.read()
 
 
+#: Corpus pin: sha256 over ``name + bytes`` for every ``.asm`` file, sorted
+#: (the same construction as ``tests/test_bench.py``'s corpus fingerprint).
+#: Every pick below is positional (stride, first/middle/last, largest by
+#: bytes), so adding, removing or rewriting one early file silently
+#: re-picks every sample and moves the bench slices with it.  Pinning the
+#: digest makes that a loud failure naming the corpus change instead of a
+#: verdict over different files under the same name; update it in the same
+#: commit as any deliberate corpus change.
+_CORPUS_SHA256 = "08cabe7e44fdb0739b475a1de325d0a4a07343727d3c871cfc552b06d825da18"
+_CORPUS_COUNT = 689
+
+
+def _corpus_sha256(files: list[str]) -> str:
+    """Digest of ``name + bytes`` over *files*, in the given (sorted) order."""
+    digest = hashlib.sha256()
+    for name in files:
+        digest.update(name.encode("utf-8"))
+        with open(os.path.join(_TEST_DATA, name), "rb") as handle:
+            digest.update(handle.read())
+    return digest.hexdigest()
+
+
 def _float_bits(values: list[float]) -> list[bytes]:
     """Raw big-endian float64 bits per lane, sign of zero included."""
     return [struct.pack(">d", value) for value in values]
+
+
+def _assert_corpus_pinned(case: unittest.TestCase, files: list[str]) -> None:
+    """Refuse a verdict over a corpus other than the pinned one.
+
+    The picks are positional and the bench workload slices the same
+    sorted listing, so any corpus edit moves what is timed and compared
+    under unchanged test names.  The digest (and count) must match the
+    pin; a mismatch names the change instead of passing silently over
+    different files -- update the pin in the same commit as a deliberate
+    corpus change.
+    """
+    case.assertEqual(
+        len(files),
+        _CORPUS_COUNT,
+        f"corpus file count changed: {len(files)} files, pin expects {_CORPUS_COUNT}; "
+        "positional picks would cover different files -- update the corpus pin "
+        "in the same commit as the corpus change",
+    )
+    case.assertEqual(
+        _corpus_sha256(files),
+        _CORPUS_SHA256,
+        "corpus digest changed (names+contents, sorted): positional picks and "
+        "bench slices now cover different files -- update the corpus pin in "
+        "the same commit as the corpus change",
+    )
 
 
 class TestVectorLaneParityOnCorpus(unittest.TestCase):
@@ -71,6 +120,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         """
         files = _corpus_files()
         self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
         picked = files[::9]
         blobs = [minhash_pack(code_create_minhash(_read(name))) for name in picked]
         query = blobs[0]
@@ -114,6 +164,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         """
         files = _corpus_files()
         self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
         picked = files[::61]
         objects = [code_create_minhash(_read(name)) for name in picked]
         blobs = [minhash_pack(obj) for obj in objects]
@@ -160,14 +211,29 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         multi-pass accumulation on a real token stream is pinned
         here too (the synthetic multi-pass counts live in
         ``tests/test_minhash_equivalence.py``).
+
+        Token count alone does not pin accumulation: a largest file
+        rewritten as one short token sequence repeated past a pass
+        (the corpus has been rewritten that way before) folds to the
+        same digest from its first pass alone, from any single pass
+        alone, and under a reset-between-passes fault -- so this test
+        also requires the full digest to differ from every single-pass
+        digest in the largest file.  A first-pass-only or
+        last-pass-only fault then fails here instead of passing over
+        repeated padding.
         """
         files = _corpus_files()
         self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
         largest = max(files, key=lambda name: os.path.getsize(os.path.join(_TEST_DATA, name)))
         for name in (files[0], files[len(files) // 2], files[-1], largest):
             with self.subTest(file=name):
                 tokens = code_tokenize(_read(name))
                 self.assertTrue(tokens, f"{name} tokenized to nothing; lane check would be vacuous")
+                scalar = MinHash(num_perm=128)
+                for token in tokens:
+                    scalar.update(token.encode("utf-8"))
+                full_digest = scalar.digest().tolist()
                 if name == largest:
                     self.assertGreater(
                         len(tokens),
@@ -175,12 +241,23 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                         f"{name} has {len(tokens)} tokens, inside one "
                         f"_BATCH_PASS ({_BATCH_PASS}); the multi-pass fold is untested",
                     )
-                scalar = MinHash(num_perm=128)
-                for token in tokens:
-                    scalar.update(token.encode("utf-8"))
+                    # Every pass must move the digest: the full fold may
+                    # equal no single pass's fold.  Prefix-only folding
+                    # (dropping later passes) reproduces the first
+                    # pass; reset-between-passes reproduces the last.
+                    for start in range(0, len(tokens), _BATCH_PASS):
+                        single_pass = MinHash(num_perm=128)
+                        for token in tokens[start : start + _BATCH_PASS]:
+                            single_pass.update(token.encode("utf-8"))
+                        self.assertNotEqual(
+                            full_digest,
+                            single_pass.digest().tolist(),
+                            f"{name} full fold equals its pass at token {start} alone; "
+                            "multi-pass accumulation is vacuous over this token stream",
+                        )
                 batched = MinHash(num_perm=128)
                 batched.update_batch(token.encode("utf-8") for token in tokens)
-                self.assertEqual(scalar.digest().tolist(), batched.digest().tolist())
+                self.assertEqual(full_digest, batched.digest().tolist())
 
 
 if __name__ == "__main__":
