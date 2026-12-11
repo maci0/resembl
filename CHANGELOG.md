@@ -8,6 +8,16 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `make service-bench` no longer prints a wide-level figure before
+  refusing it: a level set in the GOENV file (`go env -w
+  GOAMD64=v3`) was invisible to the target's environment refusals,
+  so the benchmark timed wide code, printed its `ns/op`, and was
+  refused only by the post-run grep. The timed invocation now pins
+  the shipped levels like every other Go recipe (overriding the
+  file), and a GOENV-file `GOEXPERIMENT` — which an empty env
+  prefix does not override — refuses from the effective `go env`
+  value before any timing. An exported wider level still refuses
+  before timing, as before.
 - `make check` is green on a fresh clone again: `resembl/core.py` no
   longer imports `minhash_num_perm` unused (it stays importable from
   `resembl.core` through the re-export block), the shapeless-stats

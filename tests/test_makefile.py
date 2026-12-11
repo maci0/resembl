@@ -1776,6 +1776,69 @@ class MakefileShellTests(unittest.TestCase):
         # record reads beside the figure, not dropped by -test.v=0.
         self.assertIn("optimized (shipped mode", result.stdout)
 
+    def test_service_bench_goenv_levels_pin_or_refuse_before_timing(self) -> None:
+        """A GOENV-file wide level never produces a wide figure.
+
+        `go env -w GOAMD64=v3` lives in the GOENV file, invisible to
+        the env refusals: before the timed invocation carried the
+        shipped pin it timed GOAMD64=v3 code, printed its ns/op, and
+        was refused only by the post-run grep -- after the figure
+        existed to copy. The pin now overrides the file for the
+        levels (env wins over GOENV, verified go1.27.4), so the run
+        times shipped code and passes. A GOENV-file GOEXPERIMENT is
+        different: an empty env prefix does not override it (the
+        same toolchain still builds simd under GOEXPERIMENT=), so
+        the effective-value read-back refuses it before any timing,
+        with no ns/op at all.
+        """
+        go = _which("go")
+        make = _which("make")
+        if make is None or go is None:
+            self.skipTest("make and go are required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            goenv = os.path.join(directory, "goenv")
+            env = dict(os.environ)
+            env["GOENV"] = goenv
+            for key in ("GOAMD64", "GOARM64", "GOEXPERIMENT"):
+                env.pop(key, None)
+            argv = [
+                make,
+                "service-bench",
+                "BENCH=BenchmarkServeFind",
+                "BENCHTIME=10x",
+            ]
+            Path(goenv).write_text("GOAMD64=v3\n", encoding="utf-8")
+            result = subprocess.run(
+                argv,
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=180,
+            )
+            out = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 0, out)
+            self.assertRegex(result.stdout, _BENCH_SERVE_FIND_RE)
+            self.assertIn("optimized (shipped mode", out)
+            self.assertNotIn("not the shipped mode", out)
+            Path(goenv).write_text("GOEXPERIMENT=simd\n", encoding="utf-8")
+            result = subprocess.run(
+                argv,
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=180,
+            )
+            out = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, out)
+            self.assertIn("effective GOEXPERIMENT=simd", out)
+            self.assertIn("refusing to time different code", out)
+            self.assertNotIn("ns/op", out)
+
     def test_service_fuzz_dry_run_returns_to_module_root(self) -> None:
         """Each fuzz iteration cds in a subshell, so the second target still resolves."""
         make = _which("make")
@@ -1849,14 +1912,16 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("not a bare non-negative integer", result.stdout + result.stderr)
 
     def test_service_targets_pin_shipped_isa_levels(self) -> None:
-        """Local Go gates pin v1/v8.0 like service.yml; service-bench refuses instead.
+        """Local Go gates pin v1/v8.0 like service.yml; service-bench pins and refuses.
 
         CI names GOAMD64=v1/GOARM64=v8.0/GOEXPERIMENT= explicitly, but the Makefile's Go
         recipes inherited the contributor shell's level: a shell exporting
         GOAMD64=v3 gated wider code than ships. The dry runs name the pin
-        on the go command line; service-bench keeps refusing, because a
-        pinned bench would report a figure its refusal policy exists to
-        keep out of records. ``service-check`` runs five go invocations
+        on the go command line; service-bench also pins its timed
+        invocation (an env-only refusal missed a GOENV-file level,
+        which timed wide code and printed the figure before the
+        post-run grep refused it) while still refusing an exported
+        wider level before timing. ``service-check`` runs five go invocations
         (vet, the race gate, the per-GOOS cross-vet loop, and both
         artifact builds): asserting the pin appears somewhere in its
         dry run lets the pin drop from any one invocation -- the
@@ -1914,14 +1979,19 @@ class MakefileShellTests(unittest.TestCase):
             with self.subTest(invocation=line[:80]):
                 self.assertIn(pin, line)
         # Same dry run test_service_bench_dry_run_is_shipped_mode ran
-        # in the plain env: service-bench refuses instead of pinning,
-        # so GOAMD64/GOEXPERIMENT in the env cannot change its output.
+        # in the plain env: service-bench pins its timed invocation
+        # like every other Go recipe (the pin overrides a GOENV-file
+        # level; its exported-level refusal above still fires first),
+        # and reads back the effective GOEXPERIMENT so a GOENV-file
+        # experiment -- which an empty prefix does not override --
+        # refuses before any timing instead of after the figure.
         bench_returncode, bench_stdout, bench_stderr = _make_dry_run(
             ("service-bench", "BENCH=BenchmarkServeFind")
         )
         self.assertEqual(bench_returncode, 0, bench_stderr)
-        self.assertNotIn(pin, bench_stdout)
-        self.assertIn("GOAMD64", bench_stdout)
+        self.assertIn(pin, bench_stdout)
+        self.assertIn("go env GOEXPERIMENT", bench_stdout)
+        self.assertIn("effective GOEXPERIMENT=", bench_stdout)
 
     @unittest.skipIf(os.name == "nt", "the fake go is a POSIX shell script")
     def test_service_check_cross_compiles_named_goos(self) -> None:

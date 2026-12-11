@@ -130,9 +130,16 @@ GO_CHECK = if ! command -v go >/dev/null 2>&1; then \
 # on the go command line, not exported: a Makefile export would also
 # require the variables to be set for the host's own arch validation in
 # recipes that name a GOOS/GOARCH pair, and prefixing keeps the pin
-# visible in `make -n` next to GOFLAGS/GOTOOLCHAIN. service-bench refuses
-# a wider inherited level instead of pinning, because its whole point is
-# that no wider figure is ever reported; the gates and the edit loop pin.
+# visible in `make -n` next to GOFLAGS/GOTOOLCHAIN. service-bench both
+# pins (here, closing the GOENV-file gap its env-only refusal missed:
+# a `go env -w GOAMD64=v3` timed wide code and printed the figure
+# before the post-run grep refused it) and refuses a wider exported
+# level, because its whole point is that no wider figure is ever
+# reported. GOAMD64/GOARM64 prefixes override the GOENV file, but an
+# empty GOEXPERIMENT= prefix does not (go1.27.4: GOENV
+# GOEXPERIMENT=simd still builds simd under an empty env prefix), so
+# service-bench also refuses a non-empty effective GOEXPERIMENT read
+# back through `go env` before timing; the gates and edit loop pin.
 GO_ISA := GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=
 
 .DEFAULT_GOAL := help
@@ -714,7 +721,7 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 # -linkmode=internal stay allowed, as externalLink calls them clean),
 # -tags, a -buildmode other than exe, and a
 # GOAMD64/GOARM64 above the shipped
-# v1/v8.0 or any GOEXPERIMENT, -toolexec (a wrapper program the go tool
+# v1/v8.0 or any GOEXPERIMENT in the environment, -toolexec (a wrapper program the go tool
 # runs in place of each toolchain program: buildinfo records the
 # -gcflags the wrapper was handed, never flags the wrapper itself
 # injects, so a wrapper adding -N timed unoptimized code under a
@@ -730,7 +737,16 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 # package, including ones nobody asked for) and a BENCH matching no
 # benchmark (go test exits 0 having timed nothing). GO_TEST_ARGS still
 # passes through for -run/-count style flags, but a second -bench in it is
-# refused rather than silently overriding this target's.
+# refused rather than silently overriding this target's. The timed
+# invocation also carries $(GO_ISA) like every other Go recipe: the
+# environment refusals above cannot see a level set in the GOENV file
+# (`go env -w GOAMD64=v3`), which otherwise timed wide code, printed
+# its ns/op, and was refused only by the post-run grep -- after the
+# figure already existed to copy. The prefix pins v1/v8.0 over the
+# file (env wins over GOENV); an exported wider level still refuses
+# before timing, above, and a GOENV-file GOEXPERIMENT (which an
+# empty env prefix does not override) refuses from the effective
+# `go env` value below, also before timing.
 #   make service-bench BENCH=BenchmarkServeFind
 #   make service-bench BENCH=BenchmarkServeFind GO_TEST_ARGS='-benchtime=2s'
 BENCH ?=
@@ -798,11 +814,15 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 	@if [ -n "$${GOEXPERIMENT:-}" ]; then \
 		echo "make service-bench: GOEXPERIMENT=$${GOEXPERIMENT} is set; shipped builds record none, so refusing to time different code."; exit 1; \
 	fi
+	@$(GO_CHECK)
+	@eff_exp=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go env GOEXPERIMENT 2>/dev/null); \
+	if [ -n "$$eff_exp" ]; then \
+		echo "make service-bench: effective GOEXPERIMENT=$$eff_exp is set (GOENV file or toolchain default beyond the empty env); shipped builds record none, so refusing to time different code. Clear it with 'go env -u GOEXPERIMENT' (see service/README.md)."; exit 1; \
+	fi
 	@if [ -n "$${GOFLAGS:-}" ]; then \
 		echo "note: service-bench pins GOFLAGS=-mod=readonly for its own go test, so an inherited GOFLAGS (e.g. $$(printf '%s' "$${GOFLAGS}" | cut -c1-60)) does not reach the timed build"; \
 	fi
-	@$(GO_CHECK)
-	@out=$$(cd service && CGO_ENABLED=0 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -count=1 -v -run '^$$' -bench '$(BENCH)' -benchtime=$(if $(BENCHTIME),$(BENCHTIME),1s) $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
+	@out=$$(cd service && CGO_ENABLED=0 GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go test -count=1 -v -run '^$$' -bench '$(BENCH)' -benchtime=$(if $(BENCHTIME),$(BENCHTIME),1s) $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
 	echo "$$out"; \
 	case "$$out" in \
 	*"not the shipped mode"*) echo "service-bench: figure timed in a non-shipped build (see bench log above); refusing to report it as shipped"; exit 1 ;; \
