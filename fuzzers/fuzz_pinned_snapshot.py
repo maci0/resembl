@@ -190,7 +190,14 @@ def _check_rows(rows: list[tuple]) -> None:
     if rows:
         tampered = list(rows)
         first = list(tampered[0])
-        column = random.Random(hash(digest) & 0xFFFFFFFF).randrange(len(first))
+        # Seed from the digest's own hex (``int`` of its first 8 hex
+        # digits), not ``hash(digest)``: ``str`` hashing is randomized
+        # per process (PYTHONHASHSEED), so the same corpus input would
+        # tamper a different column on every run and a crash would not
+        # reproduce.  The ``& 0xFFFFFFFF`` mask was also a truncating
+        # cast of the full hash; the hex prefix is the same 32 bits,
+        # taken deterministically.
+        column = random.Random(int(digest[:8], 16)).randrange(len(first))
         original = first[column]
         # A tamper value equal to the stored one changes nothing and
         # the digest proof would fail on the harness, not the code:

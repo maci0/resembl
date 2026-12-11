@@ -54,6 +54,7 @@ with atheris.instrument_imports():
         MAX_NUM_PERM,
         MINHASH_MAGIC,
         code_create_minhash,
+        minhash_num_perm,
         minhash_pack,
     )
 
@@ -67,9 +68,12 @@ _INTERESTING_COUNTS = (0, 1, 2, 3, 4, 8, 16, 64, 127, 128, 129, 1024, 4096, 4097
 #: per-character Python generator over ``8 * r`` characters per key.
 _HEX_KEY_RE = re.compile(r"[0-9a-f]*")
 
-#: Permutation count of ``_CONTROL``, derived once: re-deriving it from
-#: the blob length per call recomputed a constant.
-_CONTROL_NUM_PERM = ((len(_CONTROL) - 8) // 4 if _CONTROL else 0) or 128
+#: Permutation count of ``_CONTROL``, read through the production header
+#: parser: ``(len - 8) // 4`` would silently truncate a payload whose
+#: length is not a multiple of 4, and the ``or 128`` fallback would invent
+#: a count for an empty blob, so a header/length disagreement would pass
+#: self-consistently instead of failing the control.
+_CONTROL_NUM_PERM = minhash_num_perm(_CONTROL)
 
 #: Pid of the process that has proved the fixed control (a forked child
 #: has a new pid and re-proves it).
