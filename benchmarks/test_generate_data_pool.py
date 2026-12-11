@@ -124,9 +124,8 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
                         require_imported_count({}, 1)
         for payload in ({"num_reindexed": True}, {"num_reindexed": 1.0}):
             with self.subTest(payload=payload):
-                with patch("benchmarks.benchmark.run_json_command", return_value=payload):
-                    with self.assertRaises(RuntimeError):
-                        require_reindexed_count({}, 1)
+                with self.assertRaises(RuntimeError):
+                    require_reindexed_count(payload, 1)
 
     def test_find_work_refuses_dead_paths(self):
         dead = (
@@ -177,19 +176,17 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
         # Reindex exits 0 over an empty database, so its count is the
         # only evidence the timed figure covered the named corpus:
         # a short count (including the empty-database 0) is refused.
-        for payload in ({"num_reindexed": 0}, {"num_reindexed": 3}, {}):
+        # The payload under check is the timed run's own document:
+        # an untimed rerun recomputes every row and reports the full
+        # count even when the timed run rewrote none, so checking a
+        # rerun masked a dead timed reindex exactly as an untimed
+        # warm find masked a dead cold one. A non-object payload
+        # (no timed document to check) refuses the same way.
+        for payload in ({"num_reindexed": 0}, {"num_reindexed": 3}, {}, None, [5], "5"):
             with self.subTest(payload=payload):
-                with patch(
-                    "benchmarks.benchmark.run_json_command",
-                    return_value=payload,
-                ):
-                    with self.assertRaisesRegex(RuntimeError, "benchmark reindex reindexed"):
-                        require_reindexed_count({}, 5)
-        with patch(
-            "benchmarks.benchmark.run_json_command",
-            return_value={"num_reindexed": 5},
-        ):
-            require_reindexed_count({}, 5)
+                with self.assertRaisesRegex(RuntimeError, r"benchmark reindex"):
+                    require_reindexed_count(payload, 5)
+        require_reindexed_count({"num_reindexed": 5}, 5)
 
     def test_cold_guard_refuses_a_preindexed_database(self):
         # A --db-url rerun keeps the built index through import --force,

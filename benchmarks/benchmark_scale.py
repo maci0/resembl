@@ -694,15 +694,19 @@ def main() -> None:
         serve_err.close()
 
     print("\n--- Reindex ---")
-    t_reindex = run_command(["--quiet", "reindex", "--force"], env)
-    # Untimed work-count checks, as for import/find above: exit 0 alone
-    # also covers reindexing zero rows, and a figure over rewritten
-    # garbage fingerprints is fast for the wrong reason. The count
-    # run recomputes every row again (untimed); the find afterwards
-    # must self-match the corpus query on the rewritten fingerprints,
-    # or the timed figure covered fingerprints no find can use.
-    # Both run before the figure prints, so a refused run prints none.
-    require_reindexed_count(env, num_files)
+    # Timed JSON run: its own ``num_reindexed`` is the count proof for
+    # this run (``--quiet`` would suppress the payload). An untimed
+    # rerun recomputes every row again and would mask a timed run
+    # that rewrote none.
+    t_reindex, reindex_payload = run_timed_json_command(["-o", "json", "reindex", "--force"], env)
+    # Work-count check, as for import/find above: exit 0 alone also
+    # covers reindexing zero rows, and a figure over rewritten
+    # garbage fingerprints is fast for the wrong reason. The find
+    # afterwards must self-match the corpus query on the rewritten
+    # fingerprints, or the timed figure covered fingerprints no find
+    # can use. Both run before the figure prints, so a refused run
+    # prints none.
+    require_reindexed_count(reindex_payload, num_files)
     require_find_work(
         run_json_command(["-o", "json", "find", "--file", query_file], env),
         "post-reindex find",

@@ -423,23 +423,31 @@ def require_imported_count(extra_env, expected: int) -> None:
         )
 
 
-def require_reindexed_count(extra_env, expected: int) -> None:
+def require_reindexed_count(payload, expected: int) -> None:
     """Refuse a reindex figure whose count skips rows it names.
 
-    The timed ``reindex`` exits 0 over an empty database (its
+    *payload* is the timed reindex run's own JSON document (from
+    :func:`run_timed_json_command`), never an untimed rerun's: the
+    timed ``reindex`` exits 0 over an empty database (its
     ``num_reindexed`` is 0), and a regression could report success
     while rewriting fewer fingerprints than rows presented, so its
-    figure alone cannot distinguish reindexing N rows from N=0.
-    ``reindex`` recomputes every row from its code, so an untimed
-    second run over the same database must report ``num_reindexed``
-    equal to the corpus size; a mismatch refuses the whole run before
-    any figure is printed. A run that rewrites garbage blobs still
-    passes the count -- the caller's post-reindex find check is what
-    proves the rewritten fingerprints usable.
+    figure alone cannot distinguish reindexing N rows from N=0. An
+    untimed second run recomputes every row again and would report
+    the full count even when the timed run rewrote none -- checking
+    the rerun masked exactly that dead timed run, the same masking
+    :func:`run_timed_json_command` already refuses for ``find``. A
+    mismatch (or a payload that is not a JSON object from the timed
+    run) refuses the whole run before any figure is printed. A run
+    that rewrites garbage blobs still passes the count -- the
+    caller's post-reindex find check is what proves the rewritten
+    fingerprints usable.
     """
-    reindexed = run_json_command(["-o", "json", "reindex", "--force"], extra_env=extra_env).get(
-        "num_reindexed"
-    )
+    if not isinstance(payload, dict):
+        raise RuntimeError(
+            f"benchmark reindex timed payload is not an object: {payload!r}; "
+            "the timed figure carries no reindex count to check"
+        )
+    reindexed = payload.get("num_reindexed")
     if not _is_exact_count(reindexed, expected):
         raise RuntimeError(
             f"benchmark reindex reindexed {reindexed!r} snippets, expected {expected}: "
