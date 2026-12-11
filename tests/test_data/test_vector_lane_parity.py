@@ -440,6 +440,12 @@ def _float_bits(values: list[float]) -> list[bytes]:
     """
     bits: list[bytes] = []
     for value in values:
+        # ``bool`` is an ``int`` subclass (``True == 1.0``) and passes
+        # ``isfinite``/range below, so ``struct.pack`` would read a bool
+        # lane as the 1.0 lane bit-for-bit; numpy lanes arrive as
+        # ``float64`` (a ``float`` subclass), which stays accepted.
+        if isinstance(value, bool) or not isinstance(value, float):
+            raise ValueError(f"non-float Jaccard lane: {value!r}")
         if not math.isfinite(value):
             raise ValueError(f"non-finite Jaccard lane: {value!r}")
         # Out-of-range finite lanes (count above ``num_perm``, a negative
