@@ -544,11 +544,17 @@ def _generate_files_body(
     foreign_count = 0
     foreign_min: str | None = None
     sweep: list[str] = []
+    # Bound method locals: the sweep walks num_files names and the
+    # literal prefix/suffix tests are the same strings every iteration;
+    # binding them once is verbatim (same tests, same order), so the
+    # sweep and the foreign-file verdict are unchanged byte for byte.
+    startswith = str.startswith
+    endswith = str.endswith
     for filename in listing:
-        if filename.startswith("generated_func_"):
+        if startswith(filename, "generated_func_"):
             sweep.append(filename)
             continue
-        if filename.endswith(".asm"):
+        if endswith(filename, ".asm"):
             foreign_count += 1
             if foreign_min is None or filename < foreign_min:
                 foreign_min = filename

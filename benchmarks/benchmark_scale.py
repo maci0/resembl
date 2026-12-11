@@ -86,18 +86,26 @@ def _lex_kth_generated_index(rank: int, num_files: int) -> int:
     reproduces the ``sorted(...)`` pick exactly at every size.
     """
     max_len = max(4, len(str(num_files - 1)))
+    # Powers of ten up to the widest name, built once: ``count_prefix``
+    # runs per digit per level and recomputed ``10 ** k`` (and
+    # ``len(prefix)`` / ``int(prefix)`` / the leading-zero test) on every
+    # length iteration -- all fixed for a given prefix. Same integers,
+    # so the walk returns the identical index.
+    powers_of_ten = [10**k for k in range(max_len + 1)]
 
     def count_prefix(prefix: str) -> int:
         total = 0
-        for length in range(max(len(prefix), 4), max_len + 1):
-            base = int(prefix) if prefix else 0
-            span = 10 ** (length - len(prefix))
+        prefix_len = len(prefix)
+        base = int(prefix) if prefix else 0
+        has_leading_zero = prefix.startswith("0")
+        for length in range(max(prefix_len, 4), max_len + 1):
+            span = powers_of_ten[length - prefix_len]
             lo = base * span
             hi = min(lo + span - 1, 9999 if length == 4 else num_files - 1)
             if length > 4:
-                if prefix.startswith("0"):
+                if has_leading_zero:
                     continue
-                lo = max(lo, 10 ** (length - 1))
+                lo = max(lo, powers_of_ten[length - 1])
             if hi >= lo:
                 total += hi - lo + 1
         return total
@@ -106,10 +114,11 @@ def _lex_kth_generated_index(rank: int, num_files: int) -> int:
     while True:
         # A terminal at this prefix (length >= 4, value < num_files)
         # sorts before every extension of it, as in string order.
-        if len(prefix) >= 4:
+        prefix_len = len(prefix)
+        if prefix_len >= 4:
             value = int(prefix)
             is_terminal = value < num_files and (
-                value < 10000 if len(prefix) == 4 else prefix[0] != "0"
+                value < 10000 if prefix_len == 4 else prefix[0] != "0"
             )
             if is_terminal:
                 if rank == 0:
@@ -400,6 +409,10 @@ def main() -> None:
     # replaces the old materialize-and-sort of every corpus name.
     pick = _lex_kth_generated_index(random.randrange(num_files), num_files)
     query_name = f"generated_func_{pick:04d}.asm"
+    # The corpus stem is fixed once the pick is drawn; five call sites
+    # below (cold/warm/thin-client/post-reindex proofs) each re-ran
+    # ``splitext`` on the same name. Same string, computed once.
+    query_stem = os.path.splitext(query_name)[0]
     query_file = os.path.join(args.data_dir, query_name)
 
     # Untimed cold proof: over a pre-indexed database (a --db-url
@@ -415,12 +428,12 @@ def main() -> None:
     # scoring. --quiet is dropped: with -o json it suppresses the
     # payload document entirely (see cli._echo_format).
     t_cold, cold_payload = run_timed_json_command(["-o", "json", "find", "--file", query_file], env)
-    require_find_work(cold_payload, "cold find", expected_name=os.path.splitext(query_name)[0])
+    require_find_work(cold_payload, "cold find", expected_name=query_stem)
     print(f"Cold find took: {t_cold:.3f}s")
 
     print("\n--- Find (warm cache) ---")
     t_warm, warm_payload = run_timed_json_command(["-o", "json", "find", "--file", query_file], env)
-    require_find_work(warm_payload, "warm find", expected_name=os.path.splitext(query_name)[0])
+    require_find_work(warm_payload, "warm find", expected_name=query_stem)
     print(f"Warm find took: {t_warm:.3f}s")
 
     # Warm find through a `serve` process, measured with the stdlib-only thin
@@ -577,7 +590,7 @@ def main() -> None:
             warmup_payload,
             "thin-client warm-up",
             self_match=False,
-            expected_name=os.path.splitext(query_name)[0],
+            expected_name=query_stem,
         )
         n_runs = 5
         # Per-run elapsed beside the mean: one aggregate over the
@@ -627,7 +640,7 @@ def main() -> None:
                 client_payload,
                 f"thin-client run {run}",
                 self_match=False,
-                expected_name=os.path.splitext(query_name)[0],
+                expected_name=query_stem,
             )
             run_elapsed.append(elapsed)
         if len(run_elapsed) != n_runs:
@@ -672,7 +685,7 @@ def main() -> None:
     require_find_work(
         run_json_command(["-o", "json", "find", "--file", query_file], env),
         "post-reindex find",
-        expected_name=os.path.splitext(query_name)[0],
+        expected_name=query_stem,
     )
     print(f"Reindex took: {t_reindex:.3f}s")
 
