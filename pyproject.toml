@@ -271,10 +271,11 @@ select = [
     # Simplify subrules the tree already passes (needless bool, Yoda
     # conditions, if/else-as-ternary, key-simplifications and set-operation
     # simplifications) plus type-checking-block import hygiene that already
-    # passes (TC001, TC006). SIM102/SIM105/SIM115/SIM117 and TC002/TC003 stay
-    # off: verified non-zero on this tree (collapsible-if,
-    # suppressible-exception, open-file-with-context-handler, multiple-with,
-    # runtime-second-import blocks).
+    # passes (TC001, TC004, TC005, TC006, TC007). SIM102/SIM105/SIM115/SIM117
+    # and TC002/TC003 stay off: verified non-zero on this tree
+    # (collapsible-if, suppressible-exception,
+    # open-file-with-context-handler, multiple-with, runtime-second-import
+    # blocks).
     "SIM103",
     "SIM108",
     "SIM118",
@@ -302,7 +303,20 @@ select = [
     "SIM910",
     "SIM911",
     "TC001",
+    "TC004",
+    "TC005",
     "TC006",
+    "TC007",
+    # Pylint-derived correctness the tree already passes: chained
+    # comparisons, collapsible else-if, and subprocess-without-shell
+    # (PLW1510). Deliberately lazy-load architecture is untouched.
+    "PLR1716",
+    "PLR5501",
+    "PLW1510",
+    # Leftover-work markers (FIXME/HACK-style tags beyond TODO) and
+    # todo-tag hygiene: the tree carries none, so a new one is visible.
+    "FIX",
+    "TD",
 ]
 
 [tool.ruff.lint.flake8-bugbear]

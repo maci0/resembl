@@ -61,8 +61,10 @@ def _numpy_simd_extensions() -> str:
     "no vectorization". Mirrors ``tests/test_bench.py``.
     """
     try:
+        # ty: ignore[import-not-found] -- numpy exposes no stub for this
+        # private runtime module; mirrors tests/test_bench.py.
         from numpy._core._multiarray_umath import __cpu_features__
-    except Exception:  # pylint: disable=broad-except
+    except Exception:
         return "unavailable (numpy import failed)"
     try:
         enabled = sorted(k for k, v in __cpu_features__.items() if v)

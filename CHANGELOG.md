@@ -95,7 +95,15 @@ project follows [Semantic Versioning](https://semver.org/).
   `go test -race -count=1 -v ./...`, so every Go test's verdict and
   per-test time name themselves in the CI log instead of hiding behind
   a plain `ok` line. Build only.
-
+- The type gate passes end to end again. `benchmarks/benchmark.py`'s
+  private numpy import now carries a scoped `ty` ignore (mirroring
+  `tests/test_bench.py`), and `tests/test_suite_isolation.py` narrows
+  its regex match before reading the count, so `ty check` reads
+  clean on every push instead of red. Ruff's select gains
+  TC004/TC005/TC007, PLR1716/PLR5501/PLW1510, and the FIX/TD
+  marker-hygiene groups, each verified clean on this tree; two stale
+  `protected-access` suppressions in `tests/test_scaling.py` that
+  the module-level disable already covered are deleted. Build only.
 
 - The release build (`make dist`) is now pinned end to end: it builds on
   Python 3.15.2 and verifies the pinned setuptools build backend against

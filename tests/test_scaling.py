@@ -1185,12 +1185,8 @@ class TestIncrementalIndexSync(BaseScalingTest):
                             if db_name == "main" and db_file:
                                 db_key = os.path.realpath(db_file)
                                 break
-                probe = ReachedLock(
-                    resembl.lsh._BUILD_LOCKS[db_key]
-                )  # pylint: disable=protected-access
-                with patch.dict(
-                    resembl.lsh._BUILD_LOCKS, {db_key: probe}
-                ):  # pylint: disable=protected-access
+                probe = ReachedLock(resembl.lsh._BUILD_LOCKS[db_key])
+                with patch.dict(resembl.lsh._BUILD_LOCKS, {db_key: probe}):
                     adder = threading.Thread(target=add_late)
                     adder.start()
                     probe.require_reached(timeout=60)

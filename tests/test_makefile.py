@@ -1075,7 +1075,10 @@ class MakefileShellTests(unittest.TestCase):
             timeout=60,
         )
         self.assertEqual(dry.returncode, 0, dry.stderr)
-        covered = dry.stdout.splitlines()[0].split('[ -z "')[1].split('"')[0].split()
+        # Nested under `make test`, GNU make prints an "Entering
+        # directory" line first; find the guard line itself.
+        guard = next(line for line in dry.stdout.splitlines() if '[ -z "' in line)
+        covered = guard.split('[ -z "')[1].split('"')[0].split()
         tracked = subprocess.run(
             ["git", "ls-files"],
             cwd=root,

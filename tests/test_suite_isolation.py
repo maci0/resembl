@@ -92,6 +92,7 @@ class TestSuiteIsolation(unittest.TestCase):
             # "1 skipped") and refuse every other shape.
             passed = _PASSED_RE.search(result.stdout)
             self.assertIsNotNone(passed, result.stdout + result.stderr)
+            assert passed is not None
             self.assertEqual(int(passed.group(1)), 1, result.stdout + result.stderr)
             skipped = _SKIPPED_RE.search(result.stdout)
             if skipped is not None:
