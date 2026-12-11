@@ -469,14 +469,15 @@ class MakefileShellTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "the fake uv is a POSIX shell script")
     def test_check_names_duckdb_skip(self) -> None:
-        """`make check` names the DuckDB suite when its extra is not installed.
+        """`make check` names the DuckDB failure when its extra is not installed.
 
         The trap already names the PG/MySQL, Go-half and benchmark skips;
-        the DuckDB integration class skips the same way (optional
-        ``duckdb`` extra absent) but went unnamed, so a green check on a
-        runtime-only sync read as covering it. A fake `uv` that does
-        nothing lets the real `check` recipe run to completion: the note
-        must print, and must not print when duckdb-engine imports.
+        the DuckDB suite fails loud rather than skipping (``_require_duckdb``
+        raises), so the note must say "will fail, not skip" -- the old
+        "were skipped" wording claimed a skip a green check could ride.
+        A fake `uv` that does nothing lets the real `check` recipe run to
+        completion: the note must print, and must not print when both
+        duckdb modules import.
         """
         make = _which("make")
         if make is None:
@@ -492,7 +493,7 @@ class MakefileShellTests(unittest.TestCase):
                     uv = (
                         "#!/bin/sh\n"
                         'for arg in "$@"; do '
-                        'if [ "$arg" = "import duckdb_engine" ]; then exit 1; fi; '
+                        'case "$arg" in *"import duckdb"*) exit 1;; esac; '
                         "done\n"
                         "exit 0\n"
                     )
@@ -501,9 +502,9 @@ class MakefileShellTests(unittest.TestCase):
                             "#!/bin/sh\n"
                             'if [ "$1" = "run" ]; then shift; '
                             'for arg in "$@"; do '
-                            'if [ "$arg" = "python" ]; then '
-                            f'exec "{venv_python}" -c "import duckdb_engine" 2>/dev/null; '
-                            "fi; done; exit 0; fi\n"
+                            'case "$arg" in *"import duckdb"*) '
+                            f'exec "{venv_python}" -c "import duckdb, duckdb_engine" 2>/dev/null; '
+                            ";; esac; done; exit 0; fi\n"
                             "exit 0\n"
                         )
                     (bin_dir / "uv").write_text(uv, encoding="utf-8")
@@ -523,9 +524,10 @@ class MakefileShellTests(unittest.TestCase):
                     )
                     out = result.stdout + result.stderr
                     if present:
-                        self.assertNotIn("DuckDB integration tests were skipped", out, out)
+                        self.assertNotIn("DuckDB integration tests will fail", out, out)
                     else:
-                        self.assertIn("DuckDB integration tests were skipped", out, out)
+                        self.assertIn("DuckDB integration tests will fail, not skip", out, out)
+                        self.assertNotIn("DuckDB integration tests were skipped", out, out)
 
     def test_service_check_names_missing_go(self) -> None:
         """Without Go on PATH, service-check names Go 1.27+ instead of a bare shell error."""

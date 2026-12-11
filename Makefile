@@ -87,14 +87,21 @@ SKIP_NOTES = if [ -z "$${RESEMBL_TEST_PG_URL:-}" ]; then \
 	fi; \
 	if ! command -v go >/dev/null 2>&1; then \
 		echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
-		echo "(no go on PATH); CI service job runs the Go side."; \
+		echo "(no go on PATH). That attestation pair runs nowhere else: the CI"; \
+		echo "service job runs go test without a warm engine, so its two"; \
+		echo "real-engine tests skip there; only a tests.yml/coverage run with"; \
+		echo "Go 1.27+ on PATH proves them. Install Go to run it here."; \
 	elif ! go version 2>/dev/null | grep -Eq "go1\.(27|[3-9][0-9]|[0-9]{3})"; then \
 		echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
-		echo "(go on PATH is older than 1.27; see service/go.mod). CI service job runs the Go side."; \
+		echo "(go on PATH is older than 1.27; see service/go.mod). That attestation"; \
+		echo "pair runs nowhere else: the CI service job runs go test without a"; \
+		echo "warm engine, so its two real-engine tests skip there; only a"; \
+		echo "tests.yml/coverage run with Go 1.27+ on PATH proves them."; \
 	fi; \
-	if ! $(UV_RUN) python -c "import duckdb_engine" >/dev/null 2>&1; then \
-		echo "note: the DuckDB integration tests were skipped (duckdb-engine not"; \
-		echo "installed in the dev environment). CI installs the dev extra; re-run"; \
+	if ! $(UV_RUN) python -c "import duckdb, duckdb_engine" >/dev/null 2>&1; then \
+		echo "note: the DuckDB integration tests will fail, not skip (duckdb /"; \
+		echo "duckdb-engine not installed in the dev environment; the suite"; \
+		echo "refuses a silent skip). CI installs the dev extra; re-run"; \
 		echo "make install (or sync --extra dev) to run them."; \
 	fi; \
 	echo "note: the microbenchmarks in tests/test_bench.py are disabled in this run"; \

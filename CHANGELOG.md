@@ -8,6 +8,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `make check` / `make test` skip notes no longer claim coverage a
+  green run did not get: the DuckDB note said its suite was skipped
+  when the suite fails loud on a missing dev extra, and the Go-half
+  attestation note said the CI service job runs that side when the
+  service job's two real-engine tests skip without a warm engine
+  (only a `tests.yml`/`coverage` run with Go proves them). Both notes
+  now name the real verdict and the run that proves it.
 - The Go service edit loop and bench gate no longer let a
   tab-separated timing flag or a GOENV-file `GOFIPS140` smuggle a
   non-shipped figure past their refusals: `service-test-one` now
