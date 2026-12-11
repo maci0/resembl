@@ -543,9 +543,12 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
                     fp_terms = [
                         fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(len(node_list))
                     ]
+                    # 1-(1-x) cancels catastrophically when x=(1-s^r)^b
+                    # is tiny (e.g. s=0.99,r=1,b=128: inner**b=1e-256,
+                    # 1-(1-that)=0.0): compute the miss probability
+                    # directly, as production does.
                     fn_terms = [
-                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b))
-                        for i in range(len(node_list))
+                        fn_factor[i] * (fn_inner[i] ** b) for i in range(len(node_list))
                     ]
                     err = math.fsum(fp_terms) * w_fp + math.fsum(fn_terms) * w_fn
                     if best_err is None or err < best_err:

@@ -83,11 +83,11 @@ func TestPinnedClockLatenciesDecideNothing(t *testing.T) {
 }
 
 // TestSnapshotReportsNonFiniteOnlySeriesRecorded pins the triple
-// snapshot() returns for a series whose only sample is non-finite:
-// record() counts it (+Inf bucket) but writes no sum, so recorded
-// must follow the count -- (0, 1, true) -- not the absent sum entry.
-// Keying recorded on sums reported (0, 1, false) while render()
-// emitted the series.
+// snapshot() returns after a non-finite sample: record() refuses it
+// as unknown (like Python), so no duration series exists --
+// (0, 0, false) -- and the request counts only in
+// latency_unknown. Counting it in +Inf with sum untouched shipped
+// a fake huge latency beside genuine measurements.
 func TestSnapshotReportsNonFiniteOnlySeriesRecorded(t *testing.T) {
 	m := &serviceMetrics{
 		requests: make(map[[2]string]int64),
@@ -97,8 +97,11 @@ func TestSnapshotReportsNonFiniteOnlySeriesRecorded(t *testing.T) {
 	}
 	m.record("/v1/find", 200, math.NaN())
 	key := [2]string{"/v1/find", "2xx"}
-	if sum, n, recorded := m.snapshot(key); sum != 0 || n != 1 || !recorded {
-		t.Fatalf("NaN-only snapshot = (%v, %d, %v), want (0, 1, true)", sum, n, recorded)
+	if sum, n, recorded := m.snapshot(key); sum != 0 || n != 0 || recorded {
+		t.Fatalf("NaN-only snapshot = (%v, %d, %v), want (0, 0, false)", sum, n, recorded)
+	}
+	if out := m.render(); !strings.Contains(out, "resembl_service_request_latency_unknown_total 1\n") {
+		t.Fatalf("NaN sample not counted unknown:\n%s", out)
 	}
 }
 

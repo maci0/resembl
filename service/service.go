@@ -251,10 +251,9 @@ type serviceMetrics struct {
 	// construction; record() reads it under mu (no race with New).
 	pinned bool
 	// latencyUnknown counts answers whose latency entered no
-	// histogram: pinned-clock readings (and only those here; the
-	// non-finite/negative guards below still count in +Inf with
-	// sum untouched, as latency_numeric_test pins). Mirrors the
-	// Python server's latency_unknown counter.
+	// histogram: pinned-clock readings, and non-finite/negative
+	// readings (a backwards wall-clock step). Mirrors the Python
+	// server's latency_unknown counter.
 	latencyUnknown int64
 }
 
@@ -282,42 +281,27 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 		m.latencyUnknown++
 		return
 	}
-	// Guard the running sum against non-finite and negative samples:
-	// elapsed is a time.Time difference, so a backwards wall-clock step
-	// between started and capture makes it negative, and a NaN/+Inf
-	// sample would poison sums forever (rendered as a literal NaN/+Inf
-	// line, invalid Prometheus exposition) even after valid samples.
-	// Non-finite samples count only in the +Inf bucket and contribute
-	// nothing to the sum; finite samples above the top bound still
-	// count only in +Inf but must contribute to the sum, or a series
-	// of e.g. 31s requests renders sum=0/count=N (average 0) while
-	// every observation sits in +Inf. NOTE: Python's record_request
-	// instead refuses non-finite/negative readings as unknown (no
-	// bucket/sum/count); aligning this +Inf counting with that
-	// refusal also requires updating latency_numeric_test.go, which
-	// pins the current counting — left as a standalone follow-up.
-	nonFinite := math.IsNaN(seconds) || math.IsInf(seconds, 0)
-	aboveAll := nonFinite || seconds > latencyTopBound
-	if seconds < 0 || nonFinite {
-		seconds = 0
+	// Refuse non-finite and negative samples as unknown, exactly as
+	// Python's record_request: elapsed is a time.Time difference, so
+	// a backwards wall-clock step between started and capture makes
+	// it negative, and a NaN/+Inf sample would poison sums forever.
+	// Clamping to 0 (or counting only in +Inf) would ship a fake
+	// instant/huge latency beside genuine measurements. Counted in
+	// requests_total and latency_unknown only — no bucket/sum/count.
+	if seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		m.latencyUnknown++
+		return
 	}
-	if nonFinite {
-		// NaN/+Inf/-Inf contribute nothing finite to the sum (adding
-		// +Inf, or MaxFloat64 twice, would render an infinite sum) and
-		// count only in the +Inf bucket; a saturating add would
-		// fabricate a huge finite latency. Finite samples accumulate.
-	} else {
-		next := m.sums[key] + seconds
-		if math.IsInf(next, 0) {
-			// Saturate finite overflow (only reachable with synthetic
-			// samples near MaxFloat64; a real Duration is <= ~9.2e9s):
-			// a finite ceiling beats rendering +Inf.
-			next = math.MaxFloat64
-		}
-		m.sums[key] = next
+	next := m.sums[key] + seconds
+	if math.IsInf(next, 0) {
+		// Saturate finite overflow (only reachable with synthetic
+		// samples near MaxFloat64; a real Duration is <= ~9.2e9s):
+		// a finite ceiling beats rendering +Inf.
+		next = math.MaxFloat64
 	}
+	m.sums[key] = next
 	m.counts[key]++
-	if !aboveAll {
+	if seconds <= latencyTopBound {
 		if idx := sort.SearchFloat64s(latencyBuckets, seconds); idx < len(latencyBuckets) {
 			m.buckets[bucketKeys[labelIdx][classIdx][idx]]++
 		}
@@ -329,10 +313,7 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 // use it instead of reading the maps directly: record() writes them
 // under mu from handler goroutines, so an unlocked read races with
 // a concurrent record and can observe a partially updated pair.
-// recorded reports a count for key, not a sum entry: a series whose
-// only samples are non-finite has a count (and a +Inf bucket) but
-// record() never writes its sum, so keying recorded on sums would
-// report (0, 1, false) for a series render() does emit.
+// recorded reports a count for key, not a sum entry.
 func (m *serviceMetrics) snapshot(key [2]string) (sum float64, count int64, recorded bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -421,7 +402,7 @@ func (m *serviceMetrics) render() string {
 	slices.SortFunc(keys, func(a, b [2]string) int {
 		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
 	})
-	buf = append(buf, "# HELP resembl_service_request_latency_unknown_total Answers whose latency entered no duration bucket, sum, or count (pinned RESEMBL_NOW clock); counted in requests_total only.\n# TYPE resembl_service_request_latency_unknown_total counter\n"...)
+	buf = append(buf, "# HELP resembl_service_request_latency_unknown_total Answers whose latency entered no duration bucket, sum, or count (pinned clock or non-finite/negative reading); counted in requests_total only.\n# TYPE resembl_service_request_latency_unknown_total counter\n"...)
 	buf = append(buf, "resembl_service_request_latency_unknown_total "...)
 	buf = strconv.AppendInt(buf, m.latencyUnknown, 10)
 	buf = append(buf, '\n')
