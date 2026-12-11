@@ -68,6 +68,31 @@ Contracts pinned here (all stated exact in the package docstrings and
   last bit build-dependent) fails; the naive float mean is asserted
   to differ on this fixture, and a zero pair plus interior pairs keep
   the check from collapsing onto endpoints.
+- ``optimal_param`` (the NumPy quadrature lanes behind the banding
+  search) picks the same ``(b, r)`` as an independent scalar
+  :func:`math.fsum` reference over the cached nodes, first minimum in
+  ``(b`` ascending, ``r`` ascending) order, including the documented
+  near-tie flip at thresholds 0.1406/0.1406009 and the all-zero-weight
+  tie ``(1, 1)``.  The production form reduces each candidate with
+  ``math.fsum`` rather than a BLAS/matmul reassociation, so a lane
+  form that summed in float (or swapped the FP/FN weights) is caught
+  here from an installed wheel, where the datasketch-oracle suite in
+  ``tests/`` is absent; a swapped-weight winner is asserted to differ
+  on this fixture, so the weight pairing is not vacuous.
+- ``MinHash.jaccard`` (the ``count_nonzero`` lanes) equals scalar
+  ``minhash_jaccard`` over the packed fingerprints as raw float64
+  bits, sign of zero included, on tied/interior and zero lanes at a
+  non-dyadic permutation count, so a float32 or reassociated count
+  lane fails from a wheel; a float32 division is asserted to differ
+  on this fixture, so the check cannot pass on a cheaper lane form.
+- ``minhash_jaccard_batch`` refuses the same malformed candidate the
+  scalar path refuses (wrong payload length, wrong permutation
+  count), with the same ``ValueError`` message, and hands a
+  non-packed candidate to the scalar path (same refusal there too):
+  the vectorized reshape validates length/header before trusting the
+  payload, so a short/long blob in a chunk must not be scored
+  against the wrong row or reshape-fail with a bare NumPy
+  ``ValueError``; the genuine lane beside each refusal stays exact.
 - ``MinHash.update_batch`` (NumPy lanes, multipass at ``_BATCH_PASS``)
   equals repeated scalar ``update`` lane-for-lane at a short final
   pass, and ``band_buckets`` slices lanes exactly (tail lanes ignored,
@@ -622,6 +647,173 @@ def test_similarity_estimate_lanes_match_exact_rational_mean() -> None:
     assert _float_bits([result]) == _float_bits(
         [expected]
     ), "similarity lanes diverged from the exact rational mean bits"
+
+
+def test_optimal_param_lanes_match_scalar_fsum_reference() -> None:
+    """Quadrature-lane banding winner equals the scalar ``fsum`` winner.
+
+    ``optimal_param`` builds every candidate's FP/FN terms in NumPy
+    lanes and reduces each candidate with ``math.fsum`` (not a BLAS
+    matmul, whose reassociation is build-dependent); the reference
+    below recomputes the same terms with a plain-Python scalar loop
+    over the cached nodes/weights and keeps the first minimum in
+    ``(b`` ascending, ``r`` ascending) order.  Cases include the
+    documented near-tie flip (thresholds 9e-7 apart band differently)
+    and the all-zero-weight tie, so a lane reassociation, a swapped
+    FP/FN weight or a last-on-tie scan fails here from a wheel.
+    Non-vacuity: swapping the weights must move the winner on the
+    asymmetric case, or the pairing check could not catch it.
+    """
+    import math
+
+    from resembl.minhash import _quad_nodes_weights, optimal_param
+
+    nodes, weights = _quad_nodes_weights()
+    node_list = nodes.tolist()
+    weight_list = weights.tolist()
+
+    def scalar_best(threshold: float, num_perm: int, w_fp: float, w_fn: float) -> tuple[int, int]:
+        s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list]
+        s_neg_list = [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
+        fp_factor = [weight * (threshold / 2.0) for weight in weight_list]
+        fn_factor = [weight * ((1.0 - threshold) / 2.0) for weight in weight_list]
+        inners = {
+            r: (
+                [1.0 - s_pos**r for s_pos in s_pos_list],
+                [1.0 - s_neg**r for s_neg in s_neg_list],
+            )
+            for r in range(1, num_perm + 1)
+        }
+        best_pair: tuple[int, int] | None = None
+        best_err: float | None = None
+        for b in range(1, num_perm + 1):
+            for r in range(1, num_perm // b + 1):
+                fp_inner, fn_inner = inners[r]
+                fp_terms = [fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(len(node_list))]
+                fn_terms = [
+                    fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b)) for i in range(len(node_list))
+                ]
+                err = math.fsum(fp_terms) * w_fp + math.fsum(fn_terms) * w_fn
+                if best_err is None or err < best_err:
+                    best_err = err
+                    best_pair = (b, r)
+        assert best_pair is not None
+        return best_pair
+
+    cases = (
+        (0.5, 128, 0.5, 0.5),
+        (0.1406, 128, 0.5, 0.5),
+        (0.1406009, 128, 0.5, 0.5),
+        (0.05, 64, 0.2, 0.8),
+        (0.37, 32, 0.9, 0.1),
+        (0.8, 16, 1.0, 0.0),
+        (0.5, 128, 0.0, 0.0),
+    )
+    for threshold, num_perm, w_fp, w_fn in cases:
+        want = scalar_best(threshold, num_perm, w_fp, w_fn)
+        got = optimal_param(threshold, num_perm, w_fp, w_fn)
+        assert got == want, (
+            f"threshold={threshold} num_perm={num_perm} weights=({w_fp}, {w_fn}): "
+            f"quadrature lanes picked {got}, scalar fsum reference picked {want}"
+        )
+    # The documented near-tie flip itself: each side keeps its winner.
+    assert optimal_param(0.1406, 128, 0.5, 0.5) == (59, 2)
+    assert optimal_param(0.1406009, 128, 0.5, 0.5) == (58, 2)
+    # Exact tie (both weights zero): the first candidate wins.
+    assert optimal_param(0.5, 128, 0.0, 0.0) == (1, 1)
+    # Non-vacuity: swapping FP/FN weights moves this winner, so a
+    # weight swap in the lane form cannot hide behind this fixture.
+    assert scalar_best(0.37, 32, 0.9, 0.1) != scalar_best(
+        0.37, 32, 0.1, 0.9
+    ), "swapped weights keep the winner; FP/FN pairing check would be vacuous"
+
+
+def test_object_jaccard_lanes_match_scalar_bits() -> None:
+    """``MinHash.jaccard`` count lanes equal scalar bits, tied and zero.
+
+    Builds fingerprints from small-domain lane values (0..3) at a
+    non-dyadic count (97), so most lanes tie partially and counts land
+    strictly between 0 and ``num_perm`` -- the interior lanes where a
+    float32 or reassociated count form changes the float64 bits.
+    Each pair is compared as raw float64 bits (sign of zero included)
+    against scalar ``minhash_jaccard`` over the packed blobs, never
+    through a reducing ratio; the zero pair pins the signed-zero
+    lane.  Non-vacuity: interior counts exist, the float32 division
+    differs on this fixture, and the digests are not all equal.
+    """
+    import numpy as np
+
+    from resembl.minhash import MinHash
+    from resembl.scoring import minhash_jaccard, minhash_pack
+
+    perm = 97
+    rng = random.Random(29)
+    lane_rows = [[rng.randrange(4) for _ in range(perm)] for _ in range(6)]
+    lane_rows.append([(value % 4 + 1) % 4 for value in lane_rows[0]])
+    objects = [MinHash(num_perm=perm, seed=_MINHASH_SEED, hashvalues=row) for row in lane_rows]
+    packed = [minhash_pack(obj) for obj in objects]
+    assert len(set(packed)) == len(packed), "lane rows collapsed; check would be vacuous"
+    counts = [sum(1 for a, b in zip(lane_rows[0], row, strict=True) if a == b) for row in lane_rows]
+    assert counts[0] == perm and counts[-1] == 0, "endpoint lanes missing; check vacuous"
+    assert any(0 < count < perm for count in counts), f"no interior count lane: {counts}"
+    float32_lane = float(np.float32(counts[1]) / np.float32(perm))
+    assert _float_bits([float32_lane]) != _float_bits(
+        [float(Fraction(counts[1], perm))]
+    ), "float32 lane already matches scalar bits; bit check would be vacuous"
+    for index, (obj, blob) in enumerate(zip(objects, packed, strict=True)):
+        assert _float_bits([objects[0].jaccard(obj)]) == _float_bits(
+            [minhash_jaccard(packed[0], blob)]
+        ), f"lane {index}: object jaccard bits diverged from scalar bits"
+    # The zero lane is signed zero on both paths (``0.0 == -0.0`` would
+    # pass a lane form that flipped the sign).
+    assert _float_bits([objects[0].jaccard(objects[-1])]) == _float_bits(
+        [0.0]
+    ), "zero-match lane must be +0.0 on the object path"
+
+
+def test_jaccard_batch_refuses_malformed_candidates_like_scalar() -> None:
+    """Batch and scalar refuse the same malformed candidate, same message.
+
+    The vectorized pass validates each chunk blob's length and header
+    before the strided reshape, falling back to the full header parse
+    for a mismatch (which raises the precise scalar error); a
+    non-packed candidate hands the whole list to the scalar path.  A
+    long blob (valid header, trailing bytes), a short blob and a
+    wrong-permutation blob must all raise the scalar ``ValueError``
+    verbatim from the batch too -- a bare NumPy reshape error or a
+    silently scored spare lane would ship a wrong or cryptic verdict.
+    The genuine lane beside each refusal stays exact, and the empty
+    list stays ``[]`` (there is no lane to refuse).
+    """
+    from resembl.scoring import minhash_jaccard, minhash_jaccard_batch
+
+    query = _packed_lanes([10, 20, 30, 40])
+    genuine = _packed_lanes([10, 99, 99, 99])
+    long_blob = genuine + b"XX"
+    short_blob = genuine[:-4]
+    wrong_perm = _packed_lanes([10, 20, 30])
+
+    def refusal(run) -> tuple[str, str]:
+        try:
+            run()
+        except ValueError as exc:
+            return (type(exc).__name__, str(exc))
+        raise AssertionError("malformed candidate was scored instead of refused")
+
+    for blob in (long_blob, short_blob, wrong_perm):
+        want = refusal(lambda blob=blob: minhash_jaccard(query, blob))
+        got = refusal(lambda blob=blob: minhash_jaccard_batch(query, [blob]))
+        assert got == want, f"batch refusal {got!r} diverged from scalar {want!r}"
+        # Beside the refusal, the genuine lane is scored exactly once.
+        assert _float_bits(minhash_jaccard_batch(query, [genuine])) == _float_bits(
+            [0.25]
+        ), "genuine lane beside the refusal must stay exact"
+    # A non-packed candidate takes the scalar fallback for the whole
+    # list and refuses there exactly as the scalar path does.
+    want = refusal(lambda: minhash_jaccard(query, b"not-packed"))
+    got = refusal(lambda: minhash_jaccard_batch(query, [genuine, b"not-packed"]))
+    assert got == want, f"fallback refusal {got!r} diverged from scalar {want!r}"
+    assert minhash_jaccard_batch(query, []) == [], "empty candidate list must score no lanes"
 
 
 def test_server_latency_figures_never_render_inf() -> None:
@@ -1207,6 +1399,9 @@ _CHECKS = (
     test_banded_reindex_matches_one_thread_bytes_every_job_once,
     test_raw_find_jaccards_chunk_independent_and_bit_exact,
     test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes,
+    test_jaccard_batch_refuses_malformed_candidates_like_scalar,
+    test_object_jaccard_lanes_match_scalar_bits,
+    test_optimal_param_lanes_match_scalar_fsum_reference,
     test_similarity_estimate_lanes_match_exact_rational_mean,
     test_update_batch_multipass_matches_scalar_update_bits,
     test_band_buckets_slice_lanes_exactly_including_tail,
