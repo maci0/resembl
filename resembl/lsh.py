@@ -819,6 +819,10 @@ class ResemblLSH:
                 {"band": band, "bucket": bucket, "checksum": key}
                 for band, bucket in enumerate(buckets)
             )
+        # The dialect (and thus the insert statement) is fixed for this
+        # session: resolve it once instead of re-deriving it from the bind
+        # on every chunk of a large batch.
+        insert_sql = _insert_sql(self.session) if rows else ""
         for i in range(0, len(rows), _INSERT_CHUNK):
             chunk = rows[i : i + _INSERT_CHUNK]
             # Insert band-major sorted by bucket (see ``lsh_index_build``):
@@ -826,7 +830,7 @@ class ResemblLSH:
             # sequential append instead of random probe, which keeps large
             # incremental syncs (importing into an indexed database) fast.
             chunk.sort(key=lambda row: (row["band"], row["bucket"]))
-            insert_rows(self.session, _insert_sql(self.session), chunk)
+            insert_rows(self.session, insert_sql, chunk)
             if commit:
                 self.session.commit()
         return len(rows)

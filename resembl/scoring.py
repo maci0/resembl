@@ -650,6 +650,11 @@ def _lexed_pass(
             flags = _token_type_flags(ttype)
         if flags & _TT_COMMENT:
             continue
+        # One whitespace probe per token: both the checksum-string branch
+        # below and the token-output skip ask it, and Text tokens are
+        # ~47% of the stream, so re-probing re-scans every whitespace run
+        # twice per snippet on the import hot path.
+        is_whitespace = bool(flags & _TT_WS) and value.isspace()
 
         if want_normalized and (flags & _TT_TEXT) == 0:
             # Collapse whitespace: a checksum must not depend on how the
@@ -660,7 +665,7 @@ def _lexed_pass(
             # lexes differently (``A\n0`` emits an Error token, ``A 0`` a
             # Number) — and a missing separator between adjacent tokens is
             # supplied, so every gap is exactly one separator.
-            if flags & _TT_WS and value.isspace():
+            if is_whitespace:
                 if "\n" in value:
                     normalized_sep = "\n"
                 elif normalized_sep != "\n":
@@ -677,7 +682,7 @@ def _lexed_pass(
         # Text tokens are whitespace in NASM (~47% of all tokens): they never
         # survive the ``value.strip()`` tail, so skipping them here avoids the
         # ``lower()`` + register/mem-size probes every other token pays.
-        if flags & _TT_WS and value.isspace():
+        if is_whitespace:
             continue
 
         if normalize:
