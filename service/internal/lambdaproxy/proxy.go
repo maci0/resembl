@@ -175,26 +175,20 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// TestLowercaseHeaderReachesHandlerCanonical.
 		req.Header[canonical] = []string{value}
 	}
-	// A lone Cookie entry stores directly, as the header loop above
-	// does for its values, instead of paying Header.Add's canonical
-	// re-lookup. Each entry is validated before it is stored, exactly
-	// as Add-after-validate did; with several entries the Add loop
-	// keeps the order and the single header, byte for byte.
+	// Entries validate before any is stored, exactly as the
+	// validate-then-store loop did, then store the slice directly
+	// under the already-canonical "Cookie" key — Header.Add
+	// re-canonicalized it per entry. The single header keeps the
+	// entries' order, byte for byte (pinned by
+	// TestCookiesStoreHandlerOrder for the stored half and
+	// TestGatewayCombinedCredentialsRefused for the refusal half).
 	if hasCookies {
-		if len(event.Cookies) == 1 {
-			cookie := event.Cookies[0]
+		for _, cookie := range event.Cookies {
 			if !validHeader("Cookie", cookie) {
 				return bad(http.StatusBadRequest)
 			}
-			req.Header["Cookie"] = []string{cookie}
-		} else {
-			for _, cookie := range event.Cookies {
-				if !validHeader("Cookie", cookie) {
-					return bad(http.StatusBadRequest)
-				}
-				req.Header.Add("Cookie", cookie)
-			}
 		}
+		req.Header["Cookie"] = event.Cookies
 	}
 	w := &response{header: make(http.Header)}
 	h.ServeHTTP(w, req)

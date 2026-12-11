@@ -328,3 +328,18 @@ func TestInvalidHandlerStatusRefused(t *testing.T) {
 		}
 	}
 }
+func TestCookiesStoreHandlerOrder(t *testing.T) {
+	var got []string
+	h := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Values("Cookie")...)
+	})
+	e := event("GET", "/healthz")
+	e.Cookies = []string{"a=b", "c=d", "e=f"}
+	out, err := Handle(context.Background(), h, e)
+	if err != nil || out.StatusCode != http.StatusOK {
+		t.Fatalf("cookies dispatch changed: status=%d err=%v", out.StatusCode, err)
+	}
+	if len(got) != 3 || got[0] != "a=b" || got[1] != "c=d" || got[2] != "e=f" {
+		t.Fatalf("cookie entries changed: %q", got)
+	}
+}
