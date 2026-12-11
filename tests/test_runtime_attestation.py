@@ -15,6 +15,10 @@ import pytest
 
 from resembl.runtime_attestation import _MAX_MANIFEST_BYTES, verify_runtime
 
+#: Compiled once: ``_leading_digits`` runs per version component, and
+#: ``re.match`` on a fresh literal pays the compile-cache lookup per call.
+_LEADING_DIGITS = re.compile(r"[0-9]*")
+
 
 def _file_sha256(path: str | Path) -> str:
     """Streamed SHA-256 hex digest of one file.
@@ -128,7 +132,9 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
         # requiring the whole component to be digits let an rc toolchain
         # through to a hard ``go test`` failure instead of this skip.
         def _leading_digits(component: str) -> str:
-            return re.match(r"[0-9]*", component).group()
+            match = _LEADING_DIGITS.match(component)
+            assert match is not None  # [0-9]* matches even the empty string
+            return match.group()
 
         minor = [_leading_digits(c) for c in token[2:].split(".")[:2]]
         too_old = (
@@ -173,9 +179,10 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
         )
         output = result.stdout + result.stderr
         assert result.returncode == 0, f"go test failed (exit {result.returncode}):\n{output}"
+        lines = output.splitlines()
         for name in go_tests:
-            passed = [line for line in output.splitlines() if line.startswith(f"--- PASS: {name}")]
-            skipped = [line for line in output.splitlines() if line.startswith(f"--- SKIP: {name}")]
+            passed = [line for line in lines if line.startswith(f"--- PASS: {name}")]
+            skipped = [line for line in lines if line.startswith(f"--- SKIP: {name}")]
             assert len(passed) == 1 and not skipped, (
                 f"go test must pass {name} exactly once and never skip it "
                 f"here (warm engine is configured):\n{output}"

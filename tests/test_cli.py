@@ -976,7 +976,8 @@ class TestCLIImport(BaseCLITest):
                         .exec_driver_sql("SELECT names FROM snippet ORDER BY rowid")
                         .all()
                     )
-                return [json.loads(r[0])[0] for r in rows if json.loads(r[0])[0] != "test_snippet"]
+                names = (json.loads(r[0])[0] for r in rows)
+                return [name for name in names if name != "test_snippet"]
             finally:
                 engine.dispose()
 
@@ -1070,8 +1071,9 @@ class TestCLIImport(BaseCLITest):
             par_rows = _snapshot(par_db)
             self.assertEqual(par_rows, seq_rows)
             self.assertEqual(len(par_rows), file_count + 1)
-            self.assertEqual(_ordered_names(par_db), [f"s{i}" for i in range(file_count)])
-            self.assertEqual(_ordered_names(par_db), _ordered_names(seq_db))
+            par_names = _ordered_names(par_db)
+            self.assertEqual(par_names, [f"s{i}" for i in range(file_count)])
+            self.assertEqual(par_names, _ordered_names(seq_db))
 
     def test_import_directory_without_snippets_fails_loudly(self):
         """A directory holding no .asm/.txt files is a wrong path, not a 0-snippet import."""

@@ -116,6 +116,72 @@ var latencyBuckets = []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 30.
 // it (or non-finite) count only in the +Inf bucket.
 var latencyTopBound = latencyBuckets[len(latencyBuckets)-1]
 
+// latencyLabels names every path label record can produce; record
+// resolves a request to one of these indices so its map keys are
+// built from pre-spelled strings, never fresh composites of the
+// request path.
+var latencyLabels = []string{"/v1/find", "/v1/find-batch", "/healthz", "/metrics", "other"}
+
+var latencyClasses = []string{"2xx", "4xx", "5xx", "other"}
+
+// bucketKeys pre-builds every buckets map key record can touch: 5
+// labels x 4 classes x 9 bounds. A fresh [3]interface{} composite per
+// record boxes the int index (one allocation and an interface hash
+// per request); the table folds that cost to once at init, and
+// render reuses the same keys to read the counts back.
+var bucketKeys = func() [5][4][9][3]interface{} {
+	var table [5][4][9][3]interface{}
+	for li, label := range latencyLabels {
+		for ci, class := range latencyClasses {
+			for idx := range table[li][ci] {
+				table[li][ci][idx] = [3]interface{}{label, class, idx}
+			}
+		}
+	}
+	return table
+}()
+
+func latencyLabelIndex(label string) int {
+	switch label {
+	case "/v1/find":
+		return 0
+	case "/v1/find-batch":
+		return 1
+	case "/healthz":
+		return 2
+	case "/metrics":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func statusClassIndex(status int) int {
+	switch {
+	case status >= 200 && status < 300:
+		return 0
+	case status >= 400 && status < 500:
+		return 1
+	case status >= 500 && status < 600:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func statusClassIndexOfLabel(class string) int {
+	switch class {
+	case "2xx":
+		return 0
+	case "4xx":
+		return 1
+	case "5xx":
+		return 2
+	default:
+		return 3
+	}
+}
+
 // latencyBucketLabels is latencyBuckets pre-formatted with the same
 // FormatFloat(bound, 'f', -1, 64) spelling render emits: the bounds are
 // constants, so formatting them on every scrape was repeated work.
@@ -144,25 +210,6 @@ func statusLabelOf(status int) string {
 		return statusLabels[status]
 	}
 	return strconv.Itoa(status)
-}
-
-// statusClassOf folds a status into its class label ("2xx", "4xx",
-// "5xx"): the bounded set of outcome classes a latency percentile
-// must be read within. Pooling them lets a timeout-heavy error share
-// slide a path's tail while its successful requests are unchanged,
-// and lets a fast error share pull the tail down while successes
-// regress — a percentile over the pool answers neither question.
-func statusClassOf(status int) string {
-	switch {
-	case status >= 200 && status < 300:
-		return "2xx"
-	case status >= 400 && status < 500:
-		return "4xx"
-	case status >= 500 && status < 600:
-		return "5xx"
-	default:
-		return "other"
-	}
 }
 
 // serviceMetrics holds in-process counters exposed at GET /metrics.
@@ -203,12 +250,10 @@ func (m *serviceMetrics) recordBusy() {
 }
 
 func (m *serviceMetrics) record(path string, status int, seconds float64) {
-	label := path
-	if label != "/v1/find" && label != "/v1/find-batch" && label != "/healthz" && label != "/metrics" {
-		label = "other"
-	}
-	class := statusClassOf(status)
-	key := [2]string{label, class}
+	labelIdx := latencyLabelIndex(path)
+	label := latencyLabels[labelIdx]
+	classIdx := statusClassIndex(status)
+	key := [2]string{label, latencyClasses[classIdx]}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.requests[[2]string{label, statusLabelOf(status)}]++
@@ -259,7 +304,7 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	m.counts[key]++
 	if !aboveAll {
 		if idx := sort.SearchFloat64s(latencyBuckets, seconds); idx < len(latencyBuckets) {
-			m.buckets[[3]interface{}{label, class, idx}]++
+			m.buckets[bucketKeys[labelIdx][classIdx][idx]]++
 		}
 	}
 }
@@ -354,9 +399,10 @@ func (m *serviceMetrics) render() string {
 		// cumulative counts the exposition format requires. A key
 		// with no finite-bucket observation (e.g. every latency above
 		// the top bound, or NaN) renders zeros here, as before.
+		labelIdx, classIdx := latencyLabelIndex(label), statusClassIndexOfLabel(class)
 		var cumulative int64
 		for idx, boundLabel := range latencyBucketLabels {
-			cumulative += m.buckets[[3]interface{}{label, class, idx}]
+			cumulative += m.buckets[bucketKeys[labelIdx][classIdx][idx]]
 			fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,status_class=%q,le=%q} %d\n", label, class, boundLabel, cumulative)
 		}
 		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,status_class=%q,le=%q} %d\n", label, class, "+Inf", m.counts[key])
@@ -437,6 +483,16 @@ var (
 	seedRaw  string
 	seedInit bool
 )
+
+// drainBufPool recycles the cleanup drain's copy buffer. io.Copy
+// allocates a 32 KiB buffer per call even when the body is empty
+// (every early answer, every bodyless GET); the pool pays that once.
+var drainBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32*1024)
+		return &b
+	},
+}
 
 // parseSeed parses a RESEMBL_SEED value the way Python's
 // int(seed, 10) does and folds it to the int64 rand.NewSource takes:
@@ -657,6 +713,12 @@ func isISO8601Instant(s string) bool {
 		}
 	}
 	// Go requires T separator for RFC3339; normalize space before parsing.
+	// One candidate serves both parses: RFC3339Nano accepts the naive
+	// "2006-01-02T15:04:05[.999999999]" shapes the two naive layouts
+	// below named (a missing offset parses as UTC under RFC3339Nano
+	// only when the layout carries one, so the naive candidates still
+	// need their own parse -- but the fractional and whole-second
+	// layouts are one RFC3339Nano parse, not two).
 	rfcCandidate := candidate
 	if len(rfcCandidate) > 10 && rfcCandidate[10] == ' ' {
 		rfcCandidate = rfcCandidate[:10] + "T" + rfcCandidate[11:]
@@ -664,14 +726,11 @@ func isISO8601Instant(s string) bool {
 	if _, err := time.Parse(time.RFC3339Nano, rfcCandidate); err == nil {
 		return true
 	}
-	naive := candidate
-	if len(naive) > 10 && naive[10] == ' ' {
-		naive = naive[:10] + "T" + naive[11:]
-	}
-	if _, err := time.Parse("2006-01-02T15:04:05.999999999", naive); err == nil {
-		return true
-	}
-	if _, err := time.Parse("2006-01-02T15:04:05", naive); err == nil {
+	// Naive (offset-less) candidates: RFC3339Nano without an offset
+	// fails ("missing time zone offset"), so try the naive layouts.
+	// RFC3339Nano's layout with the offset dropped accepts both the
+	// fractional-seconds and whole-seconds spellings in one parse.
+	if _, err := time.Parse("2006-01-02T15:04:05.999999999", rfcCandidate); err == nil {
 		return true
 	}
 	return false
@@ -841,8 +900,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// committed past. net/http reclaims the rest on Close.
 			// http.NoBody (bodyless GET/HEAD from NewRequest) reads EOF
 			// at once; copying it still allocates io.Copy's 32 KiB
-			// buffer per request for zero bytes.
-			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+			// buffer per request for zero bytes. CopyBuffer with a
+			// pooled buffer pays that allocation once, not per request.
+			bufp := drainBufPool.Get().(*[]byte)
+			_, _ = io.CopyBuffer(io.Discard, io.LimitReader(r.Body, 1<<20), *bufp)
+			drainBufPool.Put(bufp)
 			_ = r.Body.Close()
 		}
 	}()
