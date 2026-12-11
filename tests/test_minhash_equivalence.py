@@ -515,6 +515,148 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different seeds"):
             DSMinHash(seed=1).jaccard(DSMinHash(seed=2))
 
+    def test_score_payload_interior_lanes_match_scalar_bits(self) -> None:
+        """``/score`` interior lanes equal scalar ``score_hybrid`` bits.
+
+        The production ``/score`` loop inlines the weighted sum, so an
+        interior regrouping (``jaccard * (100 * w)`` for
+        ``100 * w * jaccard``) would ship scores a few ulps off
+        ``snippet_compare``'s for the same pair and weight.  The
+        perfect-match corner cannot catch it -- the endpoint snap
+        hides the lane arithmetic -- so drive the real payload entry
+        point over interior candidates (``0 < jaccard < 1``, lev
+        strictly inside ``(0, 100)``) at a pinned weight where the
+        regrouped form is asserted to differ from scalar
+        ``score_hybrid`` on this fixture (non-vacuity), and compare
+        every lane as raw float64 bits.  A blank candidate and the
+        floor cut ride along so the verdict lanes beside the
+        interior lanes stay pinned too.
+        """
+        import struct
+
+        from rapidfuzz import fuzz
+
+        from resembl.config import ResemblConfig
+        from resembl.scoring import (
+            code_create_minhash,
+            minhash_jaccard,
+            minhash_pack,
+            score_hybrid,
+        )
+        from resembl.server import _score_payload
+
+        def bits(values: list[float]) -> list[bytes]:
+            return [struct.pack(">d", value) for value in values]
+
+        rng = random.Random(11)
+        base_ops = [
+            "mov",
+            "add",
+            "sub",
+            "push",
+            "pop",
+            "xor",
+            "and",
+            "or",
+            "inc",
+            "dec",
+            "cmp",
+            "lea",
+            "call",
+            "jmp",
+        ]  # fmt: off
+        texts: list[str] = []
+        for _ in range(30):
+            lines = [
+                f"{rng.choice(base_ops)} r{rng.randrange(8)}, r{rng.randrange(8)}"
+                for _ in range(rng.randrange(30, 90))
+            ]
+            lines.append("ret")
+            texts.append("\n".join(lines) + "\n")
+        source = texts[0]
+        # Pinned from a seeded search: at this weight the regrouped
+        # product differs from scalar score_hybrid on the first
+        # interior candidate, so the bit compare cannot pass over
+        # that fault.
+        weight = 0.20007544457494542
+        config = ResemblConfig()
+        query_packed = minhash_pack(
+            code_create_minhash(
+                source, True, ngram_size=config.ngram_size, num_perm=config.num_permutations
+            )
+        )
+
+        def packed(text: str) -> bytes:
+            return minhash_pack(
+                code_create_minhash(
+                    text, True, ngram_size=config.ngram_size, num_perm=config.num_permutations
+                )
+            )
+
+        interior: list[str] = []
+        for text in texts[1:]:
+            jaccard = minhash_jaccard(query_packed, packed(text))
+            if 0.0 < jaccard < 1.0:
+                interior.append(text)
+        self.assertTrue(
+            interior, "no interior-jaccard candidate; /score bit check would be vacuous"
+        )
+        candidates = [*interior[:3], source, "   "]
+        expected: list[float | None] = []
+        regrouped_differs = False
+        for text in candidates:
+            if not text.strip():
+                expected.append(0.0)
+                continue
+            jaccard = minhash_jaccard(query_packed, packed(text))
+            levenshtein = float(fuzz.ratio(source, text))
+            expected.append(score_hybrid(jaccard, levenshtein, weight))
+            regrouped = min(
+                100.0,
+                max(0.0, (jaccard * (100 * weight)) + (levenshtein * (1 - weight))),
+            )
+            want_lane = expected[-1]
+            assert want_lane is not None
+            if bits([regrouped]) != bits([want_lane]):
+                regrouped_differs = True
+        self.assertTrue(
+            regrouped_differs,
+            "regrouped /score sum already matches scalar bits on this fixture; "
+            "interior bit check would be vacuous",
+        )
+        self.assertTrue(
+            any(value is not None and 0.0 < value < 100.0 for value in expected),
+            "no interior expected lane; /score bit check would be vacuous",
+        )
+        payload = _score_payload(
+            {"source": source, "candidates": candidates, "jaccard_weight": weight},
+            config,
+        )
+        scores = payload["scores"]
+        self.assertEqual(len(scores), len(expected), f"/score lanes dropped: {scores!r}")
+        for index, (got, want) in enumerate(zip(scores, expected, strict=True)):
+            with self.subTest(index=index):
+                assert got is not None and want is not None
+                self.assertEqual(
+                    bits([got]),
+                    bits([want]),
+                    f"/score lane {index}: interior bits diverged from scalar "
+                    f"score_hybrid (got {got!r}, want {want!r}, weight {weight!r})",
+                )
+        # Floor cut: a positive floor nulls the lanes below it and
+        # leaves the perfect-match lane exact beside them.
+        floored = _score_payload(
+            {
+                "source": source,
+                "candidates": candidates,
+                "jaccard_weight": weight,
+                "jaccard_floor": 0.999,
+            },
+            config,
+        )
+        self.assertEqual(floored["scores"][-2], 100.0)
+        self.assertIsNone(floored["scores"][-1])
+
 
 class TestConstructorFromHashvalues(unittest.TestCase):
     """Deserialization path must behave like datasketch's hashvalues ctor."""
