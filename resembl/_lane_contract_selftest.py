@@ -188,6 +188,18 @@ Contracts pinned here (all stated exact in the package docstrings and
   or a present zero/invalid work count, and
   ``cli._verdictless_averages`` reapplies through nested payloads, so
   the two paths cannot disagree on the same run.
+- ``_quad_nodes_weights`` lanes are pinned as raw float64 bits
+  (golden first/second/middle/last node and weight lanes,
+  symmetry, positive ordered lanes, weights summing to 2); the
+  ``optimal_param`` pin recomputes its scalar reference from the
+  same cached lanes it ships, so a drifted quadrature lane -- the
+  reducing banding winner would hide all but a near-tie flip --
+  passes that pin while silently moving every banding.
+- ``_similarity_estimate`` at a width tie (one blob each at two
+  permutation counts) keeps the earliest blob's width, as its
+  docstring states: majority and stale-first pins elsewhere have a
+  clear majority, so a widest-wins tie-break would keep the wrong
+  width over a tied sample while those pins still pass.
 - Worker-band sizing respects the CPUs this process may run on:
   ``available_cpu_count`` prefers the affinity-aware
   ``os.process_cpu_count``, falls through a ``None`` answer to
@@ -1659,6 +1671,148 @@ def test_optimal_param_lanes_match_scalar_fsum_reference() -> None:
     assert scalar_best(0.37, 32, 0.9, 0.1) != scalar_best(
         0.37, 32, 0.1, 0.9
     ), "swapped weights keep the winner; FP/FN pairing check would be vacuous"
+
+
+def test_quad_nodes_weights_lanes_match_golden_bits() -> None:
+    """Quadrature lanes equal golden float64 bits, cached once.
+
+    ``optimal_param`` reduces these 128 lanes to a banding winner, and
+    its scalar-reference pin recomputes that winner from the same
+    cached lanes -- a drifted node or weight lane (wrong node count,
+    a swapped pair, a bit moved in any lane) changes the winner only
+    at a near-tie, so it passes every parity pin while silently
+    moving bandings.  Golden literals pin first/second/middle/last
+    lanes as raw bits; symmetry, ordering, positivity and the weight
+    sum pin the remaining lanes structurally.  A one-ulp move in a
+    pinned lane must differ on this fixture, so the check is not
+    vacuous against a cheaper lane form.
+    """
+    import math
+
+    from resembl.minhash import _quad_nodes_weights, optimal_param
+
+    nodes, weights = _quad_nodes_weights()
+    assert nodes.shape == (128,) and weights.shape == (128,), "quadrature lane count moved"
+    again_nodes, again_weights = _quad_nodes_weights()
+    assert again_nodes is nodes and again_weights is weights, "quadrature cache rebuilt per call"
+
+    golden = {
+        0: (-0.9998248879471319, 0.00044938096029840415),
+        1: (-0.999077459977376, 0.001045812679339503),
+        63: (-0.012223698960615766, 0.024446180196262345),
+        64: (0.012223698960615766, 0.024446180196262345),
+        126: (0.999077459977376, 0.001045812679339503),
+        127: (0.9998248879471319, 0.00044938096029840415),
+    }
+    for index, (want_node, want_weight) in golden.items():
+        assert _float_bits([float(nodes[index])]) == _float_bits(
+            [want_node]
+        ), f"node lane {index}: quadrature bits diverged from golden"
+        assert _float_bits([float(weights[index])]) == _float_bits(
+            [want_weight]
+        ), f"weight lane {index}: quadrature bits diverged from golden"
+        # Non-vacuity: the next float64 lane differs, so a one-ulp
+        # drift in the lane form fails the bit compare above.
+        assert _float_bits([math.nextafter(want_node, math.inf)]) != _float_bits(
+            [float(nodes[index])]
+        ), f"node lane {index}: nextafter lane matches; bit check would be vacuous"
+    node_list = nodes.tolist()
+    weight_list = weights.tolist()
+    assert all(node_list[i] < node_list[i + 1] for i in range(127)), "nodes not ascending"
+    assert all(weight > 0.0 for weight in weight_list), "non-positive quadrature weight lane"
+    assert node_list == [-value for value in reversed(node_list)], "node lanes not symmetric"
+    assert weight_list == list(reversed(weight_list)), "weight lanes not symmetric"
+    assert math.fsum(weight_list) == 2.0, "quadrature weights must sum to the interval length"
+    # Genuine lane beside the golden pins: the winner at the default
+    # banding stays exact on these lanes.
+    assert optimal_param(0.5, 128, 0.5, 0.5) == (25, 5), "default banding moved off golden lanes"
+
+
+def test_similarity_estimate_width_tie_keeps_earliest_width() -> None:
+    """Width-tied similarity sample keeps the earliest blob's width.
+
+    The pairwise lanes keep only blobs at the majority permutation
+    count, ties keeping the earliest blob's width.  Majority pins
+    elsewhere (including stale-first) have a clear majority, so a
+    widest-wins tie-break passes them while keeping the wrong width
+    over a tied sample.  One perm-7 blob checksummed first beside
+    one perm-100 blob (a 1-1 tie): the earliest width wins, leaving
+    one lane and ``(None, 1)`` -- decided nothing, never a mean over
+    the wider width.  The wide-first order rides beside it, so
+    widest-wins and narrowest-wins each fail one shape; a
+    clear-majority shape keeps its genuine mean exact.
+    """
+    import json
+
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from resembl.diagnostics import _similarity_estimate
+    from resembl.models import Snippet
+
+    narrow = _packed_lanes([0] * 7)
+    wide = _packed_lanes([1] * 100)
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(
+            [
+                Snippet(
+                    checksum="0" * 64,
+                    names=json.dumps(["narrow-first"]),
+                    code="MOV EAX, 260",
+                    minhash=narrow,
+                    tags="[]",
+                    collection=None,
+                ),
+                Snippet(
+                    checksum="f" * 64,
+                    names=json.dumps(["wide-second"]),
+                    code="MOV EAX, 261",
+                    minhash=wide,
+                    tags="[]",
+                    collection=None,
+                ),
+            ]
+        )
+        session.commit()
+        result, sampled = _similarity_estimate(session, sample_size=1000)
+    assert (result, sampled) == (
+        None,
+        1,
+    ), f"narrow-first tie must keep the earliest width: got {(result, sampled)!r}"
+    with Session(engine) as session:
+        first = session.get(Snippet, "0" * 64)
+        second = session.get(Snippet, "f" * 64)
+        assert first is not None and second is not None
+        first.minhash = wide
+        first.names = json.dumps(["wide-first"])
+        second.minhash = narrow
+        second.names = json.dumps(["narrow-second"])
+        session.commit()
+        result, sampled = _similarity_estimate(session, sample_size=1000)
+    assert (result, sampled) == (
+        None,
+        1,
+    ), f"wide-first tie must keep the earliest width: got {(result, sampled)!r}"
+    # Clear majority stays exact beside the ties: two wide lanes
+    # tie nowhere, so the mean is the exact rational 0.0.
+    with Session(engine) as session:
+        session.add(
+            Snippet(
+                checksum="e" * 64,
+                names=json.dumps(["wide-second-copy"]),
+                code="MOV EAX, 263",
+                minhash=_packed_lanes([2] * 100),
+                tags="[]",
+                collection=None,
+            )
+        )
+        session.commit()
+        result, sampled = _similarity_estimate(session, sample_size=1000)
+    assert sampled == 2, "majority width must name both genuine wide lanes"
+    assert result is not None and _float_bits([result]) == _float_bits(
+        [0.0]
+    ), "majority-width mean must stay exact beside the tie refusals"
 
 
 def test_object_jaccard_lanes_match_scalar_bits() -> None:
@@ -3545,6 +3699,8 @@ _CHECKS = (
     test_packed_lane_forms_match_scalar_bits_at_uint32_extremes,
     test_object_jaccard_lanes_match_scalar_bits,
     test_optimal_param_lanes_match_scalar_fsum_reference,
+    test_quad_nodes_weights_lanes_match_golden_bits,
+    test_similarity_estimate_width_tie_keeps_earliest_width,
     test_similarity_estimate_lanes_match_exact_rational_mean,
     test_similarity_estimate_mixed_sample_skips_corrupt_and_stale_lanes,
     test_update_batch_multipass_matches_scalar_update_bits,
