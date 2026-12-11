@@ -37,6 +37,27 @@ func RaceEnabled() bool {
 	return raceEnabled
 }
 
+// Shipped reports whether this binary records as the shipped mode:
+// the same verdict String names ("optimized (shipped mode…)"),
+// factored out so a metrics exposition can label its latency series
+// with the mode its samples were timed in, beside the figures a gate
+// or record reads, instead of only in the startup log.
+func Shipped() bool {
+	if raceEnabled {
+		return false
+	}
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	for _, setting := range info.Settings {
+		if _, bad := nonShippedReason(setting.Key, setting.Value); bad {
+			return false
+		}
+	}
+	return true
+}
+
 // String returns one line naming the toolchain and build mode, for a
 // version line or a log header. The -s -w / stripped fact is not
 // recoverable from debug.ReadBuildInfo (it records settings, not
@@ -60,13 +81,12 @@ func String() string {
 		mode = "optimized (shipped mode: no race detector)"
 		// First recorded reason wins. Order is fixed so the line is
 		// stable for a given build regardless of setting order.
+		// nonShippedReason owns -cover too, so no second rule here
+		// can drift from it.
 		for _, setting := range info.Settings {
 			if reason, bad := nonShippedReason(setting.Key, setting.Value); bad {
 				mode = fmt.Sprintf("%s (not the shipped mode; timings are not comparable)", reason)
 				break
-			}
-			if setting.Key == "-cover" && setting.Value == "true" {
-				mode = "coverage-instrumented (not the shipped mode; timings are not comparable)"
 			}
 		}
 	}
@@ -78,13 +98,27 @@ func String() string {
 // off optimization (-N), inlining (-l) or bounds checking (-B) for any
 // package pattern ("all=-N -l", "-N", "example.com/pkg=-l"). All three
 // change the code that runs, so a timing from such a build is not a
-// timing of the shipped build.
+// timing of the shipped build. The compiler also accepts a value on
+// each flag ("-l=1" caps the inline budget, "-l=-1" disables inlining,
+// "-N=true" disables optimization): the flag name is the field up to
+// its first "=", so a valued form is judged by the same name. Only the
+// package-pattern prefix is stripped, once: a valued flag's own "="
+// must survive to be split off. A "=false" spelling still names the
+// flag — fail-closed, as with -asan: whether the compiler reads it as
+// off is toolchain wording the shipped builds never use.
 func optimizationDisabled(gcflags string) bool {
 	for _, field := range strings.Fields(gcflags) {
-		if _, flag, found := strings.Cut(field, "="); found {
-			field = flag
+		// A field that does not lead with "-" carries a package
+		// pattern ("all=-l=1", "example.com/pkg=-N"): drop up to its
+		// first "=" only, so a valued flag's own "=" survives. A
+		// dash-led field ("-l=1") has no pattern to drop.
+		if !strings.HasPrefix(field, "-") {
+			if _, flag, found := strings.Cut(field, "="); found {
+				field = flag
+			}
 		}
-		if field == "-N" || field == "-l" || field == "-B" {
+		name, _, _ := strings.Cut(field, "=")
+		if name == "-N" || name == "-l" || name == "-B" {
 			return true
 		}
 	}
@@ -94,12 +128,14 @@ func optimizationDisabled(gcflags string) bool {
 // nonShippedReason names why a recorded build setting makes this build
 // not the shipped mode, if it does. Settings with no recorded value
 // (a value-less "-asan"/"-race" survives only as an empty value) still
-// count: presence, not truthiness, is what matters — but only for the
-// boolean instrumentation flags, never for -gcflags=-l, where an
-// empty value disables nothing. GOAMD64/GOARM64 compare against the
-// shipped defaults (v1 / v8.0); unparseable levels are named rather
-// than guessed. Every other setting (-trimpath, -ldflags, CGO, tags,
-// …) leaves codegen unchanged and is ignored.
+// count: presence, not truthiness, is what matters for the boolean
+// instrumentation flags. The go tool records "-asan=false" /
+// "-cover=false" not at all (verified on go1.27.4), so a recorded
+// instrumentation setting is an enabled one; a recorded "-race=false"
+// is the one exception the go tool does emit. GOAMD64/GOARM64 compare
+// against the shipped defaults (v1 / v8.0); unparseable levels are
+// named rather than guessed. Every other setting (-trimpath,
+// -ldflags, CGO, tags, …) leaves codegen unchanged and is ignored.
 func nonShippedReason(key, value string) (string, bool) {
 	switch key {
 	case "-gcflags":
@@ -111,7 +147,9 @@ func nonShippedReason(key, value string) (string, bool) {
 	case "-msan":
 		return "memory-sanitizer-instrumented (-msan=true)", true
 	case "-cover":
-		return "coverage-instrumented (-cover=true)", true
+		if value != "false" {
+			return "coverage-instrumented (-cover=true)", true
+		}
 	case "-race":
 		// Defensive: race is a build tag too, so raceEnabled normally
 		// wins above; a recorded -race=false (or empty) is not a race

@@ -3,6 +3,8 @@ package service
 import (
 	"strings"
 	"testing"
+
+	"github.com/maci0/resembl/service/internal/buildinfo"
 )
 
 // TestLatencyHistogramSplitsByStatusClass pins the unit class: a
@@ -31,5 +33,16 @@ func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 	}
 	if strings.Contains(out, `request_duration_seconds_count{path="/v1/find"} `) {
 		t.Fatalf("pooled (classless) histogram still rendered:\n%s", out)
+	}
+	// The latency figures must carry the build mode beside them: the
+	// exposition names shipped (1) only when buildinfo records the
+	// shipped mode, so a scrape from a race/-cover/unoptimized/test
+	// build reads 0 rather than passing as the shipped mode's.
+	want := "resembl_service_build_shipped 0\n"
+	if buildinfo.Shipped() {
+		want = "resembl_service_build_shipped 1\n"
+	}
+	if !strings.Contains(out, want) {
+		t.Fatalf("render missing build-mode line %q:\n%s", want, out)
 	}
 }

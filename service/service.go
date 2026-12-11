@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/maci0/resembl/service/internal/buildinfo"
 )
 
 // Authorizer authenticates the caller and checks a server-selected resource and verb.
@@ -188,6 +190,18 @@ func (m *serviceMetrics) render() string {
 	// Cardinality is bounded (≤5 labels × statuses + 9 buckets each);
 	// pre-size so a scrape does not grow the buffer by doubling.
 	b.Grow(1024 + (len(m.requests)+len(m.counts))*256)
+	// The latency series below are durations this process measured:
+	// label them with the build mode they were timed in, beside the
+	// figures, so a histogram scraped from a race/-cover/unoptimized
+	// build cannot be read as the shipped mode's. The verdict comes
+	// from buildinfo (the -version/startup line's own rule), never
+	// re-derived here.
+	b.WriteString("# HELP resembl_service_build_shipped 1 when this process was built in the shipped (optimized) mode, 0 otherwise.\n# TYPE resembl_service_build_shipped gauge\n")
+	if buildinfo.Shipped() {
+		b.WriteString("resembl_service_build_shipped 1\n")
+	} else {
+		b.WriteString("resembl_service_build_shipped 0\n")
+	}
 	b.WriteString("# HELP resembl_service_up 1 while this process is answering requests.\n# TYPE resembl_service_up gauge\nresembl_service_up 1\n")
 	b.WriteString("# HELP resembl_service_uptime_seconds Seconds since this process started serving.\n# TYPE resembl_service_uptime_seconds gauge\n")
 	now := m.now

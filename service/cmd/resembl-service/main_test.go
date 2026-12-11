@@ -90,6 +90,11 @@ func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 	}{
 		"plain":       {nil, "optimized (shipped mode"},
 		"unoptimized": {[]string{"-gcflags=all=-N -l"}, "unoptimized (-gcflags all=-N -l"},
+		// A valued -l is recorded verbatim ("-gcflags=all=-l=1"): the
+		// version line must name it unoptimized, not shipped. Both
+		// binaries are built for real, so a parser that only matches
+		// the bare "-l" spelling fails here.
+		"valued l": {[]string{"-gcflags=all=-l=1"}, "unoptimized (-gcflags all=-l=1"},
 	} {
 		bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
 		command := exec.Command("go", append(append([]string{"build"}, build.flags...), "-o", bin, ".")...)

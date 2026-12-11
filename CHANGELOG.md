@@ -63,6 +63,16 @@ project follows [Semantic Versioning](https://semver.org/).
   `resembl bench: python ...; optimize=...; dev_mode=...; debug=...; gil=...`
   line before their figures, naming a pinned `RESEMBL_NOW` when set (the
   subprocess `time_elapsed` figures then read 0.0).
+- `resembl-service -version` also names a build whose recorded `-gcflags`
+  carry a value on the shaping flag (`-gcflags=all=-l=1`, `-l=-1`,
+  `-N=true`) `unoptimized` instead of the shipped mode. The compiler
+  records those spellings verbatim and the mode line matched only the
+  bare `-N`/`-l`/`-B`, so a timing from such a build passed as the
+  shipped mode's. The Go `/metrics` exposition likewise carries
+  `resembl_service_build_shipped` (1 only in the shipped mode) beside
+  its latency histogram, so a scrape taken from a race, coverage or
+  unoptimized test build no longer reads as the shipped mode's figures
+  from the exposition alone.
 - F16-resembl-001. `resembl verify-backup` reads only the backup file. It
   opened the configured database first, so `make backup-drill` with no
   `RESEMBL_DATABASE_URL` or `DATABASE_URL` set created an empty `assembly.db`
