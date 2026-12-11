@@ -783,6 +783,107 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             session.close()
             engine.dispose()
 
+    def test_sampled_estimate_bits_match_exact_rational_on_sampled_lanes(self):
+        """Sampled-branch lanes equal the exact rational mean over the sample.
+
+        The whole-corpus tests above never take the
+        ``count > sample_size`` branch, where ``_random_snippet_rows``
+        picks a contiguous checksum run (wrapping past the key-space
+        end) and only those rows reach the NumPy lanes.  A fault
+        there -- lanes read over the whole corpus, a wrap that drops
+        or repeats a row, or the float reassociation the
+        integer-count form exists to avoid -- passes every
+        whole-corpus check while the shipped ``stats`` figure (which
+        samples at 100) drifts.  Oracle: an independent
+        interpreted-lane ``Fraction`` mean over exactly the sampled
+        rows at a non-dyadic perm (97), compared as float64 bits.
+        ``_sample_key`` is pinned so the sample is the known
+        contiguous run; the sampler's own seeded replay is covered
+        by its own tests.  Non-vacuity: the compared count is the
+        sample cap (the sampled branch really ran), an interior
+        sampled pair exists, and the sampled mean's bits differ from
+        the whole-corpus mean's, so reading every row cannot pass.
+        """
+        import random
+        import struct
+        from fractions import Fraction
+
+        from sqlmodel import Session, SQLModel, create_engine
+
+        import resembl.diagnostics as diagnostics
+        from resembl.diagnostics import _similarity_estimate
+        from resembl.models import Snippet
+
+        def packed(values):
+            return (
+                b"RMLH"
+                + struct.pack(">I", len(values))
+                + b"".join(struct.pack(">I", lane) for lane in values)
+            )
+
+        def exact_mean(rows_lanes, perm):
+            total = 0
+            interior = False
+            for index, left in enumerate(rows_lanes):
+                for right in rows_lanes[index + 1 :]:
+                    equal = sum(1 for a, b in zip(left, right, strict=True) if a == b)
+                    total += equal
+                    interior = interior or 0 < equal < perm
+            pairs = len(rows_lanes) * (len(rows_lanes) - 1) // 2
+            return float(Fraction(total, perm * pairs)), interior
+
+        num_perm = 97
+        sample_size = 7
+        total_rows = 14
+        rng = random.Random(4242)
+        lanes_by_checksum = {
+            f"{index:064d}": [rng.randrange(4) for _ in range(num_perm)]
+            for index in range(total_rows)
+        }
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        session = Session(engine)
+        try:
+            for index, (checksum, values) in enumerate(sorted(lanes_by_checksum.items())):
+                session.add(
+                    Snippet(
+                        checksum=checksum,
+                        names=json.dumps([f"samp_{index}"]),
+                        code=f"MOV EAX, {index}\nRET",
+                        minhash=packed(values),
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+            session.commit()
+            # Pinned key inside the table: the sample is the contiguous
+            # run from row 9, wrapping to the first rows to fill the cap.
+            start = f"{9:064d}"
+            ordered = sorted(lanes_by_checksum)
+            sampled_checksums = (ordered[ordered.index(start) :] + ordered)[:sample_size]
+            sampled_lanes = [lanes_by_checksum[checksum] for checksum in sampled_checksums]
+            self.assertEqual(len(sampled_lanes), sample_size)
+            self.assertLess(sample_size, total_rows)
+            expected, interior = exact_mean(sampled_lanes, num_perm)
+            self.assertTrue(interior, "no interior sampled pair; sampled-lane check vacuous")
+            self.assertTrue(0.0 < expected < 1.0, "sampled mean not interior; bits check vacuous")
+            whole_mean, _whole_interior = exact_mean(
+                [lanes_by_checksum[checksum] for checksum in ordered], num_perm
+            )
+            self.assertNotEqual(
+                struct.pack(">d", whole_mean),
+                struct.pack(">d", expected),
+                "sampled mean equals whole-corpus mean; reading every row would pass",
+            )
+            with patch.object(diagnostics, "_sample_key", return_value=start):
+                got, compared = _similarity_estimate(session, sample_size)
+            self.assertEqual(compared, sample_size)
+            self.assertIsNotNone(got)
+            self.assertEqual(struct.pack(">d", require_value(got)), struct.pack(">d", expected))
+        finally:
+            session.close()
+            engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()
