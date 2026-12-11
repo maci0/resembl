@@ -3852,7 +3852,7 @@ class TestServerObservability(_ServeTestCase):
         duration_count = 'resembl_server_request_duration_seconds_count{path="/find"}'
         latency_unknown = "resembl_server_request_latency_unknown_total"
         _, _, before_body = self._get(port, "/metrics")
-        durations_before = self._series_total(before_body, duration_count)
+        durations_before = self._series_total(before_body, duration_count, absent_start=True)
         unknown_before = self._series_total(before_body, latency_unknown)
         cache_misses_before = self._series_total(
             before_body, 'resembl_server_result_cache_total{result="miss"}'
@@ -3962,7 +3962,7 @@ class TestServerObservability(_ServeTestCase):
     def test_metrics_fold_an_unbounded_path_into_one_series(self):
         port = self._start_server()
         series = 'resembl_server_requests_total{path="other",status="404"}'
-        before = self._series_total(self._get(port, "/metrics")[2], series)
+        before = self._series_total(self._get(port, "/metrics")[2], series, absent_start=True)
         for i in range(5):
             _post_json_status(port, f"/nope{i}", {})
         _, _, body = self._get(port, "/metrics")
@@ -3973,13 +3973,21 @@ class TestServerObservability(_ServeTestCase):
         self.assertNotIn("/nope3", body)
 
     @staticmethod
-    def _series_total(exposition: str, series: str) -> int:
-        """Return the counter value of *series* in a Prometheus exposition."""
+    def _series_total(exposition: str, series: str, *, absent_start: bool = False) -> int:
+        """Return the counter value of *series* in a Prometheus exposition.
+
+        An absent series fails the read unless *absent_start* names it
+        a legitimate pre-first-event state: a missing line must not
+        read as a measured 0, or an equality delta (``after ==
+        before``) passes on a series that vanished entirely.
+        """
         prefix = f"{series} "
         for line in exposition.splitlines():
             if line.startswith(prefix):
                 return int(line[len(prefix) :])
-        return 0
+        if absent_start:
+            return 0
+        raise AssertionError(f"metrics exposition has no series {series!r}")
 
     def test_a_bad_request_is_counted_by_status(self):
         port = self._start_server()
@@ -4068,12 +4076,17 @@ class TestServerObservability(_ServeTestCase):
             self.assertNotEqual(error_id, "previous-request")
         after = self._get(port, "/metrics")[2]
         with self.subTest(context="metrics"):
+            # Absent before means zero health-400s so far; absent after
+            # is only the same verdict when before was absent too.
             self.assertEqual(
-                self._series_total(after, health_series), self._series_total(before, health_series)
+                self._series_total(
+                    after, health_series, absent_start=f"{health_series} " not in before
+                ),
+                self._series_total(before, health_series, absent_start=True),
             )
             self.assertEqual(
                 self._series_total(after, other_series),
-                self._series_total(before, other_series) + 1,
+                self._series_total(before, other_series, absent_start=True) + 1,
             )
 
     def test_supplied_request_id_is_adopted_not_reminted(self):
