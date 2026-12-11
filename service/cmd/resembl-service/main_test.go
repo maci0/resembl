@@ -540,4 +540,42 @@ func TestVersionFlagGrammarForms(t *testing.T) {
 			t.Fatalf("%s: plain build does not name shipped mode: %q", tc.arg, out)
 		}
 	}
+	// Mixed forms: a -version token followed by other flags must
+	// still name the mode (true forms) or fall through to the full
+	// flag set (false form), never die in the probe on the second
+	// token (undefined flag, no mode line) -- a figure timed with
+	// `-version=true -listen ...` then carried no verdict. The
+	// false form is judged by its missing-resource refusal: the
+	// full set parsed -listen and validated instead.
+	for _, tc := range []struct {
+		args     []string
+		wantOK   bool
+		wantMode bool
+		wantText string
+		notText  string
+	}{
+		{[]string{"-version=true", "-listen", "127.0.0.1:9"}, true, true, "optimized (shipped mode", "flag provided but not defined"},
+		{[]string{"--version=true", "-listen", "127.0.0.1:9"}, true, true, "optimized (shipped mode", "flag provided but not defined"},
+		{[]string{"-version", "-listen", "127.0.0.1:9"}, true, true, "optimized (shipped mode", "flag provided but not defined"},
+		{[]string{"-version=false", "-listen", "127.0.0.1:9"}, false, false, "-resource is required", "flag provided but not defined"},
+		{[]string{"-version=banana", "-listen", "127.0.0.1:9"}, false, false, "", "optimized (shipped mode"},
+	} {
+		out, err := exec.Command(bin, tc.args...).CombinedOutput()
+		if tc.wantOK && err != nil {
+			t.Fatalf("%v: %v\n%s", tc.args, err, out)
+		}
+		if !tc.wantOK && err == nil {
+			t.Fatalf("%v: exit 0, want refusal\n%s", tc.args, out)
+		}
+		namesMode := strings.Contains(string(out), "resembl-service build: go ")
+		if namesMode != tc.wantMode {
+			t.Fatalf("%v: names mode %v, want %v: %q", tc.args, namesMode, tc.wantMode, out)
+		}
+		if tc.wantText != "" && !strings.Contains(string(out), tc.wantText) {
+			t.Fatalf("%v: output lacks %q: %q", tc.args, tc.wantText, out)
+		}
+		if tc.notText != "" && strings.Contains(string(out), tc.notText) {
+			t.Fatalf("%v: output carries %q: %q", tc.args, tc.notText, out)
+		}
+	}
 }

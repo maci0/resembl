@@ -67,7 +67,9 @@ func TestWriteTimeoutOneNanosecondEachSide(t *testing.T) {
 // saturated verdict from both sides of the fit edge; repeating it
 // here would only rebuild the same server.
 func TestWriteTimeoutSaturatesAtMaxDuration(t *testing.T) {
+	judged := 0
 	for _, timeout := range []string{"2562047h47m16.854775807s", "2562047h47m16s"} {
+		judged++
 		server, engine, err := newServer(args(t, map[string]string{
 			"listen": "127.0.0.1:9", "timeout": timeout,
 		}))
@@ -86,6 +88,11 @@ func TestWriteTimeoutSaturatesAtMaxDuration(t *testing.T) {
 			)
 		}
 	}
+	// Vacuity guard: an emptied table would judge no saturated timeout
+	// and pass, letting a wrapping WriteTimeout merge unchecked.
+	if judged != 2 {
+		t.Fatalf("judged %d saturated-timeout cases, want 2 (table truncated?)", judged)
+	}
 }
 
 // TestReadHeaderTimeoutNeverExceedsRequestTimeout pins the header-read
@@ -96,6 +103,7 @@ func TestWriteTimeoutSaturatesAtMaxDuration(t *testing.T) {
 // ReadTimeout for the header phase, so 5s there silently stretches a
 // 1s request bound to 5s.  At and above 5s the window stays exactly 5s.
 func TestReadHeaderTimeoutNeverExceedsRequestTimeout(t *testing.T) {
+	judged := 0
 	for _, tc := range []struct {
 		timeout string
 		want    time.Duration
@@ -104,6 +112,7 @@ func TestReadHeaderTimeoutNeverExceedsRequestTimeout(t *testing.T) {
 		{"5s", 5 * time.Second},
 		{"30s", 5 * time.Second},
 	} {
+		judged++
 		server, engine, err := newServer(args(t, map[string]string{
 			"listen": "127.0.0.1:9", "timeout": tc.timeout,
 		}))
@@ -125,5 +134,10 @@ func TestReadHeaderTimeoutNeverExceedsRequestTimeout(t *testing.T) {
 				tc.timeout, server.ReadHeaderTimeout, server.ReadTimeout,
 			)
 		}
+	}
+	// Vacuity guard, as above: pin the three judged windows so a
+	// truncated table cannot pass on no header bound at all.
+	if judged != 3 {
+		t.Fatalf("judged %d read-header-timeout cases, want 3 (table truncated?)", judged)
 	}
 }

@@ -85,7 +85,16 @@ func newServer(args []string) (*http.Server, *service.PinnedSQLiteEngine, error)
 	versionProbe.BoolVar(&version, "version", false, "name the build mode and exit")
 	if len(args) > 0 && (args[0] == "-version" || args[0] == "--version" ||
 		strings.HasPrefix(args[0], "-version=") || strings.HasPrefix(args[0], "--version=")) {
-		if err := versionProbe.Parse(args); err != nil {
+		// Judge only the first token: parsing all args with the
+		// one-flag probe dies on any following flag ("-version=true
+		// -listen ...") before the mode line prints, so a figure taken
+		// with that spelling named no mode. A valued token parses on
+		// its own; a bare "-version" in the first position is true by
+		// flag grammar.
+		first := args[0]
+		if first == "-version" || first == "--version" {
+			version = true
+		} else if err := versionProbe.Parse(args[:1]); err != nil {
 			return nil, nil, err
 		}
 		if version {
