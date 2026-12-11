@@ -2616,6 +2616,30 @@ class _FindHandler(BaseHTTPRequestHandler):
             )
 
 
+class _SlotReleaser:
+    """Claim a handler slot's release exactly once, from either thread.
+
+    The accept loop (``_FindServer.process_request``) and the handler
+    thread (``process_request_thread``) can both reach the release when
+    dispatch raises after the thread has started; the lock makes the
+    first claim win and every later call a no-op, so the
+    ``BoundedSemaphore`` never sees a second release.
+    """
+
+    def __init__(self, slots: threading.BoundedSemaphore) -> None:
+        self._slots = slots
+        self._lock = threading.Lock()
+        self._claimed = False
+
+    def release_once(self) -> None:
+        """Release the slot if no caller has released it yet."""
+        with self._lock:
+            if self._claimed:
+                return
+            self._claimed = True
+        self._slots.release()
+
+
 class _FindServer(
     ThreadingHTTPServer
 ):  # pylint: disable=too-many-instance-attributes  # server lifecycle and connection state
@@ -2653,6 +2677,20 @@ class _FindServer(
         self._handler_slots: threading.BoundedSemaphore = threading.BoundedSemaphore(
             _MAX_HANDLER_THREADS
         )
+        #: Exactly-once slot releasers keyed weakly by request object,
+        #: registered in :meth:`process_request` before dispatch (see
+        #: there).  Weak keys: a dispatch failure before any handler
+        #: thread started leaves no entry to leak -- it dies with the
+        #: request.
+        self._slot_releasers: weakref.WeakKeyDictionary[object, _SlotReleaser] = (
+            weakref.WeakKeyDictionary()
+        )
+        #: Fallback for requests that cannot be weak-referenced (test
+        #: doubles): ``id(request) -> (request, releaser)``.  Holding the
+        #: request itself prevents ``id`` reuse from aliasing a stale
+        #: entry onto a new request.
+        self._slot_releasers_by_id: dict[int, tuple[object, _SlotReleaser]] = {}
+        self._slot_releasers_lock = threading.Lock()
         self._in_flight = 0
         self._in_flight_changed = threading.Condition()
         #: Set by :meth:`drain` under ``_in_flight_changed``; every answer
@@ -2809,19 +2847,60 @@ class _FindServer(
             except OSError:
                 pass
             return
+        # Ownership of the slot passes to the handler thread once it
+        # starts; until then the accept loop owns it.  A failure raised
+        # after the thread started (a shutdown interrupt landing between
+        # ``Thread.start()`` and the return) must not release it here as
+        # well: the thread's own release would then be the second one and
+        # ``BoundedSemaphore`` would reject it with a spurious thread
+        # traceback for a request answered normally.  The releaser below
+        # is claimed exactly once, under a lock, by whichever side
+        # releases first, so both paths can call it safely.  It is
+        # registered by request before dispatch so the handler thread
+        # finds it however fast it starts.
+        releaser = _SlotReleaser(self._handler_slots)
+        lock = self._slot_registry()
+        with lock:
+            try:
+                self._slot_releasers[request] = releaser
+            except TypeError:
+                self._slot_releasers_by_id[id(request)] = (request, releaser)
         try:
             super().process_request(request, client_address)
-        # Shutdown interrupts may arrive after the worker has released its slot.
-        except Exception:
-            self._handler_slots.release()
+        except BaseException:
+            releaser.release_once()
             raise
+
+    def _slot_registry(self) -> threading.Lock:
+        """Return the slot-registry lock, creating the registry if absent.
+
+        ``_FindServer.__new__`` test doubles never ran ``__init__``;
+        creating the fields here keeps them on the real path instead of
+        a divergent fallback.
+        """
+        lock = getattr(self, "_slot_releasers_lock", None)
+        if lock is None:
+            lock = self._slot_releasers_lock = threading.Lock()
+            self._slot_releasers = weakref.WeakKeyDictionary()
+            self._slot_releasers_by_id = {}
+        return lock
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         """Run the handler thread body, releasing its slot on exit."""
+        lock = self._slot_registry()
+        with lock:
+            try:
+                releaser = self._slot_releasers.pop(request, None)
+            except TypeError:
+                entry = self._slot_releasers_by_id.pop(id(request), None)
+                releaser = entry[1] if entry is not None and entry[0] is request else None
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._handler_slots.release()
+            if releaser is not None:
+                releaser.release_once()
+            else:
+                self._handler_slots.release()
 
     def server_close(self) -> None:
         super().server_close()
