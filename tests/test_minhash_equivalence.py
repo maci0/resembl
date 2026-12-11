@@ -342,21 +342,35 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
         weight_list = weights.tolist()
 
         def scalar_best(threshold, num_perm, w_fp, w_fn):
+            # Hoisted verbatim (same float ops, same order): s_pos/s_neg depend
+            # only on the node, the per-node weights only on threshold/node,
+            # and (1 - s**r) only on r/node. Recomputing them per (b, r)
+            # candidate was the loop's invariant work.
+            half_fp = threshold / 2.0
+            half_fn = (1.0 - threshold) / 2.0
+            s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list]
+            s_neg_list = [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
+            fp_factor = [weight * half_fp for weight in weight_list]
+            fn_factor = [weight * half_fn for weight in weight_list]
+            inners = {
+                r: (
+                    [1.0 - s_pos**r for s_pos in s_pos_list],
+                    [1.0 - s_neg**r for s_neg in s_neg_list],
+                )
+                for r in range(1, num_perm + 1)
+            }
             best_pair = None
             best_err = None
             for b in range(1, num_perm + 1):
                 for r in range(1, num_perm // b + 1):
-                    fp_terms = []
-                    fn_terms = []
-                    for node, weight in zip(node_list, weight_list, strict=True):
-                        s_pos = threshold * (node + 1.0) / 2.0
-                        s_neg = threshold + (1.0 - threshold) * (node + 1.0) / 2.0
-                        fp_terms.append(weight * (threshold / 2.0) * (1.0 - (1.0 - s_pos**r) ** b))
-                        fn_terms.append(
-                            weight
-                            * ((1.0 - threshold) / 2.0)
-                            * (1.0 - (1.0 - (1.0 - s_neg**r) ** b))
-                        )
+                    fp_inner, fn_inner = inners[r]
+                    fp_terms = [
+                        fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(len(node_list))
+                    ]
+                    fn_terms = [
+                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b))
+                        for i in range(len(node_list))
+                    ]
                     err = math.fsum(fp_terms) * w_fp + math.fsum(fn_terms) * w_fn
                     if best_err is None or err < best_err:
                         best_err = err

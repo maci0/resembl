@@ -1,7 +1,5 @@
 """Benchmark suite for resembl core operations using pytest-benchmark."""
 
-# pylint: disable=consider-using-with  # a test keeps a temp file, a temp
-# directory or a child process open for the whole test body on purpose
 # pylint: disable=use-implicit-booleaness-not-comparison  # exact comparison with [] is tested
 
 import os
@@ -29,7 +27,15 @@ with open(_SAMPLE_FILES[0], encoding="utf-8") as _f:
     _SAMPLE_CODE = _f.read()
 
 assert _SAMPLE_CODE.strip(), "first corpus file is empty"
-_LARGE_CODE = "\n".join(open(p, encoding="utf-8").read() for p in _SAMPLE_FILES[:5])
+
+
+def _read_text(path: str) -> str:
+    """Read one corpus file fully, closing its handle."""
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+_LARGE_CODE = "\n".join(_read_text(p) for p in _SAMPLE_FILES[:5])
 
 # Fixed, hand-computed fixture: exact expectations below pin the
 # tokenize/normalize/minhash behaviour this suite benchmarks.  The corpus
