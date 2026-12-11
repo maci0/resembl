@@ -63,6 +63,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A legacy SQLite database whose tables predate the current columns
+  or constraints now opens instead of failing the constraint rebuild:
+  a `snippetversion` table created before its fingerprint column
+  existed has that fingerprint filled from its snippet, duplicate
+  `lsh_bucket` rows (from a crash before the unique constraint
+  landed) collapse to one, and version/bucket rows whose snippet is
+  gone are dropped rather than blessed by the new foreign keys.
+  Primary content violating a CHECK (for example blank snippet code)
+  still refuses the migration.
 - A pre-constraint SQLite database that already carries the current
   secondary indexes (the shipped `assembly.db` shape) now migrates
   instead of failing to open with "index ... already exists": the

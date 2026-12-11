@@ -731,5 +731,169 @@ class TestLegacyRebuildWithExistingIndexes(unittest.TestCase):
             engine.dispose()
 
 
+def _reopen(path: str):
+    from sqlalchemy import create_engine
+
+    return create_engine(f"sqlite:///{path}")
+
+
+class TestLegacyRebuildHealsDerivedShapes(unittest.TestCase):
+    """A legacy table shape the copy cannot take verbatim must still open.
+
+    The rebuild copies by column name, so a ``snippetversion`` created
+    before its fingerprint column existed (or ``lsh_bucket`` rows a
+    crash duplicated before its unique constraint landed) aborted the
+    whole copy and left the database unable to open.  History without a
+    fingerprint and duplicate bucket rows are derived data: the rebuild
+    fills history's fingerprint from its snippet and collapses
+    duplicate bucket rows, and drops version rows whose snippet is
+    gone (orphans the new FK would otherwise bless silently).  Primary
+    content that violates a CHECK still refuses the migration.
+    """
+
+    def _legacy_engine(self, tmp: str, bucket_ddl: str, version_ddl: str):
+        from sqlalchemy import create_engine, text
+
+        path = f"{tmp}/legacy.db"
+        engine = create_engine(f"sqlite:///{path}")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE collection (name VARCHAR(128) NOT NULL PRIMARY KEY, "
+                    "description TEXT NOT NULL, created_at TEXT NOT NULL)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE TABLE app_meta (key VARCHAR(64) NOT NULL PRIMARY KEY, "
+                    "value TEXT NOT NULL)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE TABLE snippet (checksum VARCHAR(64) NOT NULL PRIMARY KEY, "
+                    "names TEXT NOT NULL, code TEXT NOT NULL, minhash BLOB NOT NULL, "
+                    "tags TEXT NOT NULL, collection VARCHAR(128))"
+                )
+            )
+            conn.execute(text(version_ddl))
+            conn.execute(text(bucket_ddl))
+            conn.execute(
+                text(
+                    "CREATE TABLE lsh_meta (id INTEGER NOT NULL PRIMARY KEY, "
+                    "threshold FLOAT NOT NULL, num_perm INTEGER NOT NULL)"
+                )
+            )
+            conn.execute(text("INSERT INTO snippet VALUES ('legacy1','[]','ret',X'78','[]',NULL)"))
+        return engine, path
+
+    def test_version_without_mingerprint_column_gains_it_from_snippet(self):
+        import tempfile
+
+        from sqlalchemy import text
+        from sqlmodel import Session, select
+
+        from resembl.database import ensure_schema
+        from resembl.models import SnippetVersion
+
+        with tempfile.TemporaryDirectory() as tmp:
+            engine, path = self._legacy_engine(
+                tmp,
+                "CREATE TABLE lsh_bucket (band INTEGER NOT NULL, bucket VARCHAR(640) NOT NULL, "
+                "checksum VARCHAR(64) NOT NULL, PRIMARY KEY (band, bucket, checksum))",
+                "CREATE TABLE snippetversion (id INTEGER NOT NULL PRIMARY KEY, "
+                "snippet_checksum VARCHAR(64) NOT NULL, code TEXT NOT NULL, "
+                "created_at TEXT NOT NULL)",
+            )
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO snippetversion VALUES "
+                        "(1,'legacy1','ret','2024-01-01T00:00:00Z')"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO snippetversion VALUES (2,'gone','ret','2024-01-01T00:00:00Z')"
+                    )
+                )
+            engine.dispose()
+            engine = _reopen(path)
+            ensure_schema(engine)
+            with Session(engine) as session:
+                versions = session.exec(select(SnippetVersion)).all()
+                self.assertEqual(
+                    [(v.id, v.snippet_checksum, v.minhash) for v in versions],
+                    [(1, "legacy1", b"x")],
+                )
+            engine.dispose()
+
+    def test_duplicate_bucket_rows_collapse(self):
+        import tempfile
+
+        from sqlalchemy import text
+        from sqlmodel import Session, select
+
+        from resembl.database import ensure_schema
+        from resembl.models import LSHBucket
+
+        with tempfile.TemporaryDirectory() as tmp:
+            engine, path = self._legacy_engine(
+                tmp,
+                "CREATE TABLE lsh_bucket (id INTEGER NOT NULL PRIMARY KEY, "
+                "band INTEGER NOT NULL, bucket VARCHAR(640) NOT NULL, "
+                "checksum VARCHAR(64) NOT NULL)",
+                "CREATE TABLE snippetversion (id INTEGER NOT NULL PRIMARY KEY, "
+                "snippet_checksum VARCHAR(64) NOT NULL, code TEXT NOT NULL, "
+                "minhash BLOB NOT NULL, created_at TEXT NOT NULL)",
+            )
+            with engine.begin() as conn:
+                conn.execute(
+                    text("INSERT INTO lsh_bucket (band,bucket,checksum) VALUES (0,'ab','legacy1')")
+                )
+                conn.execute(
+                    text("INSERT INTO lsh_bucket (band,bucket,checksum) VALUES (0,'ab','legacy1')")
+                )
+                conn.execute(
+                    text("INSERT INTO lsh_bucket (band,bucket,checksum) VALUES (0,'ab','gone')")
+                )
+            engine.dispose()
+            engine = _reopen(path)
+            ensure_schema(engine)
+            with Session(engine) as session:
+                rows = session.exec(select(LSHBucket)).all()
+                self.assertEqual(
+                    [(r.band, r.bucket, r.checksum) for r in rows], [(0, "ab", "legacy1")]
+                )
+            engine.dispose()
+
+    def test_blank_snippet_code_still_refuses(self):
+        import tempfile
+
+        from sqlalchemy import text
+        from sqlalchemy.exc import IntegrityError
+
+        from resembl.database import ensure_schema
+
+        with tempfile.TemporaryDirectory() as tmp:
+            engine, path = self._legacy_engine(
+                tmp,
+                "CREATE TABLE lsh_bucket (band INTEGER NOT NULL, bucket VARCHAR(640) NOT NULL, "
+                "checksum VARCHAR(64) NOT NULL, PRIMARY KEY (band, bucket, checksum))",
+                "CREATE TABLE snippetversion (id INTEGER NOT NULL PRIMARY KEY, "
+                "snippet_checksum VARCHAR(64) NOT NULL, code TEXT NOT NULL, "
+                "minhash BLOB NOT NULL, created_at TEXT NOT NULL)",
+            )
+            with engine.begin() as conn:
+                conn.execute(
+                    text("INSERT INTO snippet VALUES ('blank1','[]','   ',X'78','[]',NULL)")
+                )
+            engine.dispose()
+            engine = _reopen(path)
+            with self.assertRaises(IntegrityError):
+                ensure_schema(engine)
+            engine.dispose()
+
+
 if __name__ == "__main__":
     unittest.main()

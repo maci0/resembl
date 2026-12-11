@@ -717,6 +717,48 @@ def _ensure_constraints_sqlite(eng: Engine) -> None:
         _rebuild_sqlite_table(eng, table_name, model)
 
 
+def _sqlite_rebuild_copy_sql(table_name: str, model, present: set[str]) -> str:
+    """The ``INSERT ... SELECT`` that heals derived legacy shapes during a rebuild.
+
+    Only derived data is healed: ``snippetversion`` rows written before
+    its fingerprint column existed take the fingerprint from their
+    snippet (the row the version was copied from), orphaned version
+    and bucket rows whose snippet is gone are dropped (the FK this
+    rebuild installs would otherwise bless them silently), and
+    duplicate ``lsh_bucket`` rows collapse to one (a crash before the
+    unique constraint duplicates them; a verbatim copy then fails the
+    whole rebuild and the database never opens).  Everything else
+    copies verbatim, so primary content violating a CHECK still
+    refuses the migration instead of being silently dropped or
+    rewritten.  *present* is the old table's column set.
+    """
+    columns = [c.name for c in model.__table__.columns]
+    if table_name == "snippetversion":
+        if "minhash" in present:
+            fingerprint = "v.minhash"
+        else:
+            fingerprint = "(SELECT s.minhash FROM snippet s WHERE s.checksum = v.snippet_checksum)"
+        return (
+            "INSERT INTO snippetversion (id, snippet_checksum, code, minhash, created_at) "
+            f"SELECT v.id, v.snippet_checksum, v.code, {fingerprint}, v.created_at "
+            "FROM snippetversion__old v "
+            "JOIN snippet s ON s.checksum = v.snippet_checksum "
+            "ORDER BY v.id"
+        )
+    if table_name == "lsh_bucket":
+        # The model has no surrogate id: (band, bucket, checksum) is the
+        # whole primary key, so GROUP BY collapses duplicates on either
+        # the surrogate-id legacy shape or the PK shape alike.
+        return (
+            "INSERT INTO lsh_bucket (band, bucket, checksum) "
+            "SELECT band, bucket, checksum FROM lsh_bucket__old b "
+            "WHERE EXISTS (SELECT 1 FROM snippet s WHERE s.checksum = b.checksum) "
+            "GROUP BY band, bucket, checksum ORDER BY band, bucket, checksum"
+        )
+    collist = ", ".join(columns)
+    return f"INSERT INTO {table_name} ({collist}) SELECT {collist} FROM {table_name}__old"
+
+
 def _rebuild_sqlite_table(eng: Engine, table_name: str, model) -> None:
     """Rebuild one legacy SQLite *table_name* to its model's current shape.
 
@@ -727,8 +769,6 @@ def _rebuild_sqlite_table(eng: Engine, table_name: str, model) -> None:
     """
     from sqlalchemy import text as _text
 
-    columns = [c.name for c in model.__table__.columns]
-    collist = ", ".join(columns)
     with eng.connect() as conn:
         conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
         try:
@@ -756,12 +796,11 @@ def _rebuild_sqlite_table(eng: Engine, table_name: str, model) -> None:
             ).all():
                 conn.execute(_text(f'DROP INDEX "{index_name}"'))
             model.__table__.create(conn, checkfirst=False)
-            conn.execute(
-                _text(
-                    f"INSERT INTO {table_name} ({collist}) "
-                    f"SELECT {collist} FROM {table_name}__old"
-                )
-            )
+            present = {
+                str(row[1])
+                for row in conn.execute(_text(f"PRAGMA table_info({table_name}__old)")).all()
+            }
+            conn.execute(_text(_sqlite_rebuild_copy_sql(table_name, model, present)))
             # `foreign_key_check` names the renamed `__old` parent while
             # children still point at it, so per-table it would report
             # the rebuild itself; check only this table's own rows,
