@@ -3242,10 +3242,15 @@ class TestBenchmarkWorkload(BaseScalingTest):
             encoding="utf-8",
         ) as handle:
             benchmark_source = handle.read()
-        runs_match = _N_RUNS_RE.search(benchmark_source)
-        self.assertIsNotNone(runs_match, "benchmark_scale.py names no n_runs for its timed loop")
-        assert runs_match is not None  # narrow for the type checker
-        n_runs = int(runs_match.group(1))
+        runs_matches = _N_RUNS_RE.findall(benchmark_source)
+        self.assertEqual(
+            len(runs_matches),
+            1,
+            "benchmark_scale.py must name exactly one n_runs for its timed loop: "
+            "a second timed loop at another count would run unproven beside "
+            "the one this test times (suffix, cache keys and tokens below)",
+        )
+        n_runs = int(runs_matches[0])
         self.assertGreater(n_runs, 0, "benchmark timed loop runs nothing")
         self.assertIn(
             'f"{query_text}\\n; bench run {run}\\n"',
