@@ -60,6 +60,11 @@ class TestSchema(unittest.TestCase):
             self.assertIn(command["effects"], {"read_only", "idempotent", "non_idempotent"})
 
     def test_confirmation_required_names_every_command_that_asks(self) -> None:
+        # Same refusal as test_resembl_schema_needs_no_config: a child
+        # that died (traceback on stderr, no JSON on stdout) must fail
+        # here naming its exit and stderr, not as a JSONDecodeError
+        # that reads as a malformed schema document.
+        self.assertEqual(self._schema_result.returncode, 0, self._schema_result.stderr)
         document = json.loads(self._schema_result.stdout)
         (error,) = [e for e in document["errors"] if e["kind"] == "confirmation_required"]
         asking = [c["name"] for c in document["commands"] if "confirmation_bypass_arg" in c]
@@ -130,7 +135,9 @@ class TestDeclaredEffects(BaseCLITest):
         ):
             result = self.run_command(setup)
             self.assertEqual(result.returncode, 0, setup + result.stderr)
-        checksum = json.loads(self.run_command("-o json list").stdout)["items"][0]["checksum"]
+        list_result = self.run_command("-o json list")
+        self.assertEqual(list_result.returncode, 0, list_result.stderr)
+        checksum = json.loads(list_result.stdout)["items"][0]["checksum"]
         backup = os.path.join(backups, min(os.listdir(backups)))
         arguments = {
             "list": "",
@@ -148,7 +155,9 @@ class TestDeclaredEffects(BaseCLITest):
             "config get": "top_n",
             "schema": "",
         }
-        document = json.loads(self.run_command("schema").stdout)
+        schema_result = self.run_command("schema")
+        self.assertEqual(schema_result.returncode, 0, schema_result.stderr)
+        document = json.loads(schema_result.stdout)
         read_only = [c["name"] for c in document["commands"] if c["effects"] == "read_only"]
         self.assertEqual(sorted(read_only), sorted(arguments))
         for name in read_only:

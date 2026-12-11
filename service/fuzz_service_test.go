@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,28 @@ func (fuzzEngine) Find(context.Context, json.RawMessage) (json.RawMessage, error
 
 func (fuzzEngine) FindBatch(context.Context, json.RawMessage) (json.RawMessage, error) {
 	return json.RawMessage(`{"results":[]}`), nil
+}
+
+// isTransportMethod reports whether s is a non-empty RFC 9110 token
+// (the tchar set), the only method spelling the HTTP transport
+// accepts. http.NewRequest rejects anything else before a handler
+// could run, so only such a method may skip in the fuzz function.
+func isTransportMethod(s string) bool {
+	if s == "" {
+		return false
+	}
+	isTchar := func(r rune) bool {
+		switch {
+		case r >= '0' && r <= '9', r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z':
+			return true
+		}
+		switch r {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			return true
+		}
+		return false
+	}
+	return strings.IndexFunc(s, func(r rune) bool { return !isTchar(r) }) < 0
 }
 
 // FuzzServeHTTP drives Service.ServeHTTP with caller-controlled method,
@@ -71,16 +95,31 @@ func FuzzServeHTTP(f *testing.F) {
 		if path == "" {
 			path = "/"
 		}
-		// http.NewRequest (not httptest.NewRequest) returns an error for
-		// methods/paths the transport would reject: that is exactly the
-		// input httptest.NewRequest panics on, so skip it instead.
+		// http.NewRequest (not httptest.NewRequest, which panics on
+		// the same inputs) returns an error for methods/paths the
+		// transport would reject before any handler runs. Only a
+		// transport-level reject may skip, and only an invalid-method
+		// token (RFC 9110 tchar) or a control character in the target
+		// is one: url.Parse accepts most garbage, and ServeHTTP must
+		// still answer a token-valid odd method, so skipping on any
+		// error would let a fuzzed path orbit the handler without
+		// ever reaching it and read as a pass. Build such a request
+		// wide (struct literal) and drive it through instead.
 		target := path
 		if !strings.HasPrefix(target, "/") {
 			target = "/" + target
 		}
 		req, err := http.NewRequest(method, "http://fixture"+target, strings.NewReader(body))
 		if err != nil {
-			t.Skip("unparseable request target")
+			if !isTransportMethod(method) || strings.ContainsAny(target, " \t\r\n\x00") {
+				t.Skip("transport rejects method/target outright (never reaches a handler)")
+			}
+			req = &http.Request{
+				Method: method,
+				URL:    &url.URL{Path: target},
+				Header: make(http.Header),
+				Body:   io.NopCloser(strings.NewReader(body)),
+			}
 		}
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
