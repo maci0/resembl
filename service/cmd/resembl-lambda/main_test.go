@@ -20,9 +20,10 @@ import (
 )
 
 // scrubbedBuildEnv mirrors the helper in resembl-service's tests:
-// strip inherited GOAMD64/GOARM64/GOEXPERIMENT/GOFLAGS so the plain
-// build timed here cannot silently be a wide-level or instrumented
-// build read as the shipped mode. The filtered environment is
+// strip inherited GOAMD64/GOARM64/GO386/GOARM/GORISCV64/GOPPC64/
+// GOMIPS/GOMIPS64/GOWASM/GOFIPS140/GOEXPERIMENT/GOFLAGS/CGO_ENABLED so
+// the plain build timed here cannot silently be a wide-level or
+// instrumented build read as the shipped mode. The filtered environment is
 // computed once and copied per call, so appends by concurrent
 // command setup cannot overwrite one another's spare capacity.
 var scrubbedBuildEnvValue []string
@@ -38,7 +39,7 @@ func scrubbedBuildEnv() []string {
 		for _, kv := range env {
 			key, _, _ := strings.Cut(kv, "=")
 			switch key {
-			case "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS", "CGO_ENABLED":
+			case "GOAMD64", "GOARM64", "GO386", "GOARM", "GORISCV64", "GOPPC64", "GOMIPS", "GOMIPS64", "GOWASM", "GOFIPS140", "GOEXPERIMENT", "GOFLAGS", "CGO_ENABLED":
 				continue
 			}
 			out = append(out, kv)
@@ -64,7 +65,7 @@ func TestScrubbedBuildEnvCopiesAreIsolated(t *testing.T) {
 	for _, kv := range a {
 		key, _, _ := strings.Cut(kv, "=")
 		switch key {
-		case "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS", "CGO_ENABLED":
+		case "GOAMD64", "GOARM64", "GO386", "GOARM", "GORISCV64", "GOPPC64", "GOMIPS", "GOMIPS64", "GOWASM", "GOFIPS140", "GOEXPERIMENT", "GOFLAGS", "CGO_ENABLED":
 			t.Fatalf("scrubbed env still carries %s", key)
 		}
 	}
@@ -101,7 +102,7 @@ func TestScrubbedBuildEnvCopiesAreIsolated(t *testing.T) {
 			env = append(env, "GOFLAGS=-mod=readonly")
 			for _, kv := range env {
 				key, _, _ := strings.Cut(kv, "=")
-				if key == "GOAMD64" || key == "GOARM64" || key == "GOEXPERIMENT" {
+				if key == "GOAMD64" || key == "GOARM64" || key == "GO386" || key == "GOARM" || key == "GORISCV64" || key == "GOPPC64" || key == "GOMIPS" || key == "GOMIPS64" || key == "GOWASM" || key == "GOFIPS140" || key == "GOEXPERIMENT" {
 					bad <- kv
 				}
 			}
@@ -140,8 +141,9 @@ func (b *lockedBuffer) String() string {
 func TestBootstrapRuntimeDenyAll(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "bootstrap")
 	build := exec.Command("go", "build", "-o", binary, ".")
-	// Scrub inherited build-mode env (GOAMD64/GOARM64/GOEXPERIMENT/
-	// GOFLAGS) so the plain build below is the shipped mode its
+	// Scrub inherited build-mode env (GOAMD64/GOARM64/GO386/GOARM/
+	// GORISCV64/GOPPC64/GOMIPS/GOMIPS64/GOWASM/GOFIPS140/
+	// GOEXPERIMENT/GOFLAGS) so the plain build below is the shipped mode its
 	// assertions name, not whatever the shell exported; then pin
 	// GOFLAGS so -mod/GOTOOLCHAIN are the stated ones.
 	build.Env = append(scrubbedBuildEnv(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local", "CGO_ENABLED=0")

@@ -14,10 +14,12 @@ import (
 
 // scrubbedBuildEnv returns os.Environ() with the build-mode variables
 // the version-line tests judge stripped, so an inherited GOAMD64,
-// GOARM64, GOEXPERIMENT, GOFLAGS or CGO_ENABLED cannot silently build
+// GOARM64, GO386, GOARM, GORISCV64, GOPPC64, GOMIPS, GOMIPS64, GOWASM,
+// GOFIPS140, GOEXPERIMENT, GOFLAGS or CGO_ENABLED cannot silently build
 // the "plain"/"shipped level" side at a different instruction-set
 // level or optimization mode than its name claims: `go build` reads
-// GOAMD64/GOARM64/GOEXPERIMENT/CGO_ENABLED from the environment, and
+// GOAMD64/GOARM64/GO386/GOARM/GORISCV64/GOPPC64/GOMIPS/GOMIPS64/GOWASM/
+// GOFIPS140/GOEXPERIMENT/CGO_ENABLED from the environment, and
 // GOFLAGS can inject -gcflags/-race/-cover the same way. A wide or
 // instrumented build then reads as not-shipped and fails the
 // shipped-side assertion loudly instead of passing as the shipped
@@ -42,7 +44,7 @@ func scrubbedBuildEnv() []string {
 		for _, kv := range env {
 			key, _, _ := strings.Cut(kv, "=")
 			switch key {
-			case "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS", "CGO_ENABLED":
+			case "GOAMD64", "GOARM64", "GO386", "GOARM", "GORISCV64", "GOPPC64", "GOMIPS", "GOMIPS64", "GOWASM", "GOFIPS140", "GOEXPERIMENT", "GOFLAGS", "CGO_ENABLED":
 				continue
 			}
 			out = append(out, kv)

@@ -949,9 +949,11 @@ class TestConcurrentMinHashFolds(unittest.TestCase):
         from resembl.minhash import MinHash
 
         rng = random.Random(20261211)
+        judged = 0
         for num_perm in (1, 3, 7):
             for workers in (2, 5):
                 for per_worker in (0, 1, 7):
+                    judged += 1
                     with self.subTest(num_perm=num_perm, workers=workers, per_worker=per_worker):
                         bands = [
                             [rng.randbytes(rng.randint(1, 24)) for _ in range(per_worker)]
@@ -1050,6 +1052,7 @@ class TestConcurrentMinHashFolds(unittest.TestCase):
                                 self.assertEqual(
                                     shared.digest().tolist(), sequential.digest().tolist()
                                 )
+        self.assertEqual(judged, 18, f"judged {judged} fold shapes, want 18")
 
 
 class TestFindCandidateJaccardsChunkAlignment(unittest.TestCase):
@@ -2002,7 +2005,9 @@ class TestBatchJaccardMalformedRefusal(unittest.TestCase):
                 return (type(exc).__name__, str(exc))
             self.fail("malformed candidate was scored instead of refused")
 
+        judged = 0
         for blob in malformed:
+            judged += 1
             with self.subTest(blob_len=len(blob)):
                 want = refusal(lambda blob=blob: minhash_jaccard(query, blob))
                 got = refusal(lambda blob=blob: minhash_jaccard_batch(query, [blob]))
@@ -2012,6 +2017,7 @@ class TestBatchJaccardMalformedRefusal(unittest.TestCase):
                     struct.pack(">d", 0.25),
                     "genuine lane beside the refusal must stay exact",
                 )
+        self.assertEqual(judged, 3, f"judged {judged} malformed blobs, want 3")
         want = refusal(lambda: minhash_jaccard(query, b"not-packed"))
         got = refusal(lambda: minhash_jaccard_batch(query, [genuine, b"not-packed"]))
         self.assertEqual(got, want)
@@ -2036,7 +2042,9 @@ class TestBandBucketsLaneSlicing(unittest.TestCase):
 
         rng = random.Random(23)
         blobs_by_perm: dict[int, list[bytes]] = {}
+        judged_perms = 0
         for num_perm in (128, 97):
+            judged_perms += 1
             blobs: list[bytes] = []
             for index in range(12):
                 m = MinHash(num_perm=num_perm, seed=1)
@@ -2046,11 +2054,14 @@ class TestBandBucketsLaneSlicing(unittest.TestCase):
             self.assertEqual(len(set(blobs)), len(blobs), "blobs collapsed; vacuous")
             blobs_by_perm[num_perm] = blobs
 
+        self.assertEqual(judged_perms, 2, f"judged {judged_perms} perms, want 2")
+        judged_shapes = 0
         for threshold, num_perm, want_banding in (
             (0.5, 128, (25, 5)),
             (0.5, 97, (19, 5)),
             (0.8, 128, (9, 13)),
         ):
+            judged_shapes += 1
             with self.subTest(num_perm=num_perm, want_banding=want_banding):
                 bands, rows = banding_params(threshold, num_perm)
                 self.assertEqual((bands, rows), want_banding)
@@ -2072,6 +2083,7 @@ class TestBandBucketsLaneSlicing(unittest.TestCase):
                 )
                 for blob, want in zip(blobs, expected, strict=True):
                     self.assertEqual(band_buckets(blob, num_perm, bands, rows), want)
+        self.assertEqual(judged_shapes, 3, f"judged {judged_shapes} shapes, want 3")
 
 
 class TestOptimalParamLaneWinner(unittest.TestCase):
@@ -2136,12 +2148,15 @@ class TestOptimalParamLaneWinner(unittest.TestCase):
             (0.8, 16, 1.0, 0.0),
             (0.5, 128, 0.0, 0.0),
         )
+        judged = 0
         for threshold, num_perm, w_fp, w_fn in cases:
+            judged += 1
             with self.subTest(threshold=threshold, num_perm=num_perm, weights=(w_fp, w_fn)):
                 self.assertEqual(
                     optimal_param(threshold, num_perm, w_fp, w_fn),
                     scalar_best(threshold, num_perm, w_fp, w_fn),
                 )
+        self.assertEqual(judged, 7, f"judged {judged} optimal-param cases, want 7")
         self.assertEqual(optimal_param(0.1406, 128, 0.5, 0.5), (59, 2))
         self.assertEqual(optimal_param(0.1406009, 128, 0.5, 0.5), (58, 2))
         self.assertEqual(optimal_param(0.5, 128, 0.0, 0.0), (1, 1))
