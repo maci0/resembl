@@ -1381,16 +1381,21 @@ class TestDocumentedRegistersNormalize(unittest.TestCase):
             names.update(f"{lo_prefix}{value}" for value in range(lo, hi + 1))
         self.assertIn("sp", names)
         # Endpoint-only extraction once found 29 names; the ranges the
-        # doc actually promises cover far more.  Pin a floor so a
-        # future doc rewording that shrinks the extracted set cannot
-        # pass having tested only a handful of registers.
-        self.assertGreater(len(names), 100)
+        # doc actually promises cover far more.  Pin the exact count,
+        # not a floor, and the judged count against that same literal:
+        # a floor of 100 passed a rewording that shrank the set to
+        # 101 names (dropping ~108 promised registers silently), and
+        # ``judged == len(names)`` derived the expected count from the
+        # extraction itself, so it could never fail.  A doc change
+        # that adds registers must move this literal in the same
+        # change, as every other judged-table pin in this suite does.
+        self.assertEqual(len(names), 209, f"extracted {len(names)} registers, want 209")
         judged = 0
         for name in sorted(names):
             judged += 1
             with self.subTest(register=name):
                 self.assertEqual(code_tokenize(f"mov {name}, r0"), ["MOV", "REG", "REG"])
-        self.assertEqual(judged, len(names))
+        self.assertEqual(judged, 209, f"judged {judged} registers, want 209 (table truncated?)")
 
 
 class TestCfgDuplicateEdge(unittest.TestCase):

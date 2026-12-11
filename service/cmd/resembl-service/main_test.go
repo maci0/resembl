@@ -372,9 +372,19 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 	// Vacuity guard: a truncated builds table would judge fewer
 	// builds and pass, letting a wide-level timing the gate never
 	// checked merge as the shipped level. Pin bins (one per named
-	// case) against the shipped + simd + wide-level cases above.
-	if len(bins) != 2+len(wideLevels) {
-		t.Fatalf("judged %d instruction-set builds, want %d (table truncated?)", len(bins), 2+len(wideLevels))
+	// case) against a literal count, not 2+len(wideLevels): deriving
+	// the expected count from the wideLevels table itself passed a
+	// table truncated to fewer wide levels (deleting "v4" shrank the
+	// expected count with the actual one). amd64 judges shipped +
+	// simd + v2/v3/v4 = 5; arm64 judges shipped + simd + v8.2/v9.0 = 4.
+	wantBuilds := 2 + len(wideLevels)
+	if level == "GOAMD64" {
+		wantBuilds = 5
+	} else if level == "GOARM64" {
+		wantBuilds = 4
+	}
+	if len(bins) != wantBuilds {
+		t.Fatalf("judged %d instruction-set builds, want %d (table truncated?)", len(bins), wantBuilds)
 	}
 }
 
