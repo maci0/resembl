@@ -23,7 +23,7 @@ def package_modules() -> set[str]:
     ``__init__`` and ``__main__`` are the package itself and the ``python -m``
     shim, not names a caller reaches as ``resembl.<name>``.
     """
-    return {path.stem for path in PACKAGE_DIR.glob("*.py")} - {"__init__", "__main__"}
+    return {path.stem for path in PACKAGE_DIR.glob("*.py") if not path.stem.startswith("_")}
 
 
 class TestExportSurface(unittest.TestCase):

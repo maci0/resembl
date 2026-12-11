@@ -580,6 +580,107 @@ class TestReindexWrites(BaseDBTest):
             "banded run submitted fewer than 2 batches; pool path never ran",
         )
 
+    def test_banded_reindex_fewer_rows_than_bands_runs_every_job_once(self):
+        """Banded output equals one-thread bytes with fewer rows than bands.
+
+        Three stale rows at ``batch_size=2, jobs=8`` fan out to two
+        bands (rows 0-1, row 2) across eight workers: every batch must
+        be submitted exactly once, no worker may run an empty or
+        duplicate band, and every destination -- pre-filled with noise
+        so an unwritten row shows -- must be healed to the sequential
+        bytes.  An inline counting executor records each submitted
+        batch's first code, so a dropped tail batch, a band starting
+        one row late, or a replayed first batch fails on the recorded
+        jobs even before the byte comparison.  ``num_reindexed`` must
+        count each row once.
+        """
+        import json
+        from unittest.mock import patch
+
+        from sqlalchemy import text as _sql_text
+        from sqlalchemy.orm import Session as _OrmSession
+
+        from resembl.scoring import code_create_minhash, minhash_pack
+
+        codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(3)]
+        prepared = [require_value(snippet_prepare(f"fn_{i}", c, 3)) for i, c in enumerate(codes)]
+        expected = {cs: minhash_pack(code_create_minhash(code)) for cs, _n, code, _mh in prepared}
+        noise = dict.fromkeys(expected, b"noise-not-a-fingerprint")
+        for cs, name, code, _mh in prepared:
+            _OrmSession.execute(
+                self.session,
+                _sql_text(
+                    "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+                    "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+                ),
+                {
+                    "checksum": cs,
+                    "names": json.dumps([name]),
+                    "code": code,
+                    "minhash": noise[cs],
+                    "tags": "[]",
+                    "collection": None,
+                },
+            )
+        self.session.commit()
+
+        self.assertNotIn("error", db_reindex(self.session, jobs=1, batch_size=2))
+        self.session.expire_all()
+        sequential = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+        self.assertEqual(sequential, expected)
+
+        for cs in expected:
+            _OrmSession.execute(
+                self.session,
+                _sql_text("UPDATE snippet SET minhash = :minhash WHERE checksum = :checksum"),
+                {"checksum": cs, "minhash": noise[cs]},
+            )
+        self.session.commit()
+
+        from concurrent.futures import Future as _Future
+        from concurrent.futures import ThreadPoolExecutor as _InlineReal
+
+        submitted: list[tuple[str, ...]] = []
+
+        class _OnceExecutor(_InlineReal):
+            def __init__(self, *args, **kwargs):
+                kwargs.pop("mp_context", None)
+                super().__init__(*args, **kwargs)
+
+            # pylint: disable=arguments-differ
+            def submit(self, fn, *args, **kwargs):
+                # ``db_reindex`` submits ``_reindex_prepare`` with one
+                # ``(codes, ngram, perm)`` tuple; record the batch's
+                # codes so a drop/replay shows as a missing/extra job.
+                batch_codes = args[0][0] if args else ()
+                submitted.append(tuple(batch_codes))
+                fut = _Future()
+                try:
+                    fut.set_result(fn(*args, **kwargs))
+                except BaseException as exc:  # re-raised by result()
+                    fut.set_exception(exc)
+                return fut
+
+            # pylint: enable=arguments-differ
+
+        with (
+            patch("concurrent.futures.ProcessPoolExecutor", _OnceExecutor),
+            self.assertNoLogs("resembl.core", level="WARNING"),
+        ):
+            result = db_reindex(self.session, batch_size=2, jobs=8)
+        self.assertNotIn("error", result)
+        self.assertEqual(result["num_reindexed"], 3)
+        # Every job exactly once: 3 rows at batch_size=2 is two bands;
+        # their code tuples partition the corpus with no overlap.
+        self.assertEqual(len(submitted), 2, f"expected 2 band jobs, got {len(submitted)}")
+        flat = [code for batch in submitted for code in batch]
+        self.assertEqual(sorted(flat), sorted(codes))
+        self.assertEqual(len(flat), len(set(flat)), "a row ran in two bands")
+        self.session.expire_all()
+        banded = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+        self.assertEqual(banded, sequential)
+        self.assertEqual(banded, expected)
+
 
 class TestIndexSyncAtomicity(unittest.TestCase):
     """A snippet and its LSH bucket rows become visible in the same commit.

@@ -714,6 +714,96 @@ class TestBatchJaccardBitParity(unittest.TestCase):
                     [struct.pack(">d", 1.0)],
                 )
 
+    def test_batch_matches_scalar_bits_at_width_edges_and_fallback(self):
+        """Batch lanes equal scalar at width edges; non-packed hands back.
+
+        Widths 2 (packed floor), 8/16 (register widths), 128 (default)
+        and 4096 (cap) pin the int64 count/divide at every lane width
+        the packed form accepts; chunk sizes at/above the candidate
+        count and one leaving a short final batch pin the tail.  Raw
+        float64 bits (sign of zero included) are compared, never ``==``.
+
+        The scalar fallback branch (a non-packed blob in the list or
+        as the query) must raise exactly what scalar
+        ``minhash_jaccard`` raises for that pair -- never a lane from
+        the vectorized pass, and never a different error type.  A
+        mixed list proves the fallback is per-pair: the packed lane
+        before the bad one still scores, the bad lane raises.
+        """
+        from resembl.models import minhash_jaccard, minhash_jaccard_batch
+        from resembl.scoring import MINHASH_MAGIC, code_create_minhash_batch
+
+        def pack(values: list[int]) -> bytes:
+            return (
+                MINHASH_MAGIC
+                + struct.pack(">I", len(values))
+                + struct.pack(">" + "I" * len(values), *values)
+            )
+
+        def bits(values: list[float]) -> list[bytes]:
+            return [struct.pack(">d", value) for value in values]
+
+        rng = random.Random(4096)
+        for num_perm in (2, 8, 16, 128, 4096):
+            with self.subTest(num_perm=num_perm):
+                query_values = [rng.randrange(1 << 32) for _ in range(num_perm)]
+                query = pack(query_values)
+                # Zero-match lane differs from the query in every lane;
+                # the one-match lane differs in all but the last.
+                zero = pack([(value + 1) % (1 << 32) for value in query_values])
+                one_off = list(query_values)
+                one_off[-1] = (one_off[-1] + 1) % (1 << 32)
+                candidates = [query, zero, pack(one_off)]
+                expected = [minhash_jaccard(query, blob) for blob in candidates]
+                # Non-vacuity at every width: self, zero and interior lanes.
+                self.assertEqual(expected[0], 1.0)
+                self.assertEqual(expected[1], 0.0)
+                self.assertTrue(any(0.0 < value < 1.0 for value in expected))
+                for chunk_size in (1, 2, 3, 50_000):
+                    with self.subTest(chunk_size=chunk_size):
+                        batch = minhash_jaccard_batch(query, candidates, chunk_size=chunk_size)
+                        self.assertEqual(len(batch), len(candidates))
+                        self.assertEqual(bits(batch), bits(expected))
+                # The pooled worker's batch form (``_reindex_prepare``
+                # folds it per band) must pack byte-identically to
+                # scalar ``code_create_minhash`` lanes, in order, at
+                # this width -- including the empty-code sentinel lane.
+                codes = ["MOV EAX, 1\nRET", "CPUID\nRET", ""]
+                batched = code_create_minhash_batch(codes, num_perm=num_perm)
+                scalar = [code_create_minhash(code, num_perm=num_perm) for code in codes]
+                self.assertEqual(len(batched), len(codes))
+                for lane, (got, want) in enumerate(zip(batched, scalar, strict=True)):
+                    self.assertEqual(
+                        got.digest().tolist(),
+                        want.digest().tolist(),
+                        f"num_perm={num_perm} lane={lane}: batch digest diverged from scalar",
+                    )
+
+        # Scalar fallback: a non-packed candidate (legacy pickle bytes)
+        # raises the scalar error, whether alone or after a packed lane.
+        import pickle
+
+        from resembl.models import minhash_new
+
+        legacy_obj = minhash_new(4)
+        legacy_obj.update(b"legacy")
+        legacy = pickle.dumps(legacy_obj)
+        query = pack([1, 2, 3, 4])
+        good = pack([1, 2, 3, 5])
+        with self.assertRaises(ValueError):
+            minhash_jaccard(query, legacy)
+        with self.assertRaises(ValueError):
+            minhash_jaccard_batch(query, [legacy])
+        with self.assertRaises(ValueError):
+            minhash_jaccard_batch(query, [good, legacy])
+        with self.assertRaises(ValueError):
+            minhash_jaccard_batch(legacy, [query])
+        # The packed lane ahead of the bad one scores identically alone.
+        self.assertEqual(
+            bits(minhash_jaccard_batch(query, [good])),
+            bits([minhash_jaccard(query, good)]),
+        )
+
 
 class TestDbUrlMask(unittest.TestCase):
     """db_url_mask hides credentials before URLs reach output/messages."""
