@@ -237,3 +237,42 @@ func TestRecordDurationSumsExactNanoseconds(t *testing.T) {
 		t.Fatalf("float-only sum missing from render:\n%s", out)
 	}
 }
+
+// TestRecordLargeFloatSaturatesNsSum pins the float-to-nanoseconds
+// conversion in record: a finite sample above MaxInt64 ns (e.g.
+// MaxFloat64 seconds) must saturate at MaxInt64, not convert to
+// MinInt64 -- Go's out-of-range float-to-int result is
+// implementation-specific, and MinInt64 seeded the ns total that
+// appendDurationSeconds guarantees is >= 0, rendering a negative
+// sum and permanently poisoning later totals for the series.
+func TestRecordLargeFloatSaturatesNsSum(t *testing.T) {
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	key := [2]string{"/v1/find", "2xx"}
+	m.record("/v1/find", 200, math.MaxFloat64)
+	if got := m.sumsNs[key]; got != math.MaxInt64 {
+		t.Fatalf("MaxFloat64 seconds ns sum = %d, want saturation at %d", got, int64(math.MaxInt64))
+	}
+	m.record("/v1/find", 200, 0.001)
+	if got := m.sumsNs[key]; got != math.MaxInt64 {
+		t.Fatalf("ns sum after ordinary sample = %d, want saturated %d", got, int64(math.MaxInt64))
+	}
+	if out := m.render(); !strings.Contains(out, "9223372036.854775") || strings.Contains(out, "-9223372036") {
+		t.Fatalf("saturated render must spell MaxInt64 ns, not a negative:\n%s", out)
+	}
+	m2 := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	m2.record("/v1/find", 200, -5)
+	m2.record("/v1/find", 200, math.NaN())
+	if _, ok := m2.sumsNs[key]; ok {
+		t.Fatalf("refused samples seeded sumsNs: %v", m2.sumsNs[key])
+	}
+}

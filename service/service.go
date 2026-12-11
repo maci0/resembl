@@ -388,7 +388,26 @@ func (m *serviceMetrics) recordBusy() {
 }
 
 func (m *serviceMetrics) record(path string, status int, seconds float64) {
-	m.recordSample(path, status, seconds, 0, false)
+	// Convert the float sample to integer nanoseconds with bounds
+	// checked before the cast: Go defines an out-of-range float-to-int
+	// conversion as implementation-specific (on amd64 it yields
+	// MinInt64), so a finite sample above ~292 years (e.g. MaxFloat64)
+	// would seed sumsNs with MinInt64 and permanently poison every
+	// later total for the series -- appendDurationSeconds guarantees
+	// ns >= 0, and a negative total both breaks that proof and renders
+	// a negative duration sum. Saturate at MaxInt64 instead, the same
+	// cap recordSample applies to accumulated totals and the Python
+	// server applies to its float ceiling. Sub-microsecond remainders
+	// truncate, matching appendDurationSeconds rendering.
+	ns := int64(0)
+	if seconds > 0 {
+		if scaled := seconds * 1e9; scaled >= 9223372036854775807.0 {
+			ns = math.MaxInt64
+		} else {
+			ns = int64(scaled)
+		}
+	}
+	m.recordSample(path, status, seconds, ns, true)
 }
 
 // recordDuration is the clock path: it records an elapsed
