@@ -270,6 +270,8 @@ class MinHash:
             mine = self.hashvalues.copy()
         with other._lock:  # pylint: disable=protected-access
             theirs = other.hashvalues.copy()
+        if len(mine) == 0:
+            raise ValueError("Cannot compute Jaccard with no permutation functions")
         return float(np.count_nonzero(mine == theirs)) / float(len(mine))
 
     def __len__(self) -> int:

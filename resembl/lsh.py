@@ -811,8 +811,14 @@ def band_buckets(packed: bytes, num_perm: int, b: int, r: int) -> list[str]:
     # ``True`` is ``1`` to every comparison and slice below, so a boolean
     # banding would silently band as one band/row instead of failing like
     # the ``2.5`` float the slice arithmetic already refuses.
-    if isinstance(b, bool) or isinstance(r, bool) or isinstance(num_perm, bool):
-        raise ValueError("Corrupt banding: banding parameters must be integers, not booleans.")
+    if (
+        isinstance(b, bool)
+        or isinstance(r, bool)
+        or isinstance(num_perm, bool)
+        or not isinstance(b, int)
+        or not isinstance(r, int)
+    ):
+        raise ValueError("Corrupt banding: banding parameters must be integers.")
     # The last band must fit inside the fingerprint.  Slicing past the end of
     # the blob yields a short — or empty — slice, whose hex key no longer
     # identifies the band: every over-long band would share the key "", so
