@@ -121,23 +121,34 @@ var shippedAtomic atomic.Bool
 // and String: each had its own sync.Once but both called
 // ReadBuildInfo, so the embedded build-info block was parsed twice
 // (once per entry point) on first use. Build settings are immutable
-// after process start, so a single shared read serves both.
+// after process start, so a single shared read serves both. The pair
+// is one atomic snapshot, not two atomics: storing value and ok in
+// separate atomics let a reader interleave between the stores and
+// observe a torn (info, ok) pair — (nil, true) or (info, false) —
+// and a future unlocked fast-path read would act on that torn pair
+// (naming an unreadable build shipped, or dropping a readable one).
+// One pointer whose pointee carries ok makes the pair atomic.
 func readBuildInfo() (*debug.BuildInfo, bool) {
 	buildInfoOnce.Do(func() {
 		v, ok := debug.ReadBuildInfo()
-		buildInfoValue.Store(v)
-		buildInfoOK.Store(ok)
+		buildInfoSnapshot.Store(&buildInfoReading{info: v, ok: ok})
 	})
-	return buildInfoValue.Load(), buildInfoOK.Load()
+	snap := buildInfoSnapshot.Load()
+	return snap.info, snap.ok
+}
+
+type buildInfoReading struct {
+	info *debug.BuildInfo
+	ok   bool
 }
 
 var (
 	buildInfoOnce sync.Once
-	// Value is nil exactly when OK is false, so callers guard on ok
-	// (or nil) before dereferencing Settings/Main. Atomics make the
-	// Once publication explicit for any future unlocked read.
-	buildInfoValue atomic.Pointer[debug.BuildInfo]
-	buildInfoOK    atomic.Bool
+	// info is nil exactly when ok is false, so callers guard on ok
+	// (or nil) before dereferencing Settings/Main. The atomic makes
+	// the Once publication explicit for any future unlocked read,
+	// and the single pointee makes (info, ok) one snapshot.
+	buildInfoSnapshot atomic.Pointer[buildInfoReading]
 )
 
 // shippedVerdict is the single shipped-mode rule: race, unreadable

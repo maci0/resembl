@@ -96,6 +96,49 @@ func TestResponseOrphanWriterAfterReturn(t *testing.T) {
 	}
 }
 
+// TestResponseRetainedHeaderMapOrphan pins the retained-map seal: a
+// handler that stashes the map Header() returned, latches its status
+// with Write, and leaves a goroutine spinning on the retained map
+// must not race Handle's post-ServeHTTP snapshot — the orphan's
+// writes land on the dropped guarded clone, never the recorder map
+// Handle copies. Gated on latch-before-spin deterministically (the
+// Write precedes the release), so under -race only the guarded
+// clone keeps this clean; handing out the recorder's own map raced
+// here (concurrent map iteration and mapassign on the recorder map).
+func TestResponseRetainedHeaderMapOrphan(t *testing.T) {
+	for iter := 0; iter < 200; iter++ {
+		var wg sync.WaitGroup
+		wg.Add(1)
+		release := make(chan struct{})
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hdr := w.Header()
+			hdr.Set("X-Line", "early")
+			go func() {
+				defer wg.Done()
+				<-release
+				for i := 0; i < 200; i++ {
+					hdr.Set("X-Late", "late")
+				}
+			}()
+			if _, err := w.Write([]byte("x")); err != nil {
+				t.Errorf("write: %v", err)
+			}
+			close(release)
+		})
+		out, err := Handle(context.Background(), h, event(http.MethodGet, "/x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		if _, late := out.Headers["X-Late"]; late {
+			t.Fatalf("retained-map header leaked into response: %v", out.Headers)
+		}
+		if got := out.Headers["X-Line"]; got != "early" {
+			t.Fatalf("X-Line=%q want early (headers=%v)", got, out.Headers)
+		}
+	}
+}
+
 // TestSealedRecorderRefusesLateWrites pins the seal on the body and
 // status, not only the header map: after ServeHTTP returns, an
 // orphan writer's late Write must not grow the frozen body (whose

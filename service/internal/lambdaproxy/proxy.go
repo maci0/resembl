@@ -56,21 +56,41 @@ var (
 // write. mu serializes status/body writes so such a handler cannot
 // tear the recorder under -race or lose the overflow flag; it is
 // held only for the in-memory append, never across handler code
-// (Handle calls ServeHTTP outside mu). The header map, by contrast,
-// is the live map net/http requires Header() to return: concurrent
-// map mutation from helper goroutines is the caller's
-// synchronization duty (as with httptest.ResponseRecorder), so
-// Handle seals the recorder when ServeHTTP returns — a handler that
-// spawns a writer and returns without joining it, then touches
-// Header(), mutates a frozen copy whose writes land nowhere, and
-// its late Write/WriteHeader/Flush are refused or ignored, so
-// neither can tear Handle's snapshot under -race nor grow the
-// body the snapshot length names. Flush is a no-op
-// (headers cannot be sent early in API Gateway), and Unwrap is
-// deliberately absent: there is no underlying writer to flush.
+// (Handle calls ServeHTTP outside mu). Header() returns a guarded
+// clone (live); the recorder-owned map (header) is the only map
+// Handle reads, refreshed from the clone at every WriteHeader,
+// Write and Flush while ServeHTTP runs (see mergeLiveLocked) —
+// the points net/http sends headers — so headers set before those
+// calls ship exactly as they did when the live map was handed out.
+// Once the final status latches, the clone is dropped and never
+// read again, and the seal takes no merge: a handler that retained
+// the clone (or left a goroutine mutating it) past that point
+// writes a map Handle no longer reads. That matters because
+// handing out the recorder's own map raced Handle's post-ServeHTTP
+// snapshot with unsynchronized map writes no lock of ours could
+// serialize (go test -race: concurrent map iteration and
+// mapassign), and a retained-clone orphan that never quiesces
+// cannot be merged safely at seal at all. The one seal merge that
+// remains — a handler that never latched a status, so its headers
+// were never published — runs in the handler-contract window the
+// merge-at-latch reads already run in (handler goroutines must
+// synchronize their clone writes, as with httptest.ResponseRecorder);
+// an orphan spinning on a retained clone through a never-latching
+// handler breaches that contract and races the seal merge exactly
+// as it races a concurrent handler's own merge. A post-seal
+// Header() returns a throwaway.
+// Concurrent mutation of the clone itself while ServeHTTP runs
+// stays the handler's duty (as with httptest.ResponseRecorder):
+// merges read it. Seal also refuses late Write/WriteHeader/Flush,
+// so neither path can tear Handle's snapshot under -race nor grow
+// the body the snapshot length names. Flush is a no-op beyond the
+// merge and status latch (headers cannot be sent early in API
+// Gateway), and Unwrap is deliberately absent: there is no
+// underlying writer to flush.
 type response struct {
 	mu          sync.Mutex
 	header      http.Header
+	live        http.Header
 	status      int
 	body        bytes.Buffer
 	overflow    bool
@@ -89,19 +109,53 @@ var errResponseOverflow = errors.New("response too large")
 
 // Header returns the live header map, as net/http requires: handlers
 // mutate it directly between WriteHeader calls, without going through
-// Write. Callers must not retain it past ServeHTTP. While ServeHTTP
-// runs, concurrent Header() mutation from helper goroutines is the
-// handler's own synchronization duty (httptest.ResponseRecorder has
-// the same contract); after ServeHTTP returns, Handle seals the
-// recorder and Header() returns a throwaway map, so a goroutine the
-// handler forgot to join can neither tear the snapshot nor race it.
+// Write. The returned map is a guarded clone (see response): the
+// recorder's own map is never handed out, so no retained map can race
+// Handle's snapshot. Writes to the clone publish into the recorder
+// at each WriteHeader/Write/Flush while ServeHTTP runs; once the
+// final status latches the clone is dropped, and a handler retaining
+// it past ServeHTTP mutates a map Handle never reads again. Callers
+// must still not retain it past ServeHTTP, and concurrent mutation
+// of the clone by the handler's own goroutines is the handler's
+// synchronization duty (httptest.ResponseRecorder has the same
+// contract): publishes read it. After ServeHTTP returns, Handle
+// seals the recorder and Header() returns a throwaway map, so a
+// goroutine the handler forgot to join can neither tear the snapshot
+// nor race it — through a fresh Header() call or through a map
+// retained from before the seal.
 func (r *response) Header() http.Header {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.sealed {
 		return make(http.Header)
 	}
-	return r.header
+	if r.live == nil {
+		r.live = r.header.Clone()
+	}
+	return r.live
+}
+
+// mergeLiveLocked publishes the guarded clone Header() handed out
+// into the recorder-owned map and drops the clone, so the next
+// Header() clones fresh from published state. Caller holds mu and
+// calls it only while ServeHTTP runs (WriteHeader/Write/Flush),
+// plus once at seal for a handler that never latched (its headers
+// were never published — see Handle): the merge reads the clone
+// the handler may still hold, which is the handler's own
+// synchronization duty while it runs (as with
+// httptest.ResponseRecorder). Once the final status latches the
+// clone is dropped here and never read again — Handle's seal takes
+// no merge on that path — so a retained-clone orphan, however
+// long it spins, can neither race nor leak into the snapshot; it
+// writes a dropped map. Handle reads only r.header thereafter.
+func (r *response) mergeLiveLocked() {
+	if r.live == nil {
+		return
+	}
+	for k, vs := range r.live {
+		r.header[k] = append([]string(nil), vs...)
+	}
+	r.live = nil
 }
 
 // Flush implements http.Flusher as a no-op so a handler that probes
@@ -116,6 +170,10 @@ func (r *response) Flush() {
 	if r.sealed {
 		return
 	}
+	// Merge the guarded clone first: headers set before a flush must
+	// be in the recorder map when Handle snapshots, exactly as
+	// writes to the live map were before the clone guarded it.
+	r.mergeLiveLocked()
 	// An interim 1xx does not finalize the response in net/http, so a
 	// Flush after one must not latch the implicit 200 over the final
 	// status the handler writes next. Flush with nothing written at
@@ -132,6 +190,13 @@ func (r *response) WriteHeader(status int) {
 	if r.sealed {
 		return
 	}
+	// Merge before the latch (and before the interim return below, so
+	// headers set before an interim 1xx are not stranded in the clone
+	// if the handler never flushes or writes again): the recorder map
+	// is the only map Handle reads, and net/http sends headers with
+	// the first final status, so a header set after WriteHeader must
+	// not reach it — merging here and dropping the clone pins that.
+	r.mergeLiveLocked()
 	// Interim 1xx (100-199 except 101) does not latch a final status
 	// in net/http: WriteHeader(103) then WriteHeader(201) answers
 	// 201 there. 101 is terminal there, so it latches here and the
@@ -155,6 +220,11 @@ func (r *response) Write(p []byte) (int, error) {
 	if r.sealed {
 		return 0, errResponseOverflow
 	}
+	// Merge before the implicit-200 latch and the overflow verdict:
+	// headers set before the first body write ship with it in
+	// net/http, and an overflowing write answers the envelope without
+	// reading headers, so merging here loses nothing either way.
+	r.mergeLiveLocked()
 	if !r.wroteHeader {
 		r.wroteHeader = true
 		r.status = http.StatusOK
@@ -366,19 +436,33 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// Snapshot under mu: a handler that spawned a writer goroutine
 	// and returned without joining it (a contract violation, but
 	// reachable with fan-out helpers) must not race Handle's reads
-	// of status/body/header here. The header values copy below so
-	// the encoding never aliases the recorder's live map; the body
+	// of status/body/header here. Every WriteHeader/Write/Flush
+	// already published the guarded clone while ServeHTTP ran, and
+	// once the final status latched the clone was dropped —
+	// re-reading a retained clone here would race a never-quiescing
+	// orphan (see response). Headers set after the latch were
+	// already unreachable on a real net/http server, so the
+	// recorder-owned map this snapshot copies (header values copied
+	// for the refusals' skip below) carries exactly what shipped.
+	// The one exception is a handler that never latched a status
+	// (headers only, no Write/WriteHeader/Flush): its clone was
+	// never published, so the seal merge below folds it in — in the
+	// handler-contract window (orphan clone writes are the handler's
+	// synchronization duty, response) — and drops it. The body
 	// encodes from the sealed buffer under mu further down (see the
 	// no-copy note there). Latching the default status happens
 	// inside the lock, replacing the old unlocked `if !wroteHeader`.
-	// A refused overflow answers with the pre-marshalled envelope, so
-	// no snapshot copy is made for it; a HEAD invocation still needs
-	// its body length, but encodes nothing (below).
+	// A refused overflow answers with the pre-marshalled envelope,
+	// so no snapshot copy is made for it; a HEAD invocation still
+	// needs its body length, but encodes nothing (below).
 	w.mu.Lock()
 	w.sealed = true
 	if !w.wroteHeader {
+		w.mergeLiveLocked()
 		w.wroteHeader = true
 		w.status = http.StatusOK
+	} else {
+		w.live = nil
 	}
 	status, overflow := w.status, w.overflow
 	// No body snapshot copy: the recorder is sealed above and local
@@ -387,20 +471,24 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// snapshot made here was dropped on the floor for every
 	// non-overflow, non-HEAD reply -- up to maxResponse (4 MiB) of
 	// memcpy plus allocation per invocation, duplicating the encode
-	// buffer's work. Header values still copy below: they alias the
-	// live map a late goroutine could mutate through a retained
-	// slice, unlike the body bytes nothing else references.
+	// buffer's work. Header values still copy below from the
+	// recorder-owned map: the copy is what lets overflow and invalid
+	// statuses skip it entirely, and that map is Handle's alone
+	// (above), unlike the body bytes nothing else references.
 	// overflow never reaches the encode: bad() answers it above.
 	bodyLen := w.body.Len()
+	w.mu.Unlock()
 	// Overflow answers with the pre-marshalled envelope and never
 	// reads the headers, so no snapshot copy is made for it (the
 	// copy below was dropped for every overflow reply -- one map
 	// plus one slice per header value, paid only to be discarded).
 	// The invalid-status refusal further down takes the same path:
 	// it also answers bad() without reading headerCopy, so the copy
-	// is deferred until both refusals are past. A headerless
-	// invocation also skips the map: a nil http.Header reads as
-	// empty for range and Get, the only uses below.
+	// is deferred until both refusals are past -- and runs outside
+	// mu on the sealed recorder-owned map, which no retained clone
+	// can reach. A headerless invocation also skips the map: a nil
+	// http.Header reads as empty for range and Get, the only uses
+	// below.
 	var headerCopy http.Header
 	if !overflow && status >= 200 && status <= 599 && len(w.header) > 0 {
 		headerCopy = make(http.Header, len(w.header))
@@ -408,7 +496,6 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 			headerCopy[k] = append([]string(nil), vs...)
 		}
 	}
-	w.mu.Unlock()
 	if overflow {
 		return bad(http.StatusBadGateway)
 	}
