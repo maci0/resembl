@@ -68,6 +68,73 @@ class _SelectCounts(dict):
         with self._lock:
             return super().__len__()
 
+    # Every remaining dict entry point must take the same lock: a
+    # caller reaching counts through ``in``, comparison, ``repr``,
+    # ``copy`` or the mutators (``counts["select"] = ...``,
+    # ``setdefault``/``pop``/``update``/``clear``) otherwise reads or
+    # writes unlocked against the listener's locked increment --
+    # a torn snapshot on a free-threaded build and a verdict taken
+    # mid-increment under the GIL. The listener itself uses
+    # ``dict.__setitem__`` directly (already under the lock), so
+    # these wrappers do not deadlock it. ``__eq__``/``__ne__`` compare
+    # against a snapshot taken under the lock.
+    def __contains__(self, key: object) -> bool:
+        with self._lock:
+            return super().__contains__(key)  # type: ignore[arg-type]
+
+    def __setitem__(self, key: str, value: int) -> None:
+        with self._lock:
+            super().__setitem__(key, value)
+
+    def __delitem__(self, key: str) -> None:
+        with self._lock:
+            super().__delitem__(key)
+
+    def __eq__(self, other: object) -> bool:
+        if other is self:
+            return True
+        # Snapshot a peer before taking our own lock: converting it
+        # under our lock would deadlock on ``peer == self`` from two
+        # threads (inverted acquisition order) and on ``self == self``.
+        if isinstance(other, _SelectCounts):
+            other = other.copy()
+        with self._lock:
+            return super().__eq__(other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self.__eq__(other)
+
+    def __repr__(self) -> str:
+        with self._lock:
+            return super().__repr__()
+
+    def __str__(self) -> str:
+        return self.__repr__()
+
+    def copy(self) -> dict:  # type: ignore[override]
+        with self._lock:
+            return dict(super().items())
+
+    def setdefault(self, key: str, default: int | None = None) -> int | None:  # type: ignore[override]
+        with self._lock:
+            return super().setdefault(key, default)  # type: ignore[arg-type]
+
+    def pop(self, key: object, *args: object) -> int:  # type: ignore[override]
+        with self._lock:
+            return super().pop(key, *args)  # type: ignore[arg-type]
+
+    def popitem(self):  # type: ignore[override]
+        with self._lock:
+            return super().popitem()
+
+    def update(self, *args: object, **kwargs: int) -> None:  # type: ignore[override]
+        with self._lock:
+            super().update(*args, **kwargs)  # type: ignore[arg-type]
+
+    def clear(self) -> None:
+        with self._lock:
+            super().clear()
+
 
 @contextlib.contextmanager
 def counting_selects(engine) -> Generator[dict[str, int]]:

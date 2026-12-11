@@ -1278,6 +1278,79 @@ class TestCountingSelectsFreeze(unittest.TestCase):
             if worker_errors:
                 raise worker_errors[0]
 
+    def test_every_dict_path_takes_the_counter_lock(self):
+        """No dict entry point bypasses ``counts_lock``.
+
+        The listener increments under the lock; a verdict read through
+        ``in``/``==``/``repr``/``copy`` or a write through
+        ``counts["select"] = ...``/``setdefault``/``pop``/``update``/
+        ``clear`` must take the same lock, or it races the increment
+        (torn snapshot free-threaded, mid-increment verdict under the
+        GIL). Holding the lock from this thread makes every unlocked
+        path block, so each operation runs in a worker joined with a
+        timeout: a path that skips the lock finishes while the lock
+        is held and fails, a deadlock fails on the join timeout.
+        """
+        import threading
+
+        from tests import counting_selects as _counting_selects
+
+        engine = create_engine("sqlite:///:memory:")
+        try:
+            SQLModel.metadata.create_all(engine)
+            with _counting_selects(engine) as counts:
+                operations = [
+                    ("contains", lambda: "select" in counts),
+                    # pylint: disable-next=use-implicit-booleaness-not-comparison
+                    ("eq", lambda: counts == {}),
+                    # pylint: disable-next=use-implicit-booleaness-not-comparison
+                    ("ne", lambda: counts != {}),
+                    ("repr", lambda: repr(counts)),
+                    ("str", lambda: str(counts)),
+                    ("copy", counts.copy),
+                    ("setitem", lambda: counts.__setitem__("select", 1)),
+                    ("setdefault", lambda: counts.setdefault("select", 0)),
+                    ("update", lambda: counts.update({"select": 1})),
+                    ("pop", lambda: counts.pop("missing", -1)),
+                    ("popitem", counts.popitem),
+                    ("delitem", lambda: counts.__delitem__("select")),
+                    ("clear", counts.clear),
+                ]
+                for name, operation in operations:
+                    counts["select"] = 1
+                    counts_lock = counts._lock  # ty: ignore[missing-attribute]
+                    finished = threading.Event()
+                    errors: list[BaseException] = []
+
+                    def probe(  # pylint: disable=dangerous-default-value
+                        _operation=operation, _finished=finished, _errors=errors
+                    ):
+                        try:
+                            _operation()
+                        except BaseException as exc:
+                            _errors.append(exc)
+                        finally:
+                            _finished.set()
+
+                    worker = threading.Thread(target=probe, daemon=True)
+                    try:
+                        with counts_lock:
+                            worker.start()
+                            blocked = not finished.wait(0.3)
+                        self.assertTrue(
+                            blocked,
+                            f"{name} bypassed counts_lock while the listener could increment",
+                        )
+                        worker.join(timeout=5)
+                        self.assertFalse(worker.is_alive(), f"{name} deadlocked on counts_lock")
+                        if errors and name != "popitem":
+                            raise errors[0]
+                    finally:
+                        if worker.is_alive():
+                            worker.join(timeout=5)
+        finally:
+            engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()
