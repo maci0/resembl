@@ -9,10 +9,14 @@ on:
     types: [opened, reopened, synchronize]
 
 # The drafter edits one shared draft release, so two runs finishing together
-# would race on the same release; the newer run wins and the older one is
-# dropped, as on the other workflows.
+# would race on the same release. Key the group on the workflow, not on
+# github.ref: a push to main (refs/heads/main) and a pull_request for the
+# same head (refs/pull/N/merge) carry different refs, so a ref-keyed group
+# serializes neither against the other and both can edit the draft at once.
+# One static group serializes every run; cancel-in-progress drops the
+# superseded run, as on the other workflows.
 concurrency:
-  group: release-drafter-${{ github.ref }}
+  group: release-drafter
   cancel-in-progress: true
 
 # The drafter edits the draft release on main and comments the changelog

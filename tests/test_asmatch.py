@@ -498,6 +498,7 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                 self.assertFalse(cleaned.is_set())
         self.assertTrue(cleaned.wait(timeout=30))
         worker.join(timeout=30)
+        self.assertFalse(worker.is_alive(), "clean worker never finished")
         self.assertEqual(errors, [])
         # The index really was wiped, once the rebuild slot was free.
         self.assertEqual(

@@ -131,3 +131,52 @@ func TestPinnedBatchResultsFollowQueryOrder(t *testing.T) {
 		t.Fatalf("batch entry 1 echo=%s single=%s, want both nop", batch.Results[1]["echo"], single)
 	}
 }
+
+// TestPinnedEngineConcurrentFindAndBatch pins that one PinnedSQLiteEngine
+// serves concurrent Find/FindBatch calls without corrupting the shared
+// pre-marshalled pin encodings: the Service dispatches handler goroutines
+// onto the one engine, and FindBatch reuses a per-call params map, so the
+// only shared state is read-only after construction. Under -race any write
+// to those slices (or a params map shared across calls) would report here.
+func TestPinnedEngineConcurrentFindAndBatch(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	var callsMu sync.Mutex
+	var calls int
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		callsMu.Lock()
+		calls++
+		callsMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"matches":[]}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workers = 8
+	const rounds = 10
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < rounds; j++ {
+				if _, err := engine.Find(context.Background(), json.RawMessage(`{"query":"ret"}`)); err != nil {
+					t.Errorf("Find: %v", err)
+					return
+				}
+				if _, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":["ret","nop"],"top_n":5}`)); err != nil {
+					t.Errorf("FindBatch: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	callsMu.Lock()
+	defer callsMu.Unlock()
+	if want := workers * rounds * 3; calls != want {
+		t.Fatalf("backend calls %d, want %d", calls, want)
+	}
+}

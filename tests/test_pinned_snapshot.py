@@ -97,6 +97,7 @@ def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monke
                 assert not errors, errors
             write()
             writer.dispose()
+            assert result, "pinned query produced no result"
             assert result[0]["index_sha256"] == expected
         request = urllib.request.Request(
             f"http://127.0.0.1:{httpd.server_address[1]}/find-pinned",
@@ -118,6 +119,7 @@ def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monke
         httpd.shutdown()
         httpd.server_close()
         thread.join(5)
+        assert not thread.is_alive(), "pinned query serve loop never finished"
         engine.dispose()
 
 
@@ -160,6 +162,7 @@ def test_pinned_query_executes_real_engine(tmp_path, monkeypatch):
         httpd.shutdown()
         httpd.server_close()
         thread.join(5)
+        assert not thread.is_alive(), "pinned query serve loop never finished"
         engine.dispose()
 
 
@@ -202,6 +205,7 @@ def test_pinned_query_rejects_other_process_generation(tmp_path, monkeypatch):
         httpd.shutdown()
         httpd.server_close()
         thread.join(5)
+        assert not thread.is_alive(), "pinned query serve loop never finished"
         engine.dispose()
 
 
@@ -246,6 +250,7 @@ def test_warm_restart_rejects_previous_generation(tmp_path, monkeypatch):
         second.shutdown()
         second.server_close()
         thread.join(5)
+        assert not thread.is_alive(), "pinned query serve loop never finished"
         engine.dispose()
 
 
@@ -368,6 +373,7 @@ def pinned_server_fixture(tmp_path, monkeypatch):
     httpd.shutdown()
     httpd.server_close()
     thread.join(5)
+    assert not thread.is_alive(), "pinned query serve loop never finished"
     engine.dispose()
 
 
