@@ -603,7 +603,7 @@ class MakefileShellTests(unittest.TestCase):
         if make is None:
             self.skipTest("make is required")
         text = _makefile_text()
-        self.assertIn("go test -race -count=1 -v ./...", text)
+        self.assertIn("go test -race -count=1 -v -json ./...", text)
         result = subprocess.run(
             [make, "-n", "service-test-one", "TEST=TestBoundaryAndLocalAdapter"],
             cwd=_ROOT,

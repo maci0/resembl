@@ -392,9 +392,18 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	@# -v names every test and its verdict in the CI log: without it an
 	@# env-gated test (RESEMBL_TEST_ENGINE_URL, a GOARCH this runner is not)
 	@# reads as a plain `ok` line, so a skip whose condition holds in every
-	@# gate is invisible. The same `-v` output is the per-test timing
-	@# record for this leg; no step saves it today.
-	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -race -count=1 -v ./...
+	@# gate is invisible. `-json` alongside it records every test event
+	@# (pass/fail/skip with elapsed) to build/junit-go.json, which
+	@# service.yml uploads `if: always()` like the Python junit timings,
+	@# so a cancelled gate still leaves per-test times to read. The run
+	@# is captured, saved, then replayed, so the verdict stays go test's
+	@# own on every shell (no pipefail, no PIPESTATUS) and a failure
+	@# still prints its full output before the target exits nonzero.
+	@mkdir -p build; \
+	out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -race -count=1 -v -json ./... 2>&1); status=$$?; \
+	printf '%s\n' "$$out" > build/junit-go.json; \
+	printf '%s\n' "$$out"; \
+	if [ "$$status" -ne 0 ]; then exit "$$status"; fi
 	@# Cross-compile every GOOS this tree names: `go vet ./...` above only
 	@# compiles the host GOOS, so a windows/js/wasip1-only file
 	@# (shutdown_windows.go, shutdown_other.go) could stop compiling and no
@@ -571,25 +580,27 @@ fuzz:  ## Fuzz every entry point for FUZZ_SECONDS, or one via FUZZER=<name> (ins
 # hygiene the commit gate enforces, then the static checks (cheap, fixable),
 # then the suite.
 check: sync  ## Run every check CI runs, plus the commit-gate file checks
-	$(MAKE) hygiene
-	$(MAKE) types
-	$(UV_RUN) ruff check .
-	$(UV_RUN) black --check .
-	$(UV_RUN) pylint resembl/ tests/ fuzzers/ benchmarks/
+	@trap 'status=$$?; \
+		if [ -z "$${RESEMBL_TEST_PG_URL:-}" ] || [ -z "$${RESEMBL_TEST_MYSQL_URL:-}" ]; then \
+			echo "note: the PostgreSQL and MySQL integration tests were skipped (unset"; \
+			echo "RESEMBL_TEST_PG_URL / RESEMBL_TEST_MYSQL_URL). CI runs them; '\''make db-test'\'' does too."; \
+		fi; \
+		if ! command -v go >/dev/null 2>&1; then \
+			echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
+			echo "(no go on PATH); CI'\''s service job runs the Go side."; \
+		elif ! go version 2>/dev/null | grep -Eq '\''go1\.(27|[3-9][0-9]|[0-9]{3})'\''; then \
+			echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
+			echo "(go on PATH is older than 1.27; see service/go.mod). CI'\''s service job runs the Go side."; \
+		fi; \
+		echo "note: the microbenchmarks in tests/test_bench.py are disabled in this run"; \
+		echo "(--benchmark-disable in pyproject.toml addopts); '\''make bench'\'' runs them."; \
+		exit $$status' EXIT; \
+	$(MAKE) hygiene; \
+	$(MAKE) types; \
+	$(UV_RUN) ruff check .; \
+	$(UV_RUN) black --check .; \
+	$(UV_RUN) pylint resembl/ tests/ fuzzers/ benchmarks/; \
 	$(MAKE) test
-	@if [ -z "$${RESEMBL_TEST_PG_URL:-}" ] || [ -z "$${RESEMBL_TEST_MYSQL_URL:-}" ]; then \
-		echo "note: the PostgreSQL and MySQL integration tests were skipped (unset"; \
-		echo "RESEMBL_TEST_PG_URL / RESEMBL_TEST_MYSQL_URL). CI runs them; 'make db-test' does too."; \
-	fi
-	@if ! command -v go >/dev/null 2>&1; then \
-		echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
-		echo "(no go on PATH); the Python half passed. CI's service job runs the Go side."; \
-	elif ! go version 2>/dev/null | grep -Eq 'go1\.(27|[3-9][0-9]|[0-9]{3})'; then \
-		echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
-		echo "(go on PATH is older than 1.27; see service/go.mod); the Python half passed."; \
-	fi
-	@echo "note: the microbenchmarks in tests/test_bench.py are disabled in this run"; \
-	echo "(--benchmark-disable in pyproject.toml addopts); 'make bench' runs them."
 
 # The release build.  `uv build` alone is not reproducible: setuptools honors
 # SOURCE_DATE_EPOCH for the wheel, but the sdist keeps the source mtimes, the

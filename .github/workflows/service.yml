@@ -49,6 +49,21 @@ jobs:
           cache-dependency-path: service/go.sum
       - name: Check formatting, vet and test
         run: make service-check
+      - name: Upload Go test timings
+        # Per-test events (pass/fail/skip with elapsed) `service-check`
+        # saves with `go test -json`, uploaded even on failure or
+        # cancellation like the Python junit timings in tests.yml, so
+        # a slow or vanished Go test is readable after the run instead
+        # of only in its live log. A missing file fails the step
+        # (`if-no-files-found: error`, never warn): a green job with
+        # no timings saved would hide exactly what this upload keeps.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-go-${{ github.run_attempt }}
+          path: build/junit-go.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Build the service image
         # The Dockerfile is the deployment artifact for service/; a build
         # that only runs `go test` would let a broken Dockerfile merge

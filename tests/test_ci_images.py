@@ -806,10 +806,11 @@ class CiImagePinTests(unittest.TestCase):
             ".github/workflows/coverage.yml": (
                 ("build/junit-coverage.xml", "build/junit-coverage.xml"),
             ),
+            ".github/workflows/service.yml": (("build/junit-go.json", "build/junit-go.json"),),
         }
         for rel, pairs_for_file in pairs.items():
             text = _cached_text(_ROOT / rel)
-            writer_text = makefile if rel.endswith("coverage.yml") else text
+            writer_text = makefile if rel.endswith(("coverage.yml", "service.yml")) else text
             with self.subTest(workflow=rel):
                 self.assertNotIn("if-no-files-found: warn", text)
                 # A `continue-on-error` writer step turns a failing
@@ -818,13 +819,20 @@ class CiImagePinTests(unittest.TestCase):
                 # passing verdict over failures nobody gated on.
                 self.assertNotIn("continue-on-error", text)
                 self.assertIn("if-no-files-found: error", text)
-                # Every --junitxml writer must be one of the paired
+                # Every timings writer must be one of the paired
                 # files, and every pair must be written and uploaded.
-                written = re.findall(r"--junitxml=(\S+)", writer_text)
+                # Python writes via --junitxml=<path>; the Go leg
+                # captures `go test -json` output to its file.
+                if any(p.endswith(".json") for p, _ in pairs_for_file):
+                    self.assertIn("go test -race -count=1 -v -json", writer_text)
+                    written = re.findall(r">\s*(\S+\.json)", writer_text)
+                else:
+                    written = re.findall(r"--junitxml=(\S+)", writer_text)
                 self.assertEqual(sorted(written), sorted(p for p, _ in pairs_for_file), writer_text)
                 for written_path, uploaded_path in pairs_for_file:
                     with self.subTest(junitxml=written_path):
-                        self.assertIn(f"--junitxml={written_path}", writer_text)
+                        if not written_path.endswith(".json"):
+                            self.assertIn(f"--junitxml={written_path}", writer_text)
                         self.assertRegex(
                             text,
                             rf"(?m)^\s+path: {re.escape(uploaded_path)}\s*$",

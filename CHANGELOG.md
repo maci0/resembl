@@ -16,6 +16,18 @@ project follows [Semantic Versioning](https://semver.org/).
   in `GO_TEST_ARGS`, so a comparable-looking `ns/op` can no longer come
   from a race, coverage or unoptimized build through the edit-loop step.
 
+### Fixed
+
+- The Go gate now keeps its per-test times. `make service-check` runs
+  `go test -json` beside `-v` and saves the event stream to
+  `build/junit-go.json`, which the Go service workflow uploads
+  `if: always()` with `if-no-files-found: error` like the Python
+  junit timings; before, the Go leg's times lived only in its live
+  log. `make check` likewise prints its skipped-PG/MySQL, skipped-Go
+  and disabled-benchmark notes even when an earlier check fails (via
+  an `EXIT` trap that preserves the exit code), instead of only on a
+  green run. Build only.
+
 ### Changed
 
 - **Breaking:** the database schema now enforces its own invariants. Deleting
