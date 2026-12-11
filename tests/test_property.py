@@ -1017,6 +1017,71 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         with self.assertRaises(ValueError):
             minhash_jaccard_batch(query, [legacy])
 
+    def test_batch_non_packed_lane_refuses_after_good_chunks(self) -> None:
+        """A non-packed lane in a later chunk refuses like scalar, bits intact.
+
+        The lane above judges a lone non-packed blob and
+        ``test_batch_refuses_wrong_length_candidates_like_scalar`` judges
+        malformed packed lanes, but neither drives a non-packed lane
+        *after* a chunk the NumPy pass has already scored: the batched
+        pass discards earlier results and falls back to the scalar path
+        for the whole list, so a chunk-crossing fault -- earlier lanes
+        returned beside the refusal, lanes scored past the bad lane, a
+        bare NumPy error in place of the scalar ``ValueError`` -- would
+        ship green here.  Genuine lanes before and after the bad lane
+        are distinct (1.0 / 0.25 / 0.0), so a truncated, reordered or
+        completion-ordered result cannot hide behind equal lanes, and
+        the all-packed list stays bit-identical to scalar beside it.
+        """
+        from resembl.models import minhash_jaccard, minhash_jaccard_batch
+
+        def refusal(run):
+            try:
+                run()
+            except ValueError as exc:
+                return (type(exc).__name__, str(exc))
+            raise AssertionError("non-packed lane was scored instead of refused")
+
+        query = _packed([10, 20, 30, 40])
+        genuine = [
+            _packed([10, 20, 30, 40]),  # 1.0
+            _packed([10, 99, 99, 99]),  # 0.25
+            _packed([9, 9, 9, 9]),  # 0.0
+        ]
+        self.assertEqual(
+            _float_bits([minhash_jaccard(query, blob) for blob in genuine]),
+            _float_bits([1.0, 0.25, 0.0]),
+        )
+        legacy = b"not-a-packed-blob"
+        want = refusal(lambda: minhash_jaccard(query, legacy))
+        judged = 0
+        for chunk_size in (1, 2, 50_000):
+            for blobs in (
+                [genuine[0], legacy, genuine[1]],
+                [legacy, genuine[0], genuine[1]],
+                [genuine[0], genuine[1], legacy],
+            ):
+                judged += 1
+                with self.subTest(chunk_size=chunk_size, blobs=blobs):
+                    self.assertEqual(
+                        refusal(
+                            lambda blobs=blobs, chunk_size=chunk_size: minhash_jaccard_batch(
+                                query, blobs, chunk_size=chunk_size
+                            )
+                        ),
+                        want,
+                    )
+                    self.assertEqual(
+                        _float_bits(minhash_jaccard_batch(query, genuine, chunk_size=chunk_size)),
+                        _float_bits([1.0, 0.25, 0.0]),
+                    )
+        self.assertEqual(judged, 9, f"judged {judged} chunk shapes, want 9 (table truncated?)")
+        # A non-packed query falls back the same way over a multi-lane list.
+        self.assertEqual(
+            refusal(lambda: minhash_jaccard_batch(legacy, genuine, chunk_size=2)),
+            refusal(lambda: minhash_jaccard(legacy, genuine[0])),
+        )
+
 
 class TestPropertyPackedStorage(unittest.TestCase):
     """Property-based tests for the packed fingerprint format."""
