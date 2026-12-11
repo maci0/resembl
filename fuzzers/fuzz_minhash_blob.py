@@ -301,7 +301,12 @@ def test_one_input(data):
         except ValueError:
             pass
         assert scalar_calls == 1, "internal scalar fallback did not reach the counting wrapper"
-        scalar_calls = 0
+        # ``count_lock`` covers the reset too: the wrapper increments
+        # under it, so an unlocked reset racing a late fallback call
+        # would be overwritten by that call's increment and the
+        # shipped assert below would read a stale count.
+        with count_lock:
+            scalar_calls = 0
         minhash_jaccard_batch(candidate, candidates)
     assert scalar_calls == 0, "minhash_jaccard_batch fell back to the scalar path for packed blobs"
 

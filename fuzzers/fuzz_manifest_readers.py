@@ -256,6 +256,14 @@ _CONTROL_PID = -1
 #: re-runs it against its own fresh directory (new pid).
 _CONTROL_DONE_PID = -1
 
+#: Serializes ``_control_dir`` lazy init and the whole control body:
+#: two threads interleaving would mint two control directories (one
+#: leaked, with ``_CONTROL_DIR``/``_CONTROL_PID`` paired torn) and
+#: write/read each other's manifest files mid-assert, reading torn
+#: bytes as a spurious refusal.  An ``RLock`` because
+#: ``_check_control`` calls ``_control_dir`` inside the section.
+_CONTROL_LOCK = threading.RLock()
+
 
 def _control_dir() -> str:
     """Return this process's control directory, creating it on first use.
@@ -267,11 +275,12 @@ def _control_dir() -> str:
     ``fuzz_config_file.py``).
     """
     global _CONTROL_DIR, _CONTROL_PID  # pylint: disable=global-statement
-    pid = os.getpid()
-    if _CONTROL_DIR is None or pid != _CONTROL_PID:
-        _CONTROL_DIR = tempfile.mkdtemp(prefix=f"resembl-fuzz-control-{pid}-")
-        _CONTROL_PID = pid
-    return _CONTROL_DIR
+    with _CONTROL_LOCK:
+        pid = os.getpid()
+        if _CONTROL_DIR is None or pid != _CONTROL_PID:
+            _CONTROL_DIR = tempfile.mkdtemp(prefix=f"resembl-fuzz-control-{pid}-")
+            _CONTROL_PID = pid
+        return _CONTROL_DIR
 
 
 def _check_control() -> None:
@@ -292,9 +301,19 @@ def _check_control() -> None:
     new pid and re-runs it against its own directory.
     """
     global _CONTROL_DONE_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_DONE_PID:
-        return
-    _CONTROL_DONE_PID = os.getpid()
+    # ``_CONTROL_LOCK`` serializes the check-then-act and the whole
+    # body over the shared control directory: without it two threads
+    # both pass the pid check, both write the same manifest files,
+    # and each reads back the other's bytes as a spurious refusal.
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_DONE_PID:
+            return
+        _CONTROL_DONE_PID = os.getpid()
+        _check_control_locked()
+
+
+def _check_control_locked() -> None:
+    """Body of ``_check_control``; caller holds ``_CONTROL_LOCK``."""
     # Isolated directory (``_control_dir``): per-input checks share no
     # state with it, and ``_check_missing_and_directory`` needs its own
     # empty ``tmp``, so the control stays out of both.

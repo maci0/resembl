@@ -392,7 +392,19 @@ def _ensure_server() -> tuple[_FindServer, int]:
         # gates, not be refused by a bind-specific allowlist.
         server.allowed_hosts = frozenset()
         serve_thread = threading.Thread(target=server.serve_forever, daemon=True)
-        serve_thread.start()
+        try:
+            serve_thread.start()
+        except BaseException:
+            # A thread that never started published nothing, so the
+            # bound listener is this call's alone to close: leaving
+            # it open leaks the socket (and its port) for the rest
+            # of the run.  ``server_close`` on a server whose serve
+            # thread never ran only closes the listening socket.
+            try:
+                server.server_close()
+            except OSError:
+                pass
+            raise
         _SERVER = server
         _SERVER_THREAD = serve_thread
         _PORT = int(server.server_address[1])
