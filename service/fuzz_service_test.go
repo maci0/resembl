@@ -133,6 +133,13 @@ func FuzzServeHTTP(f *testing.F) {
 		if w.Code < 100 || w.Code > 599 {
 			t.Fatalf("ServeHTTP returned status %d", w.Code)
 		}
+		if w.Code >= 300 && w.Code < 400 {
+			// No handler emits a redirect: a 3xx here is a new answer
+			// shape whose body obligation is unstated. Failing (not
+			// falling through both checks below) keeps it from passing
+			// as a 2xx with any body until its shape is pinned.
+			t.Fatalf("ServeHTTP returned unexpected redirect status %d (no 3xx shape is pinned)", w.Code)
+		}
 		if w.Code >= 400 {
 			// Every error answer is the JSON envelope; anything else is
 			// an unhandled panic or a raw stdlib error page.

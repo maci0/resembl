@@ -27,20 +27,31 @@ func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 	// tail); pin its series too, or a fold that merges 4xx into 5xx
 	// passes with 2xx/5xx alone looking split.
 	m.record("/v1/find", 404, 0.3)
+	// The residual "other" class (1xx/3xx/>=600: no handler emits these
+	// today, but record accepts any status) must stay its own series:
+	// a fold widening 2xx to <400 or 5xx past 599 would otherwise pass
+	// with only 200/404/503 sampled, pooling a redirect's latency into
+	// the success tail a percentile is read from.
+	m.record("/v1/find", 302, 0.002)
+	m.record("/v1/find", 199, 0.003)
+	m.record("/v1/find", 600, 0.004)
 	out := m.render()
 	for _, want := range []string{
 		`status_class="2xx"`,
 		`status_class="4xx"`,
 		`status_class="5xx"`,
+		`status_class="other"`,
 		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"2xx\"} 1",
 		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"4xx\"} 1",
 		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"5xx\"} 1",
+		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"other\"} 3",
 		// Per-class sums: the fast 5xx sample must not dilute the 2xx
 		// mean, nor the slow 2xx sample inflate the 5xx mean. Counts
 		// alone would pass with pooled sums.
 		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"2xx\"} 0.400000",
 		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"4xx\"} 0.300000",
 		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"5xx\"} 0.001000",
+		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"other\"} 0.009000",
 		// Per-class cumulative buckets: the 0.4s 2xx sample lands in
 		// le="0.5" and above; the 0.001s 5xx sample in le="0.001".
 		// Pooled buckets would show each class with both samples' tail.
@@ -56,6 +67,12 @@ func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"4xx\",le=\"0.001\"} 0",
 		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"4xx\",le=\"0.5\"} 1",
 		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"4xx\",le=\"+Inf\"} 1",
+		// Residual-class samples (0.002/0.003/0.004s) land in le="0.005"
+		// and above only, never in le="0.001": pooled into 2xx they would
+		// show there, and the 2xx le="0.001" 0 above pins the converse.
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"other\",le=\"0.001\"} 0",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"other\",le=\"0.005\"} 3",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"other\",le=\"+Inf\"} 3",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("render missing %q:\n%s", want, out)
