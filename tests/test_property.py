@@ -397,12 +397,16 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         rng = _random.Random(2)
         query = packed([rng.randrange(2**32) for _ in range(2)])
         q0, q1 = _struct.unpack(">2I", query[8:])
-        # One-lane matches differ from the query in exactly one lane.
+        # One-lane matches differ from the query in exactly one lane, and
+        # the zero-match blob differs in both: ``+1 mod 2**32`` always
+        # differs from its lane (including the 2**32-1 -> 0 wrap), whereas
+        # a fixed [0, 0] blob matches any zero lane and scores 0.5, not
+        # the claimed zero-match lane.
         blobs = [
             query,  # both lanes match: 1.0
             packed([q0, (q1 + 1) % (2**32)]),  # first lane only: 0.5
             packed([(q0 + 1) % (2**32), q1]),  # second lane only: 0.5
-            packed([0, 0]) if q0 != 0 or q1 != 0 else packed([1, 1]),  # none: 0.0
+            packed([(q0 + 1) % (2**32), (q1 + 1) % (2**32)]),  # none: 0.0
         ]
         expected = [minhash_jaccard(query, b) for b in blobs]
         for chunk_size in (3, 50_000):
