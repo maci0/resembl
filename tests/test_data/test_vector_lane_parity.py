@@ -58,10 +58,17 @@ from resembl.models import (
     Snippet,
     minhash_jaccard,
     minhash_jaccard_batch,
+    minhash_num_perm,
     minhash_pack,
     minhash_unpack,
 )
-from resembl.scoring import _shingle_weight_tokens, code_create_minhash_batch, minhash_from_tokens
+from resembl.scoring import (
+    MINHASH_SEED,
+    _shingle_weight_tokens,
+    code_create_minhash_batch,
+    minhash_from_tokens,
+    minhash_new,
+)
 
 _TEST_DATA = os.path.dirname(__file__)
 
@@ -1982,6 +1989,180 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 finally:
                     core_module._FIND_CANDIDATE_CHUNK = original
                 # pylint: enable=protected-access
+
+    def test_template_cloned_lanes_match_fresh_minhash_on_corpus(self):
+        """Template-cloned ``minhash_new`` lanes equal a fresh ``MinHash``.
+
+        Every production fingerprint reaches ``minhash_new``, which
+        clones a cached template's permutation tables and all-max
+        ``hashvalues`` instead of drawing them fresh.  The synthetic
+        pins live outside this corpus file (the template-cache unit
+        test asserts boundedness/reuse, the wheel selftest asserts lane
+        equality on generated items); this pins the same equality on
+        real corpus token streams, folded through both the scalar
+        ``update`` and the batched ``update_batch`` lanes, at the
+        non-dyadic width 97 and the default 128.  A clone that shared
+        or truncated the template's arrays, or drew them at the wrong
+        seed, corrupts every fingerprint built through
+        :func:`resembl.scoring.minhash_from_tokens` while every
+        pairwise comparison in this file (both sides built through the
+        same clone) still passes.
+
+        Non-vacuity: the permutation tables must differ across lanes,
+        the full digest must differ from the no-fold sentinel, and a
+        fresh clone must still read all-max *after* an in-place write
+        through another clone, so an aliased ``hashvalues`` array
+        (``update`` rebinds via ``np.minimum``, so identity after a
+        fold would pass over the fault) fails instead of passing.
+        """
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        largest = _largest_by_tokens(files)
+        encoded_by_file = {
+            name: [token.encode("utf-8") for token in code_tokenize(_read(name))]
+            for name in (files[0], files[len(files) // 2], largest)
+        }
+        for values in encoded_by_file.values():
+            self.assertTrue(values, "corpus file tokenized to nothing; lane check would be vacuous")
+        for num_perm in (97, 128):
+            with self.subTest(num_perm=num_perm):
+                template_clone = minhash_new(num_perm)
+                fresh = MinHash(num_perm=num_perm, seed=MINHASH_SEED)
+                self.assertNotEqual(
+                    template_clone.permutations[0].tolist(),
+                    template_clone.permutations[1].tolist(),
+                    f"num_perm={num_perm}: permutation lanes collapsed; check would be vacuous",
+                )
+                batched = minhash_new(num_perm)
+                for values in encoded_by_file.values():
+                    for item in values:
+                        template_clone.update(item)
+                        fresh.update(item)
+                    batched.update_batch(iter(values))
+                full_digest = fresh.digest().tolist()
+                self.assertNotEqual(
+                    full_digest,
+                    [2**32 - 1] * num_perm,
+                    f"num_perm={num_perm}: no corpus token moved any lane; check would be vacuous",
+                )
+                self.assertEqual(
+                    template_clone.digest().tolist(),
+                    full_digest,
+                    f"num_perm={num_perm}: minhash_new scalar fold diverged from fresh MinHash",
+                )
+                self.assertEqual(
+                    batched.digest().tolist(),
+                    full_digest,
+                    f"num_perm={num_perm}: minhash_new batch fold diverged from fresh MinHash",
+                )
+                self.assertEqual(
+                    template_clone.permutations[0].tolist(),
+                    fresh.permutations[0].tolist(),
+                    f"num_perm={num_perm}: permutation-a lanes diverged (template copy fault)",
+                )
+                self.assertEqual(
+                    template_clone.permutations[1].tolist(),
+                    fresh.permutations[1].tolist(),
+                    f"num_perm={num_perm}: permutation-b lanes diverged (template copy fault)",
+                )
+                # The template itself must stay at the all-max sentinel,
+                # and a fresh clone must not alias the template's
+                # arrays. Checked on a fresh clone *before* any fold:
+                # ``update`` rebinds ``hashvalues`` via ``np.minimum``,
+                # so an aliased clone that has already folded no longer
+                # shares the array.
+                pristine = minhash_new(num_perm)
+                self.assertEqual(
+                    pristine.digest().tolist(),
+                    [2**32 - 1] * num_perm,
+                    f"num_perm={num_perm}: template was mutated through a clone (shared lanes)",
+                )
+                fresh_clone = minhash_new(num_perm)
+                fresh_clone.hashvalues[0] = 0
+                perm_a, perm_b = fresh_clone.permutations
+                pristine_a, pristine_b = pristine.permutations
+                self.assertIsNot(
+                    perm_a, pristine_a, f"num_perm={num_perm}: clones share permutation-a"
+                )
+                self.assertIsNot(
+                    perm_b, pristine_b, f"num_perm={num_perm}: clones share permutation-b"
+                )
+                after_write = minhash_new(num_perm)
+                self.assertEqual(
+                    after_write.digest().tolist(),
+                    [2**32 - 1] * num_perm,
+                    f"num_perm={num_perm}: in-place write through a clone moved the template",
+                )
+
+    def test_batch_jaccard_refuses_malformed_candidates_like_scalar_on_corpus(self):
+        """Batch lanes refuse the malformed candidate the scalar path refuses.
+
+        ``minhash_jaccard_batch`` validates length/header before
+        trusting the payload; a short/long blob or a wrong-permutation
+        blob in a chunk must raise the same ``ValueError`` the scalar
+        ``minhash_jaccard`` raises for that pair, with the genuine
+        corpus lanes beside each refusal staying bit-exact.  Without
+        this pin a validate-then-trust fault (a blob scored against
+        the wrong row, or a bare reshape error) ships over the real
+        128-permutation shape.  A non-packed candidate is handed to
+        the scalar path and refused there too.
+
+        Non-vacuity: the genuine corpus neighbours must score
+        bit-exactly, include an interior lane and the 1.0 self-match,
+        and the refused candidate's own scalar value is never
+        compared, only its error type/message.
+        """
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        picked = files[::61]
+        blobs = _corpus_blobs(picked, num_perm=128)
+        self.assertEqual(len(set(blobs)), len(blobs), "picked corpus blobs are not distinct")
+        query = blobs[0]
+        expected = [minhash_jaccard(query, blob) for blob in blobs]
+        self.assertTrue(
+            any(0.0 < value < 1.0 for value in expected),
+            "no interior expected lane; refusal pin would be vacuous",
+        )
+        self.assertEqual(expected[0], 1.0, "exact-text lane missing; refusal pin would be vacuous")
+        expected_bits = _float_bits(expected)
+        # Genuine neighbours stay bit-exact beside every refusal shape.
+        self.assertEqual(_float_bits(minhash_jaccard_batch(query, blobs)), expected_bits)
+
+        malformed: list[tuple[str, bytes]] = []
+        # Wrong payload length with the query's own header count.
+        malformed.append(("truncated", blobs[1][:-4]))
+        malformed.append(("extended", blobs[1] + b"\x00" * 4))
+        # Self-consistent 64-permutation blob: pairing it with the
+        # 128-permutation query is the mismatch, not the blob itself.
+        malformed.append(
+            (
+                "wrong-count",
+                minhash_pack(code_create_minhash(_read(picked[1]), num_perm=64)),
+            )
+        )
+        # Non-packed (legacy) blob: must fall back to the scalar path.
+        malformed.append(("non-packed", b"not-a-packed-fingerprint"))
+        for label, bad in malformed:
+            with self.subTest(malformed=label):
+                # Scalar oracle: the same refusal, same message.
+                with self.assertRaises(ValueError) as scalar_ctx:
+                    minhash_jaccard(query, bad)
+                scalar_message = str(scalar_ctx.exception)
+                # Batch refuses identically, whichever position the bad
+                # lane occupies (first, middle, short final chunk).
+                for candidates in ([bad, *blobs], [*blobs[:2], bad, *blobs[2:]]):
+                    with self.assertRaises(ValueError) as batch_ctx:
+                        minhash_jaccard_batch(query, candidates, chunk_size=3)
+                    self.assertEqual(str(batch_ctx.exception), scalar_message)
+                # A wrong-count blob still validates as a blob on its
+                # own (its header count is self-consistent); only the
+                # pairing with the query refuses.
+                if label == "wrong-count":
+                    self.assertEqual(minhash_num_perm(bad), 64)
+        # Empty candidate list answers empty, as the scalar fold does.
+        self.assertEqual(minhash_jaccard_batch(query, []), [])
 
 
 if __name__ == "__main__":
