@@ -2333,12 +2333,19 @@ class TestObjectJaccardLaneBits(unittest.TestCase):
             struct.pack(">d", counts[1] / perm),
             "float32 lane already matches scalar bits; bit check would be vacuous",
         )
+        # Pin the lane count against a literal, not len(objects): a
+        # truncated lane_rows table judged fewer lanes and passed,
+        # since every assert below keys off the same shortened list.
+        self.assertEqual(len(objects), 7, f"judged {len(objects)} lanes, want 7")
+        judged = 0
         for index, (obj, blob) in enumerate(zip(objects, packed, strict=True)):
+            judged += 1
             self.assertEqual(
                 struct.pack(">d", objects[0].jaccard(obj)),
                 struct.pack(">d", minhash_jaccard(packed[0], blob)),
                 f"lane {index}: object jaccard bits diverged from scalar bits",
             )
+        self.assertEqual(judged, 7, f"judged {judged} lanes, want 7 (table truncated?)")
         self.assertEqual(
             struct.pack(">d", objects[0].jaccard(objects[-1])),
             struct.pack(">d", 0.0),

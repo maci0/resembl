@@ -171,12 +171,22 @@ func TestMainDrainsBeforeExit(t *testing.T) {
 	// how long we watch before releasing the backend. The deciding
 	// verdicts are the selects after release: a child that did exit
 	// early breaks the in-flight request (closed socket) and fails
-	// there even if it slipped past this window.
+	// there even if it slipped past this window. A select with both
+	// cases ready picks one pseudo-randomly, so a child exiting at
+	// the window end could still pass through the timer branch; the
+	// non-blocking re-check of `done` after the window makes the
+	// early-exit verdict deterministic: expiry alone proves nothing.
 	select {
 	case err := <-done:
 		reaped = true
 		t.Fatalf("main exited before backend completed: %v; %s", err, logs.String())
 	case <-time.After(200 * time.Millisecond):
+	}
+	select {
+	case err := <-done:
+		reaped = true
+		t.Fatalf("main exited before backend completed: %v; %s", err, logs.String())
+	default:
 	}
 	release()
 	select {
