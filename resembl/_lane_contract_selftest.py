@@ -42,7 +42,14 @@ Contracts pinned here (all stated exact in the package docstrings and
   that submits nothing fails instead of comparing the one-thread
   code with itself).  Destinations are pre-filled with noise over
   odd row/batch shapes, so an unwritten row or a band starting one
-  row late shows as wrong bytes.
+  row late shows as wrong bytes.  The same pin at the in-flight cap
+  (``ceil(rows / batch_size) >= 2 * jobs``, so the in-loop drain
+  branch runs) hangs bands on completion order: the fake pool only
+  finishes a band when its result is first asked for, and finishes
+  every later band first, so applying completions instead of the
+  submission-order deque would write one band's fingerprint onto
+  another band's rows while the inline counting form above still
+  passes.
 - ``import`` with ``--jobs > 1`` (the file-preparation process pool)
   stores byte-identical rows to the ``--jobs 0`` one-thread run, in
   submission order, with every file submitted exactly once: a
@@ -723,6 +730,166 @@ def test_banded_import_matches_one_thread_bytes_every_job_once() -> None:
         )
         twin_names = next(names for _c, names, _code, _mh in stored if "s00" in names)
         assert twin_names == ("s00", "s16"), f"alias merge order flipped: {twin_names}"
+
+
+def test_banded_reindex_at_cap_applies_bands_in_submission_order() -> None:
+    """Cap-reaching reindex bands apply in submission, not completion, order.
+
+    13 rows at ``batch_size=2, jobs=2`` submit 7 bands against an
+    in-flight cap of ``2 * jobs == 4``, so the in-loop drain branch
+    runs (the shorter shapes drain only after the submit loop).  The
+    fake pool holds every band pending and runs a band only when its
+    ``result()`` is first asked for -- later bands first -- so its
+    completion order is the reverse of submission order within each
+    window.  Production must still apply band *i*'s blobs to batch
+    *i*'s rows: consuming completions (``as_completed``-style) here
+    writes one band's fingerprint onto another band's rows, which the
+    inline counting executor in the sibling pin -- completing every
+    band at submit time, in order -- cannot catch.  Destinations are
+    pre-filled with noise, so an unwritten or misapplied row shows as
+    wrong bytes; every band must also be submitted exactly once in
+    keyset row order, and the pool must have been built once at
+    ``jobs=2``, so a silent sequential fallback fails instead of
+    comparing one-thread code with itself.
+    """
+    import concurrent.futures
+    import json
+
+    from sqlmodel import Session, SQLModel, create_engine, select
+
+    from resembl.core import _reindex_prepare, db_reindex, snippet_prepare
+    from resembl.models import Snippet
+    from resembl.scoring import code_create_minhash, minhash_pack
+
+    class _ReverseCompletionFuture(concurrent.futures.Future):
+        """Future that finishes later siblings before answering its own result."""
+
+        def __init__(self, pool: _ReverseCompletionPool, index: int) -> None:
+            super().__init__()
+            self._pool = pool
+            self._index = index
+
+        def result(self, timeout: float | None = None) -> object:  # type: ignore[override]
+            self._pool.finish_through(self._index)
+            return super().result(timeout)
+
+    class _ReverseCompletionPool(concurrent.futures.ProcessPoolExecutor):
+        """Pool stand-in: work runs lazily, newest pending band first."""
+
+        # pylint: disable=arguments-differ,super-init-not-called,unused-argument
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.requested_workers: object = kwargs.get("max_workers")
+            self.pending: list[
+                tuple[_ReverseCompletionFuture, Callable[..., object], tuple[object, ...]]
+            ] = []
+            self.submitted: list[object] = []
+            self.finished: list[int] = []
+
+        def submit(
+            self, fn: Callable[..., object], *args: object, **kwargs: object
+        ) -> concurrent.futures.Future:
+            self.submitted.append(args[0] if args else None)
+            future = _ReverseCompletionFuture(self, len(self.pending))
+            self.pending.append((future, fn, args))
+            return future
+
+        def finish_one(self, entry: int) -> None:
+            future, fn, args = self.pending[entry]
+            if future.done():
+                return
+            self.finished.append(entry)
+            try:
+                value = fn(*args)
+            except BaseException as exc:  # pylint: disable=broad-exception-caught
+                future.set_exception(exc)
+            else:
+                future.set_result(value)  # type: ignore[arg-type]
+
+        def finish_through(self, index: int) -> None:
+            """Finish every band up to *index*, newest first (reverse completion)."""
+            for entry in range(len(self.pending) - 1, index - 1, -1):
+                self.finish_one(entry)
+
+        def shutdown(self, wait: bool = True, **kwargs: object) -> None:
+            return None
+
+        # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
+    num_rows, batch_size, jobs = 13, 2, 2
+    assert -(-num_rows // batch_size) >= 2 * jobs, "fixture never reaches the in-flight cap"
+    codes = [
+        "\n".join(
+            [f"mov eax, {j % (i % 7 + 3)}" for j in range(12)]
+            + [f"op_{i % 11} reg{j}" for j in range(i % 13)]
+            + [f"extra_{i} eax"]
+        )
+        for i in range(num_rows)
+    ]
+    expected_by_code = {code: minhash_pack(code_create_minhash(code)) for code in codes}
+    assert (
+        len(set(expected_by_code.values())) == num_rows
+    ), "distinctness: expected blobs collapsed; byte compare would be vacuous"
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        noise = b"noise-not-a-fingerprint"
+        expected: dict[str, bytes] = {}
+        for index, code in enumerate(codes):
+            item = snippet_prepare(f"cap_{index}", code, 3)
+            assert item is not None
+            checksum, name, stored_code, _mh = item
+            session.add(
+                Snippet(
+                    checksum=checksum,
+                    names=json.dumps([name]),
+                    code=stored_code,
+                    minhash=noise,
+                    tags="[]",
+                    collection=None,
+                )
+            )
+            expected[checksum] = expected_by_code[code]
+        session.commit()
+        ordered_rows = list(session.exec(select(Snippet).order_by(Snippet.checksum)).all())
+        seq_codes = [row.code for row in ordered_rows]
+        assert _reindex_prepare((seq_codes, 3, 128)) == [
+            expected[row.checksum] for row in ordered_rows
+        ], "sequential worker already diverges; cap check would be vacuous"
+        pool = _ReverseCompletionPool(max_workers=jobs)
+        with patch(
+            "concurrent.futures.ProcessPoolExecutor",
+            lambda *a, **k: pool,
+        ):
+            result = db_reindex(session, batch_size=batch_size, jobs=jobs)
+        assert result.get("error") is None, f"cap-shaped reindex failed: {result}"
+        assert pool.requested_workers == jobs, (
+            f"pool built at max_workers={pool.requested_workers!r}, want {jobs}; "
+            "the banded shape named here never ran"
+        )
+        assert result["num_reindexed"] == num_rows, "every row must be reindexed exactly once"
+        expected_batches = -(-num_rows // batch_size)
+        assert len(pool.submitted) == expected_batches, (
+            f"{len(pool.submitted)} batches submitted, {expected_batches} expected "
+            "(silent fallback or dropped/duplicated job)"
+        )
+        submitted_codes: list[str] = []
+        for job in pool.submitted:
+            assert isinstance(job, tuple) and len(job) == 3, f"malformed job: {job!r}"
+            job_codes = job[0]
+            assert isinstance(job_codes, list)
+            submitted_codes.extend(job_codes)
+        assert submitted_codes == seq_codes, "bands not submitted in row order / not every row once"
+        assert pool.finished and pool.finished != sorted(pool.finished), (
+            "fake pool finished bands in submission order; completion-order "
+            "fault would pass undetected"
+        )
+        session.expire_all()
+        stored = dict(session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+        assert stored == expected, (
+            "banded bytes differ from sequential at the in-flight cap "
+            "(completions applied instead of submission order, or noise left)"
+        )
+        assert noise not in stored.values(), "noise survived: a row was never written"
 
 
 def _packed_lanes(values: list[int]) -> bytes:
@@ -1728,6 +1895,221 @@ def test_numeric_parsers_refuse_non_decimal_spellings() -> None:
         raise AssertionError(f"oversized count spelling must be a clean 400, got {bad[:12]!r}...")
 
 
+def test_hybrid_bound_and_find_ranking_match_scalar_bits() -> None:
+    """Interior hybrid bound bits and find ranking equal the scalar forms.
+
+    ``_hybrid_upper_bound`` promises bit-identity with
+    ``score_hybrid(jaccard, 100.0, weight)`` for every finite lane in
+    domain; the sibling endpoint pin only grades ``jaccard == 1``
+    (the snapped corner), so a reassociated interior term -- the
+    production ranking loop inlines the same weighted sum per
+    candidate -- would prune or rank against a bound a few ulps off
+    while every endpoint still snaps.  Every lane below is compared
+    as raw float64 bits (sign of zero included) over interior
+    jaccards at non-dyadic weights, and a reassociated term (the
+    product regrouped as ``jac * (100 * w)``) is asserted to differ
+    on seeded random lanes, so the bit compare cannot pass over a
+    cheaper lane form (swapping the two terms is not such a form:
+    addition of two finite floats commutes bit-exactly).  The
+    zero-lane pins ``-0.0`` handling against ``score_hybrid``'s
+    zero-match snap.
+
+    Through the real entry point, ``snippet_find_matches`` ranking
+    must equal a scalar reference that scores every candidate row
+    and stable-sorts by ``(-hybrid, candidate index)`` at every cut:
+    the production loop prunes by the upper bound, evicts tied
+    lowest scores by largest index, and inlines the hybrid sum, so a
+    bound or tie fault surfaces as a reordered, dropped or mis-scored
+    match.  Candidate order entering the heap is LSH discovery
+    order; rows are inserted in checksum order and discovered there,
+    so the scalar reference sorts the checksum-ordered rows stably
+    and drops non-candidates (zero band overlap) before comparing --
+    deriving the reference from the returned rows instead would let
+    a flipped tie heap pass by re-sorting its own output.  Hybrid
+    lanes are compared as raw
+    float64 bits against scalar ``score_hybrid`` over scalar
+    ``minhash_jaccard`` and ``fuzz.ratio``; the fixture carries tied
+    interior scores and duplicate lanes, so an all-distinct or
+    endpoint-only corpus cannot pass vacuously.  Rows are inserted
+    directly with distinct fake checksums: ingestion de-duplicates
+    identical code to one row, which would collapse the tie lanes
+    this pin exists to grade.  ``snippet_compare`` must agree
+    bit-for-bit with the same scalar reference for its pair: it
+    calls ``score_hybrid`` directly, so drift between the find
+    loop's inlined sum and the reference function shows here.
+    """
+    import struct as _struct
+
+    from resembl.core import _hybrid_upper_bound, snippet_compare, snippet_find_matches
+    from resembl.scoring import score_hybrid
+
+    def bits(value: float) -> bytes:
+        return _struct.pack(">d", value)
+
+    jaccards = [0.0, 0.1, 1 / 3, 0.5, 0.9, 0.999999, 1.0]
+    weights = [0.0, 0.00011, 0.1, 0.4, 1 / 3, 0.9, 1.0]
+    reassociated_differs = False
+    for weight in weights:
+        for jaccard in jaccards:
+            want = score_hybrid(jaccard, 100.0, weight)
+            got = _hybrid_upper_bound(jaccard, weight)
+            assert bits(got) == bits(want), (
+                f"bound bits diverged: jaccard={jaccard!r} weight={weight!r} "
+                f"got {got!r}, score_hybrid {want!r}"
+            )
+            regrouped = min(100.0, max(0.0, (jaccard * (100 * weight)) + (100.0 * (1 - weight))))
+            if jaccard not in (0.0, 1.0) and bits(regrouped) != bits(want):
+                reassociated_differs = True
+    if not reassociated_differs:
+        _rng = random.Random(_MINHASH_SEED)
+        for _ in range(4096):
+            jaccard = _rng.random()
+            weight = _rng.random()
+            if bits(
+                min(100.0, max(0.0, (jaccard * (100 * weight)) + (100.0 * (1 - weight))))
+            ) != bits(score_hybrid(jaccard, 100.0, weight)):
+                reassociated_differs = True
+                break
+    assert (
+        reassociated_differs
+    ), "regrouped bound already matches on this fixture; interior bit check would be vacuous"
+    # Seeded random interior lanes, bit-exact against score_hybrid.
+    _rng = random.Random(_MINHASH_SEED + 7)
+    for _ in range(512):
+        jaccard = _rng.random()
+        weight = _rng.random()
+        assert bits(_hybrid_upper_bound(jaccard, weight)) == bits(
+            score_hybrid(jaccard, 100.0, weight)
+        ), f"random bound lane diverged: jaccard={jaccard!r} weight={weight!r}"
+    assert bits(_hybrid_upper_bound(-0.0, 0.4)) == bits(score_hybrid(-0.0, 100.0, 0.4))
+
+    import json
+
+    from rapidfuzz import fuzz
+    from sqlmodel import Session, SQLModel, create_engine, select
+
+    from resembl.core import snippet_prepare
+    from resembl.models import Snippet, minhash_jaccard, minhash_pack
+    from resembl.scoring import code_create_minhash
+
+    query = "MOV EAX, 1\nMOV EBX, 2\nADD EAX, EBX\nRET"
+    cand_codes = [
+        query,
+        "MOV EAX, 9\nMOV EBX, 2\nADD EAX, EBX\nRET",
+        "MOV EAX, 9\nMOV EBX, 2\nADD EAX, EBX\nRET",
+        "PUSH EBX\nPOP EBX\nXOR EAX, EAX\nRET",
+        "NOP\nNOP\nNOP\nNOP\nRET",
+        "\n".join(f"mov eax, {j % 3}" for j in range(16)) + "\nret",
+        "\n".join(f"mov eax, {j % 3}" for j in range(16)) + "\nret",
+        "JMP end\nMOV EAX, 5\nend:\nRET",
+    ]
+    # Small non-dyadic weight: at 0.37 every fixture lane coincidentally
+    # agrees bit-for-bit under a regrouped find sum
+    # (``jaccard * (100 * w)``), so this lane is what makes the find
+    # bit compare fail on that fault.
+    weight = 0.007945629903553046
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        rows: list[Snippet] = []
+        for index, code in enumerate(cand_codes):
+            item = snippet_prepare(f"rank_{index}", code, 3, 128)
+            assert item is not None
+            _checksum, _name, stored_code, _mh = item
+            row = Snippet(
+                checksum=f"fake{index:02d}",
+                names=json.dumps([f"rank_{index}"]),
+                code=stored_code,
+                minhash=minhash_pack(code_create_minhash(code, ngram_size=3, num_perm=128)),
+                tags="[]",
+                collection=None,
+            )
+            session.add(row)
+            rows.append(row)
+        session.commit()
+        session.expire_all()
+        rows = list(session.exec(select(Snippet).order_by(Snippet.checksum)).all())
+        assert len(rows) == len(cand_codes), "tie fixture rows missing; ranking check vacuous"
+
+        def scalar_hybrid(row: Snippet) -> float:
+            return score_hybrid(
+                minhash_jaccard(query_packed, row.minhash),
+                float(fuzz.ratio(query, row.code)),
+                weight,
+            )
+
+        query_packed = minhash_pack(code_create_minhash(query, ngram_size=3, num_perm=128))
+        candidate_count, matches = snippet_find_matches(
+            session, query, top_n=len(rows), threshold=0.0, jaccard_weight=weight
+        )
+        full_sorted = sorted(rows, key=lambda row: -scalar_hybrid(row))
+        # Non-candidates (no shared LSH band) are the tail rows the
+        # find loop never scores; the reference keeps exactly the
+        # rows find returned, in checksum (discovery) order, so a
+        # flipped tie heap cannot hide behind its own output order.
+        returned_checksums = {snippet.checksum for snippet, _score in matches}
+        reference = [row for row in full_sorted if row.checksum in returned_checksums]
+        assert len(reference) == candidate_count == len(matches), (
+            f"candidate count {candidate_count} != returned {len(matches)}; "
+            "reference set would be vacuous"
+        )
+        assert len(reference) < len(
+            rows
+        ), "every row became a candidate; LSH filtering untested here"
+        reference_scores = [scalar_hybrid(row) for row in reference]
+        assert any(
+            0.0 < value < 100.0 for value in reference_scores
+        ), "no interior hybrid lane; ranking bit check would be vacuous"
+        assert len(reference_scores) > len(
+            set(reference_scores)
+        ), "no tied hybrid lane in fixture; tie-break check would be vacuous"
+        assert [row.names for row, _s in matches] == [
+            row.names for row in reference
+        ], "find ranking diverged from scalar stable sort over the candidates"
+        assert [bits(score) for _row, score in matches] == [
+            bits(value) for value in reference_scores
+        ], "find hybrid lanes diverged from scalar score_hybrid bits"
+
+        # Cuts through ties: top_n=2 keeps the earliest tied leader
+        # and drops the later one; top_n=6 cuts the bottom tied pair
+        # the same way.  A heap keyed by plain index (or a sort keyed
+        # the same wrong way) flips both cuts while the full ranking
+        # above still agrees.
+        for cut_n in (2, 6):
+            _count_cut, cut = snippet_find_matches(
+                session, query, top_n=cut_n, threshold=0.0, jaccard_weight=weight
+            )
+            assert [row.names for row, _s in cut] == [
+                row.names for row in reference[:cut_n]
+            ], f"tied cut at top_n={cut_n} diverged from the scalar stable order"
+            assert [bits(score) for _row, score in cut] == [
+                bits(value) for value in reference_scores[:cut_n]
+            ], f"hybrid lanes at top_n={cut_n} diverged from scalar bits"
+
+        # snippet_compare agrees bit-for-bit with the scalar reference.
+        other = rows[1]
+        compared = snippet_compare(session, rows[0].checksum, other.checksum, jaccard_weight=weight)
+        assert compared is not None
+        want_hybrid = score_hybrid(
+            minhash_jaccard(rows[0].minhash, other.minhash),
+            float(fuzz.ratio(rows[0].code, other.code)),
+            weight,
+        )
+        assert bits(compared["comparison"]["hybrid_score"]) == bits(
+            want_hybrid
+        ), "compare hybrid lane diverged from scalar score_hybrid bits"
+        assert bits(compared["comparison"]["jaccard_similarity"]) == bits(
+            minhash_jaccard(rows[0].minhash, other.minhash)
+        ), "compare jaccard lane diverged from scalar bits"
+        self_cmp = snippet_compare(
+            session, rows[0].checksum, rows[0].checksum, jaccard_weight=weight
+        )
+        assert self_cmp is not None
+        assert bits(self_cmp["comparison"]["hybrid_score"]) == bits(
+            100.0
+        ), "self-compare hybrid must snap to exactly 100.0"
+
+
 def test_hybrid_score_endpoints_snap_exactly() -> None:
     """A perfect or zero match scores exactly its documented endpoint.
 
@@ -1927,6 +2309,7 @@ _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
     test_normalized_find_jaccards_chunk_independent_and_bit_exact,
     test_banded_reindex_matches_one_thread_bytes_every_job_once,
+    test_banded_reindex_at_cap_applies_bands_in_submission_order,
     test_banded_import_matches_one_thread_bytes_every_job_once,
     test_raw_find_jaccards_chunk_independent_and_bit_exact,
     test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes,
@@ -1949,6 +2332,7 @@ _CHECKS = (
     test_serve_port_file_out_of_range_reads_as_no_server,
     test_numeric_parsers_refuse_non_decimal_spellings,
     test_hybrid_score_endpoints_snap_exactly,
+    test_hybrid_bound_and_find_ranking_match_scalar_bits,
     test_content_length_parse_refuses_only_unusable_lengths,
     test_worker_band_count_respects_affinity_cap,
 )
