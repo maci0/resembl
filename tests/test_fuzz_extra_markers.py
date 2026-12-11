@@ -7,6 +7,7 @@ below 3.15 keep upstream Atheris.
 
 import tomllib
 import unittest
+from functools import lru_cache
 from pathlib import Path
 
 from packaging.markers import Marker
@@ -17,7 +18,11 @@ _WHEEL = "6a1dd5169f6b9448d204164917da4749706c070efd0053120c22702d6c1dbd9c"
 _SOURCE = "f68bf1c9b2337df27578c89842eb32da6218efd3427a37ace0982693b907a1c6"
 
 
+# Cached: the manifest is read once per test session, not once per
+# subTest case (``_selected`` calls this for every matrix row).
+@lru_cache(maxsize=1)
 def _requirements() -> list[Requirement]:
+    """Return the fuzz-extra requirements parsed from ``pyproject.toml``."""
     manifest = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     return [Requirement(line) for line in manifest["project"]["optional-dependencies"]["fuzz"]]
 

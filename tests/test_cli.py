@@ -35,6 +35,13 @@ from tests import require_value
 #: The checkout, for the child interpreter's import path: tests run in scratch directories.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+#: The Click command built once for the whole module. ``get_command`` walks
+#: the Typer app and rebuilds every subcommand (~20ms); ``BaseCLITest.setUp``
+#: ran it per test. The built command carries no per-run state: ``run_command``
+#: patches ``cli.state``/the engine per invocation, so one instance serves
+#: every test (and ``test_tags`` via ``BaseCLITest``).
+_CLI_COMMAND = get_command(cli.app)
+
 
 class BaseCLITest(unittest.TestCase):
     """Base class for CLI tests with common setup and helper methods."""
@@ -48,7 +55,7 @@ class BaseCLITest(unittest.TestCase):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(tmp.name)
         self.db_name = os.path.join(tmp.name, "test.db")
-        self.cli_command = get_command(cli.app)
+        self.cli_command = _CLI_COMMAND
         self.engine = create_engine(f"sqlite:///{self.db_name}")
         SQLModel.metadata.create_all(self.engine)
         with Session(self.engine) as session:
