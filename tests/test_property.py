@@ -522,6 +522,15 @@ class TestPropertyPackedStorage(unittest.TestCase):
             self.assertIsNotNone(snippet)
             assert snippet is not None  # narrow for the type checker
             self.assertTrue(snippet.minhash.startswith(b"RMLH"))
+            # The docstring's property, not just the header: the row is
+            # keyed by the exact checksum of *code*, and its stored
+            # minhash is the minhash of *code* -- a ``RMLH`` header over
+            # zeros (or another snippet's sketch) passes startswith yet
+            # breaks every later find/jaccard against this row.
+            from resembl.models import minhash_pack
+
+            self.assertEqual(snippet.checksum, string_checksum(code))
+            self.assertEqual(snippet.minhash, minhash_pack(code_create_minhash(code)))
 
     @given(data=st.binary(max_size=128))
     @settings(max_examples=200, deadline=None)

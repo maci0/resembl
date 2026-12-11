@@ -474,6 +474,71 @@ class TestTimestampNow(unittest.TestCase):
         with patch.dict(os.environ, {CLOCK_ENV_VAR: "2024-06-01T10:00:00+00:00"}):
             self.assertEqual(monotonic_now(), 0.0)
 
+    def test_clock_pinned_and_retry_sleep_follow_the_pin(self):
+        """``clock_pinned`` names a valid pin; ``_retry_sleep`` fails fast on a bad one.
+
+        Health/metrics label pinned durations via ``clock_pinned``: a
+        mutation always returning False would print 0.0 durations as real
+        measurements. ``_retry_sleep`` under a typo'd pin must raise (like
+        ``monotonic_now``) instead of silently skipping the wait on retry
+        paths that never stamp a row; under a valid pin it must not sleep.
+        """
+        from unittest.mock import patch as _patch
+
+        from resembl.clock import _retry_sleep, clock_pinned
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(CLOCK_ENV_VAR, None)
+            self.assertFalse(clock_pinned())
+        with patch.dict(os.environ, {CLOCK_ENV_VAR: "  "}):
+            self.assertFalse(clock_pinned())
+        with patch.dict(os.environ, {CLOCK_ENV_VAR: "2024-06-01T10:00:00+00:00"}):
+            self.assertTrue(clock_pinned())
+            with _patch("resembl.clock.time.sleep") as sleep:
+                _retry_sleep(30.0)
+            sleep.assert_not_called()
+        with patch.dict(os.environ, {CLOCK_ENV_VAR: "not-a-date"}):
+            with self.assertRaisesRegex(ValueError, CLOCK_ENV_VAR):
+                clock_pinned()
+            with self.assertRaisesRegex(ValueError, CLOCK_ENV_VAR):
+                _retry_sleep(0.0)
+        # Unpinned, the wait really sleeps (mocked: no wall-clock cost).
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(CLOCK_ENV_VAR, None)
+            with _patch("resembl.clock.time.sleep") as sleep:
+                _retry_sleep(0.25)
+            sleep.assert_called_once_with(0.25)
+
+    def test_avg_time_per_item_guards(self):
+        """Unusable elapsed/count readings yield 0.0, never NaN/negative/ZeroDivision.
+
+        Callers print this average beside a verdict and serialize it to
+        JSON: a NaN/Inf elapsed (poisoned clock reading), a negative
+        reading, a huge-int elapsed overflowing ``math.isfinite``, a
+        non-numeric elapsed, or a non-positive count must read 0.0.
+        Dropping any guard propagates that value (or raises) into
+        ``avg_time_per_snippet`` on export/reindex paths.
+        """
+        from resembl.clock import avg_time_per_item
+
+        self.assertEqual(avg_time_per_item(9.0, 3), 3.0)
+        self.assertEqual(avg_time_per_item(1, 4), 0.25)
+        for elapsed, count in (
+            (10.0, 0),
+            (10.0, -2),
+            (float("nan"), 5),
+            (float("inf"), 5),
+            (float("-inf"), 5),
+            (-3.0, 5),
+            (10**400, 5),
+            ("not-a-number", 5),
+        ):
+            with self.subTest(elapsed=elapsed, count=count):
+                # ty: ignore[invalid-argument-type]: non-numeric probe
+                result = avg_time_per_item(elapsed, count)
+                self.assertEqual(result, 0.0)
+                self.assertIs(type(result), float)
+
 
 # DB Merge tests
 

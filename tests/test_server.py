@@ -655,6 +655,32 @@ class TestServerMode(_ServeTestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(stdout.getvalue())["matches"][0]["names"], ["f5"])
 
+    def test_thin_client_bounded_response_refuses_oversize(self):
+        """An oversize find body is refused, not buffered unbounded.
+
+        ``_read_bounded_response`` caps at its limit: dropping the cap
+        (plain ``response.read()``) lets a hostile/planted loopback
+        endpoint stream gigabytes into memory. Exactly-at-limit bytes
+        still pass; one byte over raises ``ValueError`` (reported as
+        server unreachable by ``_main``).
+        """
+        from resembl.find_client import _read_bounded_response
+
+        class _Reader:
+            def __init__(self, stream):
+                self._stream = stream
+
+            def read(self, size=-1):
+                return self._stream.read(size)
+
+        self.assertEqual(_read_bounded_response(_Reader(io.BytesIO(b"hello")), limit=5), b"hello")
+        self.assertEqual(_read_bounded_response(_Reader(io.BytesIO(b"")), limit=5), b"")
+        with self.assertRaisesRegex(ValueError, "response exceeds size limit"):
+            _read_bounded_response(_Reader(io.BytesIO(b"hello!")), limit=5)
+        # Chunked accumulation: many small reads past the limit also refuse.
+        with self.assertRaisesRegex(ValueError, "response exceeds size limit"):
+            _read_bounded_response(_Reader(io.BytesIO(b"x" * 4096)), limit=1024)
+
     def test_load_config_parses_toml(self):
         """find_client reads lsh_threshold/ngram_size from config.toml."""
         from resembl.find_client import _load_config
@@ -1081,6 +1107,13 @@ class TestServerMode(_ServeTestCase):
             {"lsh_candidates": 0, "matches": None},
             {"lsh_candidates": 0, "matches": [None]},
             {"lsh_candidates": "bad", "matches": []},
+            # JSON true/false decode to bool, an int subclass: without the
+            # explicit bool guard ``True`` passes as ``1`` candidate and
+            # ``score: true`` renders as a 1.00 match. Negative counts and
+            # non-finite scores are likewise malformed, not renderable.
+            {"lsh_candidates": True, "matches": []},
+            {"lsh_candidates": -1, "matches": []},
+            {"lsh_candidates": 1.5, "matches": []},
             *(
                 {"lsh_candidates": 1, "matches": [{**match, key: value}]}
                 for key, value in (
@@ -1088,7 +1121,9 @@ class TestServerMode(_ServeTestCase):
                     ("names", None),
                     ("names", [7]),
                     ("score", "bad"),
+                    ("score", True),
                     ("score", float("nan")),
+                    ("score", float("inf")),
                     ("score", 10**400),
                 )
             ),
