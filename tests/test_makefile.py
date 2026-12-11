@@ -61,6 +61,41 @@ def _text_at(relative: str) -> str:
     return (_ROOT / relative).read_text(encoding="utf-8")
 
 
+@cache
+def _bench_disabled_run() -> tuple[int, str, str]:
+    """One disabled ``tests/test_bench.py`` run: ``(returncode, stdout, stderr)``.
+
+    ``test_bench_tests_name_their_build_mode`` (disabled mode lines)
+    and the disabled half of ``test_make_bench_measures_rounds_not_a_disabled_pass``
+    both need the same run's stdout/stderr; running it twice paid two
+    identical pytest subprocesses (~1s each) for one verdict pair.
+    Memoized for the process: the corpus does not change mid-run, and
+    a failed run is returned (not raised) so each pin still fails on
+    its own assertions over the same output. The enabled ``make bench``
+    half keeps its own subprocess: it drives the real target, a
+    different code path.
+    """
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "tests/test_bench.py",
+            "-s",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+        ],
+        cwd=_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=300,
+    )
+    return result.returncode, result.stdout, result.stderr
+
+
 class MakefileShellTests(unittest.TestCase):
     """Reject unsupported flags while retaining available pipeline fail-fast."""
 
@@ -1796,28 +1831,8 @@ class MakefileShellTests(unittest.TestCase):
         Each test stores ``extra_info["build_mode"]`` and prints it to
         stderr; a test that drops the call prints nothing and fails here.
         """
-        import sys
-
-        root = _ROOT
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "tests/test_bench.py",
-                "-s",
-                "-q",
-                "-p",
-                "no:cacheprovider",
-            ],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-            timeout=300,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        returncode, stdout, stderr = _bench_disabled_run()
+        self.assertEqual(returncode, 0, stdout + stderr)
         # Refuse a run with fewer results than cases: every collected
         # bench test must pass exactly once (6 today), none skipped or
         # deselected.  A skipped bench test exits 0 having timed
@@ -1827,31 +1842,31 @@ class MakefileShellTests(unittest.TestCase):
         # substring earlier in stdout (a warning summary or nested
         # runner line naming a count must not stand in for it):
         # require the last line to be exactly "6 passed in <time>".
-        summary_lines = [line for line in result.stdout.splitlines() if _PASSED_RE.search(line)]
-        self.assertEqual(len(summary_lines), 1, result.stdout)
+        summary_lines = [line for line in stdout.splitlines() if _PASSED_RE.search(line)]
+        self.assertEqual(len(summary_lines), 1, stdout)
         self.assertRegex(summary_lines[0], _PASSED_SUMMARY_RE)
-        self.assertNotIn("skipped", summary_lines[0], result.stdout)
-        self.assertNotIn("deselected", summary_lines[0], result.stdout)
-        self.assertNotIn(" failed", summary_lines[0], result.stdout)
-        self.assertNotIn(" error", summary_lines[0], result.stdout)
-        self.assertNotIn("xfailed", summary_lines[0], result.stdout)
-        modes = _BENCH_MODE_RE.findall(result.stderr)
+        self.assertNotIn("skipped", summary_lines[0], stdout)
+        self.assertNotIn("deselected", summary_lines[0], stdout)
+        self.assertNotIn(" failed", summary_lines[0], stdout)
+        self.assertNotIn(" error", summary_lines[0], stdout)
+        self.assertNotIn("xfailed", summary_lines[0], stdout)
+        modes = _BENCH_MODE_RE.findall(stderr)
         expected_count = 6
         # The count is the case list, not a relative check: a dropped
         # or deselected bench shrinks `passed` and `modes` together, so
         # only the written 6 refuses a run that timed fewer cases than
         # the suite declares. Adding a bench case moves this number.
         bench_cases = 6
-        self.assertEqual(expected_count, bench_cases, result.stdout + result.stderr)
-        self.assertEqual(modes, ["benchmark-disable"] * expected_count, result.stderr)
+        self.assertEqual(expected_count, bench_cases, stdout + stderr)
+        self.assertEqual(modes, ["benchmark-disable"] * expected_count, stderr)
         # The stderr line names the interpreter and the
         # interpreted-code caveat beside the mode word: a figure
         # without them reads as comparable across builds that timed
         # different code. Count both per test, not merely the mode.
         self.assertEqual(
-            result.stderr.count("no optimized/unoptimized split"),
+            stderr.count("no optimized/unoptimized split"),
             expected_count,
-            result.stderr,
+            stderr,
         )
 
     def test_make_bench_measures_rounds_not_a_disabled_pass(self) -> None:

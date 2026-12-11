@@ -120,9 +120,8 @@ class TestPostgresIntegration(unittest.TestCase):
         from sqlmodel import select as _select
         from sqlmodel import text as _text
 
-        from resembl.core import code_create_minhash, db_reindex, snippet_prepare
+        from resembl.core import db_reindex, snippet_prepare
         from resembl.models import Snippet as _Snippet
-        from resembl.models import minhash_pack
 
         codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(31)]
         raw_prepared = [snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)]
@@ -137,6 +136,20 @@ class TestPostgresIntegration(unittest.TestCase):
         )
         expected = {cs: mh for cs, _n, _code, mh in prepared}
 
+        # Stale blobs derived from the prepared ones (flip one hash byte
+        # past the 8-byte RMLH header, as the DuckDB twin does): identical
+        # recomputation is a no-op a dropped batch could hide behind.
+        # Re-lexing+re-hashing every code to make a stale blob would redo
+        # the prepare work per seed; the flip needs no second lex.
+        def _stale(cache: dict[str, bytes], cs: str, mh: bytes) -> bytes:
+            blob = cache.get(cs)
+            if blob is None:
+                blob = mh[:8] + bytes([mh[8] ^ 0xFF]) + mh[9:]
+                cache[cs] = blob
+            return blob
+
+        stale_cache: dict[str, bytes] = {}
+
         def seed_stale() -> None:
             _OrmSession.execute(self.session, _text("DELETE FROM snippet"))
             self.session.commit()
@@ -145,11 +158,11 @@ class TestPostgresIntegration(unittest.TestCase):
                     "checksum": cs,
                     "names": _json.dumps([name]),
                     "code": code,
-                    "minhash": minhash_pack(code_create_minhash(code + "\nNOP")),
+                    "minhash": _stale(stale_cache, cs, mh),
                     "tags": "[]",
                     "collection": None,
                 }
-                for cs, name, code, _mh in prepared
+                for cs, name, code, mh in prepared
             ]
             _OrmSession.execute(
                 self.session,
@@ -231,9 +244,8 @@ class TestPostgresIntegration(unittest.TestCase):
         from sqlmodel import select as _select
         from sqlmodel import text as _text
 
-        from resembl.core import code_create_minhash, db_reindex, snippet_prepare
+        from resembl.core import db_reindex, snippet_prepare
         from resembl.models import Snippet as _Snippet
-        from resembl.models import minhash_pack
 
         codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(31)]
         # Same refusal as the cycle test: a dropped prepare must fail
@@ -249,7 +261,13 @@ class TestPostgresIntegration(unittest.TestCase):
             len({p[0] for p in prepared}), 31, "duplicate checksum collapsed reindex cases"
         )
         # Deliberately stale fingerprints: identical recomputation is a
-        # no-op a dropped batch could hide behind.
+        # no-op a dropped batch could hide behind. Derived from the
+        # prepared blob (flip one hash byte past the 8-byte RMLH header,
+        # as the DuckDB twin does) instead of re-lexing+re-hashing every
+        # code a second (and, per shape below, fourth) time here.
+        stale_by_checksum = {
+            cs: mh[:8] + bytes([mh[8] ^ 0xFF]) + mh[9:] for cs, _n, _c, mh in prepared
+        }
         _OrmSession.execute(
             self.session,
             _text("DELETE FROM snippet"),
@@ -260,7 +278,7 @@ class TestPostgresIntegration(unittest.TestCase):
                 "checksum": cs,
                 "names": _json.dumps([name]),
                 "code": code,
-                "minhash": minhash_pack(code_create_minhash(code + "\nNOP")),
+                "minhash": stale_by_checksum[cs],
                 "tags": "[]",
                 "collection": None,
             }
@@ -334,9 +352,7 @@ class TestPostgresIntegration(unittest.TestCase):
         )
         flat_submitted = [code for band in submitted for code in band]
         self.assertEqual(flat_submitted, codes, "parallel path bands do not cover every row once")
-        self.assertEqual(
-            len(flat_submitted), len(set(flat_submitted)), "a row ran in two bands"
-        )
+        self.assertEqual(len(flat_submitted), len(set(flat_submitted)), "a row ran in two bands")
         self.assertEqual(result["num_reindexed"], 31)
         self.session.expire_all()
         stored_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
@@ -393,7 +409,7 @@ class TestPostgresIntegration(unittest.TestCase):
                             "checksum": cs,
                             "names": _json.dumps([name]),
                             "code": code,
-                            "minhash": minhash_pack(code_create_minhash(code + "\nNOP")),
+                            "minhash": stale_by_checksum[cs],
                             "tags": "[]",
                             "collection": None,
                         }
