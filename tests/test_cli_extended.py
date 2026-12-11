@@ -1396,11 +1396,23 @@ class TestCLIServeLifecycle(BaseCLITest):
 
         # A NaN/inf/negative budget must fail closed here, not poll
         # forever (inf) or expire instantly with a misleading verdict
-        # (NaN compares false against every monotonic read).
-        if isinstance(timeout, bool) or not math.isfinite(timeout) or timeout < 0:
+        # (NaN compares false against every monotonic read). Compare
+        # before converting: bool is an int subclass, and
+        # ``math.isfinite`` on a huge int (10**400) raises
+        # OverflowError instead of the promised AssertionError shape.
+        if isinstance(timeout, bool):
+            raise AssertionError("port-file wait timeout must be a number, got bool")
+        if timeout < 0:
             raise AssertionError(
                 f"port-file wait timeout must be finite and non-negative, got {timeout!r}"
             )
+        if isinstance(timeout, float) and (math.isnan(timeout) or math.isinf(timeout)):
+            raise AssertionError(
+                f"port-file wait timeout must be finite and non-negative, got {timeout!r}"
+            )
+        # Cap like lock_probe._valid_timeout: a huge finite int/float
+        # overflows ``monotonic() + timeout`` (and the ``:g`` verdict).
+        timeout = min(timeout, 86_400.0)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
@@ -1428,7 +1440,7 @@ class TestCLIServeLifecycle(BaseCLITest):
                     f"serve exited with {proc.returncode} before writing {port_file}"
                 )
             time.sleep(0.05)
-        raise AssertionError(f"serve did not write {port_file} within {timeout}s")
+        raise AssertionError(f"serve did not write {port_file} within {timeout:g}s")
 
     def test_serve_subprocess_answers_find_and_shuts_down(self):
         import hashlib

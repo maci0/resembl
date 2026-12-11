@@ -66,7 +66,7 @@ from resembl.models import (
     minhash_unpack,
 )
 from tests import require_value
-from tests.lock_probe import ReachedLock
+from tests.lock_probe import ReachedLock, wait_with_budget
 
 ENGINE = create_engine("sqlite:///:memory:")
 
@@ -1088,8 +1088,7 @@ class TestIncrementalIndexSync(BaseScalingTest):
                 def progress(done: int, total: int) -> None:  # pylint: disable=unused-argument
                     if not paused.is_set():
                         paused.set()
-                        if not resume.wait(timeout=60):
-                            raise AssertionError("build was never resumed")
+                        wait_with_budget(resume, 60, "index build was never resumed")
 
                 def build() -> None:
                     try:
@@ -1104,7 +1103,7 @@ class TestIncrementalIndexSync(BaseScalingTest):
 
                 builder = threading.Thread(target=build)
                 builder.start()
-                self.assertTrue(paused.wait(timeout=60), "build never reached its scan")
+                wait_with_budget(paused, 60, "index build never reached its scan")
 
                 added = threading.Event()
                 add_errors: list[BaseException] = []
@@ -1126,17 +1125,44 @@ class TestIncrementalIndexSync(BaseScalingTest):
                     finally:
                         added.set()
 
-                adder = threading.Thread(target=add_late)
-                adder.start()
-                adder.join(timeout=2)
-                self.assertFalse(
-                    added.is_set(),
-                    "add committed while the rebuild was mid-scan",
-                )
+                # Probe the rebuild lock this build holds, so the mid-scan
+                # verdict proves the adder reached the fence it must wait
+                # on. ``adder.join(timeout=2)`` + ``assertFalse(added)``
+                # passed vacuously when the adder never arrived (starved,
+                # stuck pre-lock, or a busy-timeout longer than the join):
+                # expiry was read as "blocked on the lock" with no arrival
+                # proof, then resume let it commit and the final checks
+                # still passed. Requiring arrival first makes the planted
+                # fault (add skips the fence) fail here, not pass on time.
+                import resembl.lsh
 
-                resume.set()
-                builder.join(timeout=60)
-                adder.join(timeout=60)
+                with Session(engine) as session:
+                    db_bind = session.get_bind()
+                    db_key: object = db_bind
+                    if db_bind.dialect.name == "sqlite":
+                        db_key = ("sqlite", None)
+                        for _seq, db_name, db_file in (
+                            session.connection().exec_driver_sql("PRAGMA database_list").all()
+                        ):
+                            if db_name == "main" and db_file:
+                                db_key = os.path.realpath(db_file)
+                                break
+                probe = ReachedLock(
+                    resembl.lsh._BUILD_LOCKS[db_key]
+                )  # pylint: disable=protected-access
+                with patch.dict(
+                    resembl.lsh._BUILD_LOCKS, {db_key: probe}
+                ):  # pylint: disable=protected-access
+                    adder = threading.Thread(target=add_late)
+                    adder.start()
+                    probe.require_reached(timeout=60)
+                    self.assertFalse(
+                        added.is_set(),
+                        "add committed while the rebuild was mid-scan",
+                    )
+                    resume.set()
+                    builder.join(timeout=60)
+                    adder.join(timeout=60)
                 self.assertFalse(builder.is_alive(), "index build did not finish")
                 self.assertFalse(adder.is_alive(), "concurrent add did not finish")
                 self.assertEqual(build_errors, [])
@@ -1588,6 +1614,9 @@ class TestIndexBuild(BaseScalingTest):
                 start = threading.Barrier(threads)
 
                 def draw() -> None:
+                    # Barrier.wait raises BrokenBarrierError on timeout
+                    # (fail-closed); it is not an Event, so
+                    # wait_with_budget must not wrap it.
                     start.wait(timeout=30)
                     local = [_sample_key() for _ in range(per_thread)]
                     with lock:
@@ -1604,8 +1633,7 @@ class TestIndexBuild(BaseScalingTest):
                 def gated_random(seed: int) -> random.Random:
                     with build_lock:
                         built.append(seed)
-                    if not probe.all_reached.wait(timeout=30):
-                        raise AssertionError("not every thread reached the sampling lock")
+                    probe.require_all_reached(timeout=30)
                     return real_random(seed)
 
                 with (
@@ -2811,6 +2839,9 @@ class TestBenchmarkWorkload(BaseScalingTest):
 
             def build_one(one_arg) -> None:
                 try:
+                    # Barrier.wait raises BrokenBarrierError on timeout
+                    # (fail-closed) and returns the party index, so the
+                    # bare call needs no bool check.
                     barrier.wait(timeout=30)
                     _generate_one(one_arg)
                 except BaseException as exc:

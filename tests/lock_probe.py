@@ -101,17 +101,19 @@ class ReachedLock:
         proceeded on an expired wait would assert about work that never
         reached the guard it claims to have synchronized on.
         """
-        if not self.reached.wait(_valid_timeout(timeout)):
-            raise AssertionError(f"no thread reached the lock within {timeout:g}s")
+        budget = _valid_timeout(timeout)
+        if not self.reached.wait(budget):
+            raise AssertionError(f"no thread reached the lock within {budget:g}s")
 
     def require_all_reached(self, timeout: float = 30.0) -> None:
         """Fail unless *threads* distinct threads reach the lock within *timeout* seconds."""
-        if not self.all_reached.wait(_valid_timeout(timeout)):
+        budget = _valid_timeout(timeout)
+        if not self.all_reached.wait(budget):
             with self._guard:
                 seen = len(self._seen)
             raise AssertionError(
                 f"only {seen} distinct threads reached the lock "
-                f"within {timeout:g}s; expected {self._threads}"
+                f"within {budget:g}s; expected {self._threads}"
             )
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
@@ -158,5 +160,6 @@ def wait_with_budget(event: threading.Event, timeout: float, label: str) -> None
     # Pass the validated timeout directly: Event.wait uses its own
     # monotonic deadline, so recomputing one here only burned a clock
     # read and risked a sub-microsecond-shorter budget.
-    if not event.wait(_valid_timeout(timeout)):
-        raise AssertionError(f"{label} did not happen within {timeout:g}s")
+    budget = _valid_timeout(timeout)
+    if not event.wait(budget):
+        raise AssertionError(f"{label} did not happen within {budget:g}s")
