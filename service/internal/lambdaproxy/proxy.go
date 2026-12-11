@@ -478,24 +478,14 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// overflow never reaches the encode: bad() answers it above.
 	bodyLen := w.body.Len()
 	w.mu.Unlock()
-	// Overflow answers with the pre-marshalled envelope and never
-	// reads the headers, so no snapshot copy is made for it (the
-	// copy below was dropped for every overflow reply -- one map
-	// plus one slice per header value, paid only to be discarded).
-	// The invalid-status refusal further down takes the same path:
-	// it also answers bad() without reading headerCopy, so the copy
-	// is deferred until both refusals are past -- and runs outside
-	// mu on the sealed recorder-owned map, which no retained clone
-	// can reach. A headerless invocation also skips the map: a nil
-	// http.Header reads as empty for range and Get, the only uses
-	// below.
-	var headerCopy http.Header
-	if !overflow && status >= 200 && status <= 599 && len(w.header) > 0 {
-		headerCopy = make(http.Header, len(w.header))
-		for k, vs := range w.header {
-			headerCopy[k] = append([]string(nil), vs...)
-		}
-	}
+	// Overflow and invalid-status refusals below answer bad()
+	// without reading any header, so headers are read only after
+	// both guards, outside mu on the sealed recorder-owned map,
+	// which no retained clone can reach. No snapshot copy is made:
+	// copying every value into a headerCopy and then cloning
+	// Set-Cookie out of it again paid two allocations per header
+	// for the copy that was dropped; the only copy that escapes
+	// is Set-Cookie into out.Cookies below.
 	if overflow {
 		return bad(http.StatusBadGateway)
 	}
@@ -526,14 +516,14 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		w.mu.Unlock()
 		out.IsBase64Encoded = true
 	}
-	for key, values := range headerCopy {
+	for key, values := range w.header {
 		// Exact match first: Header.Set stores "Set-Cookie" canonically,
 		// so the common key needs no fold; EqualFold still catches a
 		// handler that wrote the map key directly in another case.
 		// Clone the values into the response: out.Cookies must never
-		// alias headerCopy's slices, which are Handle locals -- a
-		// caller mutating a returned cookie slice would otherwise
-		// race a concurrent reader of the same response.
+		// alias w.header's slices, which a caller mutating a returned
+		// cookie slice would otherwise corrupt for a concurrent
+		// reader of the same response.
 		if key == "Set-Cookie" || strings.EqualFold(key, "Set-Cookie") {
 			out.Cookies = append(out.Cookies, append([]string(nil), values...)...)
 			continue
@@ -546,7 +536,7 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 			out.Headers[key] = strings.Join(values, ", ")
 		}
 	}
-	if isHead && headerCopy.Get("Content-Length") == "" {
+	if isHead && w.header.Get("Content-Length") == "" {
 		out.Headers["Content-Length"] = strconv.Itoa(bodyLen)
 	}
 	return out, nil
