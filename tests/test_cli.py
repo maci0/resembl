@@ -926,31 +926,31 @@ class TestCLIImport(BaseCLITest):
         from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
 
         def _snapshot(db_path):
+            # One engine, one connection: the rowid-ordered names the
+            # order pin needs come from the same fetch as the sorted
+            # snapshot rows, so each database is opened once instead of
+            # twice (and its names JSON parsed once instead of twice).
             engine = create_engine(f"sqlite:///{db_path}")
             try:
                 with Session(engine) as session:
                     session.expire_all()
-                    rows = session.exec(
-                        select(Snippet.checksum, Snippet.names, Snippet.minhash)
-                    ).all()
-                return sorted((cs, names, bytes(blob)) for cs, names, blob in rows)
-            finally:
-                engine.dispose()
-
-        def _ordered_names(db_path):
-            engine = create_engine(f"sqlite:///{db_path}")
-            try:
-                with Session(engine) as session:
                     # ty: sqlmodel's exec overloads reject a text() statement
                     # (pre-existing at HEAD); connection execute keeps the
                     # rowid ordering this helper exists to pin.
                     rows = (
                         session.connection()
-                        .exec_driver_sql("SELECT names FROM snippet ORDER BY rowid")
+                        .exec_driver_sql(
+                            "SELECT checksum, names, minhash FROM snippet ORDER BY rowid"
+                        )
                         .all()
                     )
-                names = (json.loads(r[0])[0] for r in rows)
-                return [name for name in names if name != "test_snippet"]
+                snapshot = sorted((cs, names, bytes(blob)) for cs, names, blob in rows)
+                ordered = [
+                    name
+                    for name in (json.loads(names)[0] for _cs, names, _blob in rows)
+                    if name != "test_snippet"
+                ]
+                return snapshot, ordered
             finally:
                 engine.dispose()
 
@@ -1040,13 +1040,12 @@ class TestCLIImport(BaseCLITest):
             par_data = json.loads(par_result.output)
             self.assertEqual(par_data["num_imported"], file_count)
             self.assertEqual(par_data["num_imported"], seq_data["num_imported"])
-            seq_rows = _snapshot(seq_db)
-            par_rows = _snapshot(par_db)
+            seq_rows, seq_names = _snapshot(seq_db)
+            par_rows, par_names = _snapshot(par_db)
             self.assertEqual(par_rows, seq_rows)
             self.assertEqual(len(par_rows), file_count + 1)
-            par_names = _ordered_names(par_db)
             self.assertEqual(par_names, [f"s{i}" for i in range(file_count)])
-            self.assertEqual(par_names, _ordered_names(seq_db))
+            self.assertEqual(par_names, seq_names)
 
             # One allowed CPU: the banded output must still equal the
             # one-thread bytes when the process may run on a single
@@ -1080,10 +1079,9 @@ class TestCLIImport(BaseCLITest):
                     self.assertEqual(
                         len(pinned_submitted), file_count, "every job must run exactly once"
                     )
-                    self.assertEqual(
-                        _snapshot(pinned_db), seq_rows, "pinned one-CPU banded bytes differ"
-                    )
-                    self.assertEqual(_ordered_names(pinned_db), par_names)
+                    pinned_rows, pinned_names = _snapshot(pinned_db)
+                    self.assertEqual(pinned_rows, seq_rows, "pinned one-CPU banded bytes differ")
+                    self.assertEqual(pinned_names, par_names)
 
     def test_import_directory_without_snippets_fails_loudly(self):
         """A directory holding no .asm/.txt files is a wrong path, not a 0-snippet import."""

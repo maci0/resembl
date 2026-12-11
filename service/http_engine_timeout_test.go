@@ -89,6 +89,8 @@ func TestLocalEngineExtremeTimeoutsPassThrough(t *testing.T) {
 		if e.client.Timeout != timeout {
 			t.Fatalf("timeout %v -> client timeout = %v, want verbatim", timeout, e.client.Timeout)
 		}
-		defer e.CloseIdleConnections()
+		// Close now, not deferred to test end: defer in a loop holds
+		// every client's transport until the test returns.
+		e.CloseIdleConnections()
 	}
 }
