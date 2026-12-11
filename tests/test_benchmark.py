@@ -32,6 +32,14 @@ _SCALE_TIMING_RES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"Reindex took: ([0-9]+(?:\.[0-9]+)?)s"), "reindex"),
 )
 _THIN_CLIENT_RE = re.compile(r"Thin-client warm find via serve: ([0-9]+(?:\.[0-9]+)?) ms amortized")
+# Compiled once at import like the patterns above: a raw-string
+# ``re.search`` in the test body re-walked the re cache to recompile
+# the same pattern on every run.
+_PER_RUN_RE = re.compile(
+    r"Thin-client warm find via serve: ([0-9]+(?:\.[0-9]+)?) ms amortized "
+    r"\(5 runs, client startup included; per-run ms: "
+    r"([0-9]+(?:\.[0-9]+)?(?:,[0-9]+(?:\.[0-9]+)?){4})\)"
+)
 
 
 def _timing_seconds(pattern: re.Pattern[str] | str, output: str, label: str) -> float:
@@ -253,18 +261,13 @@ class TestBenchmarkScaleScript(unittest.TestCase):
             # Per-unit list beside the mean: a reader must be able
             # to recompute the amortized figure and see any single
             # outlier / cache-hit run, not trust a stored aggregate.
-            per_run = re.search(
-                # Strict per-unit shape, mirroring the scale script's
-                # own ``%.1f`` list: the old ``[0-9.]+``/``[0-9.,]+``
-                # classes parsed ``1.2.3``-style garbage as a real
-                # figure (``float`` raised here, not a verdict), and
-                # ``nan``/``inf`` spellings were only refused by the
-                # finite check below, not by the pattern.
-                r"Thin-client warm find via serve: ([0-9]+(?:\.[0-9]+)?) ms amortized "
-                r"\(5 runs, client startup included; per-run ms: "
-                r"([0-9]+(?:\.[0-9]+)?(?:,[0-9]+(?:\.[0-9]+)?){4})\)",
-                result.stdout,
-            )
+            # Strict per-unit shape (``_PER_RUN_RE``), mirroring the
+            # scale script's own ``%.1f`` list: the old
+            # ``[0-9.]+``/``[0-9.,]+`` classes parsed ``1.2.3``-style
+            # garbage as a real figure (``float`` raised here, not a
+            # verdict), and ``nan``/``inf`` spellings were only refused
+            # by the finite check below, not by the pattern.
+            per_run = _PER_RUN_RE.search(result.stdout)
             self.assertIsNotNone(per_run, result.stdout)
             assert per_run is not None
             units = [float(part) for part in per_run.group(2).split(",")]

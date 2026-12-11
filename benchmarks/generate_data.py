@@ -297,10 +297,14 @@ def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, dat
     file_path = os.path.join(data_dir, f"{name}.asm")
     # ``textwrap.indent(line, "    ")`` on a line with no line-break
     # characters yields "    " + line unless the line is empty or all
-    # whitespace -- the predicate ``textwrap.indent`` applies per split
-    # line (``"".isspace()`` is False, so emptiness is tested separately).
-    # ``content`` holds single lines only, so the per-line test is exact.
-    indented = ["    " + line if line and not line.isspace() else line for line in content]
+    # whitespace.  ``content`` holds single lines only, and by
+    # construction none is non-empty all-whitespace (block headers and
+    # labels start non-space, instruction lines carry an op after the
+    # leading spaces, the sole blank line is ``""``), so the
+    # ``isspace()`` call per line -- ~40 per file -- was dead work:
+    # only the emptiness test decides.  (``"".isspace()`` is False, so
+    # emptiness is tested separately, as ``indent`` does.)
+    indented = ["    " + line if line else line for line in content]
     payload = "\n".join(indented)
     # Unique temp (mkstemp is O_EXCL) in the target directory: two workers
     # writing the same name (a pool fallback redoing a file a failed pool
