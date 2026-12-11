@@ -444,6 +444,108 @@ class TestDuckDBIntegration(unittest.TestCase):
         sequential = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
         self.assertEqual(sequential, stored)
 
+    def test_parallel_reindex_broken_pool_heals_sequentially(self):
+        """A pool that raises on submit heals with the one-thread bytes.
+
+        Mirrors the PostgreSQL twin for DuckDB's single-commit apply
+        path (``commit_interval`` is 0 off SQLite): ``_db_reindex``
+        catches a pool failure, rolls back, and redoes every batch
+        sequentially.  A heal that skipped a batch after the rollback
+        -- or left a stale row behind -- passes both happy-path shapes
+        above, so this one makes every ``submit`` raise and requires
+        the healed table to match the recomputation byte-for-byte and
+        the ``jobs=1`` control over the same stale seed.  The seeded
+        stale blobs make an unwritten row visible, and the recording
+        pool proves the parallel path was attempted (else the test
+        compares one-thread code with itself).
+        """
+        import json as _json
+        from typing import Self
+        from unittest.mock import patch
+
+        from sqlalchemy.orm import Session as _OrmSession
+        from sqlmodel import select as _select
+        from sqlmodel import text as _text
+
+        from resembl.core import db_reindex, snippet_prepare
+        from resembl.models import Snippet as _Snippet
+
+        codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(31)]
+        prepared = [p for p in (snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)) if p]
+        self.assertEqual(len(prepared), 31)
+        expected = {cs: mh for cs, _n, _code, mh in prepared}
+
+        def seed_stale() -> None:
+            _OrmSession.execute(self.session, _text("DELETE FROM snippet"))
+            self.session.commit()
+            rows = [
+                {
+                    "checksum": cs,
+                    "names": _json.dumps([name]),
+                    "code": code,
+                    "minhash": mh[:8] + bytes([mh[8] ^ 0xFF]) + mh[9:],
+                    "tags": "[]",
+                    "collection": None,
+                }
+                for cs, name, code, mh in prepared
+            ]
+            _OrmSession.execute(
+                self.session,
+                _text(
+                    "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+                    "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+                ),
+                rows,
+            )
+            self.session.commit()
+
+        class _BrokenPool:
+            """Executor-shaped pool whose every submit raises."""
+
+            def __init__(self) -> None:
+                self.submitted = 0
+
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(self, _fn, _arg):
+                self.submitted += 1
+                raise RuntimeError("planted pool failure")
+
+        pools: list[_BrokenPool] = []
+
+        def make_broken_pool(*_args: object, **_kwargs: object) -> _BrokenPool:
+            pools.append(_BrokenPool())
+            return pools[-1]
+
+        seed_stale()
+        with patch("concurrent.futures.ProcessPoolExecutor", make_broken_pool):
+            with self.assertLogs("resembl.core", level="WARNING"):
+                result = db_reindex(self.session, ngram_size=3, batch_size=10, jobs=2)
+        self.assertEqual(result["num_reindexed"], 31)
+        # The parallel path really was attempted: a pool never
+        # constructed would leave this empty and compare one-thread
+        # code with itself.
+        self.assertEqual(len(pools), 1)
+        self.assertGreaterEqual(pools[0].submitted, 1)
+        healed_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
+        self.assertEqual(len(healed_rows), 31, "healed row count != submitted cases")
+        healed = dict(healed_rows)
+        # Healed bytes equal the recomputation, and equal the
+        # one-thread (jobs=1) bytes over the same stale seed: a heal
+        # that dropped the 1-row tail batch (31 at batch_size=10)
+        # leaves a stale blob this comparison catches.
+        self.assertEqual(healed, expected)
+        seed_stale()
+        db_reindex(self.session, ngram_size=3, batch_size=10, jobs=1)
+        self.session.expire_all()
+        sequential_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
+        self.assertEqual(len(sequential_rows), 31)
+        self.assertEqual(dict(sequential_rows), healed)
+
     def test_literal_builder_roundtrips_arbitrary_text(self):
         """Randomized round-trip through the DuckDB SQL literal builder.
 

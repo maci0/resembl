@@ -53,8 +53,17 @@ _WIDE_LEVEL_RE = re.compile(
     # forms; a quoted value and a leading flags word (``GOFLAGS=... GOAMD64=v3``)
     # are the same assignment to the go tool.  ``GOAMD64: v1`` / ``v8.0``
     # (the shipped spellings in service.yml) must not fire.
-    r"GOAMD64\s*[:=]=?\s*[\"']?v[234]\b"
-    r"|GOARM64\s*[:=]=?\s*[\"']?v(?:8\.[1-9]\d*|9)\b"
+    # Any level but the shipped default (``service/internal/buildinfo``
+    # ``levelDiffers``: above AND below differ -- v0, v1.1, v5, v10 and
+    # GOARM64 v7.9/v10 are all different codegen, so a v[234]-only
+    # pattern passes them as shipped).  GOAMD64 shipped is exactly
+    # ``v1`` (optional ``.0`` minor, as buildinfo parses ``v1.0`` as
+    # shipped beside ``v1``); GOARM64 shipped is exactly ``v8.0``
+    # (``v8`` / ``v8.00`` parse shipped too).  Negative lookahead for
+    # the shipped spelling, then any ``v<digits>[.<digits>]`` value:
+    # a wider/future level fires without enumerating majors.
+    r"GOAMD64\s*[:=]=?\s*[\"']?v(?!1(?:\.0+)?(?![\d.]))\d+(?:\.\d+)?\b"
+    r"|GOARM64\s*[:=]=?\s*[\"']?v(?!8(?:\.0+)?(?![\d.]))\d+(?:\.\d+)?\b"
     # ``GOEXPERIMENT=simd`` (any recorded experiment): shipped builds
     # record none (``service/internal/buildinfo`` names any recorded
     # value not-shipped), and simd autovectorization is a wider codegen
@@ -68,10 +77,12 @@ _WIDE_LEVEL_RE = re.compile(
     # only in the spaced Makefile form (``GOEXPERIMENT = simd``) and the
     # YAML ``:`` form (``GOEXPERIMENT: simd``).
     r"|GOEXPERIMENT(?:[ \t]*:=[ \t]*|[ \t]*:[ \t]+|[ \t]+=[ \t]*|=(?=[\"']?[\w,]))[\"']?[\w,]"
-    # ``-march=native`` / ``-march = native`` / ``target-cpu=native``:
-    # ``\s*=\s*`` covers the spaced compiler-flag spellings a Makefile
-    # variable or shell word can carry the native march in.
-    r"|march\s*=\s*native|mcpu\s*=\s*native|target-cpu\s*=\s*native"
+    # ``-march=native`` / ``-march = native`` / ``target-cpu=native``
+    # and any non-baseline ``-march=x86-64-v<N>`` (N>1): ``\s*=\s*``
+    # covers the spaced compiler-flag spellings a Makefile variable or
+    # shell word can carry the native march in.  ``-march=x86-64-v1``
+    # is the shipped baseline spelling and must not fire.
+    r"|(?:march|mcpu|target-cpu)\s*=\s*[\"']?(?:native|x86-64-v[2-9]|armv8(?:\.[1-9])|[a-z0-9_]*native)\b"
 )
 _RESOLVING_RUN_RE = re.compile(r"uv run\b[^`\n]*--locked\b")
 # Compiled once at import instead of re-parsed per call, like the patterns
@@ -265,6 +276,17 @@ class CiImagePinTests(unittest.TestCase):
             "GOAMD64:=v3\n",
             "GOAMD64 := v3\n",
             "GOFLAGS=-mod=readonly GOAMD64=v3 go build ./...\n",
+            # Non-default in either direction differs from shipped
+            # (buildinfo levelDiffers): v0/v1.1/v5/v10 and GOARM64
+            # v7.9/v8.1/v10.0 are different codegen a v[234]-only
+            # pattern passed as the shipped level.
+            "GOAMD64=v0\n",
+            "GOAMD64=v1.1\n",
+            "GOAMD64=v5\n",
+            "GOAMD64=v10\n",
+            "GOARM64=v7.9\n",
+            "GOARM64=v8.1\n",
+            "GOARM64=v10.0\n",
             "GOARM64=v8.5\n",
             "GOARM64: v9.0\n",
             "GOARM64:=v8.5\n",
@@ -277,6 +299,7 @@ class CiImagePinTests(unittest.TestCase):
             "-march=native\n",
             "-march = native\n",
             "target-cpu=native\n",
+            "-march=x86-64-v3\n",
         ):
             with self.subTest(widened=widened.strip()):
                 self.assertIsNotNone(wide_level.search(widened), widened.strip())
@@ -284,7 +307,10 @@ class CiImagePinTests(unittest.TestCase):
             "GOAMD64=v1\n",
             "GOAMD64: v1\n",
             "GOAMD64:=v1\n",
+            "GOAMD64=v1.0\n",
             "GOARM64=v8.0\n",
+            "GOARM64=v8\n",
+            "-march=x86-64-v1\n",
             "GOEXPERIMENT=\n",
             "GOEXPERIMENT= GOFLAGS=-mod=readonly go build ./...\n",
             "GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build ./...\n",
