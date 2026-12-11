@@ -2,9 +2,7 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -15,11 +13,39 @@ import (
 // Rotation takes effect when the service restarts.
 type TokenAuthority struct {
 	// token is the raw 32 credential bytes Allow compares a
-	// well-formed candidate against; digest is kept for the
-	// malformed-candidate path in Allow.
+	// well-formed candidate against in constant time.
 	token    [32]byte
-	digest   [32]byte
 	resource string
+}
+
+// decodeLowerHex32 decodes exactly 64 lowercase hex characters into
+// 32 bytes on the stack, without allocating. Uppercase spellings,
+// non-hex characters and any other length report false; a false
+// result leaves out only partially filled and must not be used.
+func decodeLowerHex32(s string) (out [32]byte, ok bool) {
+	if len(s) != 64 {
+		return out, false
+	}
+	for i := range out {
+		hi, okHi := lowerHexVal(s[2*i])
+		lo, okLo := lowerHexVal(s[2*i+1])
+		if !okHi || !okLo {
+			return out, false
+		}
+		out[i] = hi<<4 | lo
+	}
+	return out, true
+}
+
+func lowerHexVal(c byte) (byte, bool) {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0', true
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10, true
+	default:
+		return 0, false
+	}
 }
 
 func NewTokenAuthority(path, resource string) (*TokenAuthority, error) {
@@ -44,13 +70,11 @@ func NewTokenAuthority(path, resource string) (*TokenAuthority, error) {
 		return nil, errors.New("credential unavailable")
 	}
 	token := strings.TrimSuffix(string(data), "\n")
-	raw, err := hex.DecodeString(token)
-	if err != nil || len(raw) != 32 || hex.EncodeToString(raw) != token {
+	stored, ok := decodeLowerHex32(token)
+	if !ok {
 		return nil, errors.New("credential must be 64 lowercase hexadecimal characters")
 	}
-	var stored [32]byte
-	copy(stored[:], raw)
-	return &TokenAuthority{token: stored, digest: sha256.Sum256([]byte(token)), resource: resource}, nil
+	return &TokenAuthority{token: stored, resource: resource}, nil
 }
 
 func (a *TokenAuthority) Allow(ctx context.Context, credential, resource, verb string) (bool, error) {
@@ -61,19 +85,17 @@ func (a *TokenAuthority) Allow(ctx context.Context, credential, resource, verb s
 	if resource != a.resource || verb != "query" || !present || !isASCII(scheme) || !strings.EqualFold(scheme, "Bearer") {
 		return false, nil
 	}
-	// Fast path for the well-formed credential: decode the 64 hex
-	// characters to the raw 32 bytes TokenAuthority stored, and
-	// compare those directly in constant time — no SHA-256 over a
-	// secret the constructor already holds in decoded form. Anything
-	// that is not exactly those bytes (wrong length, non-hex,
-	// uppercase) still runs a same-length constant-time compare
-	// against a zero digest, so Allow's timing does not branch on
-	// where a candidate first differs; the compare result there is
-	// discarded and the answer is deny.
-	if raw, err := hex.DecodeString(token); err == nil && len(raw) == 32 && hex.EncodeToString(raw) == token {
-		return subtle.ConstantTimeCompare(raw, a.token[:]) == 1, nil
+	// Well-formed credential: decode the 64 hex characters to the raw
+	// 32 bytes the constructor stored and compare in constant time.
+	// Anything else (wrong length, non-hex, uppercase) runs the same
+	// 32-byte constant-time compare against a zero value (result
+	// discarded, answer deny), so timing does not branch on where a
+	// candidate first differs — and work stays fixed-size whatever
+	// length an attacker sends, instead of hashing it.
+	if raw, ok := decodeLowerHex32(token); ok {
+		return subtle.ConstantTimeCompare(raw[:], a.token[:]) == 1, nil
 	}
-	candidate := sha256.Sum256([]byte(token))
-	_ = subtle.ConstantTimeCompare(candidate[:], a.digest[:])
+	var zero [32]byte
+	_ = subtle.ConstantTimeCompare(zero[:], a.token[:])
 	return false, nil
 }

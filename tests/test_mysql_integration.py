@@ -89,14 +89,10 @@ class TestMySQLIntegration(unittest.TestCase):
         # One batched fetch instead of a get_by_checksum per row (N+1):
         # all 50 checksums in a single IN query, then mutate via the
         # identity map so the commit below flushes every stale blob.
-        from sqlmodel import select as _select
-
         checksums = [checksum for checksum, _name, _code, _mh in items]
-        wanted = set(checksums)
         stale_by_checksum = {
             row.checksum: row
-            for row in self.session.exec(_select(Snippet).where(Snippet.checksum.in_(checksums)))
-            if row.checksum in wanted
+            for row in self.session.exec(select(Snippet).where(Snippet.checksum.in_(checksums)))
         }
         self.assertEqual(len(stale_by_checksum), 50)
         for checksum, _name, code, _mh in items:
@@ -105,7 +101,7 @@ class TestMySQLIntegration(unittest.TestCase):
         self.session.commit()
         extra = snippet_prepare("f50", "push ebx\nmov eax, 50\npop ebx\nret", 3)
         assert extra is not None
-        cs, _name, extra_code, _mh = extra
+        cs, _name, extra_code, extra_mh = extra
         snippet_add_batch(
             self.session,
             [(cs, "f50", extra_code, minhash_pack(code_create_minhash(extra_code + "\nNOP")))],
@@ -124,10 +120,9 @@ class TestMySQLIntegration(unittest.TestCase):
         self.assertEqual(sequential["num_reindexed"], 51)
         self.assertNotIn("error", sequential)
         self.assertEqual(blobs(), par_blobs)
-        for checksum, _name, code, _mh in items:
-            expected = minhash_pack(code_create_minhash(code))
+        for checksum, _name, _code, expected in items:
             self.assertEqual(par_blobs[checksum], expected, checksum)
-        self.assertEqual(par_blobs[cs], minhash_pack(code_create_minhash(extra_code)))
+        self.assertEqual(par_blobs[cs], extra_mh)
 
 
 if __name__ == "__main__":

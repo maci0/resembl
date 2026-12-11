@@ -26,16 +26,22 @@ _SAMPLE_FILES = sorted(
 
 assert _SAMPLE_FILES, "test corpus is missing: no .asm files in tests/test_data"
 
-with open(_SAMPLE_FILES[0], encoding="utf-8") as _f:
-    _SAMPLE_CODE = _f.read()
+# Read every corpus file exactly once as bytes; the fingerprint, sample
+# code, large-code join and find queries all derive from this cache
+# instead of re-reading the 689-file corpus per consumer at import.
+_CORPUS_BYTES: dict[str, bytes] = {}
+for _path in _SAMPLE_FILES:
+    with open(_path, "rb") as _f:
+        _CORPUS_BYTES[_path] = _f.read()
+
+_SAMPLE_CODE = _CORPUS_BYTES[_SAMPLE_FILES[0]].decode("utf-8")
 
 assert _SAMPLE_CODE.strip(), "first corpus file is empty"
 
 
 def _read_text(path: str) -> str:
-    """Read one corpus file fully, closing its handle."""
-    with open(path, encoding="utf-8") as handle:
-        return handle.read()
+    """Return the cached corpus text for ``path`` (single disk read)."""
+    return _CORPUS_BYTES[path].decode("utf-8")
 
 
 _LARGE_CODE = "\n".join(_read_text(p) for p in _SAMPLE_FILES[:5])
@@ -48,8 +54,7 @@ _LARGE_CODE = "\n".join(_read_text(p) for p in _SAMPLE_FILES[:5])
 _corpus_digest = hashlib.sha256()
 for _path in _SAMPLE_FILES:
     _corpus_digest.update(os.path.basename(_path).encode("utf-8"))
-    with open(_path, "rb") as _f:
-        _corpus_digest.update(_f.read())
+    _corpus_digest.update(_CORPUS_BYTES[_path])
 _CORPUS_FINGERPRINT = _corpus_digest.hexdigest()[:16]
 _CORPUS_SIZE = len(_SAMPLE_FILES)
 
@@ -240,9 +245,7 @@ def db_session():
     session = Session(engine)
     for path in _SAMPLE_FILES[:20]:
         name = os.path.splitext(os.path.basename(path))[0]
-        with open(path, encoding="utf-8") as f:
-            code = f.read()
-        snippet_add(session, name, code)
+        snippet_add(session, name, _read_text(path))
     yield session
     session.close()
 

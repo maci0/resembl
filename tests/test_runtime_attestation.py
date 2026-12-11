@@ -277,7 +277,9 @@ def test_unreadable_manifest_is_a_value_error(tmp_path: Path, missing: bool) -> 
 
 def test_verification_byte_limit(tmp_path: Path, monkeypatch) -> None:
     executable = str(Path(sys.executable).resolve())
-    path, digest = _manifest(tmp_path, {executable: _file_sha256(executable)})
+    # MAX_BYTES=1 trips on size before any hashing, so the digest value
+    # is never compared; a placeholder avoids hashing the interpreter.
+    path, digest = _manifest(tmp_path, {executable: "0" * 64})
     monkeypatch.setattr("resembl.runtime_attestation.MAX_BYTES", 1)
     with patch.dict(sys.modules, {}, clear=True):
         with pytest.raises(ValueError, match="runtime verification limit"):
