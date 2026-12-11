@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import json.scanner
+import math
 import os
 import shutil
 import subprocess
@@ -3081,7 +3082,13 @@ class TestScoreEndpoints(_ServeTestCase):
                 port,
                 "/score",
                 body,
-                timeout=int(_SCORE_CPU_BUDGET_SECONDS) + 30,
+                # Ceil, not int(): int() truncates a fractional budget
+                # (10.9 -> 10), shrinking the transport timeout toward
+                # the budget it must stay strictly beyond, so an
+                # over-budget request could expire in the client
+                # instead of reporting the budget verdict. At the
+                # current whole-second budget both spellings agree.
+                timeout=math.ceil(_SCORE_CPU_BUDGET_SECONDS) + 30,
             )
             cpu_rounds.append(time.process_time() - cpu_start)
             wall_rounds.append(time.perf_counter() - wall_start)
