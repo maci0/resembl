@@ -208,10 +208,27 @@ def _corpus_files() -> list[str]:
     ``_corpus_sha256`` recognizes the canonical listing by comparing
     against this cached object directly, never by identity with a
     returned copy.
+
+    Only regular files are listed: a directory, FIFO, device or
+    socket named ``*.asm`` satisfies the suffix but holds no corpus
+    bytes -- the pin digest would fail on it with a cryptic
+    ``IsADirectoryError``, and opening a FIFO for the digest would
+    block until a writer appears, hanging the verdict instead of
+    refusing it.  ``os.path.isfile`` follows symlinks, so a symlink
+    to a regular corpus file still lists (the import path reads
+    through it identically), while a broken or looping symlink does
+    not.  A non-regular ``*.asm`` entry is therefore excluded here
+    and named by the pin assert's unpinned-importable check below
+    only when the import path would load it -- it never does, so
+    such an entry is simply not corpus and must not move any pick.
     """
     global _CORPUS_FILES
     with _CORPUS_LOCK:
-        names = sorted(name for name in os.listdir(_TEST_DATA) if name.endswith(".asm"))
+        names = sorted(
+            name
+            for name in os.listdir(_TEST_DATA)
+            if name.endswith(".asm") and os.path.isfile(os.path.join(_TEST_DATA, name))
+        )
         if names != _CORPUS_FILES:
             _CORPUS_FILES = names
         return list(_CORPUS_FILES)
@@ -612,6 +629,15 @@ def _assert_corpus_pinned(case: unittest.TestCase, files: list[str]) -> None:
     pin; a mismatch names the change instead of passing silently over
     different files -- update the pin in the same commit as a deliberate
     corpus change.
+
+    Each successful check also registers a cleanup (see
+    ``_reverify_corpus_pinned``) so the digest is re-hashed over the
+    bytes on disk when the test finishes: the start-of-test check
+    alone cannot see a rewrite landing mid-test (a checkout, editor
+    or fixture swapping one file between the pin and the picks),
+    after which every helper would fingerprint the successor corpus
+    and production-vs-scalar parity would still pass -- bit-exact,
+    over different files, under the pinned corpus's name.
     """
     case.assertEqual(
         len(files),
@@ -637,6 +663,44 @@ def _assert_corpus_pinned(case: unittest.TestCase, files: list[str]) -> None:
         "import did not run -- move them into the pinned listing (pin update "
         "in the same commit) or out of this directory",
     )
+    case.addCleanup(_reverify_corpus_pinned)
+
+
+def _reverify_corpus_pinned() -> None:
+    """Re-hash the pinned corpus at cleanup; refuse a mid-test rewrite.
+
+    Registered by every successful ``_assert_corpus_pinned`` so the
+    verdict is judged over the bytes actually read across the whole
+    test, not only at its start: a corpus file rewritten between the
+    pin assert and the picks (ordinary mtime move included -- the
+    stamp-keyed ``_TEXTS``/``_BLOBS`` caches quite correctly answer
+    for the successor version) would otherwise pass production-vs-
+    scalar parity over the successor corpus under the pinned name,
+    moving every positional pick and bench slice with it.  The
+    listing is re-read here, so an added or removed file is refused
+    the same way.  ``addCleanup`` runs the asserts even when the
+    test body already failed, and a failure here fails the test
+    through ``doCleanups`` -- a passing body over a swapped corpus
+    can no longer report green.  The two helper tests that swap
+    ``_TEST_DATA`` themselves never call ``_assert_corpus_pinned``,
+    so their scratch directories are never judged against the pin.
+    """
+    files = _corpus_files()
+    if len(files) != _CORPUS_COUNT or _corpus_sha256(files) != _CORPUS_SHA256:
+        raise AssertionError(
+            "corpus changed during the test (names+contents re-hashed at "
+            f"cleanup: {len(files)} files): the verdict named the pinned "
+            f"{_CORPUS_COUNT}-file corpus but read different bytes -- "
+            "update the corpus pin in the same commit as a deliberate "
+            "corpus change"
+        )
+    unpinned = _unpinned_importable_files(files)
+    if unpinned:
+        raise AssertionError(
+            f"importable snippet file(s) appeared during the test: {unpinned}; "
+            "`resembl import tests/test_data` loads them while the pin and "
+            "bench slices never see them"
+        )
 
 
 class TestCorpusCacheUnderRewrite(unittest.TestCase):
@@ -696,6 +760,91 @@ class TestCorpusCacheUnderRewrite(unittest.TestCase):
                     _TEXTS.update(saved_texts)
                     _BLOBS.clear()
                     _BLOBS.update(saved_blobs)
+                    _TEST_DATA = saved_data
+
+
+class TestCorpusPinUnderRewrite(unittest.TestCase):
+    """The end-of-test pin re-hash refuses a corpus swapped mid-test."""
+
+    def test_mid_test_rewrite_fails_the_registered_cleanup(self):
+        """A rewrite after the pin assert still fails the verdict.
+
+        Pins a one-file scratch corpus by patching the pin constants
+        to its digest, registers the cleanup the pin assert registers,
+        then rewrites the file (ordinary mtime move): ``_read`` now
+        answers the successor bytes, exactly as it would for a
+        mid-test checkout -- and the cleanup must refuse them instead
+        of letting parity over the successor report green under the
+        pinned corpus's name.  The unchanged corpus passes the same
+        cleanup, so the refusal is the rewrite, not the harness.
+        Module state (directory, caches, pin constants) is restored
+        afterwards.
+        """
+        global _CORPUS_COUNT, _CORPUS_SHA256, _TEST_DATA
+        with tempfile.TemporaryDirectory() as scratch:
+            path = os.path.join(scratch, "1000XXXX.asm")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("MOV EAX, 1\nRET\n")
+            with _CORPUS_LOCK:
+                saved_data = _TEST_DATA
+                _TEST_DATA = scratch
+            # Digested outside the lock: ``_corpus_sha256`` snapshots
+            # the directory through ``_test_data``, which takes the
+            # same lock -- computing it inside would self-deadlock.
+            scratch_sha = _corpus_sha256(["1000XXXX.asm"])
+            with _CORPUS_LOCK:
+                saved_count = _CORPUS_COUNT
+                saved_sha = _CORPUS_SHA256
+                saved_texts = dict(_TEXTS)
+                saved_blobs = dict(_BLOBS)
+                _CORPUS_COUNT = 1
+                _CORPUS_SHA256 = scratch_sha
+                _TEXTS.clear()
+                _BLOBS.clear()
+            try:
+                probe = unittest.TestCase()
+                _assert_corpus_pinned(probe, ["1000XXXX.asm"])
+                _reverify_corpus_pinned()
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write("MOV EBX, 2\nRET\n")
+                self.assertEqual(_read("1000XXXX.asm"), "MOV EBX, 2\nRET\n")
+                with self.assertRaisesRegex(AssertionError, "corpus changed during the test"):
+                    _reverify_corpus_pinned()
+            finally:
+                with _CORPUS_LOCK:
+                    _TEST_DATA = saved_data
+                    _CORPUS_COUNT = saved_count
+                    _CORPUS_SHA256 = saved_sha
+                    _TEXTS.clear()
+                    _TEXTS.update(saved_texts)
+                    _BLOBS.clear()
+                    _BLOBS.update(saved_blobs)
+
+    def test_non_regular_asm_entries_are_not_corpus(self):
+        """A directory or broken symlink named ``*.asm`` never lists.
+
+        Neither holds corpus bytes: the directory would fail the pin
+        digest with ``IsADirectoryError`` and a FIFO would block it
+        forever, while a symlink to a regular file lists and reads
+        through, as the import path does.  The pin constants are not
+        consulted here, only the listing the pin and every pick
+        read.
+        """
+        global _TEST_DATA
+        with tempfile.TemporaryDirectory() as scratch:
+            with open(os.path.join(scratch, "real.asm"), "w", encoding="utf-8") as handle:
+                handle.write("MOV EAX, 1\nRET\n")
+            os.symlink(os.path.join(scratch, "real.asm"), os.path.join(scratch, "linked.asm"))
+            os.mkdir(os.path.join(scratch, "dir.asm"))
+            os.symlink(os.path.join(scratch, "missing.asm"), os.path.join(scratch, "broken.asm"))
+            with _CORPUS_LOCK:
+                saved_data = _TEST_DATA
+                _TEST_DATA = scratch
+            try:
+                self.assertEqual(_corpus_files(), ["linked.asm", "real.asm"])
+                self.assertEqual(_read("linked.asm"), "MOV EAX, 1\nRET\n")
+            finally:
+                with _CORPUS_LOCK:
                     _TEST_DATA = saved_data
 
 
