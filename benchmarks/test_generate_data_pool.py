@@ -1022,7 +1022,11 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
         file (a dropped job) shows as mismatch instead of a
         missing-file error that a short count could mask.
         """
-        for num_files, workers in ((7, 4), (13, 8)):
+        # (3, 8): fewer rows than bands -- idle workers must run no job
+        # and write nothing (the pooled pin covers this shape for
+        # processes; the threaded form needs it too, or a band that
+        # writes a neighbour's row when it has none stays green).
+        for num_files, workers in ((7, 4), (13, 8), (3, 8)):
             with self.subTest(num_files=num_files, workers=workers):
                 with tempfile.TemporaryDirectory() as work:
                     serial_dir = os.path.join(work, "serial")
