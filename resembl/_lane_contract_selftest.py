@@ -23,6 +23,26 @@ Contracts pinned here (all stated exact in the package docstrings and
   them at the wrong seed, would corrupt every fingerprint built
   through :func:`resembl.scoring.minhash_from_tokens` while the
   template-cache tests (which only check boundedness/reuse) pass.
+- ``_find_candidate_jaccards`` (the normalized find lanes, chunked
+  at ``_FIND_CANDIDATE_CHUNK``) returns ``(keys, jaccards)``
+  positionally aligned with the scorable candidates, bit-identical
+  for every chunk size (1, an odd size leaving a short final batch
+  with drops inside the chunks, and the default), equal to scalar
+  ``minhash_jaccard`` over the stored fingerprints, with every
+  surviving candidate scored exactly once.  Its raw twin
+  (:func:`_find_candidate_raw_jaccards`) already has this pin; the
+  normalized twin had none in this shipped check, so a chunk-boundary
+  drop/duplicate/reorder, a corrupt/stale/vanished candidate leaking
+  into the lanes, or a spare lane scored against the wrong row would
+  ship silently from an installed wheel.
+- ``db_reindex`` with ``jobs > 1`` (the process-pool bands) writes
+  byte-identical fingerprints to the one-thread run, with every
+  batch submitted exactly once and in row order (a counting executor
+  stands in for the process pool, so a silent sequential fallback
+  that submits nothing fails instead of comparing the one-thread
+  code with itself).  Destinations are pre-filled with noise over
+  odd row/batch shapes, so an unwritten row or a band starting one
+  row late shows as wrong bytes.
 - ``_find_candidate_raw_jaccards`` (the ``--no-normalization`` find
   lanes, chunked at ``_FIND_RAW_CANDIDATE_CHUNK``) returns
   ``(keys, jaccards)`` positionally aligned with the candidates,
@@ -222,6 +242,222 @@ def test_raw_find_jaccards_chunk_independent_and_bit_exact() -> None:
             core_module._FIND_RAW_CANDIDATE_CHUNK = original
 
 
+def test_normalized_find_jaccards_chunk_independent_and_bit_exact() -> None:
+    """Normalized find lanes are chunk-independent and bit-exact vs scalar.
+
+    Mirrors the raw-token pin for the normalized twin
+    (:func:`resembl.core._find_candidate_jaccards`): every scorable
+    candidate must be scored exactly once, in candidate order, at
+    chunk sizes 1, 5 (short final batch over 23 rows, drops inside
+    chunks) and the default; each surviving Jaccard must equal scalar
+    ``minhash_jaccard`` over the stored fingerprint, compared as raw
+    float64 bits.  Drops are seeded inside the chunked range: a
+    corrupt blob (bad magic), a stale-permutation blob and a vanished
+    checksum (no row) must leave the lanes without them, at every
+    chunk size, so a chunk-boundary leak (scoring a row against the
+    wrong key or a spare lane) fails.  Non-vacuity: fingerprints
+    distinct and at least one interior lane below 1.0 plus the
+    exact-text lane at 1.0, so a collapsed corpus fails.
+    """
+    from sqlmodel import Session, SQLModel, create_engine, select
+
+    from resembl import core as core_module
+    from resembl.core import (
+        _find_candidate_jaccards,
+        code_create_minhash,
+        snippet_add_batch,
+        snippet_prepare,
+    )
+    from resembl.models import Snippet, minhash_jaccard, minhash_pack
+
+    codes = [
+        "\n".join(
+            [f"mov eax, {j % (i % 9 + 3)}" for j in range(20)]
+            + [f"op_{i % 13} reg{j}" for j in range(i % 17)]
+            + [f"extra_{i} eax"]
+        )
+        for i in range(23)
+    ]
+    query = codes[0]
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        prepared = []
+        for index, code in enumerate(codes):
+            item = snippet_prepare(f"norm_{index}", code, 3, 128)
+            assert item is not None
+            prepared.append(item)
+        snippet_add_batch(session, prepared)
+        session.commit()
+        rows = list(session.exec(select(Snippet).order_by(Snippet.checksum)).all())
+        assert len(rows) == len(codes), "fixture rows missing; check would be vacuous"
+        query_packed = minhash_pack(code_create_minhash(query, ngram_size=3, num_perm=128))
+        candidates = [row.checksum for row in rows]
+        corrupt_key, stale_key = candidates[2], candidates[6]
+        rows_by_key = {row.checksum: row for row in rows}
+        rows_by_key[corrupt_key].minhash = b"not-a-packed-fingerprint"
+        stale_obj = code_create_minhash(codes[6], ngram_size=3, num_perm=64)
+        rows_by_key[stale_key].minhash = minhash_pack(stale_obj)
+        session.add(rows_by_key[corrupt_key])
+        session.add(rows_by_key[stale_key])
+        session.commit()
+        vanished = "0" * 64
+        assert vanished not in candidates
+        ordered = [*candidates[:4], vanished, *candidates[4:]]
+        dropped = {corrupt_key, stale_key, vanished}
+        expected_keys = [key for key in ordered if key not in dropped]
+        expected_by_key = {}
+        for row in session.exec(select(Snippet)).all():
+            if row.checksum in dropped:
+                continue
+            expected_by_key[row.checksum] = minhash_jaccard(query_packed, row.minhash)
+        expected = [expected_by_key[key] for key in expected_keys]
+        assert len(expected) == len(codes) - 2, "drop fixture shrank the wrong rows"
+        assert any(0.0 < value < 1.0 for value in expected), "no interior expected lane"
+        assert 1.0 in expected, "exact-text lane missing; check would be vacuous"
+        assert (
+            len({expected_by_key[key] for key in expected_keys}) > 5
+        ), "expected lanes collapsed; bit parity would be vacuous"
+        original: int = core_module._FIND_CANDIDATE_CHUNK  # pylint: disable=protected-access
+        try:
+            for chunk_size in (1, 5, original):
+                core_module._FIND_CANDIDATE_CHUNK = chunk_size  # pylint: disable=protected-access
+                keys, jaccards = _find_candidate_jaccards(session, ordered, query_packed, 128)
+                assert keys == expected_keys, (
+                    f"chunk_size={chunk_size}: normalized keys dropped/duplicated/"
+                    f"reordered or leaked a corrupt/stale/vanished candidate "
+                    f"({len(keys)} kept, {len(expected_keys)} expected)"
+                )
+                assert _float_bits(jaccards) == _float_bits(
+                    expected
+                ), f"chunk_size={chunk_size}: normalized jaccard lanes diverged from scalar bits"
+        finally:
+            core_module._FIND_CANDIDATE_CHUNK = original  # pylint: disable=protected-access
+
+
+def test_banded_reindex_matches_one_thread_bytes_every_job_once() -> None:
+    """Process-pool banded reindex equals one-thread bytes, every job once.
+
+    Pre-fills destinations with noise over odd shapes (11 rows at
+    ``batch_size=5``; 3 rows at ``batch_size=2, jobs=8``), then
+    reindexes with ``jobs>1`` through a counting inline executor
+    (each submitted batch runs ``_reindex_prepare`` on the submitting
+    thread, so batches are recorded in submission order).  Every
+    batch of ``ceil(rows / batch_size)`` must be submitted exactly
+    once, in keyset row order, and every stored blob must equal the
+    sequential recomputation byte-for-byte: an unwritten row keeps
+    its noise, a band starting one row late writes the wrong
+    fingerprint, a dropped short tail stays noise, and a silent
+    sequential fallback submits nothing and fails the count.
+    """
+    import concurrent.futures
+    import json
+
+    from sqlmodel import Session, SQLModel, create_engine, select
+
+    from resembl.core import _reindex_prepare, db_reindex, snippet_prepare
+    from resembl.models import Snippet
+    from resembl.scoring import code_create_minhash, minhash_pack
+
+    class _InlineCountingExecutor(concurrent.futures.ProcessPoolExecutor):
+        """Pool stand-in: runs submits inline; records each job's args once."""
+
+        # pylint: disable=arguments-differ,super-init-not-called,unused-argument
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.submitted: list[object] = []
+
+        def submit(self, fn, *args, **kwargs):
+            self.submitted.append(args[0] if args else None)
+            fut: concurrent.futures.Future = concurrent.futures.Future()
+            try:
+                fut.set_result(fn(*args, **kwargs))
+            except BaseException as exc:  # pylint: disable=broad-exception-caught
+                fut.set_exception(exc)
+            return fut
+
+        def shutdown(self, wait: bool = True, **kwargs: object) -> None:
+            return None
+
+        # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
+    for num_rows, batch_size, jobs in ((11, 5, 2), (3, 2, 8)):
+        # Distinct token streams (a bare immediate normalizes away, which
+        # would collapse every expected blob to one and vacate the byte
+        # compare): vary the instruction tail per row like the normalized
+        # fixture above.
+        codes = [
+            "\n".join(
+                [f"mov eax, {j % (i % 7 + 3)}" for j in range(12)]
+                + [f"op_{i % 11} reg{j}" for j in range(i % 13)]
+                + [f"extra_{i} eax"]
+            )
+            for i in range(num_rows)
+        ]
+        expected_by_code = {code: minhash_pack(code_create_minhash(code)) for code in codes}
+        assert (
+            len(set(expected_by_code.values())) == num_rows
+        ), "distinctness: expected blobs collapsed; byte compare would be vacuous"
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            noise = b"noise-not-a-fingerprint"
+            expected: dict[str, bytes] = {}
+            for index, code in enumerate(codes):
+                item = snippet_prepare(f"band_{index}", code, 3)
+                assert item is not None
+                checksum, name, stored_code, _mh = item
+                session.add(
+                    Snippet(
+                        checksum=checksum,
+                        names=json.dumps([name]),
+                        code=stored_code,
+                        minhash=noise,
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+                expected[checksum] = expected_by_code[code]
+            session.commit()
+            ordered_rows = list(session.exec(select(Snippet).order_by(Snippet.checksum)).all())
+            seq_codes = [row.code for row in ordered_rows]
+            seq_blobs = _reindex_prepare((seq_codes, 3, 128))
+            assert seq_blobs == [
+                expected[row.checksum] for row in ordered_rows
+            ], "sequential worker already diverges; banded check would be vacuous"
+            counting = _InlineCountingExecutor()
+            with patch(
+                "concurrent.futures.ProcessPoolExecutor",
+                lambda *a, _c=counting, **k: _c,
+            ):
+                result = db_reindex(session, batch_size=batch_size, jobs=jobs)
+            assert result.get("error") is None, f"banded reindex failed: {result}"
+            assert (
+                result["num_reindexed"] == num_rows
+            ), f"rows={num_rows}: every row must be reindexed exactly once"
+            expected_batches = -(-num_rows // batch_size)
+            assert len(counting.submitted) == expected_batches, (
+                f"rows={num_rows} batch_size={batch_size} jobs={jobs}: "
+                f"{len(counting.submitted)} batches submitted, {expected_batches} "
+                "expected (silent fallback or dropped/duplicated job)"
+            )
+            submitted_codes: list[str] = []
+            for job in counting.submitted:
+                assert isinstance(job, tuple) and len(job) == 3, f"malformed job: {job!r}"
+                job_codes = job[0]
+                assert isinstance(job_codes, list)
+                submitted_codes.extend(job_codes)
+            assert (
+                submitted_codes == seq_codes
+            ), f"rows={num_rows}: banded jobs not in row order or not every row once"
+            session.expire_all()
+            stored = dict(session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+            assert stored == expected, (
+                f"rows={num_rows} batch_size={batch_size} jobs={jobs}: "
+                "banded bytes differ from sequential (noise left = unwritten row)"
+            )
+            assert noise not in stored.values(), "noise survived: a row was never written"
+
+
 def _packed_lanes(values: list[int]) -> bytes:
     """Pack integer lanes in the compact ``RMLH`` format the batch reads."""
     return b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
@@ -399,6 +635,8 @@ def test_server_latency_figures_never_render_inf() -> None:
 
 _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
+    test_normalized_find_jaccards_chunk_independent_and_bit_exact,
+    test_banded_reindex_matches_one_thread_bytes_every_job_once,
     test_raw_find_jaccards_chunk_independent_and_bit_exact,
     test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes,
     test_similarity_estimate_lanes_match_exact_rational_mean,
