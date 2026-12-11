@@ -39,6 +39,21 @@ var (
 	batchQueryUTF8ErrorJSON   = json.RawMessage(`"query input is not valid UTF-8"`)
 )
 
+// Error values for the pinned engine's fixed rejection reasons,
+// allocated once: findPinned and the FindBatch join loop return one
+// of these per rejected query (up to 1000 per batch), so a fresh
+// errors.New per rejection paid an allocation per item for a constant
+// message. The values are immutable and callers only read them, so
+// sharing one value changes no output.
+var (
+	errInvalidIndexDigest    = errors.New("invalid index digest")
+	errInvalidRuntimePin     = errors.New("invalid runtime pin")
+	errInvalidSnapshotProof  = errors.New("invalid snapshot proof")
+	errInvalidBatchResult    = errors.New("invalid batch result")
+	errInvalidRequest        = errors.New("invalid request")
+	errInvalidEngineResponse = errors.New("invalid engine response")
+)
+
 func NewPinnedSQLiteEngine(endpoint, index, artifact, generation string) (*PinnedSQLiteEngine, error) {
 	return NewPinnedSQLiteEngineWithTimeout(endpoint, index, artifact, generation, 30*time.Second)
 }
@@ -48,11 +63,11 @@ func NewPinnedSQLiteEngine(endpoint, index, artifact, generation string) (*Pinne
 func NewPinnedSQLiteEngineWithTimeout(endpoint, index, artifact, generation string, timeout time.Duration) (*PinnedSQLiteEngine, error) {
 	raw, err := hex.DecodeString(index)
 	if err != nil || len(raw) != 32 || hex.EncodeToString(raw) != index {
-		return nil, errors.New("invalid index digest")
+		return nil, errInvalidIndexDigest
 	}
 	a, err := hex.DecodeString(artifact)
 	if err != nil || len(a) != 32 || hex.EncodeToString(a) != artifact || generation == "" {
-		return nil, errors.New("invalid runtime pin")
+		return nil, errInvalidRuntimePin
 	}
 	local, err := NewLocalEngineWithTimeout(endpoint, timeout)
 	if err != nil {
@@ -126,12 +141,12 @@ func (e *PinnedSQLiteEngine) findPinned(ctx context.Context, request map[string]
 	// guarantees the whole envelope is valid, so no second json.Valid
 	// pass over the result is needed.
 	if json.Unmarshal(raw, &response) != nil || response.Index != e.index || response.Artifact != e.artifact || response.Generation != e.generation {
-		return nil, errors.New("invalid snapshot proof")
+		return nil, errInvalidSnapshotProof
 	}
 	if resultOut != nil {
 		var entry map[string]json.RawMessage
 		if json.Unmarshal(response.Result, &entry) != nil || entry == nil {
-			return nil, errors.New("invalid batch result")
+			return nil, errInvalidBatchResult
 		}
 		*resultOut = entry
 	}
@@ -145,7 +160,7 @@ func (e *PinnedSQLiteEngine) findPinned(ctx context.Context, request map[string]
 func (e *PinnedSQLiteEngine) findPinnedBody(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
 	var request map[string]json.RawMessage
 	if json.Unmarshal(body, &request) != nil || request == nil {
-		return nil, errors.New("invalid request")
+		return nil, errInvalidRequest
 	}
 	return e.findPinned(ctx, request, nil)
 }
@@ -169,15 +184,15 @@ const maxBatchFanOut = 16
 func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
 	var request map[string]json.RawMessage
 	if json.Unmarshal(body, &request) != nil || request == nil {
-		return nil, errors.New("invalid request")
+		return nil, errInvalidRequest
 	}
 	raw, ok := request["queries"]
 	if !ok {
-		return nil, errors.New("invalid request")
+		return nil, errInvalidRequest
 	}
 	var queries []json.RawMessage
 	if json.Unmarshal(raw, &queries) != nil || queries == nil || len(queries) > maxBatchQueries {
-		return nil, errors.New("invalid request")
+		return nil, errInvalidRequest
 	}
 	// Carry the find parameters (top_n, threshold, normalize, ...) into
 	// every fanned-out single: a batch that names them must not silently
@@ -288,7 +303,7 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 				sep = 1
 			}
 			if len(entryBytes) > entryCap-sep-buf.Len() {
-				return nil, errors.New("invalid engine response")
+				return nil, errInvalidEngineResponse
 			}
 			if sep == 1 {
 				buf.WriteByte(',')
@@ -298,7 +313,7 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 	}
 	buf.WriteString(`]}`)
 	if buf.Len() > maxEngineResponseBytes {
-		return nil, errors.New("invalid engine response")
+		return nil, errInvalidEngineResponse
 	}
 	return buf.Bytes(), nil
 }
