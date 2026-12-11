@@ -394,6 +394,69 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
                     bits(minhash_jaccard(minhash_pack(ours_a), minhash_pack(ours_a))),
                 )
 
+    def test_batch_jaccard_lanes_match_packed_scalar_bits(self):
+        """NumPy batch lanes keep packed scalar float bits on tied lanes.
+
+        ``minhash_jaccard_batch`` is the vectorized twin of the scalar
+        packed ``minhash_jaccard``: it counts equal lanes for a whole
+        ``(candidates, num_perm)`` array and divides in float64.  The
+        scalar path is the exact reference (see the docstrings in
+        ``resembl.scoring``: "bit-for-bit identical"), so every lane is
+        compared as raw float64 bits (``struct.pack(">d")``, sign of
+        zero included), never ``==``.  Lane values come from the small
+        domain 0..3 so equal lanes tie often: uniform uint32 lanes
+        almost never tie and every result would be the 1.0 self-match
+        or 0.0, where a float32 or reassociated division hides.
+        Widths 3, 7 and 127 are non-dyadic, so ``count / num_perm`` is
+        not exactly representable and a cheaper lane form lands a last
+        bit away; the float32 non-vacuity assert below proves at
+        least one interior lane here would catch it.  Chunk sizes 1,
+        2 (a short final batch over 7 candidates) and the default pin
+        the tail: a spare lane stored, appended or read past the end
+        fails the length or bits check.
+        """
+        import struct
+
+        from resembl.scoring import MINHASH_MAGIC, minhash_jaccard, minhash_jaccard_batch
+
+        def pack(values: list[int]) -> bytes:
+            return (
+                MINHASH_MAGIC
+                + struct.pack(">I", len(values))
+                + struct.pack(">" + "I" * len(values), *values)
+            )
+
+        def bits(values: list[float]) -> list[bytes]:
+            return [struct.pack(">d", value) for value in values]
+
+        rng = random.Random(20261211)
+        for num_perm in (3, 7, 127):
+            with self.subTest(num_perm=num_perm):
+                query_values = [rng.randrange(4) for _ in range(num_perm)]
+                query = pack(query_values)
+                candidates = [
+                    query,
+                    pack([0xFFFFFFFF] * num_perm),
+                    *(pack([rng.randrange(4) for _ in range(num_perm)]) for _ in range(5)),
+                ]
+                expected = [minhash_jaccard(query, blob) for blob in candidates]
+                # Non-vacuity: self-match, zero-match, and interior
+                # lanes, at least one of which a float32 lane would
+                # miss -- else bit parity above passes over no work.
+                self.assertEqual(expected[0], 1.0)
+                self.assertEqual(expected[1], 0.0)
+                self.assertTrue(any(0.0 < value < 1.0 for value in expected))
+                self.assertTrue(
+                    any(float(np.float32(value)) != value for value in expected),
+                    "no interior lane differs in float32; batch bit check would be vacuous",
+                )
+                expected_bits = bits(expected)
+                for chunk_size in (1, 2, 50_000):
+                    with self.subTest(num_perm=num_perm, chunk_size=chunk_size):
+                        batch = minhash_jaccard_batch(query, candidates, chunk_size=chunk_size)
+                        self.assertEqual(len(batch), len(candidates))
+                        self.assertEqual(bits(batch), expected_bits)
+
     def test_mismatch_errors_match_datasketch_messages(self):
         from datasketch import MinHash as DSMinHash
 
