@@ -240,6 +240,10 @@ def _check_rows(rows: list[tuple]) -> None:
 #: cannot change between inputs.
 _BLOB_VS_TEXT_PID = -1
 
+#: Serializes the once-per-process blob/text check-then-act: see
+#: ``_CONTROL_LOCK``.
+_BLOB_VS_TEXT_LOCK = threading.Lock()
+
 
 def _check_blob_vs_text() -> None:
     """A blob and the text with the same bytes hash differently.
@@ -254,17 +258,18 @@ def _check_blob_vs_text() -> None:
     reset/insert/digest over one another's rows.
     """
     global _BLOB_VS_TEXT_PID  # pylint: disable=global-statement
-    with _CONNECTION_LOCK:
-        if os.getpid() == _BLOB_VS_TEXT_PID:
-            return
-        _BLOB_VS_TEXT_PID = os.getpid()
-        try:
-            blob_digest = _rows_digest([("c", "[]", "ret", b"ab", "[]", None)])
-            text_digest = _rows_digest([("c", "[]", "ret", "ab", "[]", None)])
-        except ValueError as exc:
-            raise AssertionError("fixed blob/text rows were refused") from exc
-        assert blob_digest != text_digest, "blob and text with same bytes share a digest"
-        assert hashlib.sha256(b"ab").hexdigest() not in (blob_digest, text_digest)
+    with _BLOB_VS_TEXT_LOCK:
+        with _CONNECTION_LOCK:
+            if os.getpid() == _BLOB_VS_TEXT_PID:
+                return
+            _BLOB_VS_TEXT_PID = os.getpid()
+            try:
+                blob_digest = _rows_digest([("c", "[]", "ret", b"ab", "[]", None)])
+                text_digest = _rows_digest([("c", "[]", "ret", "ab", "[]", None)])
+            except ValueError as exc:
+                raise AssertionError("fixed blob/text rows were refused") from exc
+            assert blob_digest != text_digest, "blob and text with same bytes share a digest"
+            assert hashlib.sha256(b"ab").hexdigest() not in (blob_digest, text_digest)
 
 
 #: A real SQLite connection built once per process: ``index_digest``
@@ -443,6 +448,12 @@ def _documented_refusal(value) -> bool:
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_control() -> None:
     """Assert fixed documented values encode, every run.
@@ -459,12 +470,13 @@ def _check_control() -> None:
     # ``_check_blob_vs_text`` pattern above): racing threads would
     # both pass the pid check and run the control body concurrently.
     global _CONTROL_PID  # pylint: disable=global-statement
-    with _CONNECTION_LOCK:
-        if os.getpid() == _CONTROL_PID:
-            return
-        _CONTROL_PID = os.getpid()
-        for value in (1, 1.5, "ret", b"ab", None, True):
-            _check_encoded(value, _snapshot_value(value))
+    with _CONTROL_LOCK:
+        with _CONNECTION_LOCK:
+            if os.getpid() == _CONTROL_PID:
+                return
+            _CONTROL_PID = os.getpid()
+            for value in (1, 1.5, "ret", b"ab", None, True):
+                _check_encoded(value, _snapshot_value(value))
 
 
 def _test_value(fdp: atheris.FuzzedDataProvider) -> None:

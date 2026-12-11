@@ -393,6 +393,12 @@ def _test_cfg_number(fdp: atheris.FuzzedDataProvider) -> None:
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_control() -> None:
     """Assert fixed accepted inputs read back, every run.
@@ -407,24 +413,25 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    with _FILE_LOCK:
-        path = _config_path()
-        with open(path, "wb") as fh:
-            fh.write(b"top_n = 7\nlsh_threshold = 0.7\n")
-        with mock.patch.object(_find_client_module, "config_path_get", return_value=path):
-            config = _load_config()
-    assert config == {
-        "top_n": 7,
-        "lsh_threshold": 0.7,
-    }, f"control config was not read back: {config!r}"
-    assert _cfg_number({"top_n": 7}, "top_n", int) == 7, "control top_n coercion drifted"
-    assert _cfg_number({"top_n": "abc"}, "top_n", int) == 5, "control bad top_n not defaulted"
-    assert (
-        _cfg_number({"lsh_threshold": 0.7}, "lsh_threshold", float) == 0.7
-    ), "control threshold coercion drifted"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        with _FILE_LOCK:
+            path = _config_path()
+            with open(path, "wb") as fh:
+                fh.write(b"top_n = 7\nlsh_threshold = 0.7\n")
+            with mock.patch.object(_find_client_module, "config_path_get", return_value=path):
+                config = _load_config()
+        assert config == {
+            "top_n": 7,
+            "lsh_threshold": 0.7,
+        }, f"control config was not read back: {config!r}"
+        assert _cfg_number({"top_n": 7}, "top_n", int) == 7, "control top_n coercion drifted"
+        assert _cfg_number({"top_n": "abc"}, "top_n", int) == 5, "control bad top_n not defaulted"
+        assert (
+            _cfg_number({"lsh_threshold": 0.7}, "lsh_threshold", float) == 0.7
+        ), "control threshold coercion drifted"
 
 
 def test_one_input(data):

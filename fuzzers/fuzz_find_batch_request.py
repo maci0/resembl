@@ -221,6 +221,12 @@ def _answer(body: dict[str, Any]) -> tuple[list[tuple[int, Any]], list[Any]]:
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_control() -> None:
     """Assert fixed well-formed batches are searched, every run.
@@ -233,15 +239,18 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    answers, searched = _answer({"queries": ["mov eax, 1\nret", "ret"]})
-    assert len(answers) == 1 and answers[0][0] == 200, f"control batch refused: {answers!r}"
-    assert searched == ["mov eax, 1\nret", "ret"], f"control batch not searched: {searched!r}"
-    over_long = {"queries": ["x"] * (MAX_BATCH_QUERIES + 1)}
-    answers, searched = _answer(over_long)
-    assert answers[0][0] == 400 and not searched, f"control over-long batch searched: {answers!r}"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        answers, searched = _answer({"queries": ["mov eax, 1\nret", "ret"]})
+        assert len(answers) == 1 and answers[0][0] == 200, f"control batch refused: {answers!r}"
+        assert searched == ["mov eax, 1\nret", "ret"], f"control batch not searched: {searched!r}"
+        over_long = {"queries": ["x"] * (MAX_BATCH_QUERIES + 1)}
+        answers, searched = _answer(over_long)
+        assert (
+            answers[0][0] == 400 and not searched
+        ), f"control over-long batch searched: {answers!r}"
 
 
 def test_one_input(data):

@@ -38,6 +38,7 @@ import json
 import math
 import os
 import sys
+import threading
 from typing import Any
 
 import atheris
@@ -164,6 +165,12 @@ def _check_scheme(payload: dict[str, Any]) -> None:
 #: child has a new pid and re-proves them).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_controls() -> None:
     """Assert both computed endpoints answer a fixed well-formed body.
@@ -178,16 +185,21 @@ def _check_controls() -> None:
     # per process (a forked child has a new pid and re-proves them),
     # not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    scored = _score_payload({"source": "mov eax, 1", "candidates": ["mov eax, 1"]}, ResemblConfig())
-    assert scored["scores"] == [100.0], f"control /score drifted: {scored!r}"
-    keyed = _band_keys_payload({"texts": ["mov eax, 1"], "bands": 4, "rows": 5}, ResemblConfig())
-    assert (
-        len(keyed["keys"]) == 1 and len(keyed["keys"][0]) == 4
-    ), f"control /band-keys drifted: {keyed!r}"
-    assert all(len(key) == 40 for key in keyed["keys"][0]), "control band keys are short"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        scored = _score_payload(
+            {"source": "mov eax, 1", "candidates": ["mov eax, 1"]}, ResemblConfig()
+        )
+        assert scored["scores"] == [100.0], f"control /score drifted: {scored!r}"
+        keyed = _band_keys_payload(
+            {"texts": ["mov eax, 1"], "bands": 4, "rows": 5}, ResemblConfig()
+        )
+        assert (
+            len(keyed["keys"]) == 1 and len(keyed["keys"][0]) == 4
+        ), f"control /band-keys drifted: {keyed!r}"
+        assert all(len(key) == 40 for key in keyed["keys"][0]), "control band keys are short"
 
 
 def test_one_input(data):

@@ -246,6 +246,12 @@ def _test_bytes_locked(data: bytes) -> None:
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_control() -> None:
     """Assert a fixed well-formed file reads back and applies, every run.
@@ -258,22 +264,23 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    _test_bytes(b'top_n = 7\nlsh_threshold = 0.7\nformat = "csv"\n')
-    with _FILE_LOCK:
-        path = _config_path()
-        with open(path, "wb") as fh:
-            fh.write(b'top_n = 7\nlsh_threshold = 0.7\nformat = "csv"\n')
-        with mock.patch.object(_config_module, "config_path_get", return_value=path):
-            config, error = _read_config_file()
-    assert error is None, f"control config read reported {error!r}"
-    assert config == {
-        "top_n": 7,
-        "lsh_threshold": 0.7,
-        "format": "csv",
-    }, f"control config was not read back: {config!r}"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        _test_bytes(b'top_n = 7\nlsh_threshold = 0.7\nformat = "csv"\n')
+        with _FILE_LOCK:
+            path = _config_path()
+            with open(path, "wb") as fh:
+                fh.write(b'top_n = 7\nlsh_threshold = 0.7\nformat = "csv"\n')
+            with mock.patch.object(_config_module, "config_path_get", return_value=path):
+                config, error = _read_config_file()
+        assert error is None, f"control config read reported {error!r}"
+        assert config == {
+            "top_n": 7,
+            "lsh_threshold": 0.7,
+            "format": "csv",
+        }, f"control config was not read back: {config!r}"
 
 
 def test_one_input(data):

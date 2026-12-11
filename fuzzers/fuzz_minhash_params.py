@@ -44,6 +44,7 @@ buildable one, so the accepted path would never be reached.
 
 import os
 import sys
+import threading
 
 import atheris
 
@@ -119,6 +120,12 @@ _LANE_PERM = 128
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_control() -> None:
     """Assert fixed buildable parameters construct, every run.
@@ -131,26 +138,29 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    text = "mov eax, 1\nret"
-    digest = code_create_minhash(text, normalize=True, ngram_size=2, num_perm=16).digest()
-    assert len(digest) == 16, f"control digest length drifted: {len(digest)}"
-    assert (
-        code_create_minhash(text, normalize=True, ngram_size=2, num_perm=16).digest() == digest
-    ).all(), "control digest is not deterministic"
-    batch = code_create_minhash_batch([text, "ret", ""], normalize=True, ngram_size=2, num_perm=16)
-    assert len(batch) == 3
-    for batch_text, batch_minhash in zip([text, "ret", ""], batch, strict=True):
-        expected = code_create_minhash(
-            batch_text, normalize=True, ngram_size=2, num_perm=16
-        ).digest()
-        assert (batch_minhash.digest() == expected).all(), "control batch disagrees"
-    tokens = code_tokenize(text, True)
-    assert (
-        minhash_from_tokens(tokens, 2, 16).digest() == digest
-    ).all(), "control token-level digest disagrees"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        text = "mov eax, 1\nret"
+        digest = code_create_minhash(text, normalize=True, ngram_size=2, num_perm=16).digest()
+        assert len(digest) == 16, f"control digest length drifted: {len(digest)}"
+        assert (
+            code_create_minhash(text, normalize=True, ngram_size=2, num_perm=16).digest() == digest
+        ).all(), "control digest is not deterministic"
+        batch = code_create_minhash_batch(
+            [text, "ret", ""], normalize=True, ngram_size=2, num_perm=16
+        )
+        assert len(batch) == 3
+        for batch_text, batch_minhash in zip([text, "ret", ""], batch, strict=True):
+            expected = code_create_minhash(
+                batch_text, normalize=True, ngram_size=2, num_perm=16
+            ).digest()
+            assert (batch_minhash.digest() == expected).all(), "control batch disagrees"
+        tokens = code_tokenize(text, True)
+        assert (
+            minhash_from_tokens(tokens, 2, 16).digest() == digest
+        ).all(), "control token-level digest disagrees"
 
 
 def test_one_input(data):

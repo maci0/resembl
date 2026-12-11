@@ -449,6 +449,12 @@ def _shutdown_server() -> None:
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_control() -> None:
     """Assert fixed parseable-complete requests classify, every run.
@@ -462,18 +468,19 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    body = json.dumps({"source": "mov eax, 1", "candidates": ["mov eax, 1"]}).encode()
-    assert _is_parseable_request("POST", "/score"), "control parseable request refused"
-    assert not _is_parseable_request("BAD METHOD", "/score"), "control unparseable accepted"
-    assert _request_is_complete(
-        "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, None
-    ), "control complete request refused"
-    assert not _request_is_complete(
-        "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, "0"
-    ), "control truncated request accepted"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        body = json.dumps({"source": "mov eax, 1", "candidates": ["mov eax, 1"]}).encode()
+        assert _is_parseable_request("POST", "/score"), "control parseable request refused"
+        assert not _is_parseable_request("BAD METHOD", "/score"), "control unparseable accepted"
+        assert _request_is_complete(
+            "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, None
+        ), "control complete request refused"
+        assert not _request_is_complete(
+            "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, "0"
+        ), "control truncated request accepted"
 
 
 def test_one_input(data):

@@ -35,6 +35,7 @@ path would never be reached.
 import math
 import os
 import sys
+import threading
 
 import atheris
 
@@ -97,6 +98,12 @@ def _documented_refusal(jaccard: float, levenshtein: float, weight: float) -> bo
 #: child has a new pid and re-proves them).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_controls() -> None:
     """Assert fixed in-domain inputs score as documented, every run.
@@ -110,14 +117,15 @@ def _check_controls() -> None:
     # per process (a forked child has a new pid and re-proves them),
     # not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    assert score_hybrid(1.0, 100.0, 0.4) == 100.0
-    assert score_hybrid(0.0, 0.0, 0.4) == 0.0
-    assert score_hybrid(0.5, 40.0, 0.4) == 44.0
-    assert score_hybrid(0.5, 40.0, 0.0) == 40.0
-    assert score_hybrid(0.5, 40.0, 1.0) == 50.0
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        assert score_hybrid(1.0, 100.0, 0.4) == 100.0
+        assert score_hybrid(0.0, 0.0, 0.4) == 0.0
+        assert score_hybrid(0.5, 40.0, 0.4) == 44.0
+        assert score_hybrid(0.5, 40.0, 0.0) == 40.0
+        assert score_hybrid(0.5, 40.0, 1.0) == 50.0
 
 
 def test_one_input(data):

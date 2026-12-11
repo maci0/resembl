@@ -33,6 +33,7 @@ import json
 import math
 import os
 import sys
+import threading
 from typing import Any, cast
 
 import atheris
@@ -132,6 +133,12 @@ def _build_body(fdp: atheris.FuzzedDataProvider) -> Any:
 #: child has a new pid and re-proves them).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_controls() -> None:
     """Assert the documented happy paths answer, every run.
@@ -146,16 +153,17 @@ def _check_controls() -> None:
     # per process (a forked child has a new pid and re-proves them),
     # not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    good = json.dumps({"query": "mov eax, 1"}).encode()
-    parsed = _FindHandler._read_body(  # pylint: disable=protected-access
-        cast("_FindHandler", _StubHandler(str(len(good)), good))
-    )
-    assert parsed == {"query": "mov eax, 1"}, f"control body was refused: {parsed!r}"
-    request = _parse_find_request(parsed, ResemblConfig())
-    assert request.top_n == 5, f"control request drifted: {request!r}"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        good = json.dumps({"query": "mov eax, 1"}).encode()
+        parsed = _FindHandler._read_body(  # pylint: disable=protected-access
+            cast("_FindHandler", _StubHandler(str(len(good)), good))
+        )
+        assert parsed == {"query": "mov eax, 1"}, f"control body was refused: {parsed!r}"
+        request = _parse_find_request(parsed, ResemblConfig())
+        assert request.top_n == 5, f"control request drifted: {request!r}"
 
 
 def test_one_input(data):
