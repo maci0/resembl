@@ -66,6 +66,24 @@ def _post_json(port: int, path: str, payload: dict, timeout: int = 10) -> dict:
         return json.loads(response.read())
 
 
+def _clear_result_cache() -> None:
+    """Empty the serve result caches under the locks handler threads hold.
+
+    ``_RESULT_CACHE.clear()`` unlocked can land between a handler's
+    ``get`` and its ``move_to_end`` under ``_RESULT_CACHE_LOCK``, raising
+    ``KeyError`` on a live request; ``_INFLIGHT.clear()`` unlocked can
+    orphan a key's compute lock the same way.  Registering this helper
+    (not the bare ``clear`` bound methods) as the cleanup keeps every
+    clear serialized with the handlers it races.
+    """
+    from resembl import server as server_mod
+
+    with server_mod._RESULT_CACHE_LOCK:
+        server_mod._RESULT_CACHE.clear()
+    with server_mod._INFLIGHT_LOCK:
+        server_mod._INFLIGHT.clear()
+
+
 def _post_json_status(port: int, path: str, payload: dict, timeout: int = 10) -> tuple[int, dict]:
     """Like :func:`_post_json`, but returns ``(status, reply)`` for 4xx/5xx."""
     request = urllib.request.Request(
@@ -2073,7 +2091,7 @@ class TestServerMode(_ServeTestCase):
         )
 
         _RESULT_CACHE.clear()
-        self.addCleanup(_RESULT_CACHE.clear)
+        self.addCleanup(_clear_result_cache)
 
         def payload(match_count: int, name: str) -> dict:
             return {
@@ -2123,7 +2141,7 @@ class TestServerMode(_ServeTestCase):
         from resembl.server import _RESULT_CACHE, _result_cache_get, _result_cache_put
 
         _RESULT_CACHE.clear()
-        self.addCleanup(_RESULT_CACHE.clear)
+        self.addCleanup(_clear_result_cache)
 
         payload = {
             "lsh_candidates": 1,
@@ -2154,7 +2172,7 @@ class TestServerMode(_ServeTestCase):
 
         _RESULT_CACHE.clear()
         snippet_find_matches(self._session, "push ebx\nret")  # the index serve builds at startup
-        self.addCleanup(_RESULT_CACHE.clear)
+        self.addCleanup(_clear_result_cache)
 
         def find(query: str) -> dict:
             return _find_one(self._session, {"top_n": 5}, query)
@@ -2213,9 +2231,9 @@ class TestServerMode(_ServeTestCase):
 
         _RESULT_CACHE.clear()
         snippet_find_matches(self._session, "push ebx\nret")  # the index serve builds at startup
-        self.addCleanup(_RESULT_CACHE.clear)
+        self.addCleanup(_clear_result_cache)
         _INFLIGHT.clear()
-        self.addCleanup(_INFLIGHT.clear)
+        self.addCleanup(_clear_result_cache)
 
         real_find = server_mod.snippet_find_matches
         first_entered = threading.Semaphore(0)
@@ -2329,7 +2347,7 @@ class TestServerMode(_ServeTestCase):
 
         _RESULT_CACHE.clear()
         snippet_find_matches(self._session, "push ebx\nret")  # the index serve builds at startup
-        self.addCleanup(_RESULT_CACHE.clear)
+        self.addCleanup(_clear_result_cache)
         query = "push ebx\nmov eax, 5\npop ebx\nret"
         _db_version(self._session)  # warm the probe
         real_find = server_mod.snippet_find_matches
@@ -2428,7 +2446,7 @@ class TestServerMode(_ServeTestCase):
         from resembl.server import _RESULT_CACHE, _find_one
 
         _RESULT_CACHE.clear()
-        self.addCleanup(_RESULT_CACHE.clear)
+        self.addCleanup(_clear_result_cache)
         params = ResemblConfig()
         query = "push ebx\nmov eax, 5\npop ebx\nret"
         # Build the index before testing cache entries for a stable corpus.
@@ -2482,7 +2500,7 @@ class TestServerMode(_ServeTestCase):
         from resembl.server import _RESULT_CACHE, _find_one
 
         _RESULT_CACHE.clear()
-        self.addCleanup(_RESULT_CACHE.clear)
+        self.addCleanup(_clear_result_cache)
 
         _fd, db_b = tempfile.mkstemp(suffix=".db")
 
@@ -2710,8 +2728,17 @@ class TestServerMode(_ServeTestCase):
         from tests.lock_probe import ReachedLock
 
         num_perm = 97  # unused elsewhere in the suite
-        _MINHASH_TEMPLATES.pop(num_perm, None)
-        self.addCleanup(_MINHASH_TEMPLATES.pop, num_perm, None)
+
+        # Pop under the template lock: an unlocked pop can land between a
+        # concurrent constructor's ``len`` check and its eviction
+        # ``del _MINHASH_TEMPLATES[next(iter(...))]`` (scoring.py), turning
+        # that find into a spurious ``KeyError``/``StopIteration``.
+        def _pop_template() -> None:
+            with scoring_mod._MINHASH_TEMPLATES_LOCK:
+                _MINHASH_TEMPLATES.pop(num_perm, None)
+
+        _pop_template()
+        self.addCleanup(_pop_template)
 
         constructions: list[int] = []
         results_lock = threading.Lock()
@@ -4130,7 +4157,7 @@ class TestResultCacheCoherence(unittest.TestCase):
         from resembl.server import _RESULT_CACHE, _find_one
 
         _RESULT_CACHE.clear()
-        self.addCleanup(_RESULT_CACHE.clear)
+        self.addCleanup(_clear_result_cache)
         query = "push ebx\nmov eax, 5\npop ebx\nret"
         body = {"top_n": 5}
 
@@ -4201,7 +4228,7 @@ class TestResultCacheCoherence(unittest.TestCase):
         from resembl.server import _RESULT_CACHE, _find_one
 
         _RESULT_CACHE.clear()
-        self.addCleanup(_RESULT_CACHE.clear)
+        self.addCleanup(_clear_result_cache)
         query = "push ebx\nmov eax, 5\npop ebx\nret"
         body = {"top_n": 5}
         params = ResemblConfig()

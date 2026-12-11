@@ -166,7 +166,13 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
             # narrowed only while such a racer could still read it.
             # The verdict still names the hung racer.
             if not hung:
-                scoring._type_flags = saved_flags
+                # Rebind under the publication lock: an unlocked rebind can
+                # land between a publisher's read of the current snapshot
+                # and its locked rebind, silently losing the restore (the
+                # publisher's dict, built from the test's seeded snapshot,
+                # becomes the process-wide cache).
+                with scoring._TYPE_FLAGS_LOCK:
+                    scoring._type_flags = saved_flags
                 sys.setswitchinterval(previous_interval)
             self.assertFalse(
                 hung,
@@ -183,8 +189,10 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
         sys.setswitchinterval(1e-6)
         self.addCleanup(_restore_snapshot_and_interval)
         # A private, empty starting snapshot, so the test neither depends on
-        # nor disturbs the process-wide cache.
-        scoring._type_flags = {}
+        # nor disturbs the process-wide cache.  Under the publication lock
+        # for the same reason as the restore in the cleanup above.
+        with scoring._TYPE_FLAGS_LOCK:
+            scoring._type_flags = {}
 
     def test_publication_leaves_the_previous_snapshot_intact(self):
         """A reader holding the old dict must not see the new entry appear."""
@@ -208,10 +216,11 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
         # Token.Name subtype (a probe matches Name and nothing else),
         # and the racers below still exercise the locked publish path
         # against the cap, as does the publication test above.
-        scoring._type_flags = {
-            getattr(Token.Name, f"Probe{i}"): scoring._TT_NAME
-            for i in range(scoring._TYPE_FLAGS_MAX - 1)
-        }
+        with scoring._TYPE_FLAGS_LOCK:
+            scoring._type_flags = {
+                getattr(Token.Name, f"Probe{i}"): scoring._TT_NAME
+                for i in range(scoring._TYPE_FLAGS_MAX - 1)
+            }
         self.assertEqual(len(scoring._type_flags), scoring._TYPE_FLAGS_MAX - 1)
 
         barrier = threading.Barrier(self._THREADS)
@@ -256,10 +265,11 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
         # Seed a full snapshot directly (see the cap test above): the
         # per-entry publish loop paid O(MAX**2) snapshot copies to reach
         # the full state, which is the precondition, not the subject.
-        scoring._type_flags = {
-            getattr(Token.Name, f"Filler{i}"): scoring._TT_NAME
-            for i in range(scoring._TYPE_FLAGS_MAX)
-        }
+        with scoring._TYPE_FLAGS_LOCK:
+            scoring._type_flags = {
+                getattr(Token.Name, f"Filler{i}"): scoring._TT_NAME
+                for i in range(scoring._TYPE_FLAGS_MAX)
+            }
         flags = {}
         for index in range(self._THREADS):
             flags[index] = scoring._token_type_flags(getattr(Token.Name, f"Racer{index}"))
