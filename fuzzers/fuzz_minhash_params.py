@@ -625,7 +625,10 @@ def test_one_input(data):
     except ValueError:
         # A below-1 ngram shingles every window to the empty tuple, so
         # every snippet would fingerprint identically: refuse it here,
-        # in the construction, so no caller needs its own check.
+        # in the construction, so no caller needs its own check.  The
+        # floor is 2, not 1: ``minhash_new`` refuses below 2, so a
+        # 1-permutation draw is a rejection case here too -- mirrored
+        # from the construction's own bound, not the callers' cap.
         assert ngram_size < 1 or not (
             2 <= num_perm <= MAX_NUM_PERM
         ), f"buildable parameters were refused: ngram_size={ngram_size} num_perm={num_perm}"
@@ -634,13 +637,12 @@ def test_one_input(data):
     # An accepted construction must honour the count it was given: a
     # caller that sized bands from ``num_perm`` must see exactly that
     # many hash values back.  The construction's own contract is
-    # ``num_perm >= 1``; the tighter ``MAX_NUM_PERM`` cap is the
-    # callers', so a count above it is asserted against the digest
-    # length alone, not refused here.
+    # ``2 <= num_perm <= MAX_NUM_PERM`` (``minhash_new``); a count
+    # outside it is refused in the ``ValueError`` leg above.
     assert (
         len(digest) == num_perm
     ), f"digest length {len(digest)} disagrees with num_perm {num_perm}"
-    assert num_perm >= 1, f"num_perm below 1 was accepted: {num_perm}"
+    assert num_perm >= 2, f"num_perm below 2 was accepted: {num_perm}"
     assert ngram_size >= 1, f"ngram_size below 1 was accepted: {ngram_size}"
 
     # Determinism: the same input must fingerprint identically twice,
