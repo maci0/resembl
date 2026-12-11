@@ -18,7 +18,7 @@ upserts, DDL) is selected automatically; the sampled average similarity in
 | DuckDB      | `duckdb:///file.db` (via `duckdb-engine`)                   | Needs the `duckdb` extra: `uv sync --locked --extra duckdb` (or `pip install "resembl[duckdb]"` outside a uv checkout).  `ON CONFLICT DO NOTHING`; skips the SQLite-only pragmas.  Bulk paths use multi-row `VALUES` (its `executemany` path is several times slower, measured ~7–13x depending on the table); verified live at 100k snippets. |
 
 The `pg8000` and `pymysql` drivers ship with the package; only DuckDB needs the
-extra. The development lock pins DuckDB 2.0.0. By default, DuckDB 2.0 creates
+extra. The development lock pins DuckDB 2.0.1. By default, DuckDB 2.0 creates
 new database files in a storage format that DuckDB before 2.0 cannot read. An
 existing file created by an earlier version keeps its storage version when 2.0
 writes to it. Keep a copy when testing an upgrade. The
