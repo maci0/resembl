@@ -331,11 +331,16 @@ def _read(name: str, base: str | None = None) -> str:
         # another's bytes mid-attempt.  A caller-supplied *base* is
         # that snapshot, kept verbatim across attempts.
         attempt_base = _test_data() if base is None else base
+        # One joined path per attempt serves both reads below (the
+        # live read and the confirm read): ``os.path.join`` is pure
+        # in ``(attempt_base, name)``, fixed for the attempt, so
+        # re-joining per read repeats invariant work verbatim.
+        path = os.path.join(attempt_base, name)
         stamp = _stat_key(name, attempt_base)
         with _CORPUS_LOCK:
             cached = _TEXTS.get(name)
             candidate = cached[1] if cached is not None and cached[0] == stamp else None
-        with open(os.path.join(attempt_base, name), encoding="utf-8") as handle:
+        with open(path, encoding="utf-8") as handle:
             live = handle.read()
         if candidate is not None and live == candidate and _stat_key(name, attempt_base) == stamp:
             return candidate
@@ -347,7 +352,7 @@ def _read(name: str, base: str | None = None) -> str:
             continue
         if _stat_key(name, attempt_base) != stamp:
             continue
-        with open(os.path.join(attempt_base, name), encoding="utf-8") as handle:
+        with open(path, encoding="utf-8") as handle:
             confirmed = handle.read()
         if confirmed != live or _stat_key(name, attempt_base) != stamp:
             continue
@@ -710,6 +715,14 @@ def _unpinned_importable_files(files: list[str]) -> list[str]:
     return sorted(unpinned)
 
 
+# ``">d"`` is fixed for every lane: precompiling it once replaces a
+# per-call format parse with the same pack verbatim (bytes and
+# bounds identical, ``-0.0`` included).  ``_float_bits`` is called
+# once per pair in the object-Jaccard pair loops below, so the parse
+# was repeated per pair, not per lane.
+_PACK_LANE = Struct(">d").pack
+
+
 def _float_bits(values: list[float]) -> list[bytes]:
     """Raw big-endian float64 bits per lane, sign of zero included.
 
@@ -722,10 +735,7 @@ def _float_bits(values: list[float]) -> list[bytes]:
     is the only correct outcome; anything else is a defect, not a
     parity match.
     """
-    # ``">d"`` is fixed for every lane: precompiling it replaces a
-    # per-lane format parse with the same pack verbatim (bytes and
-    # bounds identical, ``-0.0`` included).
-    pack_lane = Struct(">d").pack
+    pack_lane = _PACK_LANE
     bits: list[bytes] = []
     for value in values:
         # ``bool`` is an ``int`` subclass (``True == 1.0``) and passes
@@ -1563,6 +1573,12 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         # fixed for every lane, so rebuilding it per candidate and per
         # ``_score_bits`` call re-parsed the same format each time.
         pack_lane = Struct(">d").pack
+        # Fault-model factors are fixed for this weight: evaluating
+        # ``100 * weight`` and ``1 - weight`` once replaces a
+        # per-candidate recomputation with the same float values
+        # verbatim (the regrouped expression below stays as written).
+        regrouped_scale = 100 * weight
+        regrouped_complement = 1 - weight
         for text in candidates:
             if not text.strip():
                 expected.append(0.0)
@@ -1580,7 +1596,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             # regrouped 99.99999999999999 vs snapped 100.0) sets
             # ``regrouped_differs`` for the snap, not the regrouping, and
             # the interior guard below passes while grading nothing.
-            regrouped_raw = (jaccard * (100 * weight)) + (levenshtein * (1 - weight))
+            regrouped_raw = (jaccard * regrouped_scale) + (levenshtein * regrouped_complement)
             if jaccard == 1 and levenshtein == 100:
                 regrouped = 100.0
             elif jaccard == 0 and levenshtein == 0:
@@ -1789,6 +1805,14 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     continue
                 if any(char.isalnum() or char == "_" for char in code):
                     counted_lines += 1
+                    # Five counted lines already place the file at
+                    # or past both widths (the inclusion test below
+                    # is ``counted_lines < 5`` and the count only
+                    # rises): the remaining lines cannot change
+                    # inclusion, so scanning them is work that
+                    # cannot reach the output.
+                    if counted_lines == 5:
+                        break
             if counted_lines < 5:
                 tokens_by_file[name] = _tokens_for_file(name)
         # Token counts are fixed once lexed; one count per file serves
