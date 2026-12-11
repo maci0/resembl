@@ -6,6 +6,7 @@
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -41,6 +42,10 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 #: patches ``cli.state``/the engine per invocation, so one instance serves
 #: every test (and ``test_tags`` via ``BaseCLITest``).
 _CLI_COMMAND = get_command(cli.app)
+
+#: Compiled once: assertRegex compiles per call; hoist the two patterns this file asserts.
+_ONE_RE = re.compile(r"\b1\b")
+_RESEMBL_VERSION_RE = re.compile(r"^resembl \S+")
 
 
 def _template_db_bytes() -> bytes:
@@ -194,7 +199,7 @@ class TestCLICommands(BaseCLITest):
             None,
         )
         self.assertIsNotNone(count_row, result.stdout)
-        self.assertRegex(count_row or "", r"\b1\b")
+        self.assertRegex(count_row or "", _ONE_RE)
 
     def test_find_command(self):
         """Test the find command."""
@@ -771,7 +776,7 @@ class TestCLIOptions(BaseCLITest):
         """`--version` answers on its own, before the database is opened."""
         result = self.run_command("--version", extra_env={"DATABASE_URL": "not-a-url"})
         self.assertEqual(result.returncode, 0)
-        self.assertRegex(result.stdout.strip(), r"^resembl \S+")
+        self.assertRegex(result.stdout.strip(), _RESEMBL_VERSION_RE)
 
     def test_unknown_format_is_a_usage_error(self):
         """An unrenderable --format must not fall through to a table render."""

@@ -2,6 +2,7 @@
 package service
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	crypto_rand "crypto/rand"
@@ -1246,18 +1247,33 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotImplemented, "batch unavailable", reqID)
 			return
 		}
-		var queries []json.RawMessage
 		if _, present := body["queries"]; !present {
 			writeError(w, http.StatusBadRequest, "bad request: 'queries' is required", reqID)
 			return
 		}
-		if json.Unmarshal(body["queries"], &queries) != nil || queries == nil || len(queries) > 1000 {
-			if queries != nil && len(queries) > 1000 {
+		// Stream-count entries before materializing a slice: an
+		// 8 MiB body can carry ~1M tiny entries, and unmarshalling
+		// them all only to reject len > 1000 allocated and retained
+		// that whole slice per rejected request. Decoding element
+		// by element stops at 1001; accepted sizes (<= 1000) pay
+		// the same per-element copies the slice unmarshalling paid,
+		// once. body["queries"] comes from an already-validated
+		// document, so a decode failure here is the non-list case.
+		dec := json.NewDecoder(bytes.NewReader(body["queries"]))
+		if tok, derr := dec.Token(); derr != nil || tok != json.Delim('[') {
+			writeError(w, http.StatusBadRequest, "bad request: queries must be a list", reqID)
+			return
+		}
+		for count := 0; dec.More(); count++ {
+			if count == 1000 {
 				writeError(w, http.StatusBadRequest, "queries must hold at most 1000 entries", reqID)
 				return
 			}
-			writeError(w, http.StatusBadRequest, "bad request: queries must be a list", reqID)
-			return
+			var elem json.RawMessage
+			if derr := dec.Decode(&elem); derr != nil {
+				writeError(w, http.StatusBadRequest, "bad request: queries must be a list", reqID)
+				return
+			}
 		}
 		dispatched = true
 		result, err = batch.FindBatch(ctx, raw)
