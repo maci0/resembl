@@ -609,6 +609,11 @@ check: sync  ## Run every check CI runs, plus the commit-gate file checks
 		fi; \
 		echo "note: the microbenchmarks in tests/test_bench.py are disabled in this run"; \
 		echo "(--benchmark-disable in pyproject.toml addopts); '\''make bench'\'' runs them."; \
+		_py=$$( $(UV_RUN) python -c "import sys; print(str(sys.version_info.major) + '.' + str(sys.version_info.minor))" 2>/dev/null ); \
+		if [ "$$_py" = "3.14" ]; then \
+			echo "note: this check ran on Python 3.14; CI also runs 3.15.2"; \
+			echo "(see .python-version). Re-run via '\''make install'\'' to use it."; \
+		fi; \
 		exit $$status' EXIT; \
 	$(MAKE) hygiene; \
 	$(MAKE) types; \

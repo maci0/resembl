@@ -49,6 +49,11 @@ project follows [Semantic Versioning](https://semver.org/).
   private-name imports on lazy imports, and `ty` warnings now fail
   `make types`, the commit hook and CI alike (a deprecated `execute()`
   warning previously scrolled past a green gate). Build only.
+- `make check` on a Python 3.14 environment now names the 3.15.2 leg it
+  did not run (CI runs both), the SQLite WAL/SHM sidecars of the default
+  database are gitignored and excluded from the hygiene test's binary
+  set so a clean clone no longer fails it, and the concurrent-fold test
+  binds its loop variables so `ruff check .` passes again.
 - Existing PostgreSQL and MySQL databases now receive the foreign keys
   (`snippet.collection`, `snippetversion`/`lsh_bucket` cascades) and the
   `lsh_bucket` shape checks (`band >= 0`, non-empty bucket key) on open,

@@ -5,6 +5,7 @@ import random
 import re
 import struct
 import unittest
+from functools import partial
 from typing import Any, cast
 
 from resembl.core import (
@@ -881,6 +882,7 @@ class TestConcurrentMinHashFolds(unittest.TestCase):
                                     ran_lock: threading.Lock,
                                     failures: list[BaseException],
                                 ) -> None:
+                                    """Fold one band; bound per-subtest via partial below."""
                                     try:
                                         gate.wait(timeout=30)
                                         if use_batch:
@@ -894,19 +896,15 @@ class TestConcurrentMinHashFolds(unittest.TestCase):
                                         with ran_lock:
                                             failures.append(exc)
 
+                                _fold = partial(
+                                    fold,
+                                    use_batch=use_batch,
+                                    ran=ran,
+                                    ran_lock=ran_lock,
+                                    failures=failures,
+                                )
                                 threads = [
-                                    threading.Thread(
-                                        target=fold,
-                                        args=(
-                                            band,
-                                            shared,
-                                            barrier,
-                                            use_batch,
-                                            ran,
-                                            ran_lock,
-                                            failures,
-                                        ),
-                                    )
+                                    threading.Thread(target=_fold, args=(band, shared, barrier))
                                     for band in bands
                                 ]
                                 for thread in threads:

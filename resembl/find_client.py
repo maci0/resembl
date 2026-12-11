@@ -62,9 +62,9 @@ _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 #: only; never held across a request: the default handler chain is
 #: stateless per request, so the published opener itself needs no
 #: further synchronization.
-_loopback_opener: tuple[urllib.request.OpenerDirector, object] | None = (
-    None  # pylint: disable=invalid-name
-)
+# pylint: disable=invalid-name  # mutable module state, built once
+_loopback_opener: tuple[urllib.request.OpenerDirector, object] | None = None
+# pylint: enable=invalid-name
 _loopback_opener_lock = threading.Lock()
 
 

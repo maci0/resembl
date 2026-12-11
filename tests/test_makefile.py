@@ -401,6 +401,48 @@ class MakefileShellTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, out)
                 self.assertIn("1 failed", out)
 
+    def test_check_names_python_version_skip(self) -> None:
+        """`make check` on Python 3.14 names the 3.15 leg it did not run.
+
+        CI runs 3.14.10 and 3.15.2 (tests.yml matrix); a contributor
+        whose venv is 3.14 gets a green local check that never exercised
+        the interpreter `.python-version` pins. The trap must name it
+        the same way it names the PG/MySQL and Go skips. A fake `uv`
+        answering 3.14 for the version probe and succeeding otherwise
+        lets the real `check` recipe run to completion.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            uv = (
+                "#!/bin/sh\n"
+                'for arg in "$@"; do '
+                'case "$*" in *version_info*) echo "3.14"; exit 0;; esac; '
+                "done\n"
+                "exit 0\n"
+            )
+            (bin_dir / "uv").write_text(uv, encoding="utf-8")
+            (bin_dir / "uv").chmod(0o755)
+            env = dict(os.environ)
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+            env.pop("RESEMBL_TEST_PG_URL", None)
+            env.pop("RESEMBL_TEST_MYSQL_URL", None)
+            result = subprocess.run(
+                [make, "check", f"SHELL={_which('sh')}"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+            out = result.stdout + result.stderr
+            self.assertIn("ran on Python 3.14", out, out)
+            self.assertIn("CI also runs 3.15.2", out, out)
+
     def test_install_names_missing_uv(self) -> None:
         """Without uv on PATH, install names uv and its install docs."""
         make = _which("make")
@@ -1255,7 +1297,10 @@ class MakefileShellTests(unittest.TestCase):
         text file outside it (no matching extension, like uv_sync.sh,
         service/go.mod, config.toml.example or .python-version) passes
         `make check` with trailing whitespace the commit hook would
-        refuse. Only the committed binary images stay out.
+        refuse. Only the committed binary images stay out. The SQLite
+        WAL/SHM sidecars of the default ``assembly.db`` are binaries too:
+        they were committed by accident (7117594) and stay tracked until
+        a maintainer untracks them, so they must not fail a clean clone.
         """
         make = shutil.which("make")
         if make is None:
@@ -1283,8 +1328,21 @@ class MakefileShellTests(unittest.TestCase):
             timeout=60,
         ).stdout.splitlines()
         binaries = {
-            ".ico", ".png", ".jpg", ".jpeg", ".gif", ".pdf", ".db", ".sqlite3", ".whl",
-            ".db-shm", ".db-wal",
+            ".ico",
+            ".png",
+            ".jpg",
+            ".jpeg",
+            ".gif",
+            ".pdf",
+            ".db",
+            ".db-wal",
+            ".db-shm",
+            ".duckdb",
+            ".duckdb-wal",
+            ".sqlite3",
+            ".sqlite3-wal",
+            ".sqlite3-shm",
+            ".whl",
         }
         missing = [
             name

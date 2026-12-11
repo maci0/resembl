@@ -11,7 +11,13 @@ venv/
 
 # Database
 *.db
+*.db-wal
+*.db-shm
+*.duckdb
+*.duckdb-wal
 *.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 # Pre-delete backup copies, manifests, and config sidecars (modeled
 # corpus data; never commit — a tracked backup ships both the data
 # and its config, and the WAL/SHM sidecars `verify-backup` rejects).
