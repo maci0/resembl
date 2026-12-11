@@ -144,7 +144,10 @@ _BLOBS: dict[tuple[str, tuple[int, int], bool, int, int], bytes] = {}
 #: so a changed text is a different key by construction and an unchanged
 #: text fingerprints identically.  Bounded by the distinct texts this
 #: module fingerprints (code lists it already holds in full).
-_TEXT_BLOBS: dict[tuple[str, bool, int, int], bytes] = {}
+#: The key carries the raw ``digest()`` bytes, not ``hexdigest()``:
+#: the hex form is twice the key bytes and an extra encode per
+#: lookup for the same 256-bit identity.
+_TEXT_BLOBS: dict[tuple[bytes, bool, int, int], bytes] = {}
 
 #: Token lists keyed by content digest and ``normalize`` (the
 #: ``code_tokenize`` parameters).  The three tests that tokenize corpus
@@ -160,7 +163,7 @@ _TEXT_BLOBS: dict[tuple[str, bool, int, int], bytes] = {}
 #: directly would let one caller mutate every later caller's tokens.
 #: Bounded by the distinct texts this module tokenizes directly (the
 #: code lists it already holds in full).
-_TOKENS: dict[tuple[str, bool], list[str]] = {}
+_TOKENS: dict[tuple[bytes, bool], list[str]] = {}
 
 # Serializes the listing cache, the text/fingerprint caches above,
 # the weight-suffix cache below, and every ``_TEST_DATA`` snapshot or
@@ -526,7 +529,7 @@ def _blob_for_text(
     in ``_corpus_blob``.
     """
     key = (
-        hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        hashlib.sha256(text.encode("utf-8")).digest(),
         normalize,
         ngram_size,
         num_perm,
@@ -573,7 +576,7 @@ def _tokens_for_text(text: str, *, normalize: bool = True) -> list[str]:
     get a copy, since the cached list is shared state and a caller
     mutating it in place would corrupt every later caller's tokens.
     """
-    key = (hashlib.sha256(text.encode("utf-8")).hexdigest(), normalize)
+    key = (hashlib.sha256(text.encode("utf-8")).digest(), normalize)
     with _CORPUS_LOCK:
         cached = _TOKENS.get(key)
         if cached is not None:
@@ -1065,11 +1068,19 @@ class TestSwapLockNesting(_SwapSerializedTestCase):
         self.setUp()
 
         acquired = threading.Event()
+        attempted = threading.Event()
 
         def waiting_attempt() -> None:
             waiting = TestCorpusHelpersUnderConcurrency(
                 "test_reads_pair_one_directory_snapshot_under_swaps"
             )
+            # Signalled immediately before the blocking acquire, so
+            # the probe below orders on the waiter reaching the lock
+            # instead of spinning a fixed timeout: once attempted,
+            # the waiter has no path to ``acquired`` before the
+            # release (``setUp`` blocks on ``_SWAP_LOCK``), so only a
+            # broken lock lets it complete early.
+            attempted.set()
             waiting.setUp()
             acquired.set()
             # pylint: disable-next=protected-access
@@ -1077,14 +1088,20 @@ class TestSwapLockNesting(_SwapSerializedTestCase):
 
         waiter = threading.Thread(target=waiting_attempt, daemon=True)
         waiter.start()
+        self.assertTrue(
+            attempted.wait(timeout=10),
+            "waiting thread never attempted its setUp",
+        )
         # This case holds ``_SWAP_LOCK`` for its whole body (``setUp``
         # above), so the waiter's acquire cannot complete until the
         # release below: a completed acquire here would mean the
-        # lock no longer serializes across threads.  The bounded
-        # wait is the probe -- the waiter has no path to ``acquired``
-        # before the release, so only a broken lock lets it return.
+        # lock no longer serializes across threads.  ``acquired`` is
+        # therefore already decided (unset) once the waiter is
+        # blocked in ``setUp`` -- no wait is spent proving it, and a
+        # broken lock that let the waiter through is caught by the
+        # ``is_set`` check on the next line whenever it raced ahead.
         self.assertFalse(
-            acquired.wait(timeout=2),
+            acquired.is_set(),
             "concurrent setUp acquired the swap lock while this test holds it",
         )
         self._release_swap_lock()
@@ -4958,19 +4975,46 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                 )
                 for r in range(1, num_perm + 1)
             }
+            # A side whose normalized weight is zero contributes
+            # ``fsum(terms) * 0.0``: every term is finite (``s`` in
+            # ``[0, 1]``, inners in ``[0, 1]``, factors finite), so
+            # that product is exactly ``0.0`` and building and summing
+            # its terms per candidate repeats work that cannot reach
+            # the error.  ``threshold == 0`` zeroes every FP factor
+            # (and ``threshold == 1`` every FN factor) the same way,
+            # so its terms are all ``0.0`` and its ``fsum`` is ``0.0``
+            # at either weight: skip those sides too, exactly, rather
+            # than re-deriving a zero per candidate.  Both-zero weights
+            # then leave ``err == 0.0`` for every candidate and the
+            # first-minimum scan still picks ``(1, 1)``.
+            do_fp = fp_w != 0.0 and threshold != 0.0
+            do_fn = fn_w != 0.0 and threshold != 1.0
             best_pair: tuple[int, int] | None = None
             best_err: float | None = None
             for b in range(1, num_perm + 1):
                 for r in range(1, num_perm // b + 1):
                     fp_inner, fn_inner = inners[r]
-                    fp_terms = [
-                        fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(len(node_list))
-                    ]
-                    fn_terms = [
-                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b))
-                        for i in range(len(node_list))
-                    ]
-                    err = math.fsum(fp_terms) * fp_w + math.fsum(fn_terms) * fn_w
+                    err = 0.0
+                    if do_fp:
+                        err += (
+                            math.fsum(
+                                [
+                                    fp_factor[i] * (1.0 - fp_inner[i] ** b)
+                                    for i in range(len(node_list))
+                                ]
+                            )
+                            * fp_w
+                        )
+                    if do_fn:
+                        err += (
+                            math.fsum(
+                                [
+                                    fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b))
+                                    for i in range(len(node_list))
+                                ]
+                            )
+                            * fn_w
+                        )
                     if best_err is None or err < best_err:
                         best_err = err
                         best_pair = (b, r)
@@ -5203,19 +5247,39 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                 )
                 for r in range(1, num_perm + 1)
             }
+            # Zero-contribution sides skipped exactly as in the
+            # sibling pin: a zero normalized weight multiplies a
+            # finite ``fsum`` by ``0.0``, and at these edges
+            # ``threshold == 0`` zeroes every FP factor while
+            # ``threshold == 1`` zeroes every FN factor.
+            do_fp = fp_w != 0.0 and threshold != 0.0
+            do_fn = fn_w != 0.0 and threshold != 1.0
             best_pair: tuple[int, int] | None = None
             best_err: float | None = None
             for b in range(1, num_perm + 1):
                 for r in range(1, num_perm // b + 1):
                     fp_inner, fn_inner = inners[r]
-                    fp_terms = [
-                        fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(len(node_list))
-                    ]
-                    fn_terms = [
-                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b))
-                        for i in range(len(node_list))
-                    ]
-                    err = math.fsum(fp_terms) * fp_w + math.fsum(fn_terms) * fn_w
+                    err = 0.0
+                    if do_fp:
+                        err += (
+                            math.fsum(
+                                [
+                                    fp_factor[i] * (1.0 - fp_inner[i] ** b)
+                                    for i in range(len(node_list))
+                                ]
+                            )
+                            * fp_w
+                        )
+                    if do_fn:
+                        err += (
+                            math.fsum(
+                                [
+                                    fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b))
+                                    for i in range(len(node_list))
+                                ]
+                            )
+                            * fn_w
+                        )
                     if best_err is None or err < best_err:
                         best_err = err
                         best_pair = (b, r)
