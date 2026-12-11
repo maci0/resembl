@@ -308,10 +308,12 @@ def _check_blob_vs_text() -> None:
                 raise AssertionError("fixed blob/text rows were refused") from exc
             assert blob_digest != text_digest, "blob and text with same bytes share a digest"
             assert hashlib.sha256(b"ab").hexdigest() not in (blob_digest, text_digest)
-            # Stamped only after the body passes (the
+            # Stamped only after the proof passes (the
             # ``_CONTROL_DONE_PID`` pattern in
-            # ``fuzz_manifest_readers.py``): stamping before would
-            # credit a failing proof as proved for every later input.
+            # ``fuzz_manifest_readers.py`` and the ``_CONTROL_PID``
+            # pattern in ``_check_control``): stamping before would
+            # credit a failing proof as proved, so every later input
+            # in this process would skip the check that just failed.
             _BLOB_VS_TEXT_PID = os.getpid()
 
 

@@ -247,6 +247,15 @@ def test_one_input(data):
         try:
             minhash_num_perm(candidate)
         except ValueError:
+            # The odd-width and tied lanes below build their own blobs,
+            # so they do not need an accepted candidate either: run them
+            # on this draw too, or a mostly-refused corpus (random bytes
+            # almost never form a valid header) leaves those lanes to the
+            # once-per-process fixed control alone.
+            fuzz_lanes = tuple(fdp.ConsumeIntInRange(0, 2**32 - 1) for _ in range(97))
+            _check_odd_width_lanes(fuzz_lanes)
+            tied_lanes = tuple(fdp.ConsumeIntInRange(0, 3) for _ in range(97))
+            _check_tied_lanes(tied_lanes, _tied_candidates(tied_lanes))
             return
         raise AssertionError(f"malformed blob was accepted: {candidate[:16]!r}")
     try:
@@ -297,6 +306,15 @@ def test_one_input(data):
                 pass
             else:
                 raise AssertionError("mismatched permutation counts were scored")
+        # The odd-width and tied lanes below build their own blobs at
+        # width 97, so they do not need a same-width candidate: run them
+        # on this draw too, or a corpus that rarely draws the control
+        # width leaves those lanes to the once-per-process fixed
+        # control alone and the fuzzed draws never reach them.
+        fuzz_lanes = tuple(fdp.ConsumeIntInRange(0, 2**32 - 1) for _ in range(97))
+        _check_odd_width_lanes(fuzz_lanes)
+        tied_lanes = tuple(fdp.ConsumeIntInRange(0, 3) for _ in range(97))
+        _check_tied_lanes(tied_lanes, _tied_candidates(tied_lanes))
         return
     forward = minhash_jaccard(candidate, _CONTROL)
     backward = minhash_jaccard(_CONTROL, candidate)
