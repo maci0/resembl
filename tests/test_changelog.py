@@ -108,7 +108,11 @@ def breaking_major_violations(sections: list[tuple[str, str, str]]) -> list[str]
             continue
         current_major = int(version.split(".")[0])
         previous_major = int(previous.split(".")[0])
-        if current_major != previous_major + 1:
+        # A major bump is a higher major, not exactly the next one: a
+        # release may skip a major number (8.0.0 over 6.0.0), and
+        # ``previous + 1`` would refuse that valid jump while a
+        # same-major patch (7.0.1 over 7.0.0) is the case to catch.
+        if current_major <= previous_major:
             violations.append(
                 f"[{version}] documents a breaking change but is not a major "
                 f"bump over [{previous}]"
@@ -165,7 +169,7 @@ def unmarked_break_violations(sections: list[tuple[str, str, str]]) -> list[str]
     for (version, _, body), (previous, _, _) in pairwise(sections):
         current_major = int(version.split(".")[0])
         previous_major = int(previous.split(".")[0])
-        if current_major == previous_major + 1:
+        if current_major > previous_major:
             continue
         for bullet, category in parse_bullets(body):
             if category == "Added" or "**Breaking:**" in bullet:
@@ -236,6 +240,20 @@ class TestChangelog(unittest.TestCase):
         self.assertEqual(breaking_major_violations([("3.7.0", "", note), previous]), [])
         other = note + "\n- **Breaking:** Remove a command."
         self.assertTrue(breaking_major_violations([("3.7.0", "", other), previous]))
+
+    def test_skipped_major_is_still_a_major_bump(self):
+        """A release may skip a major number; ``previous + 1`` would refuse it.
+
+        8.0.0 over 6.0.0 carries a higher major, so a marked break ships
+        and an unmarked contract change is exempt -- exactly as 7.0.0
+        over 6.0.0. A same-major break (7.0.1 over 7.0.0) still refuses.
+        """
+        breaking = "- **Breaking:** a default moved.\n"
+        previous = ("6.0.0", "2026-09-15", "")
+        self.assertEqual(breaking_major_violations([("8.0.0", "", breaking), previous]), [])
+        unmarked = "### Changed\n\n- the command is removed.\n"
+        self.assertEqual(unmarked_break_violations([("8.0.0", "", unmarked), previous]), [])
+        self.assertTrue(breaking_major_violations([("7.0.1", "", breaking), ("7.0.0", "", "")]))
 
     def test_unmarked_contract_change_ships_only_in_a_major(self):
         """A contract change with no marker still requires a major bump.

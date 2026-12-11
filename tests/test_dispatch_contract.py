@@ -77,20 +77,36 @@ _KEYWORDS = {
 }
 
 
+def _float64_exact_int(value: int) -> bool:
+    """Whether *value* survives a float64 round-trip unchanged.
+
+    Every integer up to ``2**53`` is exact; beyond it only multiples of
+    the binade spacing are (``2**53 + 2`` as well as ``2**54``), so a flat
+    ``abs(value) > 2**53`` cut rejects exact evens past the boundary.
+    ``float(value)`` on a huge int raises ``OverflowError`` rather than
+    returning ``inf`` -- that is inexact for this purpose too.
+    """
+    try:
+        return int(float(value)) == value
+    except OverflowError:
+        return False
+
+
 def _number_errors(value: Any, path: str = "$") -> list[str]:
     """Where *value* holds a number JSON/the backend cannot carry exactly.
 
     The schema-free counterpart of the inline checks in the schema
     checker below, for values under a property no schema declares:
     non-finite floats (``json.dumps`` emits bare ``NaN``/``Infinity``
-    the Go decoder rejects) and integers past ``2**53`` (a float64
-    consumer corrupts them). Booleans are not numbers here either.
+    the Go decoder rejects) and integers a float64 consumer cannot
+    carry exactly (``2**53 + 1`` reads back as ``2**53``). Booleans are
+    not numbers here either.
     """
     if isinstance(value, bool):
         return []
     if isinstance(value, float) and not math.isfinite(value):
         return [f"{path}: {value!r} is not a finite number"]
-    if isinstance(value, int) and abs(value) > 2**53:
+    if isinstance(value, int) and not _float64_exact_int(value):
         return [f"{path}: {value!r} exceeds the float64-exact integer range"]
     found: list[str] = []
     if isinstance(value, dict):
@@ -124,7 +140,7 @@ def _errors(value: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
     # backend cannot parse, or parses as a different integer.
     if isinstance(value, float) and not math.isfinite(value):
         return [f"{path}: {value!r} is not a finite {schema['type']}"]
-    if isinstance(value, int) and not isinstance(value, bool) and abs(value) > 2**53:
+    if isinstance(value, int) and not isinstance(value, bool) and not _float64_exact_int(value):
         return [f"{path}: {value!r} exceeds the float64-exact integer range"]
     found: list[str] = []
     if isinstance(value, dict):
@@ -240,16 +256,21 @@ class TestDispatchContract(unittest.TestCase):
         ``float("nan")`` passed the bare ``number`` type check while
         ``json.dumps`` renders it as a bare ``NaN`` the Go backend cannot
         parse, and ``2**53 + 1`` passed ``integer`` while a float64
-        consumer reads it back as ``2**53``.  Both are errors now; the
-        largest float64-exact integer still passes.
+        consumer reads it back as ``2**53``.  Both are errors now.
+        Exact integers past ``2**53`` (evens such as ``2**53 + 2``)
+        still pass: the boundary is float64 exactness, not magnitude.
         """
         for bad in (float("nan"), float("inf"), float("-inf")):
             self.assertTrue(_errors(bad, {"type": "number"}), bad)
-        for bad in (2**53 + 1, -(2**53 + 1), 2**63):
+        for bad in (2**53 + 1, -(2**53 + 1), 2**54 + 2, 2**63 + 1):
             self.assertTrue(_errors(bad, {"type": "integer"}), bad)
             self.assertTrue(_errors(bad, {"type": "number"}), bad)
-        self.assertEqual(_errors(2**53, {"type": "integer"}), [])
-        self.assertEqual(_errors(-(2**53), {"type": "integer"}), [])
+        # 2**53 is not the largest exact integer: float64 spacing past
+        # it is 2, so evens survive the round-trip and must pass --
+        # including under the undeclared/bare scans below.
+        for exact in (2**53, -(2**53), 2**53 + 2, -(2**53 + 2), 2**54):
+            self.assertEqual(_errors(exact, {"type": "integer"}), [], exact)
+            self.assertEqual(_number_errors(exact), [], exact)
         self.assertEqual(_errors(1.5, {"type": "number"}), [])
         # Undeclared properties have no schema to recurse into; their
         # numbers still cross the wire, so a schema omitting
@@ -260,6 +281,7 @@ class TestDispatchContract(unittest.TestCase):
             self.assertTrue(_errors({"bogus": [bad]}, undeclared), bad)
             self.assertTrue(_errors({"bogus": {"x": bad}}, undeclared), bad)
         self.assertEqual(_errors({"bogus": 2**53}, undeclared), [])
+        self.assertEqual(_errors({"bogus": 2**53 + 2}, undeclared), [])
         self.assertEqual(_errors({"bogus": True}, undeclared), [])
         # An array schema without ``items`` likewise declares nothing
         # about its elements, so a bare ``{"type": "array"}`` (or one
@@ -275,6 +297,7 @@ class TestDispatchContract(unittest.TestCase):
                 bad,
             )
         self.assertEqual(_errors([2**53], bare_array), [])
+        self.assertEqual(_errors([2**53 + 2], bare_array), [])
         self.assertEqual(_errors([True], bare_array), [])
         # The wire encoding refuses non-finite numbers instead of
         # emitting the bare NaN/Infinity literals the Go decoder rejects.
