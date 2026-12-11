@@ -544,15 +544,20 @@ class TestTimestampNow(unittest.TestCase):
         from resembl.clock import avg_time_per_item
 
         # Exact values: 9/3 and 1/4 are exact in binary
-        # floating point, so ``==`` is the correct comparison here --
-        # an inexact quotient (1.0/3) would need ``assertAlmostEqual``,
+        # floating point, so ``==`` is the correct comparison here,
         # and these two pin the division itself, not an epsilon band.
         self.assertEqual(avg_time_per_item(9.0, 3), 3.0)
         self.assertEqual(avg_time_per_item(1, 4), 0.25)
         # The inexact case itself: 1/3 must not collapse to integer
-        # division (0) or a truncated decimal. Pin with a tight
-        # places=15 band around the exact double quotient.
-        self.assertAlmostEqual(avg_time_per_item(1, 3), 1.0 / 3, places=15)
+        # division (0) or a truncated decimal. The production
+        # division is one correctly rounded float division, so the
+        # result is exactly the double ``1.0 / 3`` -- pin that with
+        # ``==``, not ``assertAlmostEqual(places=15)``: the places=15
+        # band (``round(|diff|, 15) == 0``, i.e. |diff| < 5e-16) also
+        # passes a result one ulp off (0.33333333333333337) and a
+        # truncated decimal (0.333333333333333), both wrong last-bit
+        # quotients the exact equality refuses.
+        self.assertEqual(avg_time_per_item(1, 3), 1.0 / 3)
         # -0.0 seconds is a real reading (a clock that has not moved):
         # ``-0.0 < 0`` is false, so it divides to -0.0. Pin the sign
         # bit: ``assertEqual`` alone cannot tell -0.0 from 0.0, and a
