@@ -322,7 +322,7 @@ func optimizationDisabled(gcflags string) bool {
 			// field still fails closed; "-c" followed by another
 			// flag is likewise no value.
 			if field == "-c" && i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "-") {
-				if n, ok := intValue(fields[i+1]); ok && n >= 1 {
+				if n, ok := concurrencyValue(fields[i+1]); ok && n >= 1 {
 					continue
 				}
 			}
@@ -376,8 +376,11 @@ func gcflagClean(field string) bool {
 		// ("-c=0"/"-c=abc" are rejected), so only that numeric
 		// spelling is the clean concurrency knob; any other
 		// recorded value fails closed rather than reading clean
-		// on presence alone.
-		n, ok := intValue(value)
+		// on presence alone. The value is parsed by
+		// concurrencyValue (the compiler flag parser's base-0
+		// integer), not intValue: -c is a standard flag while
+		// the -d values intValue serves are hand-parsed decimal.
+		n, ok := concurrencyValue(value)
 		return hasValue && ok && n >= 1
 	case "-d":
 		if !hasValue || value == "" {
@@ -781,8 +784,36 @@ func parseLevel(level string) (major, minor int, ok bool) {
 	return major, minor, true
 }
 
+// concurrencyValue parses a -c value the way the compiler's flag
+// parser reads it: strconv.ParseInt base 0 (the flag package's
+// integer parsing), so every spelling the compiler accepts judges
+// by the value it built with — decimal, 0x/0b/0o prefixes,
+// leading-0 octal, digit underscores ("1_0"), and a leading sign
+// (verified go1.27.4: -c=0x4, -c=0b101, -c=0o10, -c=1_0 and the
+// separate-word "-c 0x4" all build and record verbatim, while
+// -c=08 is rejected as invalid octal). Atoi (base 10) read the
+// prefixed/underscored spellings as unparseable and named those
+// clean-concurrency builds unoptimized, and read 08 as 8. The -d
+// values keep intValue's base-10 parse instead: the compiler's
+// hand-written -d parser rejects hex and underscore spellings
+// (verified: -d=checkptr=0x0 and -d=gcstart=1_0 are invalid debug
+// values), so sharing this parser would read a hex checkptr=0
+// the compiler never accepted as the off spelling. bitSize 0 is
+// the platform int, so an overflowing value errors and its caller
+// fails closed on every arch.
+func concurrencyValue(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(s, 0, 0)
+	if err != nil {
+		return 0, false
+	}
+	return int(n), true
+}
+
 // intValue parses one signed decimal integer the way the compiler
-// reads a -c/-d numeric value: an optional sign, then digits.
+// reads a -d numeric value: an optional sign, then digits.
 // strconv.Atoi accepts a leading sign, which the compiler accepts
 // too (checkptr=-0 reads as level 0), so signed spellings are
 // judged by their numeric value here, unlike atoiLevel level
