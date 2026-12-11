@@ -253,10 +253,12 @@ Typed config with fields: `lsh_threshold`, `num_permutations`, `top_n`, `ngram_s
 Load `config_path_get()` (see [Paths](#paths)). A missing, malformed, or unreadable file yields the
 defaults (malformed and unreadable files are logged as errors). Two startup paths
 fail instead of silently running on defaults: `resembl serve` and every CLI
-command (the callback gates on `_read_config_dict`, `ConfigError`, exit 2), so
+command except `--version` and `schema`, which answer before the config is
+read (the callback gates on `_read_config_dict`, `ConfigError`, exit 2), so
 a server or a `find`/`stats`/`list` never answers with thresholds the
 operator did not configure. Library callers of `load_config` keep the
-report-and-default behavior.
+report-and-default behavior. The `resembl-find` thin client is neither path:
+it reports a malformed file on stderr and continues on defaults.
 
 ### `validate_value(key: str, value: object) → str | None`
 The one configuration-value check: returns why *value* is unusable as a

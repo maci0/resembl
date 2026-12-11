@@ -11,8 +11,9 @@
 # never in this file.
 #
 # A present but malformed or unreadable file fails startup (exit 2)
-# for `serve` and every CLI command; a missing file is the default run.
-# A value outside the range below is reported and ignored.
+# for `serve` and every CLI command except `--version` and `schema`,
+# which answer before the config is read; a missing file is the
+# default run.  A value outside the range below is reported and ignored.
 #
 # Uncomment a line to override its default.
 

@@ -26,6 +26,14 @@ project follows [Semantic Versioning](https://semver.org/).
   Existing databases gain the checks on the next `db_create`/`serve`
   startup; the SQLite rebuild discards such orphan rows rather than blessing
   them, as it already does for rows whose snippet no longer exists.
+- Documentation now matches the code on four points: the
+  `RESEMBL_SERVE_ALLOW_UNAUTHENTICATED` comment in `resembl/paths.py`
+  names the `0`/`false`/`no`/`off` opt-out the getter honors, the
+  malformed-config startup claim in `config.toml.example` and
+  `docs/api_reference.md` excepts `--version` and `schema` (and notes
+  the `resembl-find` thin client reports and continues on defaults),
+  and the scaling benchmark no longer describes a cold find as an
+  LSH cache rebuild plus save now that the index lives in the database.
 - `make check` is green on a fresh clone again: `resembl/core.py` no
   longer imports `minhash_num_perm` unused (it stays importable from
   `resembl.core` through the re-export block), the shapeless-stats

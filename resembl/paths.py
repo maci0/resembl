@@ -52,9 +52,11 @@ DEFAULT_CONFIG_DIR = "~/.config/resembl"
 #: Environment variable that authorizes a non-loopback ``serve`` bind
 #: without the ``--allow-unauthenticated`` flag, for deployments that
 #: configure the process through the environment (systemd, containers).
-#: A non-blank value counts as "allow"; the flag wins when both are set
-#: (either one opts in -- the check is an OR, never a veto).  Blank
-#: counts as unset, matching every other ``RESEMBL_*`` override.
+#: Any non-blank value counts as "allow" except case-insensitive
+#: ``0``/``false``/``no``/``off`` (see :func:`serve_allow_unauthenticated_get`);
+#: the flag wins when both are set (either one opts in -- the check is
+#: an OR, never a veto).  Blank counts as unset, matching every other
+#: ``RESEMBL_*`` override.
 SERVE_ALLOW_UNAUTHENTICATED_ENV_VAR = "RESEMBL_SERVE_ALLOW_UNAUTHENTICATED"
 
 #: Environment variable holding the bearer token ``serve --stateless``

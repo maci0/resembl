@@ -5,8 +5,8 @@ Unlike ``benchmark.py`` (a quick smoke benchmark), this script is designed
 for larger datasets and reports the metrics that matter at scale:
 
 - Bulk ``import`` wall time (CLI, process-pool path).
-- First ``find`` (cold LSH cache -> index rebuild + save).
-- Subsequent ``find`` (warm LSH cache).
+- First ``find`` (cold index -> rebuild from the database).
+- Subsequent ``find`` (warm index).
 - ``reindex`` wall time.
 - Database file size and stored-MinHash footprint.
 

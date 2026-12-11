@@ -1,9 +1,10 @@
-"""Utilities for caching and loading the MinHash LSH index.
+"""Build and validate the database-backed MinHash LSH index.
 
 The LSH index itself lives in the database (``lsh_bucket`` / ``lsh_meta``
 tables, see ``resembl.lsh``): building streams rows in batches, queries are
 indexed lookups, and single snippet changes update only that snippet's rows.
-No large in-memory index is ever pickled to disk anymore.
+No large in-memory index is ever pickled to disk; the ``lsh_cache_*`` helpers
+only stamp and check the metadata row.
 
 Legacy pickle cache files (written by pre-SQLite versions) are *not* loaded:
 an index cache is untrusted executable content once unpickled, so anyone who
