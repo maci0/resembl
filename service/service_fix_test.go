@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -386,8 +385,19 @@ func TestConcurrentCustodyClaimReleaseChurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var held atomic.Int64
-	var maxHeld atomic.Int64
+	// heldMu pairs each counter move with the custody operation it
+	// counts: increment after Claim returns, decrement under the
+	// same lock held across rel(). The old decrement-before-release
+	// ordering let the counter interval end while the slot was
+	// still held, masking a real over-capacity claim; decrementing
+	// after rel() without holding the lock lets a peer re-claim the
+	// freed slot and increment before the releaser decrements,
+	// reading capacity+1 against a correct custody. Holding heldMu
+	// across rel()+decrement closes that gap; increments stay
+	// outside rel()/Claim.
+	var heldMu sync.Mutex
+	var held int64
+	var maxHeld int64
 	var wg sync.WaitGroup
 	for w := 0; w < 16; w++ {
 		wg.Add(1)
@@ -398,27 +408,36 @@ func TestConcurrentCustodyClaimReleaseChurn(t *testing.T) {
 				if err != nil {
 					continue
 				}
-				n := held.Add(1)
-				for {
-					m := maxHeld.Load()
-					if n <= m || maxHeld.CompareAndSwap(m, n) {
-						break
-					}
+				heldMu.Lock()
+				held++
+				if held > maxHeld {
+					maxHeld = held
 				}
-				held.Add(-1)
-				if err := rel(); err != nil {
-					t.Errorf("release: %v", err)
+				heldMu.Unlock()
+				// Hold heldMu across rel()+decrement so no peer
+				// increment can land in the gap between this
+				// slot's Remove and the decrement (a peer
+				// re-claiming the freed slot would otherwise
+				// read capacity+1 against a correct custody).
+				heldMu.Lock()
+				releaseErr := rel()
+				held--
+				heldMu.Unlock()
+				if releaseErr != nil {
+					t.Errorf("release: %v", releaseErr)
 					return
 				}
 			}
 		}()
 	}
 	wg.Wait()
-	if got := held.Load(); got != 0 {
-		t.Fatalf("held = %d after churn, want 0", got)
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	if held != 0 {
+		t.Fatalf("held = %d after churn, want 0", held)
 	}
-	if got := maxHeld.Load(); got > 4 {
-		t.Fatalf("held peak %d exceeds capacity 4 (double claim)", got)
+	if maxHeld > 4 {
+		t.Fatalf("held peak %d exceeds capacity 4 (double claim)", maxHeld)
 	}
 	var releases []func() error
 	for i := 0; i < 4; i++ {
@@ -451,12 +470,25 @@ func TestCustodyConcurrentDoubleRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Pin the release closure's contract under concurrent calls:
+	// sync.Once runs Remove+sync exactly once, and every caller
+	// observes the same releaseErr written inside that Once (the
+	// Once's completion synchronizes the write before any Do
+	// returns). A closure that removed without Once, or returned a
+	// per-call error, would double-remove the slot under the eight
+	// racing callers below.
 	var wg sync.WaitGroup
+	errs := make([]error, 8)
 	for w := 0; w < 8; w++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); _ = rel() }()
+		go func(w int) { defer wg.Done(); errs[w] = rel() }(w)
 	}
 	wg.Wait()
+	for w, relErr := range errs {
+		if relErr != nil {
+			t.Fatalf("concurrent release %d: %v, want nil (one Remove, shared verdict)", w, relErr)
+		}
+	}
 	again, err := c.Claim()
 	if err != nil {
 		t.Fatalf("reclaim after concurrent double release: %v", err)
