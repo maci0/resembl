@@ -152,6 +152,13 @@ func (e *PinnedSQLiteEngine) findPinnedBody(ctx context.Context, body json.RawMe
 // FindBatch implements BatchEngine by fanning each query through
 // /find-pinned, preserving the snapshot proof for every result.
 // shortcut: no valid query means no batch-parameter check; use a pinned validation endpoint when available.
+
+// maxBatchQueries bounds one /find-batch request. It mirrors the Python
+// engine's MAX_BATCH_QUERIES (resembl/server.py) and the Go service
+// boundary's literal cap (service.go): the three copies must stay equal,
+// or a batch the boundary admitted would fan out here (or the reverse).
+const maxBatchQueries = 1000
+
 func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
 	var request map[string]json.RawMessage
 	if json.Unmarshal(body, &request) != nil || request == nil {
@@ -162,7 +169,7 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 		return nil, errors.New("invalid request")
 	}
 	var queries []json.RawMessage
-	if json.Unmarshal(raw, &queries) != nil || queries == nil || len(queries) > 1000 {
+	if json.Unmarshal(raw, &queries) != nil || queries == nil || len(queries) > maxBatchQueries {
 		return nil, errors.New("invalid request")
 	}
 	// Carry the find parameters (top_n, threshold, normalize, ...) into
@@ -232,13 +239,22 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 		}
 		// The envelope is `{"results":[` + entries joined by "," + `]}`;
 		// charge the separator before writing (never past the cap).
+		// Compare against the remaining headroom instead of summing
+		// buf.Len()+sep+len(encoded)+2: a backend result already
+		// capped at maxEngineResponseBytes (http_engine.go reads at
+		// most cap+1 and rejects past it, but a future caller or a
+		// larger cap must not rely on int never overflowing the sum).
+		// buf.Len() itself never exceeds the cap (checked per entry),
+		// so remaining is never negative here.
+		sep := 0
 		if i > 0 {
-			if buf.Len()+1+len(encoded)+len(`]}`) > maxEngineResponseBytes {
-				return nil, errors.New("invalid engine response")
-			}
-			buf.WriteByte(',')
-		} else if buf.Len()+len(encoded)+len(`]}`) > maxEngineResponseBytes {
+			sep = 1
+		}
+		if len(encoded) > maxEngineResponseBytes-sep-len(`]}`)-buf.Len() {
 			return nil, errors.New("invalid engine response")
+		}
+		if sep == 1 {
+			buf.WriteByte(',')
 		}
 		buf.Write(encoded)
 	}

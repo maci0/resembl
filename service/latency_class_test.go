@@ -102,6 +102,50 @@ func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 	}
 }
 
+// TestLatencyHistogramBucketBoundaries pins samples exactly on a bound:
+// Prometheus le buckets are inclusive (le="0.001" counts a 0.001s
+// sample), and record keeps a 30s sample in le="30" while anything
+// above counts only in +Inf yet still sums. A flip of the top-bound
+// comparison (or a SearchFloat64s off-by-one) would move an
+// exactly-on-bound sample to the next bucket, shifting percentiles.
+func TestLatencyHistogramBucketBoundaries(t *testing.T) {
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	m.record("/v1/find", 200, 0.001)
+	m.record("/v1/find", 200, 0.005)
+	m.record("/v1/find", 200, 30)
+	m.record("/v1/find", 200, 30.001)
+	out := m.render()
+	for _, want := range []string{
+		`bucket{path="/v1/find",status_class="2xx",le="0.001"} 1`,
+		`bucket{path="/v1/find",status_class="2xx",le="0.005"} 2`,
+		`bucket{path="/v1/find",status_class="2xx",le="30"} 3`,
+		`bucket{path="/v1/find",status_class="2xx",le="+Inf"} 4`,
+		`sum{path="/v1/find",status_class="2xx"} 60.007000`,
+		`count{path="/v1/find",status_class="2xx"} 4`,
+	} {
+		if !strings.Contains(out, "resembl_service_request_duration_seconds_"+want) {
+			t.Fatalf("render missing %q:\n%s", want, out)
+		}
+	}
+	m2 := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	m2.record("/v1/find", 200, 0.0010001)
+	out2 := m2.render()
+	if !strings.Contains(out2, `bucket{path="/v1/find",status_class="2xx",le="0.001"} 0`) ||
+		!strings.Contains(out2, `bucket{path="/v1/find",status_class="2xx",le="0.005"} 1`) {
+		t.Fatalf("just-above-bound sample mis-bucketed:\n%s", out2)
+	}
+}
+
 // TestLatencyHistogramConcurrentRecordRender exercises the same maps
 // from many goroutines as concurrent handlers do: record writes the
 // four maps while render reads them, and the interleaved calls here

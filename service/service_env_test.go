@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -88,4 +91,66 @@ func TestNewRequestIDRejectsInvalidSeed(t *testing.T) {
 		}
 	}()
 	_ = newRequestID()
+}
+
+// TestPinnedBatchQueryCountBoundary pins the batch-size cap at its exact
+// edges: 1000 queries (Python MAX_BATCH_QUERIES) fan out, 1001 are refused
+// before any dispatch, an empty list is a valid empty batch (Python
+// answers []), and a JSON null is not a list (Go unmarshals it to a nil
+// slice, which must read as invalid, not as the empty batch). The calls
+// counter runs on the httptest server goroutine while FindBatch awaits
+// each response before returning, so the reads after each call are
+// happens-after the writes.
+func TestPinnedBatchQueryCountBoundary(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	calls := 0
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"matches":[]}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	batchOf := func(n int) json.RawMessage {
+		queries := make([]string, n)
+		for i := range queries {
+			queries[i] = "ret"
+		}
+		raw, mErr := json.Marshal(map[string]any{"queries": queries})
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		return raw
+	}
+	got, err := engine.FindBatch(context.Background(), batchOf(maxBatchQueries))
+	if err != nil {
+		t.Fatalf("%d queries rejected: %v", maxBatchQueries, err)
+	}
+	if calls != maxBatchQueries {
+		t.Fatalf("backend calls = %d, want %d (one fan-out per query)", calls, maxBatchQueries)
+	}
+	var envelope struct {
+		Results []json.RawMessage `json:"results"`
+	}
+	if json.Unmarshal(got, &envelope) != nil || len(envelope.Results) != maxBatchQueries {
+		t.Fatalf("max-size batch shape wrong: %s", got[:min(len(got), 120)])
+	}
+	calls = 0
+	if _, err := engine.FindBatch(context.Background(), batchOf(maxBatchQueries+1)); err == nil {
+		t.Fatalf("%d queries accepted, want rejection", maxBatchQueries+1)
+	}
+	if calls != 0 {
+		t.Fatalf("oversized batch dispatched %d backend calls, want 0", calls)
+	}
+	got, err = engine.FindBatch(context.Background(), json.RawMessage(`{"queries":[]}`))
+	if err != nil || string(got) != `{"results":[]}` {
+		t.Fatalf("empty batch = %s, %v; want {\"results\":[]}", got, err)
+	}
+	if _, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":null}`)); err == nil {
+		t.Fatal("null queries accepted, want rejection (null is not a list)")
+	}
 }

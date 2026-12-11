@@ -265,6 +265,28 @@ class TestCache(unittest.TestCase):
                 self.assertEqual(cache_dir_get(), tmpdir)
                 self.assertEqual(db_checksum_path_get(), os.path.join(tmpdir, "db_checksum.txt"))
 
+    def test_score_hybrid_perfect_match_corner(self):
+        """Pin perfect-match scores at sampled weights; known ulp miss included.
+
+        ``score_hybrid(1.0, 100.0, w)`` is ``100*w + 100*(1-w)`` in binary
+        float: most weights land on 100.0 exactly (a few ulps over, clamped),
+        but 0.00011 lands a few ulps under (99.99999999999999), which the
+        clamp cannot lift. The integration pin in
+        ``tests/test_pg_integration.py`` only sampled the default weight.
+        Fix belongs in ``scoring`` (snap both ends); out of scope here.
+        """
+        from resembl.scoring import score_hybrid
+
+        for weight in (0.0, 0.4, 1.0):
+            with self.subTest(weight=weight):
+                self.assertEqual(score_hybrid(1.0, 100.0, weight), 100.0)
+        for weight in (0.00011, 0.0007, 0.0016):
+            with self.subTest(weight=weight):
+                score = score_hybrid(1.0, 100.0, weight)
+                self.assertLess(score, 100.0)
+                self.assertGreater(score, 99.999999)
+        self.assertEqual(score_hybrid(0.0, 0.0, 0.4), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
