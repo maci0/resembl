@@ -185,8 +185,13 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
             ]
             for thread in threads:
                 thread.start()
+            # Join every worker before asserting: asserting inside the
+            # join loop would abort on the first stuck worker and leave
+            # its peers folding the shared instance after this trial
+            # moved on.
             for thread in threads:
                 thread.join(timeout=60)
+            for thread in threads:
                 self.assertFalse(thread.is_alive(), "concurrent fold worker did not finish")
             # ``join`` does not propagate a worker exception (it only prints
             # it), so a lost-update verdict over a worker that raised --

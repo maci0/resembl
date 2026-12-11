@@ -25,14 +25,13 @@ def _server_tree():
     only walk it — so one publication serves every caller.
     """
     global _SERVER_TREE
-    # pylint: disable-next=used-before-assignment  # double-checked against the module-level None below
-    if _SERVER_TREE is None:
-        with _SERVER_TREE_LOCK:
-            if _SERVER_TREE is None:
-                _SERVER_TREE = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
-    tree = _SERVER_TREE
-    assert tree is not None  # populated above, under the lock if it was empty
-    return tree
+    # The read stays under the lock too: an unlocked ``is None`` check
+    # (double-checked locking) races the locked publication below on a
+    # free-threaded build and can observe the global mid-publication.
+    with _SERVER_TREE_LOCK:
+        if _SERVER_TREE is None:
+            _SERVER_TREE = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
+        return _SERVER_TREE
 
 
 _SERVER_TREE = None
