@@ -577,14 +577,22 @@ def _test_value(fdp: atheris.FuzzedDataProvider) -> None:
 def _placed_row_present(connection, candidate) -> bool:
     """Return whether *candidate* landed where ``_test_digest_locked`` placed it.
 
-    NaN stores as NULL in the nullable ``collection`` column; every
-    other placed shape stores in ``app_meta`` under ``fuzz-key``.
+    NaN stores as NULL in the nullable ``collection`` column; a finite
+    float stores in ``lsh_meta.threshold`` and an int in
+    ``lsh_meta.num_perm`` (see the placement below); every other placed
+    shape stores in ``app_meta`` under ``fuzz-key``.
     """
     if isinstance(candidate, float) and math.isnan(candidate):
         row = connection.exec_driver_sql(
             "SELECT collection FROM snippet WHERE checksum = 'fuzz-checksum'"
         ).fetchone()
         return row is not None and len(row) == 1 and row[0] is None
+    if isinstance(candidate, float):
+        row = connection.exec_driver_sql("SELECT threshold FROM lsh_meta WHERE id = 1").fetchone()
+        return row is not None and len(row) == 1
+    if isinstance(candidate, int) and not isinstance(candidate, bool):
+        row = connection.exec_driver_sql("SELECT num_perm FROM lsh_meta WHERE id = 1").fetchone()
+        return row is not None and len(row) == 1
     row = connection.exec_driver_sql("SELECT value FROM app_meta WHERE key = 'fuzz-key'").fetchone()
     return row is not None and len(row) == 1
 
@@ -648,15 +656,16 @@ def _test_digest_locked(fdp: atheris.FuzzedDataProvider) -> None:
         except ValueError:
             return
         raise AssertionError(f"a stored {candidate} threshold was not refused")
-    # Only a value SQLite can store in the TEXT ``value`` column is
-    # placed: ``bool`` is an ``int`` subclass SQLite stores as 1/0,
-    # ``bytes``/``memoryview`` it stores as a BLOB the TEXT affinity
-    # leaves untouched, and a finite float/NaN it stores as REAL/NULL
-    # -- each read back through ``_snapshot_value`` on this path, so a
-    # refusal is a bug, not a skip.  ``None``/hostile shapes have no
-    # stored form to place; the branch names that instead of falling
-    # through silently, so the digest below is never read as having
-    # hashed a candidate that was never inserted.
+    # Each candidate is placed in a column whose affinity preserves
+    # its storage class -- finite floats in the REAL ``lsh_meta``
+    # threshold, ints in its INTEGER ``num_perm``, bytes as a BLOB the
+    # TEXT affinity leaves untouched, NaN as NULL in a nullable
+    # column -- so it is read back through the matching
+    # ``_snapshot_value`` arm on this path and a refusal is a bug, not
+    # a skip.  ``None``/hostile shapes have no stored form to place;
+    # the branch names that instead of falling through silently, so
+    # the digest below is never read as having hashed a candidate
+    # that was never inserted.
     placed = False
     if candidate is None or not isinstance(candidate, (int, float, str, bytes, memoryview)):
         pass  # No SQLite storage form: nothing to place (see above).
@@ -684,13 +693,50 @@ def _test_digest_locked(fdp: atheris.FuzzedDataProvider) -> None:
             ("fuzz-key", int(candidate)),
         )
         placed = True
-    elif isinstance(candidate, (int, float, str, bytes)):
-        # ``str(...)`` for the TEXT-affinity cases only: a bytes
-        # candidate read back as TEXT would hash as ``str(b"...")``,
-        # never the blob arm, so bytes go in as the blob itself.
+    elif isinstance(candidate, float):
+        # A finite float routed through ``str(...)`` into the TEXT
+        # ``app_meta.value`` column would read back as TEXT, never the
+        # ``real`` arm of ``_snapshot_value`` -- so the digest lane
+        # would hash its decimal spelling instead of the binary64
+        # value (the exact float -> text -> float round-trip loss this
+        # review targets), and a ``real``-arm encoding fault (float32
+        # truncation, ``-0.0`` loss) would pass unobserved.  Plant it
+        # in ``lsh_meta.threshold`` (REAL affinity) instead, with check
+        # constraints ignored because the drawn value routinely sits
+        # outside the shipped 0..1 band -- the same file-level bypass
+        # the Inf branch above uses.  ``index_digest`` must answer for
+        # every finite REAL, in range or not.
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints=ON")
+        try:
+            connection.exec_driver_sql(
+                "INSERT INTO lsh_meta (id, threshold, num_perm) VALUES (1, ?, 128)",
+                (candidate,),
+            )
+        finally:
+            connection.exec_driver_sql("PRAGMA ignore_check_constraints=OFF")
+        placed = True
+    elif isinstance(candidate, int) and not isinstance(candidate, bool):
+        # Likewise an int must reach the ``integer`` arm: ``str(...)``
+        # into a TEXT column hashes the decimal spelling, masking any
+        # integer-arm fault (e.g. a narrowing cast above 2**53).  Plant
+        # it in ``lsh_meta.num_perm`` (INTEGER affinity), check
+        # constraints ignored for the same out-of-band reason.
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints=ON")
+        try:
+            connection.exec_driver_sql(
+                "INSERT INTO lsh_meta (id, threshold, num_perm) VALUES (1, 0.5, ?)",
+                (candidate,),
+            )
+        finally:
+            connection.exec_driver_sql("PRAGMA ignore_check_constraints=OFF")
+        placed = True
+    elif isinstance(candidate, (str, bytes)):
+        # A bytes candidate read back as TEXT would hash as
+        # ``str(b"...")``, never the blob arm, so bytes go in as the
+        # blob itself; str stays in the TEXT column.
         connection.exec_driver_sql(
             "INSERT INTO app_meta (key, value) VALUES (?, ?)",
-            ("fuzz-key", candidate if isinstance(candidate, bytes) else str(candidate)),
+            ("fuzz-key", candidate),
         )
         placed = True
     else:  # pragma: no cover - _encoder_value returns only the shapes above
