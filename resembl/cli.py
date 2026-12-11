@@ -514,10 +514,52 @@ def _duration_fields_pinned(data: object) -> bool:
     return False
 
 
+#: Work-count fields naming how many items a figure covered.  An average
+#: over zero items (``avg_time_per_item``'s 0.0 division guard) decides
+#: nothing; a reader comparing only the average cannot tell it from a
+#: measured instant pass, so the count rides beside it wherever shipped.
+_WORK_COUNT_FIELDS = (
+    ("avg_time_per_snippet", ("num_exported", "num_reindexed", "num_imported")),
+    ("avg_jaccard_similarity", ("similarity_sampled",)),
+)
+
+
+def _verdictless_averages(data: object) -> object:
+    """Return *data* with no-verdict averages replaced by ``None``.
+
+    A per-item average over zero items, and a similarity average over
+    fewer than two sampled rows, carry no figure: shipping 0.0 / 1.0
+    there passes an unchanged or empty build as the fastest (or most
+    similar) verdict.  Copy-on-write: the caller's dict is never mutated.
+    """
+    if isinstance(data, dict):
+        out = dict(data)
+        for field, counts in _WORK_COUNT_FIELDS:
+            if field not in out:
+                continue
+            if field == "avg_time_per_snippet":
+                # Count field names differ per command; any known count
+                # present decides.  ``num_snippets`` on stats is a corpus
+                # size, not an exported count, so it is not consulted.
+                covered = next((out[c] for c in counts if c in out), None)
+                if covered == 0:
+                    out[field] = None
+            elif out.get("similarity_sampled", 2) < 2:
+                out[field] = None
+        return out
+    if isinstance(data, list):
+        return [_verdictless_averages(row) for row in data]
+    return data
+
+
 def _echo_format(data: object) -> None:
     """Print data in the requested format (JSON/CSV) unless ``--quiet``."""
     if state.quiet:
         return
+    # A zero-item average (or a <2-row similarity average) decides
+    # nothing: withhold the figure as ``None`` rather than shipping the
+    # division guard's 0.0 / the empty-pair guard's 1.0 as a verdict.
+    data = _verdictless_averages(data)
     # A pinned clock makes every duration 0.0 by construction, not a
     # measurement: name it in the document so a field-only reader does
     # not pass 0.0 as the fastest verdict (the text rows already do).
@@ -604,9 +646,14 @@ def _avg_per_item_row(result: dict, label: str = "Avg per snippet") -> tuple[str
     0.0000ms by construction — the same instant-pass verdict the elapsed
     row labels.  Naming the pin here too keeps the pair from disagreeing:
     one row labelled decides nothing, the row under it reading as a
-    measurement.  JSON/CSV output carries the raw figure unchanged.
+    measurement.  JSON/CSV output carries the raw figure unchanged, except
+    a ``None`` average (no items processed, or an unusable reading)
+    carries no figure at all rather than 0.0.
     """
-    value = f"{result['avg_time_per_snippet'] * 1000:.4f}ms"
+    average = result["avg_time_per_snippet"]
+    if average is None:
+        return (label, "not measured (no items)")
+    value = f"{average * 1000:.4f}ms"
     if clock_pinned():
         value += " (pinned: durations read 0.0)"
     return (label, value)
@@ -2112,13 +2159,27 @@ def stats() -> None:
     if state.format in ("json", "csv"):
         _echo_format(result)
     else:
+        _similarity = result["avg_jaccard_similarity"]
         _echo_kv_table(
             "Database Statistics",
             [
                 ("Number of snippets", str(result["num_snippets"])),
                 ("Avg snippet size", f"{result['avg_snippet_size']:.2f} chars"),
-                ("Vocabulary size", f"{result['vocabulary_size']} tokens"),
-                ("Avg Jaccard similarity", f"{result['avg_jaccard_similarity']:.2f}"),
+                (
+                    "Vocabulary size",
+                    (
+                        f"{result['vocabulary_size']} tokens "
+                        f"(sampled from {result['vocabulary_sampled']} snippets)"
+                    ),
+                ),
+                (
+                    "Avg Jaccard similarity",
+                    (
+                        "not measured (fewer than 2 snippets)"
+                        if _similarity is None
+                        else f"{_similarity:.2f} (from {result['similarity_sampled']} snippets)"
+                    ),
+                ),
             ],
         )
 

@@ -177,7 +177,9 @@ def avg_time_per_item(time_elapsed: float, item_count: int) -> float:
     total, and a negative reading (a clock step backwards, or a pinned
     clock's difference gone wrong) must never read as a negative per-item
     cost.  The 0.0 here decides nothing by itself: it is the division
-    guard, not a measurement.
+    guard, not a measurement.  Callers must not serialize it as a verdict
+    for a no-work or unusable reading (see
+    :func:`resembl.cli._echo_format`, which withholds it there).
     """
     # A bool is an int subclass (``True`` reads as a one-item count) and a
     # count beyond float range overflows the division's int-to-float

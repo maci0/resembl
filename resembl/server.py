@@ -1500,20 +1500,15 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
 def _health_latency_ms(started: float) -> float:
     """Return the ``/health`` probe latency in milliseconds since *started*.
 
-    A backwards or non-finite clock reading is unusable and reads as
-    0.0 ms — the refusal :meth:`_ServerMetrics.record_request` applies to
-    the latency histogram — never a negative duration or an ``inf``:
-    the figure is serialized as JSON, which cannot represent
-    ``Infinity``, and a health probe must not present either as its
-    verdict.  Kept for callers that need a number; :func:`_health_latency`
-    is the verdict-shaped form :meth:`_FindHandler._handle_health` ships.
+    Numeric guard only, kept for direct callers: a backwards or
+    non-finite reading, or a pinned clock, reads as 0.0 here — it is
+    the refusal guard, not a measurement, and decides nothing by itself.
+    Callers that ship a verdict must use :func:`_health_latency`, which
+    carries ``None`` (field omitted) for the same readings instead of a
+    0.0 that reads as an instant probe.
     """
-    elapsed = monotonic_now() - started
-    try:
-        usable = math.isfinite(elapsed) and elapsed >= 0
-    except OverflowError, TypeError, ValueError:
-        usable = False
-    return round(elapsed * 1000, 3) if usable else 0.0
+    value = _health_latency(started)
+    return 0.0 if value is None else value
 
 
 def _health_latency(started: float) -> float | None:
@@ -1521,8 +1516,7 @@ def _health_latency(started: float) -> float | None:
 
     ``None`` when no usable reading exists — a backwards or non-finite
     clock, or a pinned clock (every duration reads 0.0 by construction).
-    Shipping ``0.0`` there (as :func:`_health_latency_ms` returns for its
-    numeric callers) would read as an instant probe beside a genuine
+    Shipping ``0.0`` there would read as an instant probe beside a genuine
     near-zero measurement, passing a dead clock as the fastest verdict;
     omitting the field instead carries no figure.  A usable reading is
     never negative or ``inf``.

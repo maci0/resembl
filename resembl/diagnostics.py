@@ -172,22 +172,20 @@ def _random_snippet_rows(
     return rows
 
 
-def db_calculate_average_similarity(session: Session, sample_size: int = 100) -> float:
-    """Estimate average Jaccard similarity from a random sample.
+def _similarity_estimate(session: Session, sample_size: int = 100) -> tuple[float | None, int]:
+    """Estimate average Jaccard similarity and name the usable sample size.
 
-    Raises ``ValueError`` for a *sample_size* below 1: a zero size samples
-    nothing and would report perfect similarity (1.0) for an empty sample,
-    and a negative size is passed to SQL ``LIMIT`` as-is, where SQLite
-    treats ``LIMIT -1`` as "no limit" and loads the whole table.  A
-    non-integer size is refused too: a float truncates or errors at the
-    SQL ``LIMIT`` and a NaN compares false against every count, taking
-    the whole-corpus branch while asking for a sample.
+    Returns ``(None, n)`` when fewer than two usable fingerprints remain:
+    an average over zero or one pair decides nothing, where the historical
+    1.0 read as perfect similarity for an empty sample.  ``n`` is the
+    count actually compared (after corrupt/stale blobs are skipped), so a
+    reader knows whether the figure covered the whole corpus or a sample.
     """
     if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 1:
         raise ValueError(f"sample_size must be at least 1, got {sample_size!r}")
     count = session.exec(select(func.count(col(Snippet.checksum)))).one()  # type: ignore[arg-type]
     if count < 2:
-        return 1.0
+        return None, count
 
     if count > sample_size:
         # Random sample directly in SQL — no need to load the whole table.
@@ -221,7 +219,7 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
             )
 
     if not blobs:
-        return 1.0
+        return None, 0
 
     # Keep only blobs matching the first blob's permutation count; a
     # well-formed blob at a different count is stale for this sample.
@@ -247,7 +245,7 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
 
     num_snippets = len(packed_blobs)
     if num_snippets < 2:
-        return 1.0
+        return None, num_snippets
 
     import numpy as np
 
@@ -265,11 +263,56 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
         row_counts = (values[i + 1 :] == values[i]).sum(axis=1, dtype=np.int64)
         total_count += int(row_counts.sum())
     num_pairs = num_snippets * (num_snippets - 1) // 2
-    return total_count / (num_perm * num_pairs)
+    return total_count / (num_perm * num_pairs), num_snippets
+
+
+def db_calculate_average_similarity(session: Session, sample_size: int = 100) -> float:
+    """Estimate average Jaccard similarity from a random sample.
+
+    Raises ``ValueError`` for a *sample_size* below 1: a zero size samples
+    nothing and would report perfect similarity (1.0) for an empty sample,
+    and a negative size is passed to SQL ``LIMIT`` as-is, where SQLite
+    treats ``LIMIT -1`` as "no limit" and loads the whole table.  A
+    non-integer size is refused too: a float truncates or errors at the
+    SQL ``LIMIT`` and a NaN compares false against every count, taking
+    the whole-corpus branch while asking for a sample.
+
+    With fewer than two usable fingerprints there is no pair to average;
+    this numeric helper keeps its historical 1.0 guard for direct callers.
+    Verdict-shaped callers (``db_stats`` / the CLI) must use
+    :func:`_similarity_estimate`, which carries ``None`` plus the compared
+    count instead of a perfect-similarity verdict on no pairs.
+    """
+    result, _sampled = _similarity_estimate(session, sample_size)
+    return 1.0 if result is None else result
+
+
+def _similarity_or_none(session: Session) -> tuple[float | None, int]:
+    """Return the similarity estimate and its compared count for ``db_stats``.
+
+    Thin wrapper over :func:`_similarity_estimate` at the default sample
+    size, kept so ``db_stats`` names one entry point for the pair.
+    """
+    return _similarity_estimate(session)
+
+
+_VOCABULARY_SAMPLE_SIZE = 2000
 
 
 def db_stats(session: Session) -> dict:
-    """Return a dictionary of database statistics."""
+    """Return database statistics, naming what each estimate sampled.
+
+    ``vocabulary_size`` and ``avg_jaccard_similarity`` are estimates over a
+    bounded sample on a large database (see below), so the counts they
+    actually covered ride along as ``vocabulary_sampled`` and
+    ``similarity_sampled``: without them a reader cannot tell an exact
+    whole-corpus figure from a 2,000-row sample, or a 100-row similarity
+    sample from the full corpus, and two runs' figures compare as if they
+    measured the same units.  An empty database (or a similarity sample
+    with fewer than two usable rows) has no average at all:
+    ``avg_jaccard_similarity`` is ``None`` deciding nothing, where 0.0
+    read as a measured zero similarity.
+    """
     num_snippets = session.exec(
         select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
     ).one()
@@ -278,7 +321,9 @@ def db_stats(session: Session) -> dict:
             "num_snippets": 0,
             "avg_snippet_size": 0,
             "vocabulary_size": 0,
-            "avg_jaccard_similarity": 0.0,
+            "vocabulary_sampled": 0,
+            "avg_jaccard_similarity": None,
+            "similarity_sampled": 0,
         }
 
     # Aggregate the average snippet size in SQL instead of loading every row.
@@ -289,15 +334,21 @@ def db_stats(session: Session) -> dict:
     # constant-time at scale (tokenizing every code took ~1 min at 500k).
     # For small databases the sample is the whole corpus (exact).
     # Only the ``code`` column is fetched; the rest of the row is discarded.
-    sample_codes = [row[0] for row in _random_snippet_rows(session, 2000, (Snippet.code,))]
+    sample_codes = [
+        row[0] for row in _random_snippet_rows(session, _VOCABULARY_SAMPLE_SIZE, (Snippet.code,))
+    ]
     all_tokens: set[str] = set()
     for code in sample_codes:
         all_tokens.update(code_tokenize(code))
 
+    similarity, similarity_sampled = _similarity_or_none(session)
     return {
         "num_snippets": num_snippets,
         "avg_snippet_size": avg_snippet_size,
-        # Estimated from up to 2000 sampled snippets on large databases.
+        # Estimated from up to _VOCABULARY_SAMPLE_SIZE sampled snippets on
+        # large databases; ``vocabulary_sampled`` names what it covered.
         "vocabulary_size": len(all_tokens),
-        "avg_jaccard_similarity": db_calculate_average_similarity(session),
+        "vocabulary_sampled": len(sample_codes),
+        "avg_jaccard_similarity": similarity,
+        "similarity_sampled": similarity_sampled,
     }
