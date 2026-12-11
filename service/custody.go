@@ -80,6 +80,12 @@ func (f *FileCustody) Claim() (func() error, error) {
 	directory := f.directory
 	slots := f.slots
 	n := uint64(len(slots))
+	// A zero-value FileCustody (never built via NewFileCustody, which
+	// enforces 1..64) has no slots: refuse instead of dividing by
+	// zero in start%n below (panic: integer divide by zero).
+	if n == 0 {
+		return nil, errors.New("invalid custody configuration")
+	}
 	// One atomic fetch per claim (not per probe): every concurrent
 	// claimer takes the next lap start, so claims spread over the
 	// ring instead of all racing slot-00's mkdir first. A full lap

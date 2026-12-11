@@ -299,3 +299,14 @@ func TestCompletedEngineResponseReleasesCancelledRequestSlot(t *testing.T) {
 		t.Fatal("completed request retained an in-memory slot after cancellation")
 	}
 }
+
+// TestCustodyZeroValueRefusedNotPanic pins the zero-capacity guard: a
+// zero-value FileCustody (slots never built) must refuse a claim with
+// an error, not panic integer-divide-by-zero at start%n.
+func TestCustodyZeroValueRefusedNotPanic(t *testing.T) {
+	c := &FileCustody{directory: t.TempDir()}
+	release, err := c.Claim()
+	if err == nil || release != nil {
+		t.Fatalf("zero-value custody claim: release=%v err=%v, want refusal", release != nil, err)
+	}
+}
