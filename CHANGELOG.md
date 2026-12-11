@@ -46,6 +46,18 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A pre-constraint SQLite database that already carries the current
+  secondary indexes (the shipped `assembly.db` shape) now migrates
+  instead of failing to open with "index ... already exists": the
+  constraint rebuild renames the old table's indexes along with it,
+  and they are now dropped before the replacement table is created
+  (the replacement recreates the model's indexes).
+- On DuckDB, `snippet delete` and `collection delete` now work after
+  an index build instead of failing with a foreign-key violation:
+  DuckDB creates no FK constraints (its parser rejects `ON DELETE`
+  actions and its checker cannot see same-transaction child deletes),
+  so the application's explicit same-transaction cleanup is the
+  enforcement there. SQLite/PostgreSQL/MySQL still emit the cascades.
 - The macOS GNU Make install is version-pinned (`make@4.4`) in CI's
   setup-uv action and in the contributor docs, instead of floating to
   whatever Homebrew serves that day, and the Windows uv installer fetch

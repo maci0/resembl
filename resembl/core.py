@@ -1821,9 +1821,10 @@ def _snippet_delete_locked(session: Session, checksum: str, quiet: bool = False)
     # writes because an unbuilt index has nothing to purge.
     purge_threshold = lsh_index_purge(session, checksum)
     # Version history dies with its snippet.  The FK now cascades at the
-    # database level on SQLite/PostgreSQL/MySQL; DuckDB's FK parser rejects
-    # ON DELETE actions, so the cleanup stays explicit here — same
-    # transaction either way, belt and braces off DuckDB.
+    # database level on SQLite/PostgreSQL/MySQL; DuckDB creates no FK
+    # (its parser rejects ON DELETE actions and its checker cannot see
+    # this transaction's child deletes), so the cleanup stays explicit
+    # here — same transaction either way, belt and braces off DuckDB.
     OrmSession.execute(
         session,
         delete(SnippetVersion).where(col(SnippetVersion.snippet_checksum) == checksum),  # type: ignore[arg-type]

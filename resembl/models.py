@@ -125,52 +125,80 @@ def name_list_parse(value: str) -> list[str]:
         return []
 
 
-def _fk_on_delete_stripped(table: Table) -> dict[ForeignKeyConstraint, str | None]:
-    """Strip ``ON DELETE`` actions from *table*'s FK constraints for DuckDB.
+def _fk_constraints_stripped(table: Table) -> list[ForeignKeyConstraint]:
+    """Detach *table*'s FK constraints (and their column links) for DuckDB.
 
-    DuckDB's parser rejects ``CASCADE``, ``SET NULL`` and ``SET DEFAULT``
-    (`FOREIGN KEY constraints cannot use CASCADE...`), so a table carrying
-    them fails `create_all` there outright while creating cleanly on
-    SQLite/PostgreSQL/MySQL.  :func:`_fk_on_delete_restore` puts the
-    actions back after the CREATE, so the in-process metadata still carries
-    the portable intent; only the DuckDB DDL omits the clause, where the
-    application deletes children explicitly (see ``snippet_delete``).
+    Two DuckDB limits force this, not one.  Its parser rejects
+    ``CASCADE``/``SET NULL`` (``FOREIGN KEY constraints cannot use
+    CASCADE...``), so a table carrying them fails ``create_all`` there
+    outright.  And with the actions merely omitted, the bare FK still
+    breaks the application's own explicit cleanup:
+    ``snippet_delete`` deletes the ``lsh_bucket``/``snippetversion``
+    rows and the snippet in one transaction (one commit, so a crash
+    cannot leave orphans), but DuckDB checks parent deletes against
+    the last *committed* snapshot — the same-transaction child delete
+    is invisible to it and the parent delete fails with "still
+    referenced by a foreign key in a different table" even though the
+    children are gone.  ``collection_delete`` (bulk ``SET NULL``
+    update, then delete) fails the same way.  There is no
+    ``DEFERRABLE`` escape (the parser rejects it too).
 
-    Returns the saved actions keyed by constraint, for the restore half.
+    So on DuckDB the FK constraints are not created at all; the
+    application already deletes/unassigns children explicitly in the
+    same transaction (see ``snippet_delete``/``collection_delete``),
+    which is the only enforcement DuckDB's checker permits anyway.
+    :func:`_fk_constraints_restore` reattaches the constraints after
+    the CREATE, so the in-process metadata still carries the portable
+    intent and a later SQLite/PostgreSQL/MySQL ``create_all`` in the
+    same process emits the cascades.
+
+    Returns the detached constraints, for the restore half.
     """
-    saved: dict[ForeignKeyConstraint, str | None] = {}
-    for constraint in table.constraints:
+    detached: list[ForeignKeyConstraint] = []
+    for constraint in list(table.constraints):
         if isinstance(constraint, ForeignKeyConstraint):
-            saved[constraint] = constraint.ondelete
-            constraint.ondelete = None
-    return saved
+            table.constraints.remove(constraint)
+            for element in constraint.elements:
+                element.parent.foreign_keys.discard(element)
+            detached.append(constraint)
+    return detached
 
 
-def _fk_on_delete_restore(saved: dict[ForeignKeyConstraint, str | None]) -> None:
-    """Restore actions stripped by :func:`_fk_on_delete_stripped`."""
-    for constraint, ondelete in saved.items():
-        constraint.ondelete = ondelete
+def _fk_constraints_restore(table: Table, detached: list[ForeignKeyConstraint]) -> None:
+    """Reattach FK constraints detached by :func:`_fk_constraints_stripped`.
+
+    ``append_constraint`` does not re-link the constraints' elements
+    into their columns' ``foreign_keys`` sets (that link is made by the
+    ``ForeignKey`` constructor), so restore it by hand — without it a
+    later ``create_all`` on another dialect emits a constraint whose
+    columns carry no FK, and SQLAlchemy's dependency sorting drops it.
+    """
+    for constraint in detached:
+        table.append_constraint(constraint)
+        for element in constraint.elements:
+            element.parent.foreign_keys.add(element)
 
 
 def _register_fk_on_delete(table: Table) -> None:
-    """Keep DuckDB `create_all` green with portable ``ON DELETE`` actions.
+    """Keep DuckDB `create_all` green with portable FK constraints.
 
     Registers ``before_create``/``after_create`` listeners on *table* that
-    strip the actions only when the target dialect is DuckDB and restore
-    them immediately after, so a later SQLite/PG/MySQL `create_all` in
-    the same process still emits the cascades.
+    detach the FK constraints only when the target dialect is DuckDB and
+    restore them immediately after (see :func:`_fk_constraints_stripped`),
+    so a later SQLite/PG/MySQL `create_all` in the same process still
+    emits the cascades.
     """
-    stripped: dict[ForeignKeyConstraint, str | None] = {}
+    detached: list[ForeignKeyConstraint] = []
 
     @event.listens_for(table, "before_create")
     def _strip(target: Table, connection: Any, **_kwargs: Any) -> None:
         if connection.dialect.name == "duckdb":
-            stripped.update(_fk_on_delete_stripped(target))
+            detached.extend(_fk_constraints_stripped(target))
 
     @event.listens_for(table, "after_create")
-    def _restore(_target: Table, _connection: Any, **_kwargs: Any) -> None:
-        _fk_on_delete_restore(stripped)
-        stripped.clear()
+    def _restore(target: Table, _connection: Any, **_kwargs: Any) -> None:
+        _fk_constraints_restore(target, detached)
+        detached.clear()
 
 
 class Collection(SQLModel, table=True):
@@ -250,7 +278,7 @@ class SnippetVersion(SQLModel, table=True):
         # without the cascade a raw `DELETE FROM snippet` (any path that
         # skips the ORM cleanup in `snippet_delete`) orphans the rows,
         # and the next history read serves a snippet that no longer
-        # exists.  DuckDB rejects the action (see `_register_fk_on_delete`
+        # exists.  DuckDB creates no FK at all (see `_register_fk_on_delete`
         # below); there the application cleanup stays load-bearing.
         ForeignKeyConstraint(
             ["snippet_checksum"],
@@ -328,7 +356,7 @@ class Snippet(SQLModel, table=True):
         # A deleted collection ungroups its snippets instead of blocking
         # the delete or orphaning them on a dangling reference: the
         # application (`collection_delete`) nulls the column explicitly;
-        # this makes any raw delete agree.  DuckDB strips the action
+        # this makes any raw delete agree.  DuckDB creates no FK at all
         # (see `_register_fk_on_delete` below).
         ForeignKeyConstraint(
             ["collection"],
@@ -609,7 +637,7 @@ class LSHBucket(SQLModel, table=True):
         # Bucket rows die with their snippet at the database level: a raw
         # `DELETE FROM snippet` that skips `lsh_index_purge` must not leave
         # bucket rows pointing at a missing snippet for `find` to chase.
-        # DuckDB strips the action (see `_register_fk_on_delete` below).
+        # DuckDB creates no FK at all (see `_register_fk_on_delete` below).
         ForeignKeyConstraint(
             ["checksum"],
             ["snippet.checksum"],
@@ -694,11 +722,13 @@ class AppMeta(SQLModel, table=True):
     value: str = Field(sa_column=Column(Text, nullable=False))
 
 
-# DuckDB cannot parse `ON DELETE CASCADE`/`SET NULL` (see
-# `_fk_on_delete_stripped`); register the strip/restore pair on every table
-# carrying a portable action so `create_all` stays green there while the
+# DuckDB cannot parse `ON DELETE CASCADE`/`SET NULL` and checks spare
+# FKs against the committed snapshot (see `_fk_constraints_stripped`);
+# register the detach/restore pair on every table carrying a portable
+# FK so `create_all` stays green there (with no FKs, the application's
+# explicit same-transaction cleanup is the enforcement) while the
 # other dialects emit the cascades.  Each listener closes over its own
-# strip dict.
+# detached list.
 for _model in (SnippetVersion, Snippet, LSHBucket):
     _register_fk_on_delete(SQLModel.metadata.tables[_model.__tablename__])
 del _model

@@ -623,5 +623,113 @@ class TestEmptyKeyChecks(unittest.TestCase):
             engine.dispose()
 
 
+class TestLegacyRebuildWithExistingIndexes(unittest.TestCase):
+    """A pre-CHECK database that already carries the model indexes must open.
+
+    The constraint rebuild renames the table to ``<table>__old``; SQLite
+    renames its indexes with it, so the replacement table's DDL (which
+    includes the model's indexes) collided with "index ... already
+    exists" and aborted the migration.  This is the shipped
+    ``assembly.db`` shape: ``ix_snippet_collection_checksum`` and the
+    ``ix_lsh_bucket_checksum`` present, no ``ck_*`` constraints yet.
+    """
+
+    def test_legacy_database_with_model_indexes_migrates(self):
+        import tempfile
+
+        from sqlalchemy import text
+        from sqlalchemy.exc import IntegrityError
+        from sqlmodel import Session, SQLModel
+
+        from resembl.database import create_db_engine, ensure_schema
+        from resembl.models import Snippet
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = f"{tmp}/legacy.db"
+            engine = create_db_engine(f"sqlite:///{path}")
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "CREATE TABLE collection (name VARCHAR(128) NOT NULL PRIMARY KEY, "
+                        "description TEXT NOT NULL, created_at TEXT NOT NULL)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE TABLE app_meta (key VARCHAR(64) NOT NULL PRIMARY KEY, "
+                        "value TEXT NOT NULL)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE TABLE snippet (checksum VARCHAR(64) NOT NULL PRIMARY KEY, "
+                        "names TEXT NOT NULL, code TEXT NOT NULL, minhash BLOB NOT NULL, "
+                        "tags TEXT NOT NULL, collection VARCHAR(128))"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX ix_snippet_collection_checksum "
+                        "ON snippet (collection, checksum)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE TABLE snippetversion (id INTEGER NOT NULL PRIMARY KEY, "
+                        "snippet_checksum VARCHAR(64) NOT NULL, code TEXT NOT NULL, "
+                        "minhash BLOB NOT NULL, created_at TEXT NOT NULL)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX ix_snippetversion_checksum_created "
+                        "ON snippetversion (snippet_checksum, created_at)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE TABLE lsh_bucket (band INTEGER NOT NULL, "
+                        "bucket VARCHAR(640) NOT NULL, checksum VARCHAR(64) NOT NULL, "
+                        "PRIMARY KEY (band, bucket, checksum))"
+                    )
+                )
+                conn.execute(text("CREATE INDEX ix_lsh_bucket_checksum ON lsh_bucket (checksum)"))
+                conn.execute(
+                    text(
+                        "CREATE TABLE lsh_meta (id INTEGER NOT NULL PRIMARY KEY, "
+                        "threshold FLOAT NOT NULL, num_perm INTEGER NOT NULL)"
+                    )
+                )
+                conn.execute(
+                    text("INSERT INTO collection VALUES ('c1','d','2024-01-01T00:00:00Z')")
+                )
+                conn.execute(
+                    text("INSERT INTO snippet VALUES ('legacy1','[]','ret',X'78','[]','c1')")
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO snippetversion VALUES (1,'legacy1','ret',X'78',"
+                        "'2024-01-01T00:00:00Z')"
+                    )
+                )
+            engine.dispose()
+
+            engine = create_db_engine(f"sqlite:///{path}")
+            SQLModel.metadata.create_all(engine)
+            ensure_schema(engine)
+            ensure_schema(engine)  # second run is a no-op
+            with Session(engine) as session:
+                snippet = session.get(Snippet, "legacy1")
+                assert snippet is not None
+                self.assertEqual(snippet.collection, "c1")
+                # The rebuild landed the CHECKs: a blank-code write is
+                # refused at the database, not only in Python.
+                session.add(Snippet(checksum="b1", names="[]", code="   ", minhash=b"x", tags="[]"))
+                with self.assertRaises(IntegrityError):
+                    session.commit()
+                session.rollback()
+            engine.dispose()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -734,6 +734,27 @@ def _rebuild_sqlite_table(eng: Engine, table_name: str, model) -> None:
         try:
             conn.execute(_text("BEGIN"))
             conn.execute(_text(f"ALTER TABLE {table_name} RENAME TO {table_name}__old"))
+            # Renaming the table renames its indexes with it (SQLite
+            # updates sqlite_master), so the old table's indexes still
+            # own the model's index names -- `ix_snippet_collection_checksum`
+            # on a database created when that index landed but before
+            # the CHECKs did.  Creating the replacement table (whose
+            # DDL includes those indexes) then fails with "index ...
+            # already exists" and the whole migration aborts, leaving
+            # the legacy database unable to open.  Drop the renamed
+            # table's indexes first; the replacement recreates the
+            # model's.  A pre-constraint database's indexes are
+            # superseded by definition (the rebuild exists because
+            # they are not the model's shape), and `_ensure_indexes`
+            # re-creates any it still needs after the rebuild.
+            for (index_name,) in conn.execute(
+                _text(
+                    "SELECT name FROM sqlite_master WHERE type='index' "
+                    "AND tbl_name = :t AND sql IS NOT NULL"
+                ),
+                {"t": f"{table_name}__old"},
+            ).all():
+                conn.execute(_text(f'DROP INDEX "{index_name}"'))
             model.__table__.create(conn, checkfirst=False)
             conn.execute(
                 _text(

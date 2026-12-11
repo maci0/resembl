@@ -675,6 +675,60 @@ class TestDuckDBIntegration(unittest.TestCase):
         # Arguments are injected by hypothesis's @given decorator.
         _roundtrip()  # pylint: disable=no-value-for-parameter
 
+    def test_snippet_and_collection_delete_after_index_build(self):
+        """Deletes work on DuckDB after an index build (the cycle above never deletes).
+
+        DuckDB rejects ``ON DELETE`` actions, and its spare FKs are
+        checked against the last committed snapshot, so the
+        same-transaction child cleanup in ``snippet_delete`` (bucket
+        purge + version delete, one commit) and ``collection_delete``
+        (bulk unassign, then delete) both failed with "still
+        referenced by a foreign key in a different table" despite the
+        children being gone.  DuckDB tables therefore carry no FKs
+        (see ``_fk_constraints_stripped``); the explicit cleanup is
+        the enforcement, and this pins that it leaves no orphans and
+        still unassigns collection members.
+        """
+        from sqlmodel import select
+
+        from resembl.cache import lsh_index_build
+        from resembl.core import (
+            collection_add_snippet,
+            collection_create,
+            collection_delete,
+            snippet_add_batch,
+            snippet_delete,
+            snippet_get,
+            snippet_prepare,
+        )
+        from resembl.models import LSHBucket
+
+        items = [
+            snippet_prepare(f"f{i}", f"push ebx\nmov eax, {i}\npop ebx\nret", 3) for i in range(5)
+        ]
+        prepared = [item for item in items if item]
+        self.assertEqual(len(prepared), 5)
+        snippet_add_batch(self.session, prepared)
+        self.assertIsNotNone(lsh_index_build(self.session, 0.5, 128))
+
+        doomed = prepared[1][0]
+        self.assertTrue(snippet_delete(self.session, doomed))
+        self.assertIsNone(snippet_get(self.session, doomed))
+        orphans = self.session.exec(select(LSHBucket).where(LSHBucket.checksum == doomed)).all()
+        self.assertEqual(orphans, [])
+
+        keep = prepared[0][0]
+        collection_create(self.session, "c1")
+        collection_add_snippet(self.session, "c1", keep)
+        stored = snippet_get(self.session, keep)
+        assert stored is not None
+        self.assertEqual(stored.collection, "c1")
+        self.assertTrue(collection_delete(self.session, "c1"))
+        self.session.expire_all()
+        stored = snippet_get(self.session, keep)
+        assert stored is not None
+        self.assertIsNone(stored.collection)
+
 
 if __name__ == "__main__":
     unittest.main()
