@@ -107,6 +107,18 @@ _TEXTS: dict[str, tuple[tuple[int, int], str]] = {}
 #: mutate another's fingerprint.
 _BLOBS: dict[tuple[str, tuple[int, int], bool, int, int], bytes] = {}
 
+#: Packed fingerprints of arbitrary texts keyed by content digest and
+#: ``(normalize, ngram_size, num_perm)``.  The reindex shapes fingerprint
+#: the same picked codes under two shapes and again as the banded
+#: test's expected blobs, and the empty-code sentinel recurs per test,
+#: so a fresh ``code_create_minhash`` per call re-lexes and re-folds the
+#: same text repeatedly.  Keying on the sha256 of the encoded text
+#: needs no stat stamp: the key is a function of the bytes fingerprinted,
+#: so a changed text is a different key by construction and an unchanged
+#: text fingerprints identically.  Bounded by the distinct texts this
+#: module fingerprints (code lists it already holds in full).
+_TEXT_BLOBS: dict[tuple[str, bool, int, int], bytes] = {}
+
 # Serializes the listing cache and the text/fingerprint caches above.
 # This module runs single-threaded under pytest/unittest today, but
 # ``_corpus_files`` and the helpers below are plain functions a caller
@@ -304,6 +316,46 @@ def _corpus_minhashes(
     ]
 
 
+def _pass_digests(values: list[bytes], *, num_perm: int = 128) -> list[list[int]]:
+    """Per-``_BATCH_PASS``-pass digests of *values*, folded once per pass.
+
+    The fold is a per-lane minimum (``MinHash.update``), which is
+    associative and idempotent, so the digest of any union of whole
+    passes is the lane-wise minimum of those passes' digests: the
+    full fold is the minimum over every pass, a single-pass fold is
+    that pass's digest verbatim, and the fold without one pass is
+    the minimum over the remaining passes (or a fresh, all-sentinel
+    digest when no pass remains).  Building each pass digest once
+    through ``update_batch`` and composing them answers all three
+    shapes the multi-pass guards check, where re-folding the
+    concatenated values per shape re-hashes the same elements again
+    for every guard (a scalar ``update`` per element, each re-taking
+    the permutations).  The guards still compare against the
+    independently rolled scalar ``update`` fold for the full stream,
+    so the composition is checked against production scalar folding
+    rather than trusted: a lane fault in ``update_batch``'s pass
+    split changes a composed digest away from that scalar full fold.
+    """
+    digests: list[list[int]] = []
+    for start in range(0, len(values), _BATCH_PASS):
+        passed = MinHash(num_perm=num_perm)
+        passed.update_batch(iter(values[start : start + _BATCH_PASS]))
+        digests.append(passed.digest().tolist())
+    return digests
+
+
+def _compose_pass_digests(passes: list[list[int]], *, num_perm: int = 128) -> list[int]:
+    """Lane-wise minimum of *passes* digests; all-sentinel when empty.
+
+    An empty *passes* is the fold of no elements, whose digest is
+    the fresh ``MinHash`` sentinel lanes, so that case answers from
+    one instead of reducing an empty sequence.
+    """
+    if not passes:
+        return MinHash(num_perm=num_perm).digest().tolist()
+    return [min(lanes) for lanes in zip(*passes, strict=True)]
+
+
 def _blob_for_text(
     text: str, *, normalize: bool = True, ngram_size: int = 3, num_perm: int = 128
 ) -> bytes:
@@ -311,11 +363,26 @@ def _blob_for_text(
 
     For texts that are not corpus files (the empty-code sentinel,
     reindex codes already read into a list): no stat stamp exists to
-    key on, so nothing is cached beyond the call.
+    key on, so the cache keys on the content digest instead (see
+    ``_TEXT_BLOBS``).  The fingerprint is built outside the lock, as
+    in ``_corpus_blob``.
     """
-    return minhash_pack(
+    key = (
+        hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        normalize,
+        ngram_size,
+        num_perm,
+    )
+    with _CORPUS_LOCK:
+        cached = _TEXT_BLOBS.get(key)
+        if cached is not None:
+            return cached
+    blob = minhash_pack(
         code_create_minhash(text, normalize=normalize, ngram_size=ngram_size, num_perm=num_perm)
     )
+    with _CORPUS_LOCK:
+        _TEXT_BLOBS[key] = blob
+    return blob
 
 
 def _token_count(name: str) -> int:
@@ -730,22 +797,24 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     # production comparison.  Folding with each pass
                     # dropped in turn must therefore differ too --
                     # every pass uniquely contributes a lane.
-                    for start in range(0, len(tokens), _BATCH_PASS):
-                        single_pass = MinHash(num_perm=128)
-                        for value in encoded[start : start + _BATCH_PASS]:
-                            single_pass.update(value)
+                    # Pass digests built once and composed (see
+                    # ``_pass_digests``): each pass's elements are hashed
+                    # once instead of once per guard shape.  The
+                    # composed full fold is still checked against the
+                    # scalar fold above by the ``batched`` comparison
+                    # below, so a pass-split fault fails there.
+                    pass_digests = _pass_digests(encoded)
+                    for index, single_pass in enumerate(pass_digests):
+                        start = index * _BATCH_PASS
                         self.assertNotEqual(
                             full_digest,
-                            single_pass.digest().tolist(),
+                            single_pass,
                             f"{name} full fold equals its pass at token {start} alone; "
                             "multi-pass accumulation is vacuous over this token stream",
                         )
-                        without_pass = MinHash(num_perm=128)
-                        for value in encoded[:start] + encoded[start + _BATCH_PASS :]:
-                            without_pass.update(value)
                         self.assertNotEqual(
                             full_digest,
-                            without_pass.digest().tolist(),
+                            _compose_pass_digests(pass_digests[:index] + pass_digests[index + 1 :]),
                             f"{name} full fold equals the fold without its pass at "
                             f"token {start}; that pass contributes no unique lane, "
                             "so a skipped middle pass would pass vacuously",
@@ -868,19 +937,20 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                         # hole that guard names: a pass repeated by a
                         # later one drops away leaving the reference
                         # unchanged, so skipping it would pass here.
-                        for start in range(0, len(forms["reference"]), _BATCH_PASS):
+                        pass_digests = _pass_digests(forms["reference"])
+                        for index, single_pass in enumerate(pass_digests):
+                            start = index * _BATCH_PASS
                             self.assertNotEqual(
                                 reference,
-                                folded(forms["reference"][start : start + _BATCH_PASS]),
+                                single_pass,
                                 f"{name} at ngram {ngram_size}: reference equals its "
                                 f"pass at input {start} alone; multi-pass shingle "
                                 "accumulation is vacuous over this token stream",
                             )
                             self.assertNotEqual(
                                 reference,
-                                folded(
-                                    forms["reference"][:start]
-                                    + forms["reference"][start + _BATCH_PASS :]
+                                _compose_pass_digests(
+                                    pass_digests[:index] + pass_digests[index + 1 :]
                                 ),
                                 f"{name} at ngram {ngram_size}: reference equals the "
                                 f"fold without its pass at input {start}; that pass "
@@ -888,9 +958,15 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                                 "pass would pass vacuously",
                             )
                     for fault in ("unweighted", "k_plus_one", "repeated"):
+                        # Composed from per-pass digests (see
+                        # ``_pass_digests``) instead of a scalar re-fold
+                        # per fault form: the guard only needs the fault
+                        # fold's digest, and the scalar ``reference``
+                        # above stays the anchor a broken batch lane
+                        # still fails against via ``production`` below.
                         self.assertNotEqual(
                             reference,
-                            folded(forms[fault]),
+                            _compose_pass_digests(_pass_digests(forms[fault])),
                             f"{name} at ngram {ngram_size}: reference equals its {fault} fold; "
                             "weighted expansion is vacuous over this token stream",
                         )
