@@ -1098,6 +1098,12 @@ def _emit_kept_error(message: str) -> None:
     err_console.print(f"[red]Error:[/red] {_display(message)}")
 
 
+def _require_query_utf8(text: str) -> None:
+    """Exit with a usage error when *text* carries a lone surrogate half."""
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        _fail("query input is not valid UTF-8.", code=USAGE_ERROR)
+
+
 def _confirm(prompt: str, force: bool) -> None:
     """Confirm on a terminal. Off a terminal, require ``--force``."""
     if force:
@@ -1145,41 +1151,37 @@ def _validate_find_params(
     every snippet would match every other one.
     """
     if not 0.0 <= threshold < 0.99:
-        err_console.print("[red]Error:[/red] --threshold must be between 0.0 and 0.99 (exclusive).")
-        raise typer.Exit(code=USAGE_ERROR)
+        _fail("--threshold must be between 0.0 and 0.99 (exclusive).", code=USAGE_ERROR)
     if not 2 <= num_perm <= MAX_NUM_PERM:
-        err_console.print(
-            f"[red]Error:[/red] num_permutations must be between 2 and {MAX_NUM_PERM} "
-            f"(got {num_perm})."
+        _fail(
+            f"num_permutations must be between 2 and {MAX_NUM_PERM} (got {num_perm}).",
+            code=USAGE_ERROR,
         )
-        raise typer.Exit(code=USAGE_ERROR)
     if ngram_size < 1:
-        err_console.print(f"[red]Error:[/red] ngram_size must be at least 1 (got {ngram_size}).")
-        raise typer.Exit(code=USAGE_ERROR)
+        _fail(f"ngram_size must be at least 1 (got {ngram_size}).", code=USAGE_ERROR)
     if ngram_size > MAX_NGRAM_SIZE:
-        err_console.print(
-            f"[red]Error:[/red] ngram_size must be at most {MAX_NGRAM_SIZE} (got {ngram_size})."
+        _fail(
+            f"ngram_size must be at most {MAX_NGRAM_SIZE} (got {ngram_size}).",
+            code=USAGE_ERROR,
         )
-        raise typer.Exit(code=USAGE_ERROR)
     # A --top-n override bypasses ``config validate_value``, which is where
     # top_n is otherwise kept at 1 or above.  A zero or negative top_n
     # truncates the ranking to nothing and reads as a clean "no matches"
     # with a full candidate count next to it, which is indistinguishable
     # from a real miss.
     if top_n is not None and top_n < 1:
-        err_console.print(f"[red]Error:[/red] --top-n must be at least 1 (got {top_n}).")
-        raise typer.Exit(code=USAGE_ERROR)
+        _fail(f"--top-n must be at least 1 (got {top_n}).", code=USAGE_ERROR)
     try:
         bands, _ = banding_params(threshold, num_perm)
     except ValueError:
         bands = 1
     if bands < 2:
-        err_console.print(
-            "[red]Error:[/red] --threshold is too high for "
+        _fail(
+            "--threshold is too high for "
             f"{num_perm} permutations (it would leave fewer than 2 bands).  "
-            "Lower the threshold or raise num_permutations."
+            "Lower the threshold or raise num_permutations.",
+            code=USAGE_ERROR,
         )
-        raise typer.Exit(code=USAGE_ERROR)
 
 
 def _resolve_checksum(prefix: str) -> str | None:
@@ -2172,9 +2174,7 @@ def find(
 
     query_string: str | None = None
     if query:
-        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in query):
-            err_console.print("[red]Error:[/red] query input is not valid UTF-8.")
-            raise typer.Exit(code=USAGE_ERROR)
+        _require_query_utf8(query)
         # Single-line ';' separates statements (see
         # ``_query_inline_statements``); multi-line input keeps NASM comments.
         query_string = _query_inline_statements(query)
@@ -2182,11 +2182,8 @@ def find(
         try:
             query_string = file.read()
         except UnicodeDecodeError:
-            err_console.print("[red]Error:[/red] query input is not valid UTF-8.")
-            raise typer.Exit(code=USAGE_ERROR) from None
-        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in query_string):
-            err_console.print("[red]Error:[/red] query input is not valid UTF-8.")
-            raise typer.Exit(code=USAGE_ERROR)
+            _fail("query input is not valid UTF-8.", code=USAGE_ERROR)
+        _require_query_utf8(query_string)
     elif not sys.stdin.isatty():
         # A piped or redirected query: `resembl find < snippet.asm`.  Only
         # when neither --query nor --file was given, and only off a TTY, so an
@@ -2194,11 +2191,8 @@ def find(
         try:
             piped = sys.stdin.buffer.read().decode("utf-8")
         except UnicodeDecodeError:
-            err_console.print("[red]Error:[/red] query input is not valid UTF-8.")
-            raise typer.Exit(code=USAGE_ERROR) from None
-        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in piped):
-            err_console.print("[red]Error:[/red] query input is not valid UTF-8.")
-            raise typer.Exit(code=USAGE_ERROR)
+            _fail("query input is not valid UTF-8.", code=USAGE_ERROR)
+        _require_query_utf8(piped)
         query_string = _query_inline_statements(piped) if piped.strip() else None
 
     if not query_string:
@@ -2289,11 +2283,9 @@ def find_batch(
             line.strip() for line in file if line.strip() and not line.lstrip().startswith("#")
         ]
     except UnicodeDecodeError:
-        err_console.print("[red]Error:[/red] query input is not valid UTF-8.")
-        raise typer.Exit(code=USAGE_ERROR) from None
+        _fail("query input is not valid UTF-8.", code=USAGE_ERROR)
     if any(0xD800 <= ord(ch) <= 0xDFFF for line in queries for ch in line):
-        err_console.print("[red]Error:[/red] query input is not valid UTF-8.")
-        raise typer.Exit(code=USAGE_ERROR)
+        _fail("query input is not valid UTF-8.", code=USAGE_ERROR)
     if not queries:
         err_console.print("[red]Error:[/red] No queries found in the file.")
         raise typer.Exit(code=USAGE_ERROR)
