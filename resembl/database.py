@@ -235,8 +235,8 @@ def _ensure_indexes_mysql(eng: Engine) -> None:
         _ensure_constraints_mysql(conn)
 
 
-def _mysql_check_names(conn) -> set[str]:
-    """CHECK constraint names on `lsh_meta`, per information_schema.
+def _mysql_check_names(conn, table_name: str = "lsh_meta") -> set[str]:
+    """CHECK constraint names on *table_name*, per information_schema.
 
     A settled-code failure (1061/1091, the recorder's stand-in for
     "already as wanted") reads as "none yet", so the ALTERs below run
@@ -249,9 +249,10 @@ def _mysql_check_names(conn) -> set[str]:
         result = conn.execute(
             _text(
                 "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
-                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lsh_meta' "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :t "
                 "AND CONSTRAINT_TYPE = 'CHECK'"
-            )
+            ),
+            {"t": table_name},
         )
     except _DBAPIError as exc:
         code = exc.orig.args[0] if exc.orig is not None and exc.orig.args else None
@@ -262,45 +263,122 @@ def _mysql_check_names(conn) -> set[str]:
     return {str(row[0]) for row in rows}
 
 
-def _ensure_constraints_mysql(conn) -> None:
-    """Add the lsh_meta CHECKs an older MySQL database never got.
+def _mysql_fk_names(conn, table_name: str) -> set[tuple]:
+    """Existing FK signatures on *table_name*: (name, columns, ref_table, ref_columns, ondelete).
 
-    Runs inside :func:`_ensure_indexes_mysql`'s transaction.  MySQL has
-    no `ADD CONSTRAINT IF NOT EXISTS`, so existing CHECK names are read
-    back first; the plain `ADD CONSTRAINT` validates existing rows, so
-    a corrupt meta row refuses the migration instead of being blessed.
-    Enforced CHECKs need MySQL 8.0.16+/MariaDB 10.2+; older servers
-    parse and ignore them, which is the pre-constraint behavior, not a
-    regression.
+    ``REFERENTIAL_CONSTRAINTS`` carries name/table/referred table and
+    the delete rule; ``KEY_COLUMN_USAGE`` carries the column pairing.
+    A settled-code failure (1061/1091, the recorder's stand-in for
+    "already as wanted") reads as "none yet", so the ALTERs below run
+    and meet the same settled codes there.
     """
     from sqlalchemy import text as _text
     from sqlalchemy.exc import DBAPIError as _DBAPIError
 
-    checks = sorted(
+    try:
+        rules_result = conn.execute(
+            _text(
+                "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE "
+                "FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = :t"
+            ),
+            {"t": table_name},
+        )
+        rules = rules_result.all() if rules_result is not None else []
+        cols_result = conn.execute(
+            _text(
+                "SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_COLUMN_NAME "
+                "FROM information_schema.KEY_COLUMN_USAGE "
+                "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = :t "
+                "AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY ORDINAL_POSITION"
+            ),
+            {"t": table_name},
+        )
+        cols = cols_result.all() if cols_result is not None else []
+    except _DBAPIError as exc:
+        code = exc.orig.args[0] if exc.orig is not None and exc.orig.args else None
+        if code in _MYSQL_INDEX_SETTLED:
+            return set()
+        raise
+    columns: dict[str, list[tuple[str, str]]] = {}
+    for name, column, ref_column in cols:
+        columns.setdefault(str(name), []).append((str(column), str(ref_column)))
+    return {
         (
-            c
-            for c in SQLModel.metadata.tables["lsh_meta"].constraints
-            if c.name and c.name.startswith("ck_lsh_meta_")
-        ),
-        key=lambda c: c.name,
-    )
-    if not checks:
-        return
-    existing = _mysql_check_names(conn)
-    for constraint in checks:
-        if constraint.name in existing:
-            continue
-        try:
-            conn.execute(
-                _text(
-                    f"ALTER TABLE lsh_meta ADD CONSTRAINT {constraint.name} "
-                    f"CHECK ({constraint.sqltext})"
-                )
-            )
-        except _DBAPIError as exc:
-            code = exc.orig.args[0] if exc.orig is not None and exc.orig.args else None
-            if code not in _MYSQL_INDEX_SETTLED:
-                raise
+            str(name),
+            tuple(pair[0] for pair in columns.get(str(name), [])),
+            str(ref_table),
+            tuple(pair[1] for pair in columns.get(str(name), [])),
+            str(delete_rule).upper(),
+        )
+        for name, ref_table, delete_rule in rules
+    }
+
+
+def _ensure_constraints_mysql(conn) -> None:
+    """Add the CHECKs and FKs an older MySQL database never got.
+
+    Runs inside :func:`_ensure_indexes_mysql`'s transaction.  MySQL has
+    no `ADD CONSTRAINT IF NOT EXISTS`, so existing CHECK/FK names (and
+    FK signatures, for the generated names pre-constraint schemas
+    carry) are read back first; the plain `ADD CONSTRAINT` validates
+    existing rows and references, so a corrupt row refuses the
+    migration instead of being blessed.  Enforced CHECKs need MySQL
+    8.0.16+/MariaDB 10.2+; older servers parse and ignore them, which
+    is the pre-constraint behavior, not a regression.
+    """
+    from sqlalchemy import CheckConstraint as _Check
+    from sqlalchemy import ForeignKeyConstraint
+    from sqlalchemy import text as _text
+    from sqlalchemy.exc import DBAPIError as _DBAPIError
+
+    for table_name in _CONSTRAINT_TABLES:
+        existing_checks = (
+            _mysql_check_names(conn, table_name)
+            if any(c.name and str(c.name).startswith("ck_") for c in _named_constraints(table_name))
+            else set()
+        )
+        existing_fks = (
+            _mysql_fk_names(conn, table_name)
+            if any(isinstance(c, ForeignKeyConstraint) for c in _named_constraints(table_name))
+            else set()
+        )
+        for constraint in _named_constraints(table_name):
+            if str(constraint.name) in existing_checks:
+                continue
+            if isinstance(constraint, ForeignKeyConstraint):
+                signature = _fk_signature(constraint)
+                if any(
+                    name == str(constraint.name) or (cols, ref_t, ref_c, ondel) == signature
+                    for name, cols, ref_t, ref_c, ondel in existing_fks
+                ):
+                    continue
+            try:
+                if isinstance(constraint, _Check):
+                    conn.execute(
+                        _text(
+                            f"ALTER TABLE {table_name} ADD CONSTRAINT {constraint.name} "
+                            f"CHECK ({constraint.sqltext})"
+                        )
+                    )
+                else:
+                    # Text ALTER over the model's own identifiers, not
+                    # the live constraint object (see the PostgreSQL
+                    # helper): compiling/executing AddConstraint over
+                    # it suppresses the FK in later `create_all` DDL.
+                    cols, ref_table, ref_cols, ondelete = _fk_signature(constraint)
+                    action = f" ON DELETE {ondelete}" if ondelete else ""
+                    conn.execute(
+                        _text(
+                            f"ALTER TABLE {table_name} ADD CONSTRAINT {constraint.name} "
+                            f"FOREIGN KEY ({', '.join(cols)}) REFERENCES {ref_table} "
+                            f"({', '.join(ref_cols)}){action}"
+                        )
+                    )
+            except _DBAPIError as exc:
+                code = exc.orig.args[0] if exc.orig is not None and exc.orig.args else None
+                if code not in _MYSQL_INDEX_SETTLED:
+                    raise
 
 
 def _constraint_names(eng: Engine, table: str) -> set[str]:
@@ -324,39 +402,117 @@ def _constraint_names(eng: Engine, table: str) -> set[str]:
     return names
 
 
-def _ensure_constraints_postgresql(eng: Engine) -> None:
-    """Add the lsh_meta CHECKs an older PostgreSQL database never got.
+#: Tables whose named CHECK/FK constraints a pre-constraint database
+#: never received, in parent-before-child order (an FK add validates
+#: against the parent, so the parent's own rebuild/adds land first).
+_CONSTRAINT_TABLES = ("lsh_meta", "snippet", "snippetversion", "lsh_bucket")
 
-    `create_all` is check-first, so a database created before the
-    constraints existed keeps the bare table forever.  The plain
-    `ADD CONSTRAINT` validates existing rows, so this refuses to run
-    over a corrupt meta row instead of silently blessing it — the same
-    posture as the SQLite rebuild.
-    """
-    from sqlalchemy import text as _text
 
-    checks = sorted(
+def _named_constraints(table_name: str):
+    """The model's named CHECK/FK constraints for *table_name*, sorted by name."""
+    from sqlalchemy import CheckConstraint, ForeignKeyConstraint
+
+    return sorted(
         (
             c
-            for c in SQLModel.metadata.tables["lsh_meta"].constraints
-            if c.name and c.name.startswith("ck_lsh_meta_")
+            for c in SQLModel.metadata.tables[table_name].constraints
+            if c.name and isinstance(c, (CheckConstraint, ForeignKeyConstraint))
         ),
-        key=lambda c: c.name,
+        key=lambda c: str(c.name),
     )
-    if not checks:
-        return
-    existing = _constraint_names(eng, "lsh_meta")
-    missing = [c for c in checks if c.name not in existing]
+
+
+def _fk_signature(constraint) -> tuple:
+    """(columns, ref_table, ref_columns, ondelete) identifying an FK's semantics."""
+    return (
+        tuple(c.name for c in constraint.columns),
+        constraint.elements[0].column.table.name if constraint.elements else "",
+        tuple(el.column.name for el in constraint.elements),
+        (constraint.ondelete or "").upper(),
+    )
+
+
+def _ensure_constraints_postgresql(eng: Engine) -> None:
+    """Add the CHECKs and FKs an older PostgreSQL database never got.
+
+    `create_all` is check-first, so a database created before the
+    constraints existed keeps the bare table forever — SQLite rebuilds
+    the table (:func:`_ensure_constraints_sqlite`), but PostgreSQL
+    needs the plain `ADD CONSTRAINT` the CHECKs already used, extended
+    here to the foreign keys (without them a legacy PG database keeps
+    orphaned `lsh_bucket`/`snippetversion` rows and dangling
+    `snippet.collection` values forever, while a fresh one cascades).
+    The plain `ADD CONSTRAINT` validates existing rows and references,
+    so this refuses to run over corrupt data instead of silently
+    blessing it — the same posture as the SQLite rebuild.
+
+    A constraint is skipped when a live constraint already carries its
+    name, or (for FKs) an equivalent signature: pre-constraint schemas
+    were created by SQLAlchemy with generated FK names, and adding a
+    second FK over the same columns would double-cascade.
+    """
+    from sqlalchemy import ForeignKeyConstraint
+    from sqlalchemy import inspect as _inspect
+    from sqlalchemy import text as _text
+
+    insp = _inspect(eng)
+    missing = []
+    for table_name in _CONSTRAINT_TABLES:
+        names: set[str] = set()
+        fk_signatures: set[tuple] = set()
+        for row in insp.get_check_constraints(table_name):
+            if row.get("name"):
+                names.add(str(row["name"]))
+        for row in insp.get_foreign_keys(table_name):
+            if row.get("name"):
+                names.add(str(row["name"]))
+            options = row.get("options") or {}
+            try:
+                fk_signatures.add(
+                    (
+                        tuple(row["constrained_columns"]),
+                        row["referred_table"],
+                        tuple(row["referred_columns"]),
+                        str(options.get("ondelete") or "").upper(),
+                    )
+                )
+            except KeyError, TypeError:
+                pass
+        for constraint in _named_constraints(table_name):
+            if str(constraint.name) in names:
+                continue
+            if (
+                isinstance(constraint, ForeignKeyConstraint)
+                and _fk_signature(constraint) in fk_signatures
+            ):
+                continue
+            missing.append((table_name, constraint))
     if not missing:
         return
     with eng.begin() as conn:
-        for constraint in missing:
-            conn.execute(
-                _text(
-                    f"ALTER TABLE lsh_meta ADD CONSTRAINT {constraint.name} "
-                    f"CHECK ({constraint.sqltext})"
+        for table_name, constraint in missing:
+            # Text ALTER, not the model's constraint object: executing an
+            # AddConstraint over the live model constraint marks it used,
+            # and later `create_all` calls then emit tables without the
+            # FK.  The column/action names here are the model's own
+            # identifiers, never user input.
+            if isinstance(constraint, ForeignKeyConstraint):
+                cols, ref_table, ref_cols, ondelete = _fk_signature(constraint)
+                action = f" ON DELETE {ondelete}" if ondelete else ""
+                conn.execute(
+                    _text(
+                        f"ALTER TABLE {table_name} ADD CONSTRAINT {constraint.name} "
+                        f"FOREIGN KEY ({', '.join(cols)}) REFERENCES {ref_table} "
+                        f"({', '.join(ref_cols)}){action}"
+                    )
                 )
-            )
+            else:
+                conn.execute(
+                    _text(
+                        f"ALTER TABLE {table_name} ADD CONSTRAINT {constraint.name} "
+                        f"CHECK ({constraint.sqltext})"
+                    )
+                )
 
 
 def _live_constraint_names_sqlite(conn, table: str) -> set[str]:
@@ -415,7 +571,11 @@ def _ensure_constraints_sqlite(eng: Engine) -> None:
         "lsh_meta": {"ck_lsh_meta_id", "ck_lsh_meta_threshold", "ck_lsh_meta_num_perm"},
         "snippet": {"fk_snippet_collection"},
         "snippetversion": {"fk_snippetversion_snippet_checksum"},
-        "lsh_bucket": {"fk_lsh_bucket_checksum"},
+        "lsh_bucket": {
+            "fk_lsh_bucket_checksum",
+            "ck_lsh_bucket_band",
+            "ck_lsh_bucket_bucket",
+        },
     }
     with eng.connect() as inspector:
         tables = {

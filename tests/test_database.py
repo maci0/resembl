@@ -28,10 +28,15 @@ class _MySQLRecorder:
     def begin(self):
         yield self
 
-    def execute(self, statement):
+    def execute(self, statement, params=None):  # pylint: disable=unused-argument
         self.sent.append(" ".join(str(statement.compile(dialect=self.dialect)).split()))
         if self._fail_with is not None:
             raise OperationalError(self.sent[-1], {}, Exception(self._fail_with, "refused"))
+        return self
+
+    def all(self):
+        """Recorder results read as empty, so every named constraint is missing."""
+        return []
 
 
 class TestEnsureIndexesOnMySQL(unittest.TestCase):
@@ -53,7 +58,7 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "DROP INDEX ix_snippetversion_snippet_checksum ON snippetversion",
                 (
                     "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
-                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lsh_meta' "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
                     "AND CONSTRAINT_TYPE = 'CHECK'"
                 ),
                 "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_id CHECK (id = 1)",
@@ -62,6 +67,61 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_threshold "
                     "CHECK (threshold >= 0 AND threshold <= 1)"
                 ),
+                (
+                    "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE "
+                    "FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                    "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
+                ),
+                (
+                    "SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_COLUMN_NAME "
+                    "FROM information_schema.KEY_COLUMN_USAGE "
+                    "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                    "AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY ORDINAL_POSITION"
+                ),
+                (
+                    "ALTER TABLE snippet ADD CONSTRAINT fk_snippet_collection "
+                    "FOREIGN KEY (collection) REFERENCES collection (name) ON DELETE SET NULL"
+                ),
+                (
+                    "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE "
+                    "FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                    "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
+                ),
+                (
+                    "SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_COLUMN_NAME "
+                    "FROM information_schema.KEY_COLUMN_USAGE "
+                    "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                    "AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY ORDINAL_POSITION"
+                ),
+                (
+                    "ALTER TABLE snippetversion ADD CONSTRAINT fk_snippetversion_snippet_checksum "
+                    "FOREIGN KEY (snippet_checksum) REFERENCES snippet (checksum) ON DELETE CASCADE"
+                ),
+                (
+                    "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                    "AND CONSTRAINT_TYPE = 'CHECK'"
+                ),
+                (
+                    "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE "
+                    "FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                    "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
+                ),
+                (
+                    "SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_COLUMN_NAME "
+                    "FROM information_schema.KEY_COLUMN_USAGE "
+                    "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                    "AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY ORDINAL_POSITION"
+                ),
+                "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_band CHECK (band >= 0)",
+                (
+                    "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_bucket "
+                    "CHECK (length(bucket) > 0)"
+                ),
+                (
+                    "ALTER TABLE lsh_bucket ADD CONSTRAINT fk_lsh_bucket_checksum "
+                    "FOREIGN KEY (checksum) REFERENCES snippet (checksum) ON DELETE CASCADE"
+                ),
             ],
         )
 
@@ -69,9 +129,9 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
         """1061 (key name exists) and 1091 (nothing to drop) are MySQL's IF [NOT] EXISTS.
 
         The recorder fails every statement with *code*, so exact text and
-        order are pinned here, not just a count: ``len(sent) == 9`` alone
+        order are pinned here, not just a count: a bare length check
         passes a migration that drops the indexes before creating them,
-        or swaps a create for a drop, as long as five statements run.
+        or swaps a create for a drop, as long as the statements run.
         """
         expected = [
             (
@@ -84,7 +144,7 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             "DROP INDEX ix_snippetversion_snippet_checksum ON snippetversion",
             (
                 "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
-                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lsh_meta' "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
                 "AND CONSTRAINT_TYPE = 'CHECK'"
             ),
             "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_id CHECK (id = 1)",
@@ -92,6 +152,40 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             (
                 "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_threshold "
                 "CHECK (threshold >= 0 AND threshold <= 1)"
+            ),
+            (
+                "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE "
+                "FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
+            ),
+            (
+                "ALTER TABLE snippet ADD CONSTRAINT fk_snippet_collection "
+                "FOREIGN KEY (collection) REFERENCES collection (name) ON DELETE SET NULL"
+            ),
+            (
+                "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE "
+                "FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
+            ),
+            (
+                "ALTER TABLE snippetversion ADD CONSTRAINT fk_snippetversion_snippet_checksum "
+                "FOREIGN KEY (snippet_checksum) REFERENCES snippet (checksum) ON DELETE CASCADE"
+            ),
+            (
+                "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                "AND CONSTRAINT_TYPE = 'CHECK'"
+            ),
+            (
+                "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE "
+                "FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
+            ),
+            "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_band CHECK (band >= 0)",
+            "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_bucket CHECK (length(bucket) > 0)",
+            (
+                "ALTER TABLE lsh_bucket ADD CONSTRAINT fk_lsh_bucket_checksum "
+                "FOREIGN KEY (checksum) REFERENCES snippet (checksum) ON DELETE CASCADE"
             ),
         ]
         for code in (1061, 1091):
@@ -199,6 +293,31 @@ class TestTableEnsureBackfillsIndexes(unittest.TestCase):
                 session.rollback()
                 self.assertIsNone(lsh_meta_get(session))
             engine.dispose()
+
+
+class TestLSHBucketChecks(unittest.TestCase):
+    """``lsh_bucket`` band/bucket shape is a database invariant, not a writer convention."""
+
+    def test_corrupt_bucket_rows_are_rejected(self):
+        from sqlalchemy.exc import IntegrityError
+        from sqlmodel import Session, SQLModel
+
+        from resembl.database import create_db_engine
+        from resembl.models import LSHBucket, Snippet
+
+        engine = create_db_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            session.add(Snippet(checksum="a" * 64, names="[]", code="ret", minhash=b"x", tags="[]"))
+            session.commit()
+            for band, bucket in ((-1, "ab"), (0, "")):
+                session.add(LSHBucket(band=band, bucket=bucket, checksum="a" * 64))
+                with self.assertRaises(IntegrityError):
+                    session.commit()
+                session.rollback()
+            session.add(LSHBucket(band=0, bucket="ab", checksum="a" * 64))
+            session.commit()
+        engine.dispose()
 
 
 if __name__ == "__main__":

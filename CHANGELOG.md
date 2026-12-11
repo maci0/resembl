@@ -18,6 +18,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Existing PostgreSQL and MySQL databases now receive the foreign keys
+  (`snippet.collection`, `snippetversion`/`lsh_bucket` cascades) and the
+  `lsh_bucket` shape checks (`band >= 0`, non-empty bucket key) on open,
+  matching a fresh database instead of keeping orphaned index rows
+  forever. A row that violates a backfilled constraint refuses the open
+  rather than being silently blessed.
+
 - The README quickstart's `resembl import tests/test_data` now passes
   `--force`, so the example works in a non-interactive shell (the command
   otherwise refuses with "needs a terminal to confirm"), and the

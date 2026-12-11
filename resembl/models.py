@@ -551,6 +551,15 @@ class LSHBucket(SQLModel, table=True):
             ondelete="CASCADE",
             name="fk_lsh_bucket_checksum",
         ),
+        # Band indices and bucket keys are derived, never user input: a
+        # negative band or an empty bucket key can only be a corrupt or
+        # hand-edited row, and `find` probes `band = ?` / `bucket = ?`
+        # directly, so such a row is unreachable dead weight that would
+        # silently skew the band-0 bucket count `db_verify` trusts.
+        # Rejecting it at the write keeps the index table's shape a
+        # database invariant, like `lsh_meta`'s ranges.
+        CheckConstraint("band >= 0", name="ck_lsh_bucket_band"),
+        CheckConstraint("length(bucket) > 0", name="ck_lsh_bucket_bucket"),
     )
 
     band: int = Field(primary_key=True)
