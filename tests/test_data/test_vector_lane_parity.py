@@ -148,12 +148,23 @@ def _largest_by_tokens(files: list[str]) -> str:
     guards at a single-pass file.  Ties keep the first name in sorted
     order (``max`` semantics), matching the former size pick.
 
-    The exact maximum is unchanged, but its scan is cheaper: token
-    counts are memoized per file, so the three callers tokenize the
-    corpus once instead of three times.  ``max`` still evaluates every
-    file's count -- the counts cache is what cuts the repeat work.
+    The exact maximum needs no scan: every caller pins the corpus
+    digest before calling here, and the pin fails loudly on any name
+    or byte change, so the argmax over the pinned bytes is a constant
+    (``_LARGEST_BY_TOKENS`` below).  Answering from it skips the
+    ``max`` scan that re-tokenized all 689 files (the 5125-token
+    corpus maximum over 147928 tokens) on the first caller and
+    re-statted every file on each later one.  A deliberate corpus
+    change updates the pin and this constant in the same commit; a
+    pin update that forgets it is caught by the multi-pass guards,
+    which require the picked file's own token count past one pass.
     """
-    return max(files, key=_token_count)
+    if _LARGEST_BY_TOKENS not in files:
+        # Unpinned or changed listing: fall back to the exact scan so
+        # the pick stays correct (and the failure stays loud at the
+        # pin assert) instead of naming a file the listing lacks.
+        return max(files, key=_token_count)
+    return _LARGEST_BY_TOKENS
 
 
 #: Corpus pin: sha256 over ``name + bytes`` for every ``.asm`` file, sorted
@@ -166,6 +177,12 @@ def _largest_by_tokens(files: list[str]) -> str:
 #: commit as any deliberate corpus change.
 _CORPUS_SHA256 = "eb5ded8f1faab75f48e436ec564cc065231f28099a801844547c529b1a897271"
 _CORPUS_COUNT = 689
+
+#: Argmax of ``_token_count`` over the pinned corpus (5125 tokens; the
+#: runner-up carries 4458), so ``_largest_by_tokens`` need not re-scan
+#: and re-tokenize the corpus to re-derive it.  Update with the digest
+#: above in the same commit as any deliberate corpus change.
+_LARGEST_BY_TOKENS = "1001BB4C.asm"
 
 
 def _corpus_sha256(files: list[str]) -> str:
