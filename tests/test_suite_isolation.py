@@ -16,6 +16,12 @@ from resembl.core import snippet_add
 #: One shipped test that adds a snippet through the CLI.
 _SHIPPED_TEST = "tests/test_cli.py::TestCLICommands::test_add_command"
 
+# Compiled once at import: raw-string ``re.search`` pays the re-cache
+# lookup on every call, as in ``tests/test_benchmark.py``'s timing patterns.
+_PASSED_RE = re.compile(r"(?:^|\s)([0-9]+) passed(?:\s|,|$)")
+_SKIPPED_RE = re.compile(r"(?:^|\s)([0-9]+) skipped(?:\s|,|$)")
+_FAILED_RE = re.compile(r"(?:^|\s)([0-9]+) failed(?:\s|,|$)")
+
 
 def _held_open(path: str) -> bool:
     """Whether this process has *path* open.
@@ -84,13 +90,13 @@ class TestSuiteIsolation(unittest.TestCase):
             # while the shipped test itself never ran. The anchored
             # patterns read the counts pytest prints ("1 passed",
             # "1 skipped") and refuse every other shape.
-            passed = re.search(r"(?:^|\s)([0-9]+) passed(?:\s|,|$)", result.stdout)
+            passed = _PASSED_RE.search(result.stdout)
             self.assertIsNotNone(passed, result.stdout + result.stderr)
             self.assertEqual(int(passed.group(1)), 1, result.stdout + result.stderr)
-            skipped = re.search(r"(?:^|\s)([0-9]+) skipped(?:\s|,|$)", result.stdout)
+            skipped = _SKIPPED_RE.search(result.stdout)
             if skipped is not None:
                 self.assertEqual(int(skipped.group(1)), 0, result.stdout + result.stderr)
-            failed = re.search(r"(?:^|\s)([0-9]+) failed(?:\s|,|$)", result.stdout)
+            failed = _FAILED_RE.search(result.stdout)
             if failed is not None:
                 self.assertEqual(int(failed.group(1)), 0, result.stdout + result.stderr)
             with closing(sqlite3.connect(user_db)) as connection:

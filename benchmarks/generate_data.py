@@ -2,7 +2,6 @@
 
 import argparse
 import contextlib
-import functools
 import hashlib
 import os
 import random
@@ -98,15 +97,14 @@ def generate_arithmetic_block(num_instructions: int, rng: random.Random | None =
     lines = ["; --- Arithmetic Block ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
-    operand = functools.partial(get_random_operand, rng=rng)
     for _ in range(num_instructions):
         # ``choice(seq)`` is ``seq[self._randbelow(len(seq))]``; indexing
         # directly spends the same draw without the call layer.
         op = ARITHMETIC_OPS[randbelow(len(ARITHMETIC_OPS))]
         if op in _UNARY_OPS:
-            append(f"    {op} {operand()}")
+            append(f"    {op} {get_random_operand(rng=rng)}")
         else:
-            append(f"    {op} {operand()}, {operand()}")
+            append(f"    {op} {get_random_operand(rng=rng)}, {get_random_operand(rng=rng)}")
     return lines
 
 
@@ -117,10 +115,9 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
     lines = ["; --- Bitwise Block ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
-    operand = functools.partial(get_random_operand, rng=rng)
     for _ in range(num_instructions):
         op = BITWISE_OPS[randbelow(len(BITWISE_OPS))]
-        reg = operand()
+        reg = get_random_operand(rng=rng)
         # Draw the number unconditionally (as the ``choice([...])`` form
         # did: the list was built, so its element was drawn, on every
         # instruction), then let a coin pick it or ``"cl"``.  The forms
@@ -143,10 +140,9 @@ def generate_stack_block(num_instructions: int, rng: random.Random | None = None
     lines = ["; --- Stack Manipulation ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
-    operand = functools.partial(get_random_operand, rng=rng)
     for _ in range(num_instructions):
         op = STACK_OPS[randbelow(len(STACK_OPS))]
-        append(f"    {op} {operand()}")
+        append(f"    {op} {get_random_operand(rng=rng)}")
     return lines
 
 
@@ -157,10 +153,9 @@ def generate_data_block(num_instructions: int, rng: random.Random | None = None)
     lines = ["; --- Data Movement ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
-    operand = functools.partial(get_random_operand, rng=rng)
     for _ in range(num_instructions):
         op = DATA_OPS[randbelow(len(DATA_OPS))]
-        append(f"    {op} {operand()}, {operand()}")
+        append(f"    {op} {get_random_operand(rng=rng)}, {get_random_operand(rng=rng)}")
     return lines
 
 
@@ -434,11 +429,6 @@ def _generate_files_body(
     derives its randomness from ``(seed, index)``, so the pool order never
     matters.
     """
-    import multiprocessing as _mp
-    from concurrent.futures import ProcessPoolExecutor
-
-    from resembl.core import available_cpu_count
-
     # Refuse before touching the filesystem: 0 files would leave callers
     # dividing/timing an empty workload (``random.choice`` over an empty
     # listing, a files/s over nothing), a negative count would only fail
@@ -470,17 +460,25 @@ def _generate_files_body(
             "generation writes exactly num_files files, so name an empty directory"
         )
 
-    function_names = [f"generated_func_{i:04d}" for i in range(num_files)]
-
     # Generation is now O(n); the process pool only pays off for large runs
     # (spawning workers costs a couple of seconds regardless of size).
     # ``available_cpu_count``, not ``os.cpu_count()``: a pinned process
     # (``taskset``/cgroup) must not spawn one worker per machine CPU.
+    # Imported here, only on the path that needs it: importing
+    # ``resembl.core`` drags in the SQLAlchemy stack (~0.4s), which a
+    # serial run -- the default at this size -- would otherwise pay for
+    # a result it never reads.  ``multiprocessing`` is likewise only
+    # imported in the pool branch below, for the same reason.
     if jobs is None:
-        jobs = available_cpu_count() if num_files > 50_000 else 1
+        if num_files > 50_000:
+            from resembl.core import available_cpu_count
+
+            jobs = available_cpu_count()
+        else:
+            jobs = 1
     jobs = min(jobs, max(1, num_files))
 
-    args = [(name, i, num_files, data_dir, seed) for i, name in enumerate(function_names)]
+    args = [(f"generated_func_{i:04d}", i, num_files, data_dir, seed) for i in range(num_files)]
 
     if jobs == 1:
         for a in args:
@@ -491,6 +489,9 @@ def _generate_files_body(
         # the warning below).  ``_generate_one`` is deterministic per file,
         # so redoing jobs a failed pool already wrote overwrites identical
         # content; the file-count check below guards a short write.
+        import multiprocessing as _mp
+        from concurrent.futures import ProcessPoolExecutor
+
         ctx = _mp.get_context("spawn")
         try:
             with ProcessPoolExecutor(max_workers=jobs, mp_context=ctx) as executor:

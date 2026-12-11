@@ -35,6 +35,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.request
 
 # pylint: disable=consider-using-with  # a benchmark keeps a temp directory, a
 # database file or a served child process open for the whole measurement
@@ -109,19 +110,19 @@ def _serve_health_ok(port: int) -> bool:
     non-JSON, non-ok) is ``False``: the caller keeps waiting. Loopback
     must not go through a proxy, as in ``resembl.find_client``.
     """
+    # ``json``/``urllib.request`` are module imports: this probe runs per
+    # poll (doubling interval, up to 120 polls), so per-call imports would
+    # re-pay the ``sys.modules`` lookup on every retry.
     global _health_opener
-    import json as _json
-    import urllib.request as _urllib_request
-
     if _health_opener is None:
-        _health_opener = _urllib_request.build_opener(_urllib_request.ProxyHandler({}))
+        _health_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        health = _urllib_request.Request(
+        health = urllib.request.Request(
             f"http://127.0.0.1:{port}/health",
             headers={"Host": f"127.0.0.1:{port}"},
         )
         with _health_opener.open(health, timeout=1) as response:
-            payload = _json.loads(response.read(4096).decode("utf-8"))
+            payload = json.loads(response.read(4096).decode("utf-8"))
     except Exception:  # any probe failure means not ours (yet)
         return False
     return isinstance(payload, dict) and payload.get("status") == "ok"
@@ -352,7 +353,7 @@ def main() -> None:
                 # A stale or planted port file names a port no serve binds;
                 # accepting it would time the thin client's refusal (or a
                 # dial to a foreign service) as a warm find.
-            except OSError, ValueError:
+            except (OSError, ValueError):
                 pass
             if serve_proc.poll() is not None:
                 serve_err.flush()
