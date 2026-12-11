@@ -340,7 +340,20 @@ def _data_dir_lock(data_dir: str):
         yield True
         return
     parent = os.path.dirname(canonical)
-    os.makedirs(parent, exist_ok=True)
+    try:
+        os.makedirs(parent, exist_ok=True)
+    except BaseException:
+        # Unregister before propagating: the registration above is this
+        # thread's claim to hold *canonical*, so leaving it behind makes
+        # every later entry by this thread a reentrant no-op that never
+        # flocks -- two generations from this thread and a contender
+        # thread then run unserialized into one directory, the exact
+        # interleaving this lock exists to prevent.
+        with _held_lock:
+            _held_dirs[ident].discard(canonical)
+            if not _held_dirs[ident]:
+                del _held_dirs[ident]
+        raise
     # One sidecar per target directory: a single parent-wide lockfile would
     # serialize generations into *different* directories under one parent
     # (serial/threaded probes in one temp dir) for their whole run and past

@@ -380,6 +380,55 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
             self.assertFalse(contender.is_alive())
             self.assertEqual(blocked, [True])
 
+    def test_failed_lock_setup_leaves_no_reentrant_registration(self) -> None:
+        """A failure before ``flock`` must not leave the thread registered.
+
+        Registration happens before any blocking so concurrent same-thread
+        re-entry cannot race past the check, but if setup then fails --
+        here ``os.makedirs`` on the lock sidecar's parent, because a
+        regular file sits where the parent directory belongs -- the thread
+        must be unregistered. Left behind, the stale entry makes every
+        later entry by this thread a reentrant no-op that never flocks:
+        this thread and a contender thread then run unserialized into one
+        directory, the exact interleaving the lock exists to prevent.
+        """
+        with tempfile.TemporaryDirectory() as work:
+            blocker = os.path.join(work, "blocker")
+            with open(blocker, "w", encoding="utf-8") as handle:
+                handle.write("x")
+            poisoned = os.path.join(blocker, "data")
+            with self.assertRaises(OSError):
+                with _data_dir_lock(poisoned):
+                    pass
+
+            # Recreate the identical canonical path as a real directory.
+            os.remove(blocker)
+            os.makedirs(blocker)
+            os.makedirs(poisoned)
+
+            entered: list[bool] = []
+
+            def acquire_other() -> None:
+                with _data_dir_lock(poisoned) as locked:
+                    entered.append(locked)
+
+            import time
+
+            with _data_dir_lock(poisoned) as locked:
+                self.assertTrue(locked)
+                contender = threading.Thread(target=acquire_other)
+                contender.start()
+                time.sleep(0.3)
+                self.assertTrue(
+                    contender.is_alive(),
+                    "contender entered while the recovered lock was held: "
+                    "the failed attempt left a reentrant registration behind",
+                )
+                self.assertEqual(entered, [])
+            contender.join(timeout=10)
+            self.assertFalse(contender.is_alive())
+            self.assertEqual(entered, [True])
+
 
 if __name__ == "__main__":
     unittest.main()
