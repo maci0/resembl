@@ -59,7 +59,18 @@ def _process_request_held(
         else:
             _held = True
             claim = True
-    _handoff(self, request, client_address)
+    try:
+        _handoff(self, request, client_address)
+    except BaseException:
+        # No handler thread owns this connection, so the claim must not
+        # stick: releasing it lets the next connection claim the hold
+        # instead of every later connection dispatching unheld while
+        # ``_held`` stays set forever. Re-raise unchanged: socketserver
+        # closes this connection and, for KeyboardInterrupt, ends serving.
+        if claim:
+            with _held_lock:
+                _held = False
+        raise
     if not claim:
         return
     if _stop_requested.wait(timeout=_HOLD_LIMIT_SECONDS):
