@@ -30,7 +30,13 @@ lane as raw float64 bits and byte for byte:
   fingerprints, every surviving candidate scored exactly once in
   candidate order, and corrupt/stale/vanished candidates (seeded
   inside the chunked range on the normalized twin) absent from the
-  lanes at every chunk size;
+  lanes at every chunk size; the scorable filter
+  (:func:`resembl.core._candidate_blobs_scorable`) behind those
+  lanes refuses every unusable permutation count (out of range,
+  bool/float/str/None, numpy lookalikes) by dropping every
+  candidate instead of raising, and keeps a genuine lane -- int
+  and numpy-integer widths included, at the floor and cap widths --
+  beside stale/legacy/missing blobs;
 * banded reindex submits every batch of ``ceil(rows / batch_size)``
   exactly once and in row order through a counting inline executor
   (a silent sequential fallback submits nothing and fails), and
@@ -98,6 +104,7 @@ with atheris.instrument_imports():
 
     from resembl import core as _core_module
     from resembl.core import (
+        _candidate_blobs_scorable,
         _find_candidate_jaccards,
         _find_candidate_raw_jaccards,
         _reindex_prepare,
@@ -406,6 +413,93 @@ def _check_raw_find_locked(codes: list[str]) -> None:
             assert len(keys) == 1 and expected_by_checksum[keys[0]] == 1.0
         finally:
             _core_module._FIND_RAW_CANDIDATE_CHUNK = original  # pylint: disable=protected-access
+
+
+def _check_candidate_scorable_counts() -> None:
+    """Assert the scorable-lane filter refuses unusable counts, keeps genuine.
+
+    ``_find_candidate_jaccards`` scores only blobs
+    :func:`_candidate_blobs_scorable` keeps: its fast header path
+    decides most candidates by one length plus header compare, the
+    slow path keeps the per-blob ``minhash_ensure_packed`` verdict.
+    Outside the accepted count range (0, 1, above 4096) every
+    candidate is stale/corrupt and must drop, and a non-integer
+    count (bool, float, str, None) must drop every candidate the
+    same way instead of leaking a bare ``TypeError`` /
+    ``AttributeError`` from ``8 + 4 * count`` or
+    ``count.to_bytes`` into the chunk loop -- a find that raised
+    there would crash the whole query on one rotten config value,
+    while a filter that kept everything would feed stale-width
+    blobs to the batch lanes, which then reshape-fail or score a
+    lane against the wrong row.  The shipped selftest pins this
+    contract from a wheel; no fuzzer reached it before, so a corpus
+    that never drew an unusable count passed with the filter's
+    refusal lanes unexamined.  A genuine int at the query width and
+    a numpy integer naming the same width still keep their one lane
+    exactly, beside a stale-width blob, a wrong-header blob at the
+    right length, a ``None`` blob and a missing key.
+    """
+    import numpy as np
+
+    def _packed(lanes: list[int]) -> bytes:
+        """Return a packed ``RMLH`` blob carrying *lanes*."""
+        return b"RMLH" + struct.pack(">I", len(lanes)) + struct.pack(f">{len(lanes)}I", *lanes)
+
+    genuine = _packed(list(range(128)))
+    stale = _packed([7] * 64)
+    bad_header = genuine[:4] + struct.pack(">I", 9999) + genuine[8:]
+    # A sub-header stub and a legacy (non-packed) pickle-shaped blob:
+    # both take the slow path, whose verdict the fast path must match.
+    stub = b"RML"
+    legacy = b"\x80\x04\x95\x03\x00\x00\x00\x00\x00\x00\x00."
+    blobs: dict[str, bytes | None] = {
+        "g": genuine,
+        "s": stale,
+        "b": bad_header,
+        "stub": stub,
+        "legacy": legacy,
+        "m": None,
+    }
+    # Interleave drops before the genuine lane so a filter that
+    # stopped at the first refusal (or kept a prefix) fails the
+    # exact kept list, not just the count.
+    keys = ["s", "b", "m", "missing", "stub", "legacy", "g"]
+    kept, kept_keys = _candidate_blobs_scorable(keys, blobs, 128)
+    assert kept_keys == ["g"] and kept == [
+        genuine
+    ], f"genuine lane beside refusals must stay exact; got keys={kept_keys!r}"
+    assert _candidate_blobs_scorable(keys, blobs, np.int64(128)) == (
+        [genuine],
+        ["g"],
+    ), "numpy integer width must name the same genuine lane"
+    assert _candidate_blobs_scorable(keys, blobs, np.uint32(128)) == (
+        [genuine],
+        ["g"],
+    ), "numpy unsigned width must name the same genuine lane"
+    # Boundary widths beside the genuine lane: a blob at width 2
+    # (the packed floor) scores only against a width-2 query, and
+    # one at 4096 (the cap) only against a width-4096 query.
+    floor = _packed([1, 2])
+    cap = _packed([3] * 4096)
+    edge_blobs: dict[str, bytes | None] = {"floor": floor, "cap": cap, "g": genuine}
+    assert _candidate_blobs_scorable(["floor", "g"], edge_blobs, 2) == (
+        [floor],
+        ["floor"],
+    ), "floor-width lane must score against a floor-width query only"
+    assert _candidate_blobs_scorable(["cap", "g"], edge_blobs, 4096) == (
+        [cap],
+        ["cap"],
+    ), "cap-width lane must score against a cap-width query only"
+    for unusable in (0, 1, 4097, -1, True, False, 128.0, 2.5, "128", None):
+        assert _candidate_blobs_scorable(keys, blobs, unusable) == (
+            [],
+            [],
+        ), f"unusable count {unusable!r} must drop every candidate, not raise or keep"
+    for unusable in (np.int64(0), np.int64(4097), np.float64(128.0)):
+        assert _candidate_blobs_scorable(keys, blobs, unusable) == (
+            [],
+            [],
+        ), f"numpy unusable count {unusable!r} must drop every candidate"
 
 
 class _InlineCountingExecutor(concurrent.futures.ProcessPoolExecutor):
@@ -1430,6 +1524,7 @@ def _check_controls() -> None:
     with _CONTROL_LOCK, _CASE_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
+        _check_candidate_scorable_counts()
         _check_normalized_find(_distinct_codes(23))
         _check_raw_find(
             [f"MOV EAX, {i}\nMOV EBX, 2\nADD EAX, EBX\nRET" for i in range(22)]
