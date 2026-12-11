@@ -152,6 +152,8 @@ class TestParallelImportMatchesSequential(unittest.TestCase):
                 body = f"MOV EAX, {i}\n" + ("NOP\n" * (i * 37)) + "RET\n"
                 (src / f"s{i:02d}.asm").write_text(body, encoding="utf-8")
 
+            witness_log = Path(tmp) / "witness.log"
+
             def import_with(
                 jobs: int, db_name: str, *, parallel: bool = False
             ) -> list[tuple[tuple[str, ...], str]]:
@@ -163,6 +165,31 @@ class TestParallelImportMatchesSequential(unittest.TestCase):
                     "RESEMBL_CONFIG_DIR": os.path.join(tmp, "cfg"),
                     "RESEMBL_CACHE_DIR": os.path.join(tmp, "cache"),
                 }
+                if parallel:
+                    # Positive pool proof, same sitecustomize witness as
+                    # the band-edge sibling: the stderr refusal below is
+                    # only negative evidence (a fallback under a
+                    # suppressed log level leaves stderr clean and
+                    # compares sequential code with itself). The witness
+                    # appends ``pid ppid`` per interpreter start; the
+                    # verdict below asserts a worker line (parented by
+                    # the CLI child, not by this test).
+                    site_dir = Path(tmp) / "witness_site"
+                    site_dir.mkdir(exist_ok=True)
+                    (site_dir / "sitecustomize.py").write_text(
+                        "import os\n"
+                        "_witness_path = os.environ.get('RESEMBL_BAND_WITNESS')\n"
+                        "if _witness_path:\n"
+                        "    try:\n"
+                        "        _fh = open(_witness_path, 'a')\n"
+                        "        _fh.write(str(os.getpid()) + ' ' + str(os.getppid()) + chr(10))\n"
+                        "        _fh.close()\n"
+                        "    except OSError:\n"
+                        "        pass\n",
+                        encoding="utf-8",
+                    )
+                    env["PYTHONPATH"] = f"{site_dir}{os.pathsep}{REPO_ROOT}"
+                    env["RESEMBL_BAND_WITNESS"] = str(witness_log)
                 result = subprocess.run(
                     [
                         sys.executable,
@@ -198,6 +225,25 @@ class TestParallelImportMatchesSequential(unittest.TestCase):
                         "parallel import fell back to sequential; pool verdict is void",
                     )
                     self.assertNotIn("Parallel import preparation failed", result.stderr)
+                    # Positive proof alongside the negative stderr
+                    # refusal: a worker interpreter must have started
+                    # under the CLI child (see the env witness above).
+                    self.assertTrue(
+                        witness_log.exists(),
+                        "pool witness missing: no interpreter recorded a start, so no worker ran",
+                    )
+                    worker_pids = {
+                        pid
+                        for line in witness_log.read_text(encoding="utf-8").splitlines()
+                        if len(line.split()) == 2
+                        for pid, ppid in [line.split()]
+                        if ppid != str(os.getpid())
+                    }
+                    self.assertTrue(
+                        worker_pids,
+                        "pool witness names no worker interpreter (every start is "
+                        "parented by this test): the pool never ran a band",
+                    )
                 payload = json.loads(result.stdout)
                 self.assertEqual(payload["num_imported"], 12)
                 # Fewer result lines than cases is a refused run, not a

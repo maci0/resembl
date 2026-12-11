@@ -1346,12 +1346,14 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                 for name, operation in operations:
                     counts["select"] = 1
                     counts_lock = counts._lock  # ty: ignore[missing-attribute]
+                    started = threading.Event()
                     finished = threading.Event()
                     errors: list[BaseException] = []
 
                     def probe(  # pylint: disable=dangerous-default-value
-                        _operation=operation, _finished=finished, _errors=errors
+                        _operation=operation, _started=started, _finished=finished, _errors=errors
                     ):
+                        _started.set()
                         try:
                             _operation()
                         except BaseException as exc:
@@ -1363,12 +1365,26 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                     try:
                         with counts_lock:
                             worker.start()
-                            # Blocked probe waits out the lock: a short
-                            # window proves blocking (an unlocked path
-                            # finishes at once) without paying a long
-                            # fixed wait per operation -- 13 operations
-                            # at 0.3s dominated this test's wall time.
+                            # The witness must be the probe reaching the
+                            # operation, not the wall clock: ``finished``
+                            # staying unset also reads true when the
+                            # worker was never scheduled, so an unlocked
+                            # path on a starved runner passed without
+                            # ever running. Require the probe to have
+                            # started (inside the lock window) and still
+                            # not finished: it is then provably at the
+                            # operation, held only by the lock. Once
+                            # ``started`` fires, a short window suffices
+                            # (an unlocked path finishes at once)
+                            # without paying a long fixed wait per
+                            # operation -- 13 operations at 0.3s
+                            # dominated this test's wall time.
+                            reached = started.wait(5)
                             blocked = not finished.wait(0.05)
+                        self.assertTrue(
+                            reached,
+                            f"{name} probe never started under counts_lock; verdict unchallenged",
+                        )
                         self.assertTrue(
                             blocked,
                             f"{name} bypassed counts_lock while the listener could increment",
