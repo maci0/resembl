@@ -103,35 +103,53 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
         m.update_batch([])
         np.testing.assert_array_equal(before, m.digest())
 
-    def test_concurrent_update_batch_is_not_safe_on_one_instance(self):
-        """One MinHash instance is single-threaded: concurrent folds lose updates.
+    def test_concurrent_update_batch_on_one_instance_matches_sequential(self):
+        """Banded folds on one shared instance compose to sequential bits.
 
-        ``update_batch`` computes ``minimum(self.hashvalues, chunk_min)``
-        and rebinds ``self.hashvalues``; two threads folding disjoint
-        sets concurrently each read the snapshot, and the last rebind
-        silently discards the other's lanes (measured: barrier-synced
-        4-thread folds diverge from the sequential digest in roughly
-        a third of trials, GIL notwithstanding).  Callers must fold
-        per-thread instances and merge, or serialize updates
-        externally -- production does the former (one fingerprint per
-        request in ``code_create_minhash``).  This pins the contract
-        so a future thread-safety claim fails here instead of
-        corrupting stored fingerprints silently.  Each trial accepts
-        either outcome (lost update, raising the lanes, or a future
-        synchronized fold matching sequential exactly), so the test
-        never flakes: it fails only on invented minima below the
-        sequential digest, which no interleaving can honestly produce.
+        ``MinHash`` documents one instance may be shared across threads:
+        each pass fold is taken under the instance lock while hashing
+        runs outside it, so concurrent ``update_batch`` bands compose
+        to exactly the one-thread digest, lane for lane -- the
+        stored-fingerprint contract is exact, and a lost lane (the
+        pre-lock read-modify-write discard) corrupts it silently.  One
+        band spans more than one pass, so pass-level composition is
+        covered too.  A counting wrapper proves every band ran exactly
+        once, and each non-empty band alone must move the digest off
+        the empty sentinel, or a skipped band could hide behind lanes
+        another band already set.
         """
         import threading
 
-        # Built once: every trial and the sequential oracle fold the same
-        # four batches, so re-encoding 12,000 items per fold was pure waste.
-        batches = [[f"t{n}-{i}".encode() for i in range(3000)] for n in range(4)]
-        for _trial in range(8):
-            shared = MinHash(num_perm=128)
-            barrier = threading.Barrier(4)
+        from resembl.minhash import _BATCH_PASS
+
+        rng = random.Random(20261211)
+        num_perm = 128
+        batches = [
+            [rng.randbytes(rng.randint(1, 24)) for _ in range(_BATCH_PASS + 17)],
+            [rng.randbytes(rng.randint(1, 24)) for _ in range(257)],
+            [rng.randbytes(8)],
+            [],
+        ]
+        empty_digest = MinHash(num_perm=num_perm).digest()
+        for band in batches:
+            if not band:
+                continue
+            probe = MinHash(num_perm=num_perm)
+            probe.update_batch(band)
+            self.assertTrue(
+                bool(np.any(probe.digest() != empty_digest)),
+                "band leaves the empty sentinel; a skipped fold would hide",
+            )
+        sequential = MinHash(num_perm=num_perm)
+        for batch in batches:
+            sequential.update_batch(batch)
+        expected = sequential.digest()
+        for _trial in range(2):
+            shared = MinHash(num_perm=num_perm)
+            barrier = threading.Barrier(len(batches))
             failures: list[BaseException] = []
             failures_lock = threading.Lock()
+            ran: list[int] = []
 
             def fold(
                 items: list[bytes],
@@ -139,6 +157,7 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
                 gate: threading.Barrier,
                 errors: list[BaseException],
                 errors_lock: threading.Lock,
+                completed: list[int],
             ) -> None:
                 try:
                     # Bounded wait: a worker that dies before the barrier
@@ -146,13 +165,15 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
                     # suite) at an unbounded wait.
                     gate.wait(timeout=30)
                     target.update_batch(items)
+                    with errors_lock:
+                        completed.append(1)
                 except BaseException as exc:
                     with errors_lock:
                         errors.append(exc)
 
             threads = [
                 threading.Thread(
-                    target=fold, args=(batch, shared, barrier, failures, failures_lock)
+                    target=fold, args=(batch, shared, barrier, failures, failures_lock, ran)
                 )
                 for batch in batches
             ]
@@ -167,11 +188,8 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
             # would assert about a digest the raising thread never folded.
             if failures:
                 raise failures[0]
-            sequential = MinHash(num_perm=128)
-            for batch in batches:
-                sequential.update_batch(batch)
-            if np.any(shared.digest() < sequential.digest()):
-                self.fail("concurrent fold invented minima below the sequential digest")
+            self.assertEqual(len(ran), len(batches), "every band must fold exactly once")
+            np.testing.assert_array_equal(shared.digest(), expected)
 
     def test_update_batch_odd_widths_and_mixed_folds_match_scalar(self):
         """Vector/batch lanes keep scalar bits at every lane width and fold mix.
@@ -333,6 +351,48 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
         self.assertGreater(expected, 0.0)
         self.assertLess(expected, 1.0)
         self.assertEqual(ours_b.jaccard(ours_a), expected)
+
+    def test_object_jaccard_lanes_match_packed_scalar_bits(self):
+        """Vector jaccard lanes keep packed scalar float bits, sign of zero included.
+
+        ``MinHash.jaccard`` counts equal lanes with a vectorized
+        reduction; ``minhash_jaccard`` counts them with a scalar sum.
+        At non-dyadic widths (3, 7, 127) a lane form that divided or
+        accumulated in float32, or summed ``count / num_perm`` floats,
+        would reassociate to a different last bit -- the packed scalar
+        path is the exact reference both production scorers must
+        agree with bit-for-bit, including the zero-match case (+0.0,
+        never -0.0) and the full-match case (1.0).
+        """
+        import struct
+
+        from resembl.scoring import minhash_jaccard, minhash_pack
+
+        def bits(value: float) -> bytes:
+            return struct.pack(">d", value)
+
+        rng = random.Random(20261211)
+        for num_perm in (3, 7, 127):
+            with self.subTest(num_perm=num_perm):
+                ours_a = MinHash(hashvalues=[rng.randrange(1 << 32) for _ in range(num_perm)])
+                ours_b = MinHash(hashvalues=[rng.randrange(1 << 32) for _ in range(num_perm)])
+                overlap = max(1, num_perm // 3)
+                ours_b.hashvalues[:overlap] = ours_a.hashvalues[:overlap]
+                self.assertEqual(
+                    bits(ours_b.jaccard(ours_a)),
+                    bits(minhash_jaccard(minhash_pack(ours_b), minhash_pack(ours_a))),
+                )
+                disjoint = MinHash(
+                    hashvalues=[(int(v) + 1) % (1 << 32) for v in ours_a.digest().tolist()]
+                )
+                self.assertEqual(
+                    bits(ours_a.jaccard(disjoint)),
+                    bits(minhash_jaccard(minhash_pack(ours_a), minhash_pack(disjoint))),
+                )
+                self.assertEqual(
+                    bits(ours_a.jaccard(ours_a)),
+                    bits(minhash_jaccard(minhash_pack(ours_a), minhash_pack(ours_a))),
+                )
 
     def test_mismatch_errors_match_datasketch_messages(self):
         from datasketch import MinHash as DSMinHash
