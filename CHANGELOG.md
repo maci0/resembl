@@ -46,6 +46,13 @@ project follows [Semantic Versioning](https://semver.org/).
   gone (pylint's `useless-suppression` check flagged each one), and
   `make service-check` runs the full `go vet` analyzer set explicitly
   instead of the default subset. Build only.
+- Empty stored values that no writer produces are now rejected by the
+  database on SQLite, PostgreSQL, MySQL and DuckDB: a snippet with empty
+  `names`/`tags` text or an empty fingerprint, a snippet version with an
+  empty fingerprint or timestamp, and a collection with an empty
+  timestamp. Existing SQLite, PostgreSQL and MySQL databases gain the
+  checks on open; a row violating one refuses the open rather than being
+  silently blessed. DuckDB gains them on fresh creation.
 - Empty primary keys are now rejected by the database on every backend:
   a collection with no name, a snippet with an empty checksum, and an
   `app_meta` row with an empty key cannot be written, matching the

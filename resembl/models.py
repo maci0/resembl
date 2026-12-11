@@ -182,6 +182,8 @@ class Collection(SQLModel, table=True):
         # before lookup, so no writer produces it and no lookup reaches
         # it.  Rejecting it at the write keeps the primary key a name.
         CheckConstraint("length(name) > 0", name="ck_collection_name"),
+        # Empty timestamp is unreachable: the factory always stamps one.
+        CheckConstraint("created_at <> ''", name="ck_collection_created_at"),
     )
 
     name: str = Field(primary_key=True, max_length=128)
@@ -228,6 +230,10 @@ class SnippetVersion(SQLModel, table=True):
     """
 
     __table_args__ = (
+        # Empty version timestamp is unreachable: every writer stores
+        # `timestamp_now()`. An empty string would sort as newest/oldest
+        # unpredictably in the created_at DESC history ordering.
+        CheckConstraint("created_at <> ''", name="ck_snippetversion_created_at"),
         # MySQL requires a prefix length when indexing a TEXT column.
         # The trailing `id` matches the `ORDER BY created_at DESC, id DESC`
         # both history readers run (`get_by_checksum`,
@@ -260,6 +266,11 @@ class SnippetVersion(SQLModel, table=True):
             "'\n', ''), '\r', '')) > 0",
             name="ck_snippetversion_code",
         ),
+        # Empty fingerprint is unreachable by writers (merge recomputes
+        # corrupt fingerprints; history copies stored rows). octet_length
+        # works on SQLite/PostgreSQL/MySQL/DuckDB for BLOB/BYTEA where
+        # length() rejects DuckDB BLOBs.
+        CheckConstraint("octet_length(minhash) > 0", name="ck_snippetversion_minhash"),
     )
 
     id: int | None = Field(
@@ -345,6 +356,19 @@ class Snippet(SQLModel, table=True):
             "'\n', ''), '\r', '')) > 0",
             name="ck_snippet_code",
         ),
+        # Empty stored list text is unreachable: writers always store a
+        # JSON list ('[]' for anonymous/tagless rows). '' decodes as a
+        # JSON error in every reader instead of an empty list. Transient
+        # listing objects set names from stored rows and tags to '[]'.
+        CheckConstraint("length(names) > 0", name="ck_snippet_names"),
+        CheckConstraint("length(tags) > 0", name="ck_snippet_tags"),
+        # Empty fingerprint is unreachable by writers (snippet_prepare
+        # packs a real MinHash; merge recomputes corrupt ones). A stored
+        # empty blob only fails later as a corrupt-fingerprint skip.
+        # Transient listing objects (minhash=b"") are never flushed.
+        # octet_length is portable across SQLite/PG/MySQL/DuckDB, where
+        # length() rejects DuckDB BLOBs.
+        CheckConstraint("octet_length(minhash) > 0", name="ck_snippet_minhash"),
     )
 
     checksum: str = Field(primary_key=True, max_length=64)

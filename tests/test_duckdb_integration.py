@@ -613,7 +613,9 @@ class TestDuckDBIntegration(unittest.TestCase):
             code=code_strategy,
             name=arbitrary,
             checksum=checksum,
-            blob=st.binary(max_size=64),
+            # Non-empty: ck_snippet_minhash (octet_length > 0) rejects an
+            # empty fingerprint, as every production writer packs one.
+            blob=st.binary(min_size=1, max_size=64),
             col=col_strategy,
         )
         # No deadline: each example is a real DuckDB commit round-trip, so

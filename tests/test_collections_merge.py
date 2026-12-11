@@ -303,9 +303,13 @@ class TestSearch(BaseDBTest):
     def test_malformed_alias_rows_do_not_hide_valid_search_results(self):
         """Corrupt aliases neither crash readers nor consume a verified result slot."""
         good = snippet_add(self.session, "healthy", "RET")
-        corrupt = Snippet(checksum="0" * 64, code="bad", names="[]", minhash=b"")
+        # Non-empty fingerprint: empty blobs are rejected by ck_snippet_minhash.
+        # Empty names text is likewise rejected (ck_snippet_names), so it is
+        # not a storable corrupt value here; the remaining malformed JSON
+        # shapes still exercise the readers.
+        corrupt = Snippet(checksum="0" * 64, code="bad", names="[]", minhash=b"x")
         self.session.add(corrupt)
-        for stored in ("", "null", '"needle"', '["needle", 1]', "[" * 2000 + "]" * 2000):
+        for stored in ("null", '"needle"', '["needle", 1]', "[" * 2000 + "]" * 2000):
             with self.subTest(stored=stored[:40]):
                 corrupt.names = stored
                 self.session.commit()

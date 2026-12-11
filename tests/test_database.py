@@ -87,6 +87,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
                     "AND CONSTRAINT_TYPE = 'CHECK'"
                 ),
+                (
+                    "ALTER TABLE collection ADD CONSTRAINT ck_collection_created_at "
+                    "CHECK (created_at <> '')"
+                ),
                 "ALTER TABLE collection ADD CONSTRAINT ck_collection_name CHECK (length(name) > 0)",
                 (
                     "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
@@ -116,6 +120,12 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 ),
                 (_SNIPPET_CODE_ALTER),
                 (
+                    "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_minhash "
+                    "CHECK (octet_length(minhash) > 0)"
+                ),
+                "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_names CHECK (length(names) > 0)",
+                "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_tags CHECK (length(tags) > 0)",
+                (
                     "ALTER TABLE snippet ADD CONSTRAINT fk_snippet_collection "
                     "FOREIGN KEY (collection) REFERENCES collection (name) ON DELETE SET NULL"
                 ),
@@ -136,6 +146,14 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY ORDINAL_POSITION"
                 ),
                 (_SNIPPETVERSION_CODE_ALTER),
+                (
+                    "ALTER TABLE snippetversion ADD CONSTRAINT ck_snippetversion_created_at "
+                    "CHECK (created_at <> '')"
+                ),
+                (
+                    "ALTER TABLE snippetversion ADD CONSTRAINT ck_snippetversion_minhash "
+                    "CHECK (octet_length(minhash) > 0)"
+                ),
                 (
                     "ALTER TABLE snippetversion ADD CONSTRAINT fk_snippetversion_snippet_checksum "
                     "FOREIGN KEY (snippet_checksum) REFERENCES snippet (checksum) ON DELETE CASCADE"
@@ -202,6 +220,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
                 "AND CONSTRAINT_TYPE = 'CHECK'"
             ),
+            (
+                "ALTER TABLE collection ADD CONSTRAINT ck_collection_created_at "
+                "CHECK (created_at <> '')"
+            ),
             "ALTER TABLE collection ADD CONSTRAINT ck_collection_name CHECK (length(name) > 0)",
             (
                 "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
@@ -222,6 +244,12 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_checksum CHECK (length(checksum) > 0)",
             _SNIPPET_CODE_ALTER,
             (
+                "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_minhash "
+                "CHECK (octet_length(minhash) > 0)"
+            ),
+            "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_names CHECK (length(names) > 0)",
+            "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_tags CHECK (length(tags) > 0)",
+            (
                 "ALTER TABLE snippet ADD CONSTRAINT fk_snippet_collection "
                 "FOREIGN KEY (collection) REFERENCES collection (name) ON DELETE SET NULL"
             ),
@@ -236,6 +264,14 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
             ),
             _SNIPPETVERSION_CODE_ALTER,
+            (
+                "ALTER TABLE snippetversion ADD CONSTRAINT ck_snippetversion_created_at "
+                "CHECK (created_at <> '')"
+            ),
+            (
+                "ALTER TABLE snippetversion ADD CONSTRAINT ck_snippetversion_minhash "
+                "CHECK (octet_length(minhash) > 0)"
+            ),
             (
                 "ALTER TABLE snippetversion ADD CONSTRAINT fk_snippetversion_snippet_checksum "
                 "FOREIGN KEY (snippet_checksum) REFERENCES snippet (checksum) ON DELETE CASCADE"
@@ -564,11 +600,20 @@ class TestEmptyKeyChecks(unittest.TestCase):
                 self.assertEqual(conn.execute(text("SELECT id FROM snippetversion")).all(), [(1,)])
                 for sql in (
                     "INSERT INTO collection VALUES ('','d','2024-01-01T00:00:00Z')",
+                    "INSERT INTO collection VALUES ('c2','d','')",
                     "INSERT INTO snippet VALUES ('','[]','x',X'78','[]',NULL)",
-                    "INSERT INTO app_meta VALUES ('','v')",
                     "INSERT INTO snippet VALUES ('b1','[]','   ',X'78','[]',NULL)",
+                    "INSERT INTO snippet VALUES ('b1','','ret',X'78','[]',NULL)",
+                    "INSERT INTO snippet VALUES ('b1','[]','ret',X'78','',NULL)",
+                    "INSERT INTO snippet VALUES ('b1','[]','ret',X'','[]',NULL)",
+                    "INSERT INTO app_meta VALUES ('','v')",
                     (
                         "INSERT INTO snippetversion VALUES (2,'legacy1','',X'78',"
+                        "'2024-01-01T00:00:00Z')"
+                    ),
+                    ("INSERT INTO snippetversion VALUES (2,'legacy1','ret',X'78','')"),
+                    (
+                        "INSERT INTO snippetversion VALUES (2,'legacy1','ret',X'',"
                         "'2024-01-01T00:00:00Z')"
                     ),
                 ):
