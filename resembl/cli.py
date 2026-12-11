@@ -49,7 +49,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 
-from .clock import CLOCK_ENV_VAR, avg_time_per_item, monotonic_now, parse_instant
+from .clock import CLOCK_ENV_VAR, avg_time_per_item, clock_pinned, monotonic_now, parse_instant
 from .config import (
     DEFAULTS,
     FORMATS,
@@ -553,6 +553,21 @@ def _echo_format(data: object) -> None:
         # Reached only for "json": every caller guards on
         # `format in ("json", "csv")`. A list is a collection document.
         sys.stdout.write(_json_text(data) + "\n")
+
+
+def _time_elapsed_row(result: dict) -> tuple[str, str]:
+    """Return the ``Time elapsed`` row, naming a pinned clock beside it.
+
+    ``RESEMBL_NOW`` pins every duration to 0.0 (see ``resembl.clock``);
+    printing that beside ``Avg per snippet`` with no label reads as an
+    instant pass against any budget, so the pin is named wherever the
+    figure is printed.  JSON/CSV output (``_echo_format``) carries the
+    raw figure unchanged: parsers read fields, not prose.
+    """
+    value = f"{result['time_elapsed']:.4f}s"
+    if clock_pinned():
+        value += " (pinned: durations read 0.0)"
+    return ("Time elapsed", value)
 
 
 def _echo_kv_table(title: str, rows: list[tuple[str, str]]) -> None:
@@ -1560,7 +1575,7 @@ def export_cmd(
     else:
         rows = [
             ("Snippets exported", str(result["num_exported"])),
-            ("Time elapsed", f"{result['time_elapsed']:.4f}s"),
+            _time_elapsed_row(result),
         ]
         if result["num_exported"] > 0:
             rows.append(("Avg per snippet", f"{result['avg_time_per_snippet'] * 1000:.4f}ms"))
@@ -1592,7 +1607,7 @@ def export_yara_cmd(
 
     rows = [
         ("Rules exported", str(result["num_exported"])),
-        ("Time elapsed", f"{result['time_elapsed']:.4f}s"),
+        _time_elapsed_row(result),
     ]
     if result["num_exported"] > 0:
         rows.append(("Avg per rule", f"{result['avg_time_per_snippet'] * 1000:.4f}ms"))
@@ -1852,7 +1867,7 @@ def import_cmd(
             rows.append(("Aliases updated", str(stats["aliased"])))
         if rejects:
             rows.append(("Files skipped", f"{rejects} (empty or unreadable)"))
-        rows.append(("Time elapsed", f"{stats['time_elapsed']:.4f}s"))
+        rows.append(_time_elapsed_row(stats))
         if file_paths:
             rows.append(("Avg per snippet", f"{stats['avg_time_per_snippet'] * 1000:.4f}ms"))
         _echo_kv_table("Import Complete", rows)
@@ -2125,7 +2140,7 @@ def reindex(
     else:
         rows = [
             ("Snippets re-indexed", str(result["num_reindexed"])),
-            ("Time elapsed", f"{result['time_elapsed']:.4f}s"),
+            _time_elapsed_row(result),
         ]
         if result["num_reindexed"] > 0:
             rows.append(("Avg per snippet", f"{result['avg_time_per_snippet'] * 1000:.4f}ms"))
@@ -2492,7 +2507,7 @@ def clean(
         if result.get("vacuum_success"):
             rows.append(("Database", "[green]Vacuumed successfully[/green]"))
         rows.append(("LSH index", "[green]Dropped[/green]"))
-        rows.append(("Time elapsed", f"{result['time_elapsed']:.4f}s"))
+        rows.append(_time_elapsed_row(result))
         _echo_kv_table("Database Cleaned", rows)
 
 
@@ -2672,7 +2687,7 @@ def merge(
                 ),
                 ("Skipped", f"[dim]{result['skipped']}[/dim] already present"),
                 ("Total in source", str(result["total_source"])),
-                ("Time elapsed", f"{result['time_elapsed']:.4f}s"),
+                _time_elapsed_row(result),
             ],
         )
 

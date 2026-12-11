@@ -1327,6 +1327,13 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
         except OverflowError:
             _finite = False
         usable = _finite and cast("float", seconds) >= 0
+        if usable and _clock_pinned_here():
+            # A pinned clock makes every reading 0.0 by construction, not a
+            # measured instant success: bucketing it would let a latency
+            # percentile read 0 as the fastest verdict.  Count it unknown
+            # (see the ``latency_unknown`` counter) so the figure decides
+            # nothing, exactly as the /health payloads name the pin.
+            usable = False
         with self._lock:
             key = (label, status_label)
             self._requests[key] = self._requests.get(key, 0) + 1
@@ -1454,6 +1461,14 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
             "# TYPE resembl_server_request_latency_unknown_total counter",
             f"resembl_server_request_latency_unknown_total {latency_unknown}",
         ]
+        if _clock_pinned_here():
+            # Durations read 0.0 by construction under RESEMBL_NOW; without
+            # this line a scraper reads the histogram/uptime as measurements.
+            lines += [
+                "# HELP resembl_clock_pinned 1 while RESEMBL_NOW pins durations to 0.0.",
+                "# TYPE resembl_clock_pinned gauge",
+                "resembl_clock_pinned 1",
+            ]
         return "\n".join(lines) + "\n"
 
 
@@ -2053,16 +2068,16 @@ class _FindHandler(BaseHTTPRequestHandler):
             # poll.  The exception *type* goes to the client, the message
             # (SQL, file paths, credentials in a DSN) stays in the log.
             logger.warning("[%s] health check failed: %s", self.request_id, exc)
-            self._respond(
-                503,
-                {
-                    "status": "degraded",
-                    "mode": "database",
-                    "database": "unavailable",
-                    "error": type(exc).__name__,
-                    "uptime_seconds": round(_METRICS.uptime_seconds(), 3),
-                },
-            )
+            degraded: dict[str, Any] = {
+                "status": "degraded",
+                "mode": "database",
+                "database": "unavailable",
+                "error": type(exc).__name__,
+                "uptime_seconds": round(_METRICS.uptime_seconds(), 3),
+            }
+            if _clock_pinned_here():
+                degraded["clock"] = "pinned (durations read 0.0)"
+            self._respond(503, degraded)
             return
         health_payload: dict[str, Any] = {
             "status": "ok",
