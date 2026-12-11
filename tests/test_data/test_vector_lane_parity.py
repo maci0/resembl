@@ -72,7 +72,7 @@ _TEST_DATA = os.path.dirname(__file__)
 #: moved at coarse timestamp resolution): the stamp matches, so the
 #: old digest passes the pin over changed bytes and the verdict names
 #: the pinned corpus while timing a different one.  Hashing the pinned
-#: corpus (689 files, ~3 MB) and rebuilding a token count from the
+#: corpus (689 files, ~660 KB) and rebuilding a token count from the
 #: bytes just read costs little beside the fingerprinting these tests
 #: already do, and decides over the bytes actually read.
 _CORPUS_FILES: list[str] | None = None
@@ -1099,6 +1099,15 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         replayed or reversed band cannot pass positionally; the
         sequential worker is itself pinned against the expected blobs
         first, so the banded comparison never grades itself.
+
+        ``db_reindex`` re-fingerprints the *stored* code, which on
+        the import path is ``snippet_prepare``'s normalized text,
+        not the on-disk bytes read here.  The rows below store the
+        verbatim text (as the raw-find test pins per row), so that
+        equivalence is asserted per row before any band runs:
+        without it, a pick whose normalization is not the identity
+        would pass banded-versus-sequential over verbatim text
+        while neither side matches what ``resembl import`` stored.
         """
         from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -1175,6 +1184,13 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                         session.exec(select(Snippet).order_by(Snippet.checksum)).all()
                     )
                     seq_codes = [row.code for row in ordered_rows]
+                    self.assertEqual(
+                        seq_codes,
+                        shape_texts,
+                        "stored code is not the verbatim pick text; db_reindex "
+                        "re-fingerprints stored code, so banded bytes would "
+                        "grade a reference the import path never stored",
+                    )
                     # The sequential worker must already match the
                     # expected blobs positionally, or the banded
                     # comparison below would grade the wrong reference.
@@ -1587,6 +1603,14 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         and 1.0 expected lanes, and exactly the corrupt, stale and
         vanished candidates must drop out at every chunk size, so a
         collapsed corpus or a leak of a dropped lane cannot pass.
+        The zero lane is refused by construction, not sampled: no
+        pinned ``files[::61]`` pair scores 0.0 against the query
+        (the minimum survivor lane today is 3/128), so a fault that
+        clamped or zeroed a lane could not be caught here -- the
+        exact zero lane of this same batch scorer is pinned by
+        ``test_batch_jaccard_matches_scalar_bits_across_chunks``
+        (empty-code sentinel candidate) instead of being claimed
+        by this test.
         """
         from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -1648,6 +1672,17 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             self.assertTrue(
                 any(0.0 < value < 1.0 for value in expected),
                 "no interior survivor lane; normalized parity would be vacuous",
+            )
+            # Refuse the zero lane by construction (see docstring):
+            # the pinned pick has none, so this names that boundary
+            # instead of letting a future corpus edit silently start
+            # claiming zero-lane coverage this test never checks
+            # against a dropped/duplicated survivor.
+            self.assertFalse(
+                any(value == 0.0 for value in expected),
+                "a survivor lane scored 0.0; zero-lane coverage belongs to the "
+                "batch-scorer pin (empty-code sentinel), not this find test -- "
+                "re-derive the pin and this refusal together",
             )
             self.assertIn(1.0, expected)
             expected_bits = _float_bits(expected)
