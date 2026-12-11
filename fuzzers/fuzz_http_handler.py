@@ -228,6 +228,52 @@ def _request_is_complete(
     return declared == len(body)
 
 
+def _answer_demandable(
+    method: str,
+    path: str,
+    content_type: str,
+    host: str,
+    request_id: str,
+    body: bytes,
+    length_override: str | None,
+) -> bool:
+    """Return whether a parseable request must be answered at all.
+
+    ``_request_is_complete`` demands an answer only for exactly
+    framed requests; every other parseable shape was skipped on a
+    dropped connection, so a handler that closed on a bad
+    ``Content-Length`` without answering (instead of the documented
+    400/413 envelope) passed undetected.  A parseable request whose
+    declared length needs no body bytes beyond those sent is
+    answered without waiting: an unparseable length is refused
+    before any read, a length at or under the bytes sent is read
+    from what is already on the wire, and an oversized length is
+    refused (413) before any read.  Only a parseable length greater
+    than the bytes sent (and not oversized) blocks the handler in
+    a read the harness cannot satisfy, so no answer can be
+    demanded there.
+    """
+    if not _is_parseable_request(method, path):
+        return False
+    for field in (method, path, content_type, host, request_id):
+        if any(ch in field for ch in "\r\n\x00"):
+            return False
+        try:
+            field.encode("latin-1")
+        except UnicodeEncodeError:
+            return False
+    if length_override is None:
+        return True
+    candidate = length_override.strip(" \t")
+    if not candidate or not candidate.isascii() or not candidate.isdecimal():
+        return True
+    try:
+        declared = int(candidate)
+    except ValueError:
+        return True
+    return declared <= len(body) or declared > _MAX_BODY_BYTES
+
+
 def _read_response(stream: io.BufferedReader, method: str = "") -> tuple[int, dict, str] | None:
     """Read one HTTP response; None when the connection drops or stalls.
 
@@ -313,7 +359,16 @@ def _is_parseable_request(method: str, path: str, version: str = "HTTP/1.1") -> 
         return False
     # A lone CR or LF in the path ends the request line early: the
     # stdlib answers (or drops) a truncated line before dispatch.
-    return not any(ch in path for ch in "\r\n")
+    if any(ch in path for ch in "\r\n"):
+        return False
+    # The stdlib splits the request line on any whitespace
+    # (``str.split``), so whitespace inside the path makes a fourth
+    # word and it answers 400 "Bad request syntax" and closes the
+    # connection before dispatch.  A control such as VT/FF splits the same way
+    # yet ``_request_is_complete`` only screened CR/LF/NUL, so it
+    # classified those lines complete, demanded a keep-alive probe
+    # answer on the closed connection, and failed a correct server.
+    return not any(ch.isspace() for ch in path)
 
 
 def _pick(fdp: atheris.FuzzedDataProvider, pool: tuple[str, ...]) -> str:
@@ -515,6 +570,43 @@ def _check_control() -> None:
         assert not _request_is_complete(
             "HEAD", "/score", "application/json", "127.0.0.1:1", "abc-123", body, "0"
         ), "control truncated HEAD request classified complete"
+        # A whitespace-split request line is the stdlib's 400-close
+        # before dispatch, never a complete request: classifying it
+        # complete would fail a correct server on the probe below.
+        assert not _is_parseable_request(
+            "POST", "/K j"
+        ), "control whitespace path accepted as parseable"
+        assert not _request_is_complete(
+            "POST", "/K\x0bj", "application/json", "127.0.0.1:1", "abc-123", body, None
+        ), "control whitespace-path request classified complete"
+        # A bad length on a parseable line is answered (400/413)
+        # without waiting for body bytes, so it must demand an
+        # answer; a parseable length past the bytes sent (not
+        # oversized) blocks in a read and must not.
+        assert _answer_demandable(
+            "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, "abc"
+        ), "control bad-length request not demandable"
+        assert _answer_demandable(
+            "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, "-5"
+        ), "control negative-length request not demandable"
+        assert not _answer_demandable(
+            "POST",
+            "/score",
+            "application/json",
+            "127.0.0.1:1",
+            "abc-123",
+            body,
+            str(len(body) + 10),
+        ), "control over-long length request classified demandable"
+        assert _answer_demandable(
+            "POST",
+            "/score",
+            "application/json",
+            "127.0.0.1:1",
+            "abc-123",
+            body,
+            str(_MAX_BODY_BYTES + 1),
+        ), "control oversized-length request not demandable"
         _CONTROL_PID = os.getpid()
 
 
@@ -546,6 +638,9 @@ def test_one_input(data):
         # envelope, so skip instead of asserting on it.
         return
     complete = _request_is_complete(
+        method, path, content_type, host, request_id, body, length_override
+    )
+    demandable = _answer_demandable(
         method, path, content_type, host, request_id, body, length_override
     )
     if not complete:
@@ -588,9 +683,12 @@ def test_one_input(data):
         sock.sendall(raw)
         first = _read_response(stream, method)
         if first is None:
-            if complete:
-                # A complete request got no answer: a handler hang,
-                # not transport.  Fail loudly instead of skipping.
+            if complete or demandable:
+                # A complete request — or a parseable request whose
+                # length needs no bytes beyond those sent — got no
+                # answer: a handler hang/drop, not transport.  Fail
+                # loudly instead of skipping (the bad-length lanes
+                # are answered 400/413 without waiting for body bytes).
                 raise AssertionError(f"no answer to a complete request: {method} {path!r}")
             # The stdlib drops a connection it cannot parse (an
             # empty request line, a host header it refuses, a body
