@@ -667,6 +667,26 @@ def fingerprint_perm_clear(session: Session) -> None:
     _stamp_clear(session, _PERM_STAMP_KEY)
 
 
+def fingerprint_stamps_clear(session: Session) -> None:
+    """Delete all three fingerprint stamps in one statement and one commit.
+
+    The three deletes describe one population change (see
+    ``fingerprint_stamps_get``'s batched read); splitting them cost three
+    round trips and three commits where one indexed ``IN`` delete suffices.
+    """
+    key_col, _value_col = _app_meta_cols(session)
+    OrmSession.execute(
+        session,
+        text(f"DELETE FROM app_meta WHERE {key_col} IN (:k0, :k1, :k2)"),
+        {
+            "k0": _VERSION_STAMP_KEY,
+            "k1": _NGRAM_STAMP_KEY,
+            "k2": _PERM_STAMP_KEY,
+        },
+    )
+    session.commit()
+
+
 class FingerprintStamps(NamedTuple):
     """The three ``app_meta`` stamps describing stored fingerprints.
 

@@ -54,13 +54,11 @@ from .clock import (
 )
 from .lsh import (
     banding_params,
-    fingerprint_ngram_clear,
     fingerprint_ngram_set,
-    fingerprint_perm_clear,
     fingerprint_perm_set,
+    fingerprint_stamps_clear,
     fingerprint_stamps_get,
     fingerprint_stamps_reconcile,
-    fingerprint_version_clear,
     fingerprint_version_get,
     fingerprint_version_set,
     index_build_lock,
@@ -4279,9 +4277,7 @@ def snippet_version_list(
 
 def _fingerprint_stamps_clear(session: Session) -> None:
     """Drop all three fingerprint stamps so the next ``find`` reindexes once."""
-    fingerprint_version_clear(session)
-    fingerprint_ngram_clear(session)
-    fingerprint_perm_clear(session)
+    fingerprint_stamps_clear(session)
 
 
 def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool = False) -> dict:
