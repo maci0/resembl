@@ -532,14 +532,16 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	} else {
 		w.mu.Lock()
 		// Encode into a fresh owned buffer and view it as a string
-		// without the second copy string([]byte) made: measured
-		// ~1.44 MB/op vs 2.84 MB/op and ~1.8 ms vs ~4.0 ms per 1 MiB
-		// (benchtime=30x, benchmem). Safe here: buf never escapes
-		// except through this string, Encode filled it completely,
-		// and nothing mutates buf afterwards (immutable for the
-		// string's whole lifetime, up to EncodedLen(maxResponse)
-		// ~5.3 MiB saved per non-HEAD invocation). Empty body keeps
-		// the "" literal so no zero-length unsafe.String is formed.
+		// without the second copy string([]byte) made. No figure is
+		// claimed for dropping that copy: the only recorded numbers
+		// (~1.44 MB/op vs 2.84 MB/op and ~1.8 ms vs ~4.0 ms per 1 MiB at
+		// benchtime=30x) name no base build, no rounds and no noise
+		// floor, so they decide nothing and must not be quoted as a
+		// speed-up. Safe here: buf never escapes except through this
+		// string, Encode filled it completely, and nothing mutates buf
+		// afterwards (immutable for the string's whole lifetime, up to
+		// EncodedLen(maxResponse)). Empty body keeps the "" literal so
+		// no zero-length unsafe.String is formed.
 		if n := w.body.Len(); n == 0 {
 			out.Body = ""
 		} else {
@@ -606,14 +608,14 @@ func validHeaderValue(value string) bool {
 
 // headerToken reports whether c is an ASCII header-name token char.
 // The specials are a switch, not strings.IndexByte over the token
-// string: IndexByte was a library call per specials byte on the
-// per-request path, while the switch compiles to compares in one leaf
-// function. No figure is claimed for the switch, and no timing is
-// recorded for it: an unrecorded figure with no base, rounds or noise
-// floor decides nothing and must not be quoted as a speed-up. The
-// verdict is byte-identical -- alphanumerics plus the fifteen
-// specials -- pinned for all 256 byte values by
-// TestValidHeaderByteVerdicts.
+// string. No figure is claimed for the switch, and no timing is
+// recorded for it: "IndexByte was a library call per specials byte"
+// and "the switch compiles to compares in one leaf function" are
+// code-shape descriptions, not a measurement, and a figure with no
+// base, interleaved rounds or noise floor decides nothing and must
+// not be quoted as a speed-up. The verdict is byte-identical --
+// alphanumerics plus the fifteen specials -- pinned for all 256 byte
+// values by TestValidHeaderByteVerdicts.
 func headerToken(c byte) bool {
 	if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
 		return true
