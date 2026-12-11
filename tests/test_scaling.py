@@ -3645,6 +3645,44 @@ class TestBenchmarkWorkload(BaseScalingTest):
             "a hard-coded or shrunken bound times fewer units than the "
             "count this test proves",
         )
+        # The timed region and the count verdict are part of the
+        # workload, not harness trivia: the pins above prove the texts
+        # are one workload, but a clock stopped after the JSON parse
+        # and require_find_work would charge that proof work to every
+        # timed unit (unbounded on a loaded machine), an append before
+        # the proof would average a refused run into the mean, and a
+        # dropped len check would print an amortized figure over fewer
+        # units than it names. Pin the order in the benchmark source:
+        # elapsed captured at the subprocess boundary, proof after it,
+        # append after the proof, count refused unequal, and exactly
+        # one untimed warm-up before the loop (a timed first run is a
+        # cold serve, not a warm find). An integration run cannot see
+        # any of these: harness time inflates every unit alike and the
+        # printed mean still recomputes from the printed units.
+        capture_at = benchmark_source.find("elapsed = time.monotonic() - run_start")
+        proof_at = benchmark_source.find("require_find_work(", capture_at)
+        append_at = benchmark_source.find("run_elapsed.append(elapsed)", capture_at)
+        self.assertGreater(capture_at, 0, "benchmark must capture elapsed in its timed loop")
+        self.assertGreater(proof_at, capture_at, "proof work must run after the clock stops")
+        self.assertGreater(
+            append_at, proof_at, "a run must be appended only after its proof passes"
+        )
+        self.assertEqual(
+            benchmark_source.count("if len(run_elapsed) != n_runs:"),
+            1,
+            "benchmark must refuse a timed count unequal to n_runs: "
+            "an amortized figure over fewer units than it names decides nothing",
+        )
+        self.assertEqual(
+            benchmark_source.count("warmup = subprocess.run("),
+            1,
+            "benchmark must run exactly one untimed warm-up before the timed loop",
+        )
+        self.assertLess(
+            benchmark_source.find("warmup = subprocess.run("),
+            benchmark_source.find("n_runs = 5"),
+            "warm-up must precede the timed loop it warms",
+        )
 
         query = "push ebp\nmov ebp, esp\nmov eax, dword [esp+0x10]\npop ebp\nret"
         timed = [f"{query}\n; bench run {run}\n" for run in range(n_runs)]

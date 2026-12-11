@@ -132,6 +132,44 @@ func TestEngineErrorBodyDrainedForReuse(t *testing.T) {
 	// tail (below this wrapper) and the connection count above
 	// still passes.
 	if got := drained.Load(); got != bodySize {
+		// (exact-byte verdict above; bound itself pinned by the next test)
 		t.Fatalf("engine read %d bytes of %d-byte error body, want exactly %d (error cap %d + drain %d)", got, bodySize, bodySize, errorReadCap, drainBound)
+	}
+}
+
+// TestEngineErrorDrainBoundIsExact pins the deferred drain bound itself,
+// which the reuse test above deliberately cannot: its body stops one
+// byte short of errorReadCap+drainBound so io.Copy observes a real EOF
+// and reuse is deterministic, but that spare byte lets a bound shrunk
+// by one byte still consume the whole body and pass. Here the body runs
+// one byte past cap+bound and the verdict is only the wrapper's byte
+// counter (no connection-reuse claim, so no EOF race): the error read
+// takes errorReadCap and the drain must take exactly drainBound -- one
+// byte less leaves the counter short, one byte more reads the spare
+// byte, both refused. The transport's close-time slurp of the last
+// unread byte reads below this wrapper, so it cannot move the counter.
+func TestEngineErrorDrainBoundIsExact(t *testing.T) {
+	const drainBound = 1 << 20          // mirrors http_engine.go deferred drain LimitReader
+	const errorReadCap = drainBound + 1 // mirrors http_engine.go error-path LimitReader
+	const bodySize = errorReadCap + drainBound + 1
+	var drained atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, strings.Repeat("e", bodySize))
+	}))
+	defer server.Close()
+	engine, err := NewLocalEngine(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	engine.client.Transport = &countingTransport{base: engine.client.Transport, n: &drained}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := engine.Find(ctx, json.RawMessage(`{"query":"x"}`)); err == nil {
+		t.Fatal("expected engine rejection")
+	}
+	if got, want := drained.Load(), int64(errorReadCap+drainBound); got != want {
+		t.Fatalf("engine read %d bytes, want exactly %d (error cap %d + drain bound %d); drain bound drifted by %d", got, want, errorReadCap, drainBound, got-want)
 	}
 }
