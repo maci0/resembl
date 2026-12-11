@@ -471,7 +471,22 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
                 # miss -- else bit parity above passes over no work.
                 self.assertEqual(expected[0], 1.0)
                 self.assertEqual(expected[1], 0.0)
-                self.assertTrue(any(0.0 < value < 1.0 for value in expected))
+                # At least two distinct interior lanes, not merely one
+                # interior lane: a batch lane that collapsed every
+                # candidate to one interior constant (or a scalar path
+                # returning a constant on tied lanes) would satisfy a
+                # bare ``any`` while judging no per-candidate work.
+                # Require interior lanes to vary, so a constant-folded
+                # lane fails the non-vacuity guard instead of passing
+                # as varied work. (Width 3 bounds distinct interiors to
+                # two values -- 1/3 and 2/3 -- hence two, not three.)
+                interior = [value for value in expected if 0.0 < value < 1.0]
+                self.assertGreaterEqual(
+                    len(set(interior)),
+                    2,
+                    f"only {len(set(interior))} distinct interior lanes {interior}; "
+                    "batch bit check would pass over a collapsed lane",
+                )
                 self.assertTrue(
                     any(float(np.float32(value)) != value for value in expected),
                     "no interior lane differs in float32; batch bit check would be vacuous",

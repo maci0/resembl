@@ -434,11 +434,16 @@ class TestEncodingBoundaries(unittest.TestCase):
         """
         command = typer.main.get_command(cli.app)
         assert isinstance(command, TyperGroup)
+        judged = 0
         for name in ("find", "find-batch"):
+            judged += 1
             sub = command.commands[name]
             file_param = next(p for p in sub.params if p.name == "file")
             assert isinstance(file_param, TyperOption)
             self.assertEqual(file_param.type_descriptor.parameter_info.encoding, "utf-8", name)
+        # A truncated name tuple would pass having judged only one
+        # command's --file: require both names ran.
+        self.assertEqual(judged, 2, f"judged {judged} commands, want 2 (table truncated?)")
 
     def test_a_utf8_query_file_matches_the_imported_snippet(self):
         """End to end, with the child's locale defaulting to plain ASCII."""

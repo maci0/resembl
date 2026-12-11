@@ -424,7 +424,7 @@ class TestTableEnsureBackfillsIndexes(unittest.TestCase):
                     .all()
                 }
                 self.assertIn("ix_snippet_collection_checksum", indexes)
-                plan = " ".join(
+                plan_rows = [
                     row[-1]
                     for row in session.connection()
                     .execute(
@@ -434,8 +434,18 @@ class TestTableEnsureBackfillsIndexes(unittest.TestCase):
                         )
                     )
                     .all()
+                ]
+                # Exact plan, not a substring: the composite index exists
+                # to serve both the equality and the ORDER BY, so joining
+                # the rows and substring-matching would still pass if the
+                # planner kept the SEARCH but added a TEMP B-TREE sort --
+                # a regression the index was built to prevent reads green.
+                # Pin the whole row list so the extra sort (or a dropped
+                # SEARCH) fails here.
+                self.assertEqual(
+                    plan_rows,
+                    ["SEARCH snippet USING INDEX ix_snippet_collection_checksum (collection=?)"],
                 )
-                self.assertIn("SEARCH snippet USING INDEX ix_snippet_collection_checksum", plan)
             engine.dispose()
 
     def test_index_clear_removes_meta_before_dropping_buckets(self):
