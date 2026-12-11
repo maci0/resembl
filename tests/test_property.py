@@ -237,9 +237,13 @@ class TestPropertyMinHash(unittest.TestCase):
         tokens = lexed[1] if lexed is not None else []
         m = minhash_from_tokens(tokens, 3)
         self.assertIsInstance(m, MinHash)
-        self.assertEqual(m.jaccard(m), 1.0)
+        # Bit-exact, not ``==``: a -0.0 zero-match lane compares equal
+        # to the expected +0.0 (``-0.0 == 0.0``), so the empty-code pin
+        # would pass a signed-zero regression the batch guards in this
+        # file already refuse.
+        self.assertEqual(_float_bits([m.jaccard(m)]), _float_bits([1.0]))
         expected_vs_empty = 0.0 if tokens else 1.0
-        self.assertEqual(m.jaccard(_EMPTY_MINHASH), expected_vs_empty)
+        self.assertEqual(_float_bits([m.jaccard(_EMPTY_MINHASH)]), _float_bits([expected_vs_empty]))
 
     @given(code=asm_text)
     @settings(max_examples=100, deadline=None)
@@ -255,7 +259,7 @@ class TestPropertyMinHash(unittest.TestCase):
         m1 = code_create_minhash(code)
         m2 = code_create_minhash(code)
         self.assertEqual(m1.digest().tolist(), m2.digest().tolist())
-        self.assertEqual(m1.jaccard(m2), 1.0)
+        self.assertEqual(_float_bits([m1.jaccard(m2)]), _float_bits([1.0]))
 
 
 class TestPropertyMinHashTemplate(unittest.TestCase):
@@ -631,8 +635,11 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         # packed bits are built once instead of per comparison.
         per_blob_bits = _float_bits(per_blob)
         self.assertEqual(_float_bits(batch), per_blob_bits)
-        self.assertEqual(batch[0], 1.0)
-        self.assertEqual(batch[-1], 1.0)  # the duplicate blob
+        # The batch-vs-scalar parity above would pass a shared -0.0/+0.0
+        # or 1-ulp-off lane; pin the endpoints bit-exact too. The
+        # duplicate blob exercises the memcmp fast path.
+        self.assertEqual(_float_bits([batch[0]]), _float_bits([1.0]))
+        self.assertEqual(_float_bits([batch[-1]]), _float_bits([1.0]))
 
         # Chunking must not change results (exercises the 50k boundary).
         chunked = minhash_jaccard_batch(query, blobs, chunk_size=16)
@@ -1038,11 +1045,11 @@ class TestPropertyPackedStorage(unittest.TestCase):
         self.assertEqual(restored.num_perm, num_perm)
         self.assertEqual(restored.seed, MINHASH_SEED)
         self.assertEqual(restored.digest().tolist(), digest.tolist())
-        self.assertEqual(m.jaccard(restored), 1.0)
+        self.assertEqual(_float_bits([m.jaccard(restored)]), _float_bits([1.0]))
         # Packed Jaccard agrees with the object-based Jaccard.
         from resembl.models import minhash_jaccard
 
-        self.assertEqual(minhash_jaccard(raw, raw), 1.0)
+        self.assertEqual(_float_bits([minhash_jaccard(raw, raw)]), _float_bits([1.0]))
 
     @given(code=asm_text.filter(lambda c: c.strip()))
     @settings(max_examples=100, deadline=None)

@@ -472,8 +472,12 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
                 # Non-vacuity: self-match, zero-match, and interior
                 # lanes, at least one of which a float32 lane would
                 # miss -- else bit parity above passes over no work.
-                self.assertEqual(expected[0], 1.0)
-                self.assertEqual(expected[1], 0.0)
+                # Bit-exact endpoints: ``==`` cannot tell -0.0 from the
+                # expected +0.0 zero-match lane, so a signed-zero scalar
+                # would satisfy this non-vacuity pin while the bit parity
+                # below still passed against a matching batch lane.
+                self.assertEqual(bits([expected[0]]), bits([1.0]))
+                self.assertEqual(bits([expected[1]]), bits([0.0]))
                 # At least two distinct interior lanes, not merely one
                 # interior lane: a batch lane that collapsed every
                 # candidate to one interior constant (or a scalar path
@@ -657,7 +661,11 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
             },
             config,
         )
-        self.assertEqual(floored["scores"][-2], 100.0)
+        # Bit-exact: ``== 100.0`` also passes 100.00000000000001's
+        # neighbour only if equal, but cannot distinguish +100.0 from a
+        # lane that merely compares equal after JSON round-trip; the
+        # perfect-match snap promises exactly the float64 100.0.
+        self.assertEqual(bits([floored["scores"][-2]]), bits([100.0]))
         self.assertIsNone(floored["scores"][-1])
 
 
