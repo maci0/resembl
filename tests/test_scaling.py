@@ -1417,11 +1417,20 @@ class TestSnippetAddBatch(BaseScalingTest):
         # The 120 existing lookups happen in ~1 chunked IN query, not 120.
         # (+1: the single row-count that the stamp reconciliation needs to
         # decide whether this batch owns the whole fingerprint population.)
-        # Bounded below too: a dead listener (wrong engine/identity) counts
-        # zero selects and satisfies the upper bound vacuously, so an
-        # unproven counter must never read as a passing N+1 gate.
-        self.assertGreater(counts["select"], 0, "SELECT counter never fired; gate is vacuous")
-        self.assertLessEqual(counts["select"], 6)
+        # Exact pin, not a bound: any count in (actual, 6] passes a plain
+        # upper bound while proving less work ran than the chunked path
+        # does (a dropped chunk, a skipped stamp select), and any count
+        # below the pin fails as surely as a dead listener at 0, so one
+        # equality proves the counter fired AND the batch did the full
+        # chunked work. Measured 4 on this tree (1 chunked IN + stamp /
+        # index selects); a legitimate extra select moves this pin on
+        # purpose, with its reason, instead of sliding inside a bound.
+        self.assertEqual(
+            counts["select"],
+            4,
+            "SELECT count drifted from the chunked path (4); "
+            "a bound would pass fewer-selects work and a dead listener alike",
+        )
 
     def test_large_batch_chunked_in(self):
         """> 500 unique checksums exercises chunked IN queries.
@@ -1443,11 +1452,17 @@ class TestSnippetAddBatch(BaseScalingTest):
 
         self.assertEqual(result["added"], 600)
         self.assertEqual(self.session.exec(select(func.count()).select_from(Snippet)).one(), 600)
-        self.assertGreater(counts["select"], 0, "SELECT counter never fired; gate is vacuous")
-        self.assertLessEqual(
+        # Exact pin (measured 4: 1 chunked IN over the >500 chunk boundary
+        # plus stamp/index selects), not a bound: a count above 4 up to a
+        # bound passes partial chunk regressions, and a count below it
+        # passes a dead listener or a skipped dedup read. Equality is the
+        # only verdict that proves both the counter fired and the full
+        # chunked work ran; an N+1 regression (600) fails it by far.
+        self.assertEqual(
             counts["select"],
-            6,
-            "600-row dedup read issued per-row SELECTs; chunked IN regressed to N+1",
+            4,
+            "600-row SELECT count drifted from the chunked path (4); "
+            "600 means per-row N+1, 0 means the counter never fired",
         )
 
     def test_batch_invalidates_cache(self):

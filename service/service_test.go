@@ -389,6 +389,20 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	advancedEntered := make(chan struct{})
 	var advancedOnce sync.Once
 	var maxEntered atomic.Int64
+	// advancedWhileHeld records a past-bound entry that observed the
+	// first wave still held. The peak sampled after the bounded window
+	// misses an entrant that lands between that sample and the release
+	// close below (its CAS raises maxEntered after the load, and the
+	// stale sampled value is what the verdict reads); this flag, set by
+	// the entrant itself from the release state it observes, survives
+	// that gap. The test stores releaseSeen before closing
+	// releaseFirstWave: a correct dispatcher's wave-2 handlers enter
+	// only after the wave-1 handlers return through that close, so
+	// their load observes true (happens-before via the channel) and
+	// never records; an entrant admitted while the wave is held loads
+	// false and records before the verdict can miss it.
+	var releaseSeen atomic.Bool
+	var advancedWhileHeld atomic.Bool
 	var perQueryMu sync.Mutex
 	perQuery := make(map[string]int)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -409,6 +423,9 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 			}
 		}
 		if nth > maxBatchFanOut {
+			if !releaseSeen.Load() {
+				advancedWhileHeld.Store(true)
+			}
 			advancedOnce.Do(func() { close(advancedEntered) })
 		}
 		if nth <= maxBatchFanOut {
@@ -477,6 +494,7 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	select {
 	case <-firstWaveEntered:
 	case <-time.After(2 * time.Second):
+		releaseSeen.Store(true)
 		close(releaseFirstWave)
 		select {
 		case <-outcome:
@@ -489,6 +507,7 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	overlapPeak := maxEntered.Load()
+	releaseSeen.Store(true)
 	close(releaseFirstWave)
 	var got []byte
 	select {
@@ -531,6 +550,15 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	}
 	if overlapPeak > maxBatchFanOut {
 		t.Fatalf("fan-out entered %d handlers while first wave blocked, exceeds wave bound %d", overlapPeak, maxBatchFanOut)
+	}
+	// The sampled peak above can miss an entrant that landed between
+	// the sample and the release close; the entrant-recorded flag
+	// cannot (it is set from the release state the entrant itself
+	// observed, before any verdict read). Either witness failing
+	// refuses the pass: a past-bound entry while the wave was held is
+	// unbounded fan-out however the peak sampling raced it.
+	if advancedWhileHeld.Load() {
+		t.Fatalf("handler entered past wave bound %d while first wave was held (entrant-recorded witness)", maxBatchFanOut)
 	}
 	perQueryMu.Lock()
 	defer perQueryMu.Unlock()

@@ -914,16 +914,22 @@ class TestDBMerge(BaseDBTest):
 
         self.assertEqual(result["added"], 10)
         self.assertEqual(result["updated"], 120)
-        # 120 overlaps resolved via ~1 chunked IN fetch, not 120 SELECTs.
-        # The floor is the listener-fires check: a <=6 bound alone also
-        # passes at 0, so a listener that never attached (or a merge
-        # that skipped the lookups and still reported 120 updates
-        # from elsewhere) would pass having timed no work. Require
-        # the chunked fetches actually happened: 3 today (the probe
-        # count printed by this test), bounded above by 6 so a
-        # per-overlap regression (120) still fails.
-        self.assertGreaterEqual(counts["select"], 1)
-        self.assertLessEqual(counts["select"], 6)
+        # 120 overlaps resolved via chunked IN fetches, not 120 SELECTs.
+        # Exact pin (measured 3), not a bound: any count in (3, 6] passes
+        # a plain upper bound while proving less chunked work ran, and
+        # any count in [1, 3) passes a floor while a listener that fired
+        # once on unrelated work (a seed select) and then died would
+        # still read as a passing gate over a merge that skipped its
+        # lookups. Equality proves the listener fired on the full
+        # chunked path; a per-overlap regression (120) fails it by far.
+        # A legitimate extra fetch moves this pin on purpose, with its
+        # reason, instead of sliding inside a bound.
+        self.assertEqual(
+            counts["select"],
+            3,
+            "merge SELECT count drifted from the chunked path (3); "
+            "120 means per-overlap N+1, <3 means a lookup was skipped",
+        )
 
     def test_merge_heals_corrupt_source_blob_from_code(self):
         """A corrupt source blob is recomputed from its code, never deserialized.
@@ -1413,11 +1419,33 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                 for worker in workers:
                     worker.start()
                 # Bounded spin for the verdict to be live (proves the
-                # listener fired), not a fixed sleep: the count must
-                # be > 0 before the freeze is asked to hold it.
+                # listener fired), not a fixed sleep: both workers must
+                # have executed a select AND the listener count must be
+                # live before the freeze is asked to hold it. Polling
+                # ``counts`` alone accepts a verdict the first worker
+                # satisfied while the second never ran (its failure
+                # surfaces only in ``worker_errors`` at teardown, after
+                # the freeze verdict already passed); requiring one
+                # executed select per worker proves each thread
+                # challenged the listener before the freeze was judged.
                 deadline = time.monotonic() + 5
-                while counts["select"] == 0 and time.monotonic() < deadline:
+                while time.monotonic() < deadline:
+                    with executed_lock:
+                        executed_now = executed[0]
+                    with worker_errors_lock:
+                        errors_now = len(worker_errors)
+                    if errors_now:
+                        break
+                    if executed_now >= len(workers) and counts["select"] > 0:
+                        break
                     time.sleep(0.001)
+                with executed_lock:
+                    executed_at_live = executed[0]
+                self.assertGreaterEqual(
+                    executed_at_live,
+                    len(workers),
+                    "workers did not each execute a select; freeze verdict unchallenged",
+                )
                 self.assertGreater(counts["select"], 0, "SELECT counter never fired")
             frozen = counts["select"]
             # Workers still running and still selecting: every later
