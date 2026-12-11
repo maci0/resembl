@@ -1,7 +1,9 @@
 """Tests for the core algorithm improvements: weighted shingling, hybrid scoring, CFG similarity."""
 
 import os
+import re
 import unittest
+from typing import Any, cast
 
 from resembl.core import (
     BRANCH_INSTRUCTIONS,
@@ -21,6 +23,7 @@ from resembl.core import (
     snippet_prepare,
     string_checksum,
 )
+from tests import require_value
 
 # Path to the real test ASM file
 TEST_DATA_DIR = os.path.join(os.path.dirname(__file__), "test_data")
@@ -145,7 +148,7 @@ class TestScoreHybrid(unittest.TestCase):
             ((0.5, 50.0), {"jaccard_weight": float("nan")}),
         ]:
             with self.assertRaises(ValueError):
-                score_hybrid(*args, **kwargs)
+                cast("Any", score_hybrid)(*args, **kwargs)
 
     def test_asymmetric_scores(self):
         """Jaccard high, Levenshtein low."""
@@ -171,7 +174,7 @@ class TestScoreHybrid(unittest.TestCase):
             ((None, 50.0), {}),
         ]:
             with self.assertRaises(ValueError):
-                score_hybrid(*args, **kwargs)
+                cast("Any", score_hybrid)(*args, **kwargs)
 
 
 # CFG Extraction
@@ -438,8 +441,8 @@ class TestSnippetCompareNewMetrics(unittest.TestCase):
         tokens 4, CFG 1.0); raw Levenshtein is 600/7, so hybrid is
         0.4*100 + 0.6*(600/7) = 640/7.
         """
-        s1 = snippet_add(self.session, "func1", "MOV EAX, 1\nRET")
-        s2 = snippet_add(self.session, "func2", "MOV EBX, 2\nRET")
+        s1 = require_value(snippet_add(self.session, "func1", "MOV EAX, 1\nRET"))
+        s2 = require_value(snippet_add(self.session, "func2", "MOV EBX, 2\nRET"))
         result = snippet_compare(self.session, s1.checksum, s2.checksum)
 
         self.assertIsNotNone(result)
@@ -597,6 +600,30 @@ class TestNormalizeWhitespaceCollapse(unittest.TestCase):
         ]
         checksums = {string_checksum(v) for v in variants}
         self.assertEqual(len(checksums), 1, f"spacing variants diverged: {checksums}")
+
+
+class TestDocumentedRegistersNormalize(unittest.TestCase):
+    """Every register docs/api_reference.md names for code_tokenize becomes REG."""
+
+    def test_each_named_register_tokenizes_as_reg(self):
+        reference = os.path.join(os.path.dirname(__file__), "..", "docs", "api_reference.md")
+        with open(reference, encoding="utf-8") as source:
+            text = source.read()
+        start = text.index("### `code_tokenize(")
+        entry = text[start : text.index("\n### ", start + 1)]
+        sentence = re.search(r"Supports .*?\.(?:\s|$)", entry, re.DOTALL)
+        assert sentence is not None
+        supported = sentence.group()
+        names = {
+            name
+            for span in re.findall(r"`([^`]+)`", supported)
+            for name in span.split("/")
+            if re.fullmatch(r"\$?[a-z][a-z0-9]*", name)
+        }
+        self.assertIn("sp", names)
+        for name in sorted(names):
+            with self.subTest(register=name):
+                self.assertEqual(code_tokenize(f"mov {name}, r0"), ["MOV", "REG", "REG"])
 
 
 class TestCfgDuplicateEdge(unittest.TestCase):

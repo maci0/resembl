@@ -224,6 +224,7 @@ class MakefileShellTests(unittest.TestCase):
             result = subprocess.run(
                 [make, "backup-drill", f"BACKUP_DIR={backup_dir}"],
                 cwd=root,
+                env=env,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -265,6 +266,7 @@ class MakefileShellTests(unittest.TestCase):
             result = subprocess.run(
                 [make, "backup-restore-drill", f"BACKUP_DIR={backup_dir}"],
                 cwd=root,
+                env=env,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -381,21 +383,127 @@ class MakefileShellTests(unittest.TestCase):
         # drifts from the patch service-check and the image build use.
         self.assertIn("GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test", result.stdout)
 
+    @unittest.skipIf(os.name == "nt", "the fake go is a POSIX shell script")
     def test_service_check_cross_compiles_named_goos(self) -> None:
-        """service-check vet-compiles windows/darwin/js/wasip1, not only the host GOOS."""
-        root = Path(__file__).resolve().parent.parent
-        text = (root / "Makefile").read_text(encoding="utf-8")
-        for target in ('"windows amd64"', '"darwin arm64"', '"js wasm"', '"wasip1 wasm"'):
-            self.assertIn(target, text)
-        self.assertIn("GOOS=$$1 GOARCH=$$2", text)
+        """service-check vets windows/darwin/js/wasip1 and stops at the first failure.
 
-    def test_dist_verify_checks_declared_contents(self) -> None:
-        """dist-verify compares the whole wheel set, not a name pattern."""
+        Runs the real target with a ``go`` and ``gofmt`` on PATH that log
+        every call, so a loop that skips a target or ignores a failed vet
+        fails here.
+        """
+        make = shutil.which("make")
+        if make is None:
+            self.skipTest("make is required")
         root = Path(__file__).resolve().parent.parent
-        text = (root / "Makefile").read_text(encoding="utf-8")
-        self.assertIn("dist contents ok", text)
-        self.assertIn("assert have==want", text)
-        self.assertIn("service/ leaked into sdist", text)
+        cross = ["windows amd64", "darwin arm64", "js wasm", "wasip1 wasm"]
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            log = bin_dir / "go.log"
+            (bin_dir / "go").write_text(
+                "#!/bin/sh\n"
+                'printf \'%s %s %s\\n\' "${GOOS:-host}" "${GOARCH:-host}" "$*" >> "$FAKE_GO_LOG"\n'
+                '[ "${GOOS:-host}" = "$FAKE_GO_FAIL_GOOS" ] && exit 1\n'
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "gofmt").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            for tool in ("go", "gofmt"):
+                (bin_dir / tool).chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if k not in ("GOOS", "GOARCH")}
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+            env["FAKE_GO_LOG"] = str(log)
+            for fail in ("", "js"):
+                with self.subTest(fail=fail):
+                    log.write_text("", encoding="utf-8")
+                    result = subprocess.run(
+                        [make, "--no-print-directory", "service-check"],
+                        cwd=root,
+                        env={**env, "FAKE_GO_FAIL_GOOS": fail},
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=60,
+                    )
+                    vetted = [
+                        " ".join(line.split()[:2])
+                        for line in log.read_text(encoding="utf-8").splitlines()
+                        if line.split()[2:] == ["vet", "./..."] and not line.startswith("host")
+                    ]
+                    if not fail:
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertEqual(vetted, cross)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertEqual(vetted, cross[:3])
+                        self.assertNotIn(" build ", log.read_text(encoding="utf-8"))
+
+    @unittest.skipIf(os.name == "nt", "the extracted recipe line runs under sh")
+    def test_dist_verify_checks_declared_contents(self) -> None:
+        """dist-verify's contents check refuses a stray, a missing, or a service/ file.
+
+        Runs the check line ``make -n dist-verify`` prints against planted
+        archives, so an assertion that never runs fails here.
+        """
+        import sys
+        import tarfile
+        import zipfile
+
+        make = shutil.which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = Path(__file__).resolve().parent.parent
+        dry = subprocess.run(
+            [make, "--no-print-directory", "-n", "dist-verify", "UV_RUN=env"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        (check,) = [line for line in dry.stdout.splitlines() if "dist contents ok" in line]
+        # `env python` in the recipe resolves to this interpreter.
+        python_env = {
+            **os.environ,
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        }
+        cases = {
+            "clean": ([], [], [], None),
+            "stray in wheel": (["resembl/stray.so"], [], [], "stray.so"),
+            "missing from wheel": ([], ["resembl/extra.py"], [], "extra.py"),
+            "service in sdist": ([], [], ["resembl-0.0.0/service/main.go"], "service/ leaked"),
+        }
+        for name, (wheel_extra, tree_extra, sdist_extra, refusal) in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                (work / "resembl").mkdir()
+                (work / "dist").mkdir()
+                for path in ["resembl/__init__.py", *tree_extra]:
+                    (work / path).write_text("", encoding="utf-8")
+                members = ["resembl-0.0.0.dist-info/METADATA", "resembl/__init__.py", *wheel_extra]
+                with zipfile.ZipFile(
+                    work / "dist" / "resembl-0.0.0-py3-none-any.whl", "w"
+                ) as wheel:
+                    for member in members:
+                        wheel.writestr(member, "")
+                with tarfile.open(work / "dist" / "resembl-0.0.0.tar.gz", "w:gz") as sdist:
+                    for member in ["resembl-0.0.0/PKG-INFO", *sdist_extra]:
+                        sdist.addfile(tarfile.TarInfo(member))
+                result = subprocess.run(
+                    ["sh", "-c", check],
+                    cwd=work,
+                    env=python_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=60,
+                )
+                if refusal is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("dist contents ok", result.stdout)
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(refusal, result.stderr)
+                    self.assertNotIn("dist contents ok", result.stdout)
 
     def test_test_one_dry_run_shows_single_target(self) -> None:
         """test-one with TEST invokes pytest on that target only."""
@@ -449,10 +557,37 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("--benchmark-enable", enabled.stdout)
 
     def test_bench_tests_name_their_build_mode(self) -> None:
-        """Every benchmark test records its mode before timing anything."""
+        """Every benchmark test records its mode, read from a real disabled run.
+
+        Each test stores ``extra_info["build_mode"]`` and prints it to
+        stderr; a test that drops the call prints nothing and fails here.
+        """
+        import re
+        import sys
+
         root = Path(__file__).resolve().parent.parent
-        text = (root / "tests" / "test_bench.py").read_text(encoding="utf-8")
-        self.assertIn("def _benchmark_mode", text)
-        self.assertIn("build_mode", text)
-        count = text.count("_benchmark_mode(benchmark)")
-        self.assertGreaterEqual(count, 6, "a benchmark test takes no labelled mode")
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "tests/test_bench.py",
+                "-s",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=300,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        ran = re.search(r"(\d+) passed", result.stdout)
+        self.assertIsNotNone(ran, result.stdout)
+        assert ran is not None
+        modes = re.findall(r"^resembl bench: python \S+; (\S+) ", result.stderr, re.MULTILINE)
+        self.assertGreaterEqual(int(ran.group(1)), 6)
+        self.assertEqual(modes, ["benchmark-disable"] * int(ran.group(1)), result.stderr)

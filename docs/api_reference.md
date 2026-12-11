@@ -55,7 +55,7 @@ The four scoring helpers below (`shingle_weight`, `score_hybrid`,
 from their module (`from resembl.scoring import score_hybrid`).
 
 ### `code_tokenize(code_snippet: str, normalize: bool = True) → list[str]`
-Tokenize assembly code using the Pygments NASM lexer. When `normalize=True`, registers become `REG`, immediates become `IMM`, labels become `LABEL`, and memory sizes become `MEM_SIZE`. Supports x86 registers, 32-bit ARM and ARM64 (`r0`–`r15`, `x0`–`x30`/`w0`–`w30`, `sp`/`lr`/`ip`, `s0`–`s15`/`d0`–`d15`/`q0`–`q15`), MIPS (`$t0`–`$t9`, `$a0`–`$a3`, `$s0`–`$s7`, `$ra`, …), and RISC-V (`x0`–`x31`, `a0`–`a7`, `t0`–`t6`, `s0`–`s11`, `f0`–`f31`, `ft0`–`ft11`/`fs0`–`fs11`/`fa0`–`fa7`).
+Tokenize assembly code using the Pygments NASM lexer. When `normalize=True`, registers become `REG`, immediates become `IMM`, labels become `LABEL`, and memory sizes become `MEM_SIZE`. Supports x86 registers, 32-bit ARM and ARM64 (`r0`–`r15`, `x0`–`x30`/`w0`–`w30`, `sp`/`lr`/`pc`, `s0`–`s15`/`d0`–`d15`/`q0`–`q15`), and RISC-V (`x0`–`x31`, `a0`–`a7`, `t0`–`t6`, `s0`–`s11`, `f0`–`f31`, `ft0`–`ft11`/`fs0`–`fs11`/`fa0`–`fa7`). The ARM alias `ip` (`r12`) is not normalized and stays a literal token. A MIPS register lexes as a literal `$` followed by its name, and the name becomes `REG` only where it is also a RISC-V register name (`$a0` gives `$`, `REG`; `$t9` gives `$`, `T9`).
 
 ### `code_create_minhash(code_snippet: str, normalize: bool = True, ngram_size: int = 3, num_perm: int = 128) → MinHash`
 Create a MinHash fingerprint for a code snippet using weighted n-gram shingling. Rare instruction shingles get 3× insertion weight, common instruction shingles get 1×.

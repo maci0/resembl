@@ -6,6 +6,95 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `POST /score` bounds the work of one request, not only each text. A `source` or
+  candidate is at most 256 KiB as UTF-8 (`resembl.server.MAX_SCORE_TEXT_BYTES`, was 1 MiB), and a
+  request whose `source` bytes times its candidates' total bytes is over 2^36
+  (`resembl.server.MAX_SCORE_WORK`) answers `400` naming both numbers. One request could carry
+  many 1 MiB candidates at 25 s of CPU each in a handler thread that goes on after the caller
+  gives up; a request at the new bound took 1.5 s. Split the candidates across requests.
+  (D-engines10-002)
+
+### Fixed
+
+- F16-resembl-001. `resembl verify-backup` reads only the backup file. It
+  opened the configured database first, so `make backup-drill` with no
+  `RESEMBL_DATABASE_URL` or `DATABASE_URL` set created an empty `assembly.db`
+  in the working directory.
+
+- D-engines10-527. The test suite no longer writes into the directory it runs
+  in. The CLI tests run each test in its own scratch directory, so `rm`,
+  `clean`, `merge` and `collection delete` put their default
+  `.resembl-pre-delete-backups/` there; and the two backup drill tests run
+  `make` with their scratch database, so `verify-backup` no longer creates
+  `assembly.db` in the checkout. Test only.
+- D-engines10-528. `test_result_cache_computes_a_missed_key_once` releases the
+  first find only after all eight racers have joined the key's compute lock.
+  It released at the first racer's entry, so a racer arriving after the first
+  find finished read the result cache, and the test passed with no
+  single-flight at all. Test only.
+
+## [7.0.1] - 2026-12-09
+
+### Changed
+
+- The type gate runs `ty` instead of mypy: the `ty` pre-commit hook and
+  `make check` call `ty check` over the `include` list in `pyproject.toml`.
+  No runtime change.
+
+## [7.0.0] - 2026-12-07
+
+### Fixed
+
+- `make service-test-one` without `TEST=` names the missing `TEST` before it
+  checks for Go, so the usage error is the same on a host without Go. The
+  macOS portability job, whose runner has no Go, failed
+  `test_service_test_one_names_missing_test` on the Go message (run
+  47747571538).
+- The Test Suite and Code Coverage jobs install Go 1.27.4, the patch
+  `service.yml` pins. Since the Makefile runs Go with `GOTOOLCHAIN=local`,
+  the runner's Go 1.26.11 refused `service/go.mod`'s `go 1.27` and
+  `test_service_test_one_no_match_fails` failed on Linux, Windows and in
+  coverage. `tests/test_ci_images.py` checks every pytest job pins it.
+- When no home directory resolves, the cache and config directories are
+  normalized like a resolved home path: on Windows the temp fallback was
+  `...\resembl-home-fallback\.cache/resembl`, and a `~` override kept `..`
+  segments. Files landed in the same directory; only the returned string
+  differed.
+- `resembl schema` declares `find` and `find-batch` `idempotent` instead of `read_only`, and their descriptions say
+  what they write: without a running server they recompute stale fingerprints and build and stamp the LSH index.
+  The `confirmation_required` error now names `restore`, which already asked for a terminal or `--force`.
+- `resembl-service -version` and its startup line name a build whose recorded `-gcflags` turn off optimization or
+  inlining (`-N`, `-l`) `unoptimized`, and a binary with no recorded build settings `unknown mode`; both were called
+  the optimized shipped mode, so a figure from an unoptimized build could still pass as one.
+- `docs/api_reference.md` and the tutorial list the registers `code_tokenize` really normalizes. They named ARM `ip`,
+  which stays a literal token, and MIPS registers, which lex as a literal `$` plus a name that becomes `REG` only
+  where RISC-V shares it. Tokenization is unchanged; a test now tokenizes every register the reference names.
+- Three `tests/test_makefile.py` tests run the gate they cover instead of searching files for its text:
+  `service-check` runs with a logging stand-in `go`, which must vet all four cross targets and stop at a failing one;
+  `dist-verify`'s contents check runs against planted archives with a stray, a missing and a `service/` file; and
+  `tests/test_bench.py` runs disabled, with one recorded `build_mode` required per benchmark test.
+- The parallel-import order test forces the completion order instead of relying on file sizes: it replaces the pool
+  and its `wait` so each round finishes the latest-submitted file, and fails against a consumer that yields each
+  finished batch.
+- `resembl serve` answers a request in flight when a stop signal lands while the accept loop is handing a connection
+  to its handler thread. The stop was raised as `KeyboardInterrupt` there, and `socketserver` closes the connection
+  on anything raised inside `process_request`, so the client read an empty reply. The first SIGTERM, SIGINT or
+  SIGBREAK now asks `serve_forever` to return between requests; a second one still ends the drain at once.
+- The random-sample test pins its drawn keys. It asserted two unseeded 100-row draws from 500 rows always differ,
+  but a sample is the checksum run from the first key at or above the drawn one, so two keys in the same gap return
+  the same run (0.4% per run for its 500 rows; macOS portability, run 47846251052). It now checks the run, the
+  shared gap, the wrap and an over-count limit for fixed keys. Sampling is unchanged.
+
+### Changed
+
+- **Breaking:** `resembl serve --port` exits 2 for a port from 1 to 1023, which it used to bind. `resembl-find` now
+  refuses a port-file port below 1024 as no server, as `resembl find` already did, so a planted port file can no
+  longer steer the thin client's query to a privileged local service (22, 3306). Both clients and `serve` read one
+  rule, `resembl.paths.server_port_allowed` (1024-65535; `--port 0` still asks the OS for a port). A server run on a
+  low port was never used by `resembl find`; move it to 1024 or above.
+
 ## [6.0.0] - 2026-12-07
 
 ### Fixed
@@ -1589,7 +1678,9 @@ entry covers the changes a 0.x consumer needs to know about, not the full
 Initial release: content-addressed snippet store, database-backed LSH index,
 and the `resembl find` matching pipeline.
 
-[Unreleased]: https://github.com/maci0/resembl/compare/v6.0.0...HEAD
+[Unreleased]: https://github.com/maci0/resembl/compare/v7.0.1...HEAD
+[7.0.1]: https://github.com/maci0/resembl/compare/v7.0.0...v7.0.1
+[7.0.0]: https://github.com/maci0/resembl/compare/v6.0.0...v7.0.0
 [6.0.0]: https://github.com/maci0/resembl/compare/v5.4.2...v6.0.0
 [5.4.2]: https://github.com/maci0/resembl/compare/v5.4.1...v5.4.2
 [5.4.1]: https://github.com/maci0/resembl/compare/v5.4.0...v5.4.1

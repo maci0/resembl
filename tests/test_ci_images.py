@@ -368,7 +368,7 @@ class CiImagePinTests(unittest.TestCase):
             ("test", ("--extra dev", "pytest")),
             ("lint", ("--extra dev", "pylint")),
             ("format", ("--extra dev", "black")),
-            ("types", ("--extra dev", "mypy")),
+            ("types", ("--extra dev", "ty check")),
         ):
             with self.subTest(goal=goal):
                 out = subprocess.run(
@@ -478,6 +478,27 @@ class CiImagePinTests(unittest.TestCase):
     def test_go_version_agrees_everywhere(self) -> None:
         """go.mod, Dockerfile, Makefile, docs and service.yml name one Go version."""
         self.assertEqual(go_version_disagreements(_go_version_texts()), [])
+
+    def test_every_pytest_job_installs_the_pinned_go(self) -> None:
+        """A job that runs pytest installs the Go patch service.yml pins.
+
+        The suite drives `make service-test-one` and the Go half of the
+        runtime attestation, and the Makefile runs Go with GOTOOLCHAIN=local.
+        On the runner's own Go 1.26.11, go.mod's `go 1.27` is refused and
+        `test_service_test_one_no_match_fails` fails (run 47747571538).
+        """
+        service = (_ROOT / ".github" / "workflows" / "service.yml").read_text(encoding="utf-8")
+        pinned = re.search(r"go-version:\s*'(\d+\.\d+\.\d+)'", service)
+        assert pinned is not None
+        for workflow in _WORKFLOWS:
+            text = workflow.read_text(encoding="utf-8")
+            jobs = re.split(r"\n  (?=[a-z][a-z0-9_-]*:\n)", text.split("\njobs:\n", 1)[1])
+            for job in jobs:
+                if "pytest" not in job and "make coverage" not in job:
+                    continue
+                with self.subTest(workflow=workflow.name, job=job.split(":", 1)[0].strip()):
+                    self.assertTrue("actions/setup-go@" in job, "no setup-go step")
+                    self.assertTrue(f"go-version: '{pinned.group(1)}'" in job, "Go not pinned")
 
     def test_a_dockerfile_go_patch_must_be_the_one_service_yml_pins(self) -> None:
         """Another patch or another minor in the Dockerfile image is a disagreement."""

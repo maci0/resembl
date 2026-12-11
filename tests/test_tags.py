@@ -1,6 +1,7 @@
 from sqlmodel import Session
 
 from resembl.core import snippet_add, snippet_get
+from tests import require_value
 from tests.test_cli import BaseCLITest
 
 
@@ -11,7 +12,7 @@ class TestCLITags(BaseCLITest):
         """Test adding and removing a tag from a snippet."""
         # Add a snippet
         with Session(self.engine) as session:
-            snippet = snippet_add(session, "test_func", "MOV EAX, 1\\nRET")
+            snippet = require_value(snippet_add(session, "test_func", "MOV EAX, 1\\nRET"))
             checksum = snippet.checksum
 
         # Add a tag

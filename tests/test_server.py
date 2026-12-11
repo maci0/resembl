@@ -7,6 +7,7 @@
 import contextlib
 import io
 import json
+import json.scanner
 import os
 import shutil
 import subprocess
@@ -17,14 +18,16 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from email.message import Message
+from typing import cast
 from unittest.mock import patch
 
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, col, create_engine
 
 import resembl.models  # noqa: F401  (registers tables)
 from resembl.config import ResemblConfig
 from resembl.core import snippet_add_batch, snippet_find_matches, snippet_prepare
-from tests import process_stop, serve_stop_flags
+from tests import process_stop, require_value, serve_stop_flags
 
 #: Distinct ``call f<i>`` lines in the band-keys memory test.
 _DISTINCT_CALLS = 20_000
@@ -35,6 +38,9 @@ _DRAIN_LINES = 6_000
 
 #: Peak traced bytes that test allows: measured 25.7 MB (180.5 MB before passes).
 _BAND_KEYS_PEAK_CEILING = 64 * 1024 * 1024
+
+#: CPU seconds a /score request at MAX_SCORE_WORK may take: measured 1.5 s (a 1 MiB pair was 25 s).
+_SCORE_CPU_BUDGET_SECONDS = 10.0
 
 
 def _post_json(port: int, path: str, payload: dict, timeout: int = 10) -> dict:
@@ -108,10 +114,10 @@ class _ServeTestCase(unittest.TestCase):
         self._session = Session(self._engine)
         self.addCleanup(self._session.close)
         items = [
-            snippet_prepare(f"f{i}", f"push ebx\nmov eax, {i}\npop ebx\nret", 3)
+            require_value(snippet_prepare(f"f{i}", f"push ebx\nmov eax, {i}\npop ebx\nret", 3))
             for i in range(self.snippet_count)
         ]
-        snippet_add_batch(self._session, [x for x in items if x])
+        snippet_add_batch(self._session, items)
         self._env = patch.dict(
             os.environ,
             {
@@ -834,7 +840,7 @@ class TestServerMode(_ServeTestCase):
 
         port_file = server_port_path(f"sqlite:///{self._db}", self._cache_dir)
         with open(port_file, "w", encoding="utf-8") as f:
-            f.write(str(1))
+            f.write(str(1024))
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             with patch(
@@ -958,7 +964,7 @@ class TestServerMode(_ServeTestCase):
                         "http://127.0.0.1/find",
                         400,
                         "Bad Request",
-                        {},
+                        Message(),
                         io.BytesIO(json.dumps({"error": "threshold 5.0 is not in range"}).encode()),
                     )
                 ),
@@ -1000,6 +1006,57 @@ class TestServerMode(_ServeTestCase):
                         else:
                             self.assertIsNone(cli._server_request("/find", {"query": "ret"}, 5))
                     self.assertTrue(os.path.exists(port_file))
+
+    def test_clients_dial_exactly_the_ports_serve_binds(self):
+        """Both find clients dial a port-file port only in 1024-65535.
+
+        That is the range ``serve --port`` binds. ``resembl-find`` dialed any
+        port from 1, while ``resembl find`` refused below 1024, so a planted
+        port file naming a privileged local service (22) steered the thin
+        client's query there.
+        """
+        import contextlib
+        import io
+
+        from resembl import cli
+        from resembl.find_client import _main
+        from resembl.paths import cache_dir_get, server_port_path
+
+        port_file = server_port_path(f"sqlite:///{self._db}", cache_dir_get())
+        os.makedirs(os.path.dirname(port_file), exist_ok=True)
+        answer = json.dumps({"lsh_candidates": 0, "matches": []}).encode()
+        cases = (
+            (0, False),
+            (22, False),
+            (1023, False),
+            (1024, True),
+            (65535, True),
+            (65536, False),
+        )
+        for port, dialed in cases:
+            for thin in (True, False):
+                with self.subTest(port=port, thin=thin):
+                    with open(port_file, "w", encoding="utf-8") as output:
+                        output.write(str(port))
+                    opener = self._opener_with(lambda request, timeout=5: io.BytesIO(answer))
+                    stderr = io.StringIO()
+                    with (
+                        contextlib.redirect_stdout(io.StringIO()),
+                        contextlib.redirect_stderr(stderr),
+                        patch("urllib.request.build_opener", return_value=opener),
+                        patch.object(cli.state, "session", self._session, create=True),
+                    ):
+                        if thin:
+                            result = _main(["--query", "ret", "--json"])
+                        else:
+                            result = cli._server_request("/find", {"query": "ret"}, 5)
+                    self.assertEqual(opener.open.called, dialed)
+                    if thin:
+                        self.assertEqual(result, 0 if dialed else 1, stderr.getvalue())
+                        if not dialed:
+                            self.assertIn("no server running", stderr.getvalue())
+                    else:
+                        self.assertEqual(result is not None, dialed)
 
     def test_clients_refuse_malformed_match_payloads(self):
         """Invalid result columns must not crash rendering or be emitted as success."""
@@ -1145,7 +1202,8 @@ class TestServerMode(_ServeTestCase):
         # Exercise the recursive stdlib decoder even on Python with an
         # iterative C decoder; supported Python builds can use either.
         decoder = json.JSONDecoder()
-        decoder.scan_once = json.scanner.py_make_scanner(decoder)
+        make_scanner = getattr(json.scanner, "py_make_scanner")  # noqa: B009
+        setattr(decoder, "scan_once", make_scanner(decoder))  # noqa: B010
         depth = sys.getrecursionlimit() * 2
         body = b'{"error":' + b"[" * depth + b"0" + b"]" * depth + b"}"
         for status in (200, 400):
@@ -1155,7 +1213,11 @@ class TestServerMode(_ServeTestCase):
                         (lambda request, timeout=5: io.BytesIO(body))
                         if status == 200
                         else urllib.error.HTTPError(
-                            "http://127.0.0.1/find", status, "Bad Request", {}, io.BytesIO(body)
+                            "http://127.0.0.1/find",
+                            status,
+                            "Bad Request",
+                            Message(),
+                            io.BytesIO(body),
                         )
                     )
                     stdout, stderr = io.StringIO(), io.StringIO()
@@ -2107,6 +2169,19 @@ class TestServerMode(_ServeTestCase):
             for t in threads:
                 t.start()
             first_entered.acquire(timeout=10)
+            # Every racer joins the key's compute lock (holding it or queued
+            # on it) before the first find may finish, so none can reach the
+            # result cache after it and pass without the lock.
+            deadline = time.monotonic() + 10
+            while True:
+                with server_mod._INFLIGHT_LOCK:
+                    joined = sum(entry.users for entry in _INFLIGHT.values())
+                if joined == workers:
+                    break
+                self.assertLess(
+                    time.monotonic(), deadline, f"{joined} of {workers} racers reached the key"
+                )
+                time.sleep(0.001)
             release.set()
             for t in threads:
                 t.join(timeout=30)
@@ -2430,7 +2505,7 @@ class TestServerMode(_ServeTestCase):
 
         depth = sys.getrecursionlimit() * 4
         for body in (b"[" * depth + b"]" * depth, b'{"a":' * depth + b"}" * depth):
-            self.assertIsNone(_FindHandler._read_body(_Stub(body)))
+            self.assertIsNone(_FindHandler._read_body(cast("_FindHandler", _Stub(body))))
 
     def test_ensure_tables_once_survives_concurrent_first_finds(self):
         """Concurrent LSH facade construction serializes the one-time DDL.
@@ -2773,6 +2848,37 @@ class TestScoreEndpoints(_ServeTestCase):
         )
         self.assertEqual(len(at_bound["scores"]), 1)
 
+    def test_score_bounds_the_work_of_one_request(self):
+        """``/score`` refuses source bytes times total candidate bytes over its bound.
+
+        A per-text bound alone let one request carry many maximal candidates
+        (D-engines10-002). At the bound, two listings that differ on every line
+        took 1.5 s of CPU on the 2026-12-09 probe; the budget leaves room for a
+        slower runner.
+        """
+        import time
+
+        from resembl.server import MAX_SCORE_TEXT_BYTES, MAX_SCORE_WORK
+
+        def listing(register: str) -> str:
+            # Lines of at least 16 bytes, so this many is past the bound before the cut.
+            count = MAX_SCORE_TEXT_BYTES // 16
+            lines = (f"mov {register}, dword ptr [ebp+{i:#x}]\n" for i in range(count))
+            return "".join(lines)[:MAX_SCORE_TEXT_BYTES]
+
+        self.assertEqual(MAX_SCORE_TEXT_BYTES * MAX_SCORE_TEXT_BYTES, MAX_SCORE_WORK)
+        port = self._start_server()
+        source = listing("eax")
+        status, reply = _post_json_status(
+            port, "/score", {"source": source, "candidates": [listing("ecx"), "ret"]}
+        )
+        self.assertEqual(status, 400)
+        self.assertIn(str(MAX_SCORE_WORK), reply["error"])
+        start = time.process_time()
+        at_bound = _post_json(port, "/score", {"source": source, "candidates": [listing("ecx")]})
+        self.assertLess(time.process_time() - start, _SCORE_CPU_BUDGET_SECONDS)
+        self.assertEqual(len(at_bound["scores"]), 1)
+
     def test_score_and_band_keys_are_post_only_and_counted(self):
         port = self._start_server()
         for path in ("/score", "/band-keys"):
@@ -2982,7 +3088,7 @@ class TestStatelessServe(unittest.TestCase):
                 break
         if "listening on" not in line:
             server.wait(timeout=10)
-            self.fail(f"serve --stateless did not start: {server.stderr.read()}")
+            self.fail(f"serve --stateless did not start: {require_value(server.stderr).read()}")
         port = int(line.strip().rsplit(":", 1)[1])
         reply = _post_json(port, "/score", {"source": "ret", "candidates": ["ret"]})
         self.assertEqual(reply["scores"], [100.0])
@@ -3004,8 +3110,15 @@ class TestStatelessServe(unittest.TestCase):
 
     _TOKEN = "t" * 40
 
-    def _cli_serve(self, *args: str, token: str | None) -> subprocess.Popen:
-        """Start ``resembl serve --stateless *args`` with ``RESEMBL_SERVE_TOKEN``."""
+    def _cli_serve(
+        self, *args: str, token: str | None, script: str | None = None
+    ) -> subprocess.Popen:
+        """Start ``resembl serve --stateless *args`` with ``RESEMBL_SERVE_TOKEN``.
+
+        *script* runs the CLI through a test entry point instead of
+        ``-m resembl.cli``.
+        """
+        entry = [script] if script is not None else ["-m", "resembl.cli"]
         env = {
             **os.environ,
             "PYTHONPATH": os.path.abspath("."),
@@ -3017,7 +3130,7 @@ class TestStatelessServe(unittest.TestCase):
         if token is not None:
             env["RESEMBL_SERVE_TOKEN"] = token
         server = subprocess.Popen(
-            [sys.executable, "-m", "resembl.cli", "serve", "--stateless", *args],
+            [sys.executable, *entry, "serve", "--stateless", *args],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -3121,14 +3234,29 @@ class TestStatelessServe(unittest.TestCase):
         self.assertEqual(server.wait(timeout=60), 0)
 
     def test_cli_serve_answers_a_request_in_flight_when_stopped(self):
-        """SIGTERM drains: a request already read is answered before the process exits.
+        """SIGTERM drains: a request already read is answered before the process exits."""
+        self._assert_stop_mid_request_is_answered(self._cli_serve(token=None))
+
+    def test_cli_serve_stop_inside_the_request_handoff_keeps_the_connection(self):
+        """A stop that lands while the accept loop hands off a connection still drains it.
+
+        ``socketserver`` closes the connection when an exception is raised
+        inside ``process_request``; a stop raised there as
+        ``KeyboardInterrupt`` closed the request a handler thread already
+        owned, and the client read an empty reply. The test entry point holds
+        the loop at that point until the stop is requested.
+        """
+        script = os.path.join(os.path.dirname(__file__), "serve_held_handoff.py")
+        self._assert_stop_mid_request_is_answered(self._cli_serve(token=None, script=script))
+
+    def _assert_stop_mid_request_is_answered(self, server: subprocess.Popen) -> None:
+        """Stop *server* mid-request and check the request is answered, then exit 0.
 
         ``Expect: 100-continue`` makes the server confirm it has read the
         request line and headers, so the stop provably lands mid-request.
         """
         import socket
 
-        server = self._cli_serve(token=None)
         port, _ = self._listening_port(server)
         listing = "".join(f"mov eax, {i}\n" for i in range(_DRAIN_LINES))
         body = json.dumps(
@@ -3565,7 +3693,7 @@ class TestResultCacheCoherence(unittest.TestCase):
         snippet_add_batch(
             self._session,
             [
-                snippet_prepare(f"f{i}", f"push ebx\nmov eax, {i}\npop ebx\nret", 3)
+                require_value(snippet_prepare(f"f{i}", f"push ebx\nmov eax, {i}\npop ebx\nret", 3))
                 for i in range(20)
             ],
         )
@@ -3771,7 +3899,7 @@ class TestCLIServerEndToEnd(unittest.TestCase):
             while not os.path.exists(port_file) and time.monotonic() < deadline:
                 time.sleep(0.1)
             if server.poll() is not None:
-                self.fail(f"serve exited early: {server.stderr.read()}")
+                self.fail(f"serve exited early: {require_value(server.stderr).read()}")
             if not os.path.exists(port_file):
                 entries = (
                     os.listdir(self._cache_dir)
@@ -4002,8 +4130,9 @@ class TestServerConcurrency(_ServeTestCase):
 
         meta = lsh_meta_get(self._session)
         self.assertIsNotNone(meta)
+        assert meta is not None
         bands, _r = banding_params(meta[0], meta[1])
-        num_snippets = self._session.exec(select(func.count(Snippet.checksum))).one()
+        num_snippets = self._session.exec(select(func.count(col(Snippet.checksum)))).one()
         # Every snippet contributes exactly one row per band, and the rows
         # are unique by (band, bucket, checksum) — so the count is exact.
         self.assertEqual(self._bucket_row_count(), bands * num_snippets)

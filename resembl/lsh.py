@@ -28,13 +28,14 @@ import math
 import os
 import threading
 import weakref
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import lru_cache
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from sqlalchemy.exc import OperationalError
-from sqlmodel import Session, SQLModel, select, text
+from sqlalchemy.orm import Session as OrmSession
+from sqlmodel import Session, SQLModel, col, select, text
 
 from .models import FINGERPRINT_VERSION, LSH_BUCKET_KEY_MAX, AppMeta
 from .paths import _ASCII_LOWER_TABLE
@@ -110,7 +111,28 @@ _VERSION_UPSERT_DUCKDB = (
 )
 
 
-def _app_meta_cols(session: Session) -> tuple[str, str]:
+class _IdentifierPreparer(Protocol):
+    def quote(self, name: str, /) -> str: ...
+
+
+class _Dialect(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def identifier_preparer(self) -> _IdentifierPreparer: ...
+
+
+class _Bind(Protocol):
+    @property
+    def dialect(self) -> _Dialect: ...
+
+
+class _BoundSession(Protocol):
+    def get_bind(self) -> _Bind: ...
+
+
+def _app_meta_cols(session: _BoundSession) -> tuple[str, str]:
     """``app_meta``'s ``key`` and ``value`` columns, quoted for the session's dialect.
 
     ``key`` is a reserved word in MySQL, so an unquoted reference is a syntax
@@ -122,7 +144,7 @@ def _app_meta_cols(session: Session) -> tuple[str, str]:
     return preparer.quote("key"), preparer.quote("value")
 
 
-def dialect_name(session: Session) -> str:
+def dialect_name(session: _BoundSession) -> str:
     """Return the SQLAlchemy dialect name of the session's connection."""
     return session.get_bind().dialect.name
 
@@ -160,7 +182,7 @@ def sql_text_literal(value: object) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def insert_rows(session: Session, sql: str, rows: list[dict[str, object]]) -> None:
+def insert_rows(session: Session, sql: str, rows: Sequence[Mapping[str, object]]) -> None:
     """Insert *rows* with the dialect's fastest strategy.
 
     SQLite hands the DBAPI cursor the ``executemany`` directly: SQLAlchemy's
@@ -193,7 +215,7 @@ def insert_rows(session: Session, sql: str, rows: list[dict[str, object]]) -> No
         )
         return
     if dialect != "duckdb":
-        session.execute(text(sql), params=rows)
+        OrmSession.execute(session, text(sql), params=rows)
         return
     conflict = " ON CONFLICT DO NOTHING" if "ON CONFLICT" in sql else ""
     for start in range(0, len(rows), _DUCKDB_VALUES_CHUNK):
@@ -211,7 +233,7 @@ def insert_rows(session: Session, sql: str, rows: list[dict[str, object]]) -> No
         )
 
 
-def _insert_sql(session: Session) -> str:
+def _insert_sql(session: _BoundSession) -> str:
     """Return the dialect-appropriate upsert-ignore statement.
 
     SQLite: ``INSERT OR IGNORE``; MySQL/MariaDB: ``INSERT IGNORE``;
@@ -239,7 +261,7 @@ def build_insert_sql(session: Session) -> str:
     return _insert_sql(session)
 
 
-def _meta_upsert_sql(session: Session) -> str:
+def _meta_upsert_sql(session: _BoundSession) -> str:
     """Return the dialect-appropriate single-row upsert for ``lsh_meta``."""
     dialect = dialect_name(session)
     if dialect == "mysql":
@@ -249,7 +271,7 @@ def _meta_upsert_sql(session: Session) -> str:
     return _META_UPSERT_SQLITE_PG
 
 
-def _version_upsert_sql(session: Session) -> str:
+def _version_upsert_sql(session: _BoundSession) -> str:
     """Return the dialect-appropriate upsert for an ``app_meta`` key/value.
 
     The statements are templates because ``key`` is reserved in MySQL: the
@@ -308,7 +330,7 @@ _BUILD_LOCKS_GUARD = threading.Lock()
 
 
 @contextmanager
-def index_build_lock(session: Session) -> Iterator[None]:
+def index_build_lock(session: Session) -> Generator[None]:
     """Hold a process-local index-rebuild lock for *session*'s database.
 
     SQLite file databases share a lock by the main database's real path, even
@@ -359,7 +381,7 @@ def lsh_meta_get(session: Session) -> tuple[float, int] | None:
     rebuilding on a transient lock.
     """
     try:
-        row = session.execute(text(_META_SELECT)).one_or_none()
+        row = OrmSession.execute(session, text(_META_SELECT)).one_or_none()
     except OperationalError as exc:
         # ASCII-only fold: DB driver messages are ASCII; folding the
         # message the way a Unicode reader would (long s -> s) could
@@ -380,13 +402,13 @@ def lsh_meta_get(session: Session) -> tuple[float, int] | None:
 
 def lsh_meta_set(session: Session, threshold: float, num_perm: int) -> None:
     """Record that ``lsh_bucket`` holds a complete index (id = 1)."""
-    session.execute(text(_meta_upsert_sql(session)), {"t": threshold, "n": num_perm})
+    OrmSession.execute(session, text(_meta_upsert_sql(session)), {"t": threshold, "n": num_perm})
     session.commit()
 
 
 def lsh_meta_clear(session: Session) -> None:
     """Remove the metadata row (the index must be rebuilt)."""
-    session.execute(text("DELETE FROM lsh_meta WHERE id = 1"))
+    OrmSession.execute(session, text("DELETE FROM lsh_meta WHERE id = 1"))
     session.commit()
 
 
@@ -446,8 +468,8 @@ _STAMP_KEYS = (_VERSION_STAMP_KEY, _NGRAM_STAMP_KEY, _PERM_STAMP_KEY)
 def _stamp_get(session: Session, key: str) -> int | None:
     """Return one integer ``app_meta`` stamp, or ``None`` if unset or corrupt."""
     key_col, value_col = _app_meta_cols(session)
-    row = session.execute(
-        text(f"SELECT {value_col} FROM app_meta WHERE {key_col} = :key"), {"key": key}
+    row = OrmSession.execute(
+        session, text(f"SELECT {value_col} FROM app_meta WHERE {key_col} = :key"), {"key": key}
     ).one_or_none()
     if row is None:
         return None
@@ -461,7 +483,8 @@ def _stamp_get(session: Session, key: str) -> int | None:
 
 def _stamp_set(session: Session, key: str, value: int) -> None:
     """Upsert one integer ``app_meta`` stamp."""
-    session.execute(
+    OrmSession.execute(
+        session,
         text(_version_upsert_sql(session)),
         {"k": key, "v": str(value)},
     )
@@ -471,7 +494,7 @@ def _stamp_set(session: Session, key: str, value: int) -> None:
 def _stamp_clear(session: Session, key: str) -> None:
     """Delete one ``app_meta`` stamp row."""
     key_col, _value_col = _app_meta_cols(session)
-    session.execute(text(f"DELETE FROM app_meta WHERE {key_col} = :key"), {"key": key})
+    OrmSession.execute(session, text(f"DELETE FROM app_meta WHERE {key_col} = :key"), {"key": key})
     session.commit()
 
 
@@ -558,9 +581,7 @@ def fingerprint_stamps_get(session: Session) -> FingerprintStamps:
     corrupt values map to ``None`` exactly like :func:`_stamp_get`.
     """
     rows = session.exec(
-        select(AppMeta.key, AppMeta.value).where(
-            AppMeta.key.in_(_STAMP_KEYS)  # type: ignore[attr-defined]
-        )
+        select(AppMeta.key, AppMeta.value).where(col(AppMeta.key).in_(_STAMP_KEYS))
     ).all()
     values: dict[str, int | None] = dict.fromkeys(_STAMP_KEYS)
     for key, value in rows:
@@ -767,7 +788,7 @@ class ResemblLSH:
         params = [
             {"band": band, "bucket": bucket, "checksum": key} for band, bucket in enumerate(buckets)
         ]
-        self.session.execute(text(_insert_sql(self.session)), params=params)
+        OrmSession.execute(self.session, text(_insert_sql(self.session)), params=params)
         if commit:
             self.session.commit()
 
@@ -817,7 +838,9 @@ class ResemblLSH:
         commit together with the snippet row it belongs to; see
         :func:`resembl.cache.lsh_index_purge`.
         """
-        self.session.execute(text("DELETE FROM lsh_bucket WHERE checksum = :c"), {"c": checksum})
+        OrmSession.execute(
+            self.session, text("DELETE FROM lsh_bucket WHERE checksum = :c"), {"c": checksum}
+        )
 
     def query(self, value: bytes | MinHash) -> list[str]:
         """Return the keys whose fingerprints share a band bucket with *value*.
@@ -847,7 +870,7 @@ class ResemblLSH:
             for i, bucket in enumerate(chunk):
                 params[f"b{i}"] = start + i
                 params[f"k{i}"] = bucket
-            keys.update(row[0] for row in self.session.execute(text(sql), params))
+            keys.update(row[0] for row in OrmSession.execute(self.session, text(sql), params))
         return sorted(keys)
 
 
@@ -867,7 +890,7 @@ def lsh_index_clear(session: Session) -> None:
     # timeout, so the loser blocks on the winner instead of crashing.
     session.commit()
     table_ensure(session)
-    session.execute(text("DROP TABLE IF EXISTS lsh_bucket"))
+    OrmSession.execute(session, text("DROP TABLE IF EXISTS lsh_bucket"))
     session.commit()
     table_ensure(session)  # recreate the (now empty) table
     lsh_meta_clear(session)

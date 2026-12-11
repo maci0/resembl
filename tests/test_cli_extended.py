@@ -6,18 +6,22 @@
 
 import io
 import json
+import json.scanner
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from typing import cast
 from unittest.mock import patch
 
+import typer
+from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session
 
 from resembl.core import collection_create, snippet_add, string_checksum
-from tests import process_stop, serve_stop_flags
-from tests.test_cli import BaseCLITest
+from tests import process_stop, require_value, serve_stop_flags
+from tests.test_cli import REPO_ROOT, BaseCLITest
 
 #: Checksums the code at ``975156c^`` (after 3.12.0, the last before 4.0.0 collapsed
 #: whitespace) gives the two merge-test listings, computed by that code itself.
@@ -98,7 +102,9 @@ class TestCLIFindBatch(BaseCLITest):
                     with patch.object(cli, "_find_batch_via_server", return_value=results):
                         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                             cli.find_batch(
-                                file=io.StringIO("MOV EAX, 1; RET\n"), top_n=None, threshold=None
+                                file=cast("typer.FileText", io.StringIO("MOV EAX, 1; RET\n")),
+                                top_n=None,
+                                threshold=None,
                             )
                 finally:
                     cli.state.format, cli.state.quiet = saved
@@ -172,7 +178,9 @@ class TestCSVFormulaGuard(unittest.TestCase):
             with patch.object(cli, "_find_batch_via_server", return_value=results):
                 with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                     cli.find_batch(
-                        file=io.StringIO("MOV EAX, 1; RET\n"), top_n=None, threshold=None
+                        file=cast("typer.FileText", io.StringIO("MOV EAX, 1; RET\n")),
+                        top_n=None,
+                        threshold=None,
                     )
         finally:
             cli.state.format, cli.state.quiet = saved
@@ -203,12 +211,14 @@ class TestCLICollections(BaseCLITest):
 
             rows = Collection.get_all(session)
             self.assertEqual([row.name for row in rows].count("twice_col"), 1)
-            self.assertEqual(Collection.get_by_name(session, "twice_col").description, "Original")
+            self.assertEqual(
+                require_value(Collection.get_by_name(session, "twice_col")).description, "Original"
+            )
 
     def test_name_add_twice_exits_zero(self):
         """A repeated `name add` is a no-op, like `tag add`."""
         with Session(self.engine) as session:
-            snippet = snippet_add(session, "rerun_proc", "MOV ECX, 9")
+            snippet = require_value(snippet_add(session, "rerun_proc", "MOV ECX, 9"))
             checksum = snippet.checksum
         first = self.run_command(f"name add {checksum} alias")
         self.assertEqual(first.returncode, 0, first.stderr)
@@ -217,7 +227,9 @@ class TestCLICollections(BaseCLITest):
         with Session(self.engine) as session:
             from resembl.core import snippet_get
 
-            self.assertEqual(snippet_get(session, checksum).name_list.count("alias"), 1)
+            self.assertEqual(
+                require_value(snippet_get(session, checksum)).name_list.count("alias"), 1
+            )
 
     def test_collection_list(self):
         """Listing collections should show created ones."""
@@ -234,7 +246,7 @@ class TestCLICollections(BaseCLITest):
             from resembl.core import collection_add_snippet
             from resembl.models import Snippet
 
-            s = Snippet.get_by_name(session, "test_snippet")
+            s = require_value(Snippet.get_by_name(session, "test_snippet"))
             collection_add_snippet(session, "group", s.checksum)
         result = self.run_command("collection show group")
         self.assertEqual(result.returncode, 0)
@@ -259,7 +271,7 @@ class TestCLICollections(BaseCLITest):
             collection_create(session, "target_col")
             from resembl.models import Snippet
 
-            s = Snippet.get_by_name(session, "test_snippet")
+            s = require_value(Snippet.get_by_name(session, "test_snippet"))
             checksum = s.checksum
         result = self.run_command(f"collection add target_col {checksum}")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -267,7 +279,9 @@ class TestCLICollections(BaseCLITest):
         with Session(self.engine) as session:
             from resembl.models import Snippet
 
-            self.assertEqual(Snippet.get_by_checksum(session, checksum).collection, "target_col")
+            self.assertEqual(
+                require_value(Snippet.get_by_checksum(session, checksum)).collection, "target_col"
+            )
 
     def test_collection_remove_snippet(self):
         """Removing a snippet from its collection via CLI."""
@@ -276,7 +290,7 @@ class TestCLICollections(BaseCLITest):
             from resembl.core import collection_add_snippet
             from resembl.models import Snippet
 
-            s = Snippet.get_by_name(session, "test_snippet")
+            s = require_value(Snippet.get_by_name(session, "test_snippet"))
             collection_add_snippet(session, "my_col", s.checksum)
             checksum = s.checksum
         result = self.run_command(f"collection remove {checksum}")
@@ -284,7 +298,7 @@ class TestCLICollections(BaseCLITest):
         with Session(self.engine) as session:
             from resembl.models import Snippet
 
-            self.assertIsNone(Snippet.get_by_checksum(session, checksum).collection)
+            self.assertIsNone(require_value(Snippet.get_by_checksum(session, checksum)).collection)
 
     def test_collection_list_quiet(self):
         """--quiet should suppress collection list output."""
@@ -374,7 +388,9 @@ class TestCLIMerge(BaseCLITest):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["added"], 1)
             with Session(self.engine) as session:
-                self.assertEqual(Snippet.get_by_name(session, "source_func").collection, "café")
+                self.assertEqual(
+                    require_value(Snippet.get_by_name(session, "source_func")).collection, "café"
+                )
         finally:
             os.unlink(source_path)
 
@@ -442,7 +458,9 @@ class TestCLIMerge(BaseCLITest):
             self.assertEqual((reply["added"], reply["skipped"]), (1, 0))
             with Session(self.engine) as session:
                 self.assertIsNone(session.get(Snippet, _PRE_4_CHECKSUM_PUSH_ESI))
-                self.assertEqual(session.get(Snippet, lexed[0]).name_list, ["legacy_routine"])
+                self.assertEqual(
+                    require_value(session.get(Snippet, lexed[0])).name_list, ["legacy_routine"]
+                )
         finally:
             os.unlink(source_path)
 
@@ -454,7 +472,7 @@ class TestCLIMerge(BaseCLITest):
 
         code = "push    esi\nmov     esi, dword [esp+0CH]\npop     esi\nret\n"
         with Session(self.engine) as session:
-            current = snippet_add(session, "local_routine", code).checksum
+            current = require_value(snippet_add(session, "local_routine", code)).checksum
         with self.engine.begin() as connection:
             connection.execute(
                 text("UPDATE snippet SET checksum = :new WHERE checksum = :old"),
@@ -466,7 +484,7 @@ class TestCLIMerge(BaseCLITest):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["added"], 0)
             with Session(self.engine) as session:
-                merged = session.get(Snippet, _PRE_4_CHECKSUM_PUSH_ESI)
+                merged = require_value(session.get(Snippet, _PRE_4_CHECKSUM_PUSH_ESI))
                 self.assertEqual(merged.name_list, ["local_routine", "legacy_routine"])
                 self.assertIsNone(session.get(Snippet, current))
         finally:
@@ -480,7 +498,7 @@ class TestCLIMerge(BaseCLITest):
         spaced, plain = "mov  eax,  2 ; set\nret", "mov eax, 2\nret"
         lexed = snippet_lex(plain)
         assert lexed is not None
-        self.assertEqual(snippet_lex(spaced)[0], lexed[0])
+        self.assertEqual(require_value(snippet_lex(spaced))[0], lexed[0])
         source_path = self._legacy_source_db(
             [("old_name", spaced, _PRE_4_CHECKSUM_MOV_EAX_2), ("new_name", plain, lexed[0])]
         )
@@ -489,7 +507,7 @@ class TestCLIMerge(BaseCLITest):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["added"], 1)
             with Session(self.engine) as session:
-                names = session.get(Snippet, lexed[0]).name_list
+                names = require_value(session.get(Snippet, lexed[0])).name_list
             self.assertEqual(sorted(names), ["new_name", "old_name"])
         finally:
             os.unlink(source_path)
@@ -569,7 +587,7 @@ class TestCLIVersion(BaseCLITest):
         with Session(self.engine) as session:
             from resembl.models import Snippet
 
-            s = Snippet.get_by_name(session, "test_snippet")
+            s = require_value(Snippet.get_by_name(session, "test_snippet"))
             checksum = s.checksum
         result = self.run_command(f"version {checksum}")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -582,7 +600,7 @@ class TestCLIVersion(BaseCLITest):
         with Session(self.engine) as session:
             from resembl.models import Snippet
 
-            checksum = Snippet.get_by_name(session, "test_snippet").checksum
+            checksum = require_value(Snippet.get_by_name(session, "test_snippet")).checksum
 
         table = self.run_command(f"version {checksum}")
         self.assertEqual(table.returncode, 0)
@@ -740,7 +758,7 @@ class TestCLIFormatFlag(BaseCLITest):
             from resembl.core import collection_add_snippet
             from resembl.models import Snippet
 
-            snippet = Snippet.get_by_name(session, "test_snippet")
+            snippet = require_value(Snippet.get_by_name(session, "test_snippet"))
             collection_add_snippet(session, "csv_col", snippet.checksum)
 
         result = self.run_command("--format csv collection show csv_col")
@@ -749,7 +767,7 @@ class TestCLIFormatFlag(BaseCLITest):
         rows = list(csv.DictReader(io.StringIO(result.stdout)))
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["collection"], "csv_col")
-        self.assertEqual(rows[0]["checksum"], snippet.checksum)
+        self.assertEqual(rows[0]["checksum"], require_value(snippet).checksum)
 
     def test_find_json(self):
         """find --format json should produce valid JSON with matches key."""
@@ -905,15 +923,18 @@ class TestCLIServeWarnings(BaseCLITest):
         self.assertNotIn("unauthenticated", result.stdout)
 
     def test_port_out_of_range_is_a_usage_error(self):
-        """An unbindable --port exits 2 with a clean message, not a traceback.
+        """A --port the find clients would not dial exits 2 before binding.
 
         ``bind()`` raises OverflowError for a port outside 0-65535, which is
         not an OSError: the command used to dump a rich traceback and exit 1.
+        A privileged port (1-1023) is refused too: both find clients dial only
+        1024-65535 (``resembl.paths.server_port_allowed``), so a server there
+        would never be used.
         """
-        for bad_port in ("-1", "99999"):
+        for bad_port in ("-1", "1", "80", "1023", "65536", "99999"):
             result = self.run_command(f"serve --port {bad_port}")
             self.assertEqual(result.returncode, 2, (bad_port, result.stdout, result.stderr))
-            self.assertIn("--port must be between 0 and 65535", result.stderr)
+            self.assertIn("--port must be 0 or between 1024 and 65535", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
             self.assertNotIn("Traceback", result.stdout)
 
@@ -926,7 +947,7 @@ class TestCLITagEdgeCases(BaseCLITest):
         with Session(self.engine) as session:
             from resembl.models import Snippet
 
-            s = Snippet.get_by_name(session, "test_snippet")
+            s = require_value(Snippet.get_by_name(session, "test_snippet"))
             checksum = s.checksum
         # First add
         result1 = self.run_command(f"tag add {checksum} 'crypto'")
@@ -938,7 +959,7 @@ class TestCLITagEdgeCases(BaseCLITest):
         with Session(self.engine) as session:
             from resembl.models import Snippet
 
-            stored = Snippet.get_by_name(session, "test_snippet")
+            stored = require_value(Snippet.get_by_name(session, "test_snippet"))
             self.assertEqual(stored.tag_list.count("crypto"), 1)
 
 
@@ -950,7 +971,7 @@ class TestCLIShowCommand(BaseCLITest):
         with Session(self.engine) as session:
             from resembl.models import Snippet
 
-            s = Snippet.get_by_name(session, "test_snippet")
+            s = require_value(Snippet.get_by_name(session, "test_snippet"))
             checksum = s.checksum
         result = self.run_command(f"show {checksum}")
         self.assertEqual(result.returncode, 0)
@@ -961,7 +982,7 @@ class TestCLIShowCommand(BaseCLITest):
         with Session(self.engine) as session:
             from resembl.models import Snippet
 
-            s = Snippet.get_by_name(session, "test_snippet")
+            s = require_value(Snippet.get_by_name(session, "test_snippet"))
             prefix = s.checksum[:8]
         result = self.run_command(f"show {prefix}")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -985,9 +1006,10 @@ class TestCLIShowCommand(BaseCLITest):
         from sqlmodel import Session, text
 
         with Session(self.engine) as session:
-            row = session.exec(text("SELECT checksum FROM snippet LIMIT 1")).one()
+            row = OrmSession.execute(session, text("SELECT checksum FROM snippet LIMIT 1")).one()
             checksum = row[0]
-            session.execute(
+            OrmSession.execute(
+                session,
                 text("UPDATE snippet SET minhash = :m WHERE checksum = :c"),
                 {"m": b"corrupt-blob", "c": checksum},
             )
@@ -1029,23 +1051,67 @@ class TestImportJobs(BaseCLITest):
     def test_parallel_import_preserves_submission_order(self):
         """Pool results land in file order even when workers finish reversed.
 
-        Earlier files are far larger, so workers finish them last;
-        rows must still be written in sorted-file order (the documented
-        replay contract), which a completion-order consumer would break.
-        Jobs are forced to 4 so the pool path runs.  Spawn workers
-        re-import the module, so graded file sizes (not a parent-process
-        patch) create the reversed completion order.
+        The pool and its ``wait`` are replaced so each round finishes exactly
+        one pending file, the latest submitted: s5 completes first and s0
+        last, every run. Rows must still be written in sorted-file order (the
+        documented replay contract), which a consumer that yields each
+        finished batch would break. Jobs are forced to 4 so the pool path runs.
         """
-        import json
+        from collections.abc import Callable, Collection
+        from concurrent.futures import FIRST_COMPLETED, Future
+        from typing import Self
+
+        class _Pool:
+            """Holds submitted work until ``wait_reversed`` finishes it."""
+
+            def __init__(self) -> None:
+                self.pending: list[
+                    tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
+                ] = []
+
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(
+                self, fn: Callable[[tuple[str, int, int]], object], arg: tuple[str, int, int]
+            ) -> Future:
+                future: Future = Future()
+                self.pending.append((future, fn, arg))
+                return future
+
+        pools: list[_Pool] = []
+        finished: list[str] = []
+
+        def make_pool(*_args: object, **_kwargs: object) -> _Pool:
+            pools.append(_Pool())
+            return pools[-1]
+
+        def wait_reversed(
+            futures: Collection[Future], return_when: str
+        ) -> tuple[set[Future], set[Future]]:
+            self.assertEqual(return_when, FIRST_COMPLETED)
+            self.assertEqual(len(pools), 1)
+            waiting = [entry for entry in pools[0].pending if entry[0] in futures]
+            future, fn, arg = [entry for entry in waiting if not entry[0].done()][-1]
+            future.set_result(fn(arg))
+            finished.append(os.path.basename(arg[0]))
+            done = {entry[0] for entry in waiting if entry[0].done()}
+            return done, {entry[0] for entry in waiting} - done
 
         with tempfile.TemporaryDirectory() as import_dir:
             for i in range(6):
-                # s0 largest (finishes last), s5 smallest (finishes first).
-                body = "\n".join(f"MOV R{j}, {j}" for j in range((6 - i) * 4000)) + "\nRET"
                 with open(os.path.join(import_dir, f"s{i}.asm"), "w", encoding="utf-8") as f:
-                    f.write(body)
+                    f.write(f"MOV EAX, {i}\nRET")
 
-            result = self.run_command(f"--format json import --force --jobs 4 {import_dir}")
+            with (
+                patch("resembl.cli.ProcessPoolExecutor", make_pool),
+                patch("resembl.cli.wait", wait_reversed),
+            ):
+                result = self.run_command(f"--format json import --force --jobs 4 {import_dir}")
+            self.assertEqual(finished, [f"s{i}.asm" for i in reversed(range(6))])
             self.assertEqual(result.returncode, 0, result.stderr)
             data = json.loads(result.stdout)
             self.assertEqual(data["num_imported"], 6)
@@ -1054,7 +1120,9 @@ class TestImportJobs(BaseCLITest):
             from sqlmodel import text as _text
 
             with _Session(self.engine) as session:
-                rows = session.exec(_text("SELECT names FROM snippet ORDER BY rowid")).all()
+                rows = OrmSession.execute(
+                    session, _text("SELECT names FROM snippet ORDER BY rowid")
+                ).all()
             names = [
                 json.loads(row[0])[0] for row in rows if json.loads(row[0])[0] != "test_snippet"
             ]
@@ -1078,7 +1146,7 @@ class TestCLIServeLifecycle(BaseCLITest):
     def _serve_env(self, cache_dir):
         return {
             **os.environ,
-            "PYTHONPATH": os.path.join(os.getcwd(), "."),
+            "PYTHONPATH": REPO_ROOT,
             "DATABASE_URL": f"sqlite:///{self.db_name}",
             "RESEMBL_CACHE_DIR": cache_dir,
         }
@@ -1314,7 +1382,8 @@ class TestServerFallback(unittest.TestCase):
         depth = sys.getrecursionlimit() * 2
         body = b'{"matches":' + b"[" * depth + b"0" + b"]" * depth + b"}"
         decoder = json.JSONDecoder()
-        decoder.scan_once = json.scanner.py_make_scanner(decoder)
+        make_scanner = getattr(json.scanner, "py_make_scanner")  # noqa: B009
+        setattr(decoder, "scan_once", make_scanner(decoder))  # noqa: B010
         for path, request_body in (
             ("/find", {"query": "ret"}),
             ("/find-batch", {"queries": ["ret"]}),

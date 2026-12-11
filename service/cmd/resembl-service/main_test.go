@@ -81,21 +81,33 @@ func TestNewServerRejectsBadConfiguration(t *testing.T) {
 func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 	// -version must name the build mode without needing custody, a
 	// token or an engine: a timing from a -race build must not be
-	// read as the shipped mode. Exercised through the built binary so
-	// the shipped entry point, not a helper, is what is asserted.
-	bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
-	for _, arg := range []string{"-version", "--version"} {
-		out, err := exec.Command(bin, arg).CombinedOutput()
-		if err != nil {
-			t.Fatalf("%s: %v\n%s", arg, err, out)
+	// read as the shipped mode, and neither may one from a build with
+	// optimizations or inlining off. Exercised through the built binary
+	// so the shipped entry point, not a helper, is what is asserted.
+	for name, build := range map[string]struct {
+		flags []string
+		mode  string
+	}{
+		"plain":       {nil, "optimized (shipped mode"},
+		"unoptimized": {[]string{"-gcflags=all=-N -l"}, "unoptimized (-gcflags all=-N -l"},
+	} {
+		bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
+		command := exec.Command("go", append(append([]string{"build"}, build.flags...), "-o", bin, ".")...)
+		command.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local")
+		if out, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("%s: go build: %v\n%s", name, err, out)
 		}
-		if !strings.Contains(string(out), "resembl-service build: go ") {
-			t.Fatalf("%s: output does not name the build mode: %q", arg, out)
+		for _, arg := range []string{"-version", "--version"} {
+			out, err := exec.Command(bin, arg).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s %s: %v\n%s", name, arg, err, out)
+			}
+			if !strings.Contains(string(out), "resembl-service build: go ") {
+				t.Fatalf("%s %s: output does not name the build: %q", name, arg, out)
+			}
+			if !strings.Contains(string(out), build.mode) {
+				t.Fatalf("%s %s: output does not name mode %q: %q", name, arg, build.mode, out)
+			}
 		}
 	}
 }

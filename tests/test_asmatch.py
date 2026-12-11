@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from rapidfuzz import fuzz
+from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.pool import QueuePool
 from sqlmodel import Session, SQLModel, create_engine, select, text
 
@@ -45,6 +46,7 @@ from resembl.models import (
     minhash_jaccard_batch,
     minhash_pack,
 )
+from tests import require_value
 from tests.lock_probe import ReachedLock
 
 # Use an in-memory SQLite database for testing
@@ -74,7 +76,7 @@ class TestResembl(unittest.TestCase):
         snippet_add(self.session, name, code)
 
         retrieved = snippet_get(self.session, checksum)
-        self.assertIsNotNone(retrieved)
+        assert retrieved is not None
         self.assertIn(name, retrieved.name_list)
         self.assertEqual(retrieved.code, code)
         self.assertEqual(retrieved.checksum, checksum)
@@ -155,11 +157,11 @@ class TestResembl(unittest.TestCase):
         # IsNotNone alone would pass if the rows stored truncated or
         # mangled code under the right checksum; pin the round-trip.
         big = snippet_get(self.session, checksum_large)
-        self.assertIsNotNone(big)
+        assert big is not None
         self.assertEqual(big.code, large_code)
         self.assertEqual(big.name_list, ["big"])
         uni = snippet_get(self.session, checksum_unicode)
-        self.assertIsNotNone(uni)
+        assert uni is not None
         self.assertEqual(uni.code, unicode_code)
         self.assertEqual(uni.name_list, ["unicode"])
 
@@ -225,7 +227,7 @@ class TestResembl(unittest.TestCase):
 
     def test_minhash_jaccard_batch_permutation_mismatch(self):
         """Batch jaccard rejects candidates with a different permutation count."""
-        from datasketch import MinHash
+        from resembl.minhash import MinHash
 
         small = MinHash(num_perm=64)
         small.update(b"x")
@@ -429,7 +431,9 @@ class TestDBCoreFunctions(_IsolatedDBTest):
         worker.join(timeout=30)
         self.assertEqual(errors, [])
         # The index really was wiped, once the rebuild slot was free.
-        self.assertEqual(session.execute(text("SELECT COUNT(*) FROM lsh_bucket")).one()[0], 0)
+        self.assertEqual(
+            OrmSession.execute(session, text("SELECT COUNT(*) FROM lsh_bucket")).one()[0], 0
+        )
 
     def test_db_clean_waits_across_engines_of_the_same_file(self):
         """Two engines over one SQLite file must share the rebuild fence."""
@@ -483,7 +487,10 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                             self.assertEqual(errors, [])
                             self.assertTrue(results[0]["vacuum_success"])
                             self.assertEqual(
-                                session.execute(text("SELECT COUNT(*) FROM lsh_bucket")).scalar(), 0
+                                OrmSession.execute(
+                                    session, text("SELECT COUNT(*) FROM lsh_bucket")
+                                ).scalar(),
+                                0,
                             )
                             self.assertFalse(
                                 finished_while_locked,
@@ -537,10 +544,10 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                                 candidates, _matches = snippet_find_matches(seed, "MOV EAX, 1\nRET")
                                 self.assertGreater(candidates, 0)
                         with Session(builder) as session:
-                            before = session.execute(
-                                text("SELECT COUNT(*) FROM lsh_bucket")
+                            before = OrmSession.execute(
+                                session, text("SELECT COUNT(*) FROM lsh_bucket")
                             ).scalar()
-                            self.assertGreater(before, 0)
+                            self.assertGreater(require_value(before), 0)
                             session.rollback()
                             with index_build_lock(session):
                                 worker = threading.Thread(
@@ -551,8 +558,8 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                                 worker.start()
                                 self.assertTrue(started.wait(timeout=5))
                                 finished_inside = cleaned.wait(timeout=2 if shared_memory else 30)
-                                protected = session.execute(
-                                    text("SELECT COUNT(*) FROM lsh_bucket")
+                                protected = OrmSession.execute(
+                                    session, text("SELECT COUNT(*) FROM lsh_bucket")
                                 ).scalar()
                                 session.rollback()
                             worker.join(timeout=30)
@@ -563,7 +570,10 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                             self.assertEqual(protected, before)
                         with Session(cleaner) as session:
                             self.assertEqual(
-                                session.execute(text("SELECT COUNT(*) FROM lsh_bucket")).scalar(), 0
+                                OrmSession.execute(
+                                    session, text("SELECT COUNT(*) FROM lsh_bucket")
+                                ).scalar(),
+                                0,
                             )
                     finally:
                         cleaner.dispose()
@@ -586,24 +596,24 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
     def test_snippet_name_add(self):
         """Test adding a name to a snippet."""
         snippet = snippet_add(self.session, "test", "MOV EAX, 1")
-        self.assertIsNotNone(snippet)
+        assert snippet is not None
         snippet_name_add(self.session, snippet.checksum, "new_name")
-        retrieved = snippet_get(self.session, snippet.checksum)
+        retrieved = require_value(snippet_get(self.session, snippet.checksum))
         self.assertIn("new_name", retrieved.name_list)
 
     def test_snippet_name_remove(self):
         """Test removing a name from a snippet."""
         snippet = snippet_add(self.session, "test", "MOV EAX, 1")
-        self.assertIsNotNone(snippet)
+        assert snippet is not None
         snippet_add(self.session, "test2", "MOV EAX, 1")
         snippet_name_remove(self.session, snippet.checksum, "test")
-        retrieved = snippet_get(self.session, snippet.checksum)
+        retrieved = require_value(snippet_get(self.session, snippet.checksum))
         self.assertNotIn("test", retrieved.name_list)
 
     def test_snippet_delete(self):
         """Test deleting a snippet."""
         snippet = snippet_add(self.session, "test", "MOV EAX, 1")
-        self.assertIsNotNone(snippet)
+        assert snippet is not None
         snippet_delete(self.session, snippet.checksum)
         retrieved = snippet_get(self.session, snippet.checksum)
         self.assertIsNone(retrieved)
@@ -619,8 +629,8 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
         """
         s1 = snippet_add(self.session, "s1", "MOV EAX, 1")
         s2 = snippet_add(self.session, "s2", "MOV EAX, 2")
-        self.assertIsNotNone(s1)
-        self.assertIsNotNone(s2)
+        assert s1 is not None
+        assert s2 is not None
         result = snippet_compare(self.session, s1.checksum, s2.checksum)
         self.assertIsNotNone(result)
         assert result is not None  # narrow for the type checker
@@ -679,7 +689,9 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
 
         collection_create(self.session, "col")
         for i in range(50):
-            checksum = snippet_add(self.session, f"in_{i}", f"MOV R{ i }, {i}").checksum
+            checksum = require_value(
+                snippet_add(self.session, f"in_{i}", f"MOV R{ i }, {i}")
+            ).checksum
             collection_add_snippet(self.session, "col", checksum)
         for i in range(20):
             snippet_add(self.session, f"out_{i}", f"XOR R{i}, {i}")
@@ -713,16 +725,33 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
         # type-only assertion.
         self.assertEqual(similarity, 1.0)
 
-    def test_random_snippet_rows_samples_distinctly(self):
-        """Keyset random sampling returns distinct rows and wraps around."""
+    def test_random_snippet_rows_returns_the_run_at_the_key(self):
+        """A sample is the checksum-ordered run from the first key >= the drawn key, wrapping."""
         for i in range(500):
             snippet_add(self.session, f"r{i}", f"MOV EAX, {i}")
-        rows = _random_snippet_rows(self.session, 100)
-        self.assertEqual(len(rows), 100)
-        self.assertEqual(len({s.checksum for s in rows}), 100)  # distinct
-        rows2 = _random_snippet_rows(self.session, 100)
-        # Two draws of 100 from 500 differ (a full collision is impossible).
-        self.assertNotEqual({s.checksum for s in rows}, {s.checksum for s in rows2})
+        keys = list(self.session.exec(select(Snippet.checksum).order_by(Snippet.checksum)).all())
+        drawn = [
+            keys[200],
+            # Any key in the gap after keys[199] starts the same run, so two
+            # unseeded draws repeat a sample whenever they share a gap.
+            f"{int(keys[199], 16) + 1:064x}",
+            keys[201],
+            keys[450],
+            "f" * 64,  # past the highest checksum
+            keys[450],
+        ]
+        with patch("resembl.diagnostics._sample_key", side_effect=drawn):
+            samples = [
+                [s.checksum for s in _random_snippet_rows(self.session, limit)]
+                for limit in (100, 100, 100, 100, 100, 600)
+            ]
+        self.assertEqual(samples[0], keys[200:300])
+        self.assertEqual(samples[1], keys[200:300])
+        self.assertEqual(samples[2], keys[201:301])
+        self.assertEqual(samples[3], keys[450:] + keys[:50])
+        self.assertEqual(samples[4], keys[:100])
+        # A limit above the row count returns every row once.
+        self.assertEqual(samples[5], keys[450:] + keys[:450])
 
     def test_snippet_name_add_nonexistent_snippet(self):
         """Test adding a name to a non-existent snippet."""
@@ -732,9 +761,9 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
     def test_snippet_name_add_existing_name(self):
         """Adding a name that already exists is a no-op, like tag add."""
         snippet = snippet_add(self.session, "test", "MOV EAX, 1")
-        self.assertIsNotNone(snippet)
+        assert snippet is not None
         result = snippet_name_add(self.session, snippet.checksum, "test")
-        self.assertIsNotNone(result)
+        assert result is not None
         self.assertEqual(result.name_list, ["test"])
 
     def test_snippet_name_remove_nonexistent_snippet(self):
@@ -745,15 +774,15 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
     def test_snippet_name_remove_nonexistent_name(self):
         """Test removing a name that does not exist: already in the end state."""
         snippet = snippet_add(self.session, "test", "MOV EAX, 1")
-        self.assertIsNotNone(snippet)
+        assert snippet is not None
         result = snippet_name_remove(self.session, snippet.checksum, "nonexistent")
-        self.assertIsNotNone(result)
+        assert result is not None
         self.assertEqual(result.name_list, ["test"])
 
     def test_snippet_name_remove_last_name(self):
         """Test that the last name cannot be removed from a snippet."""
         snippet = snippet_add(self.session, "test", "MOV EAX, 1")
-        self.assertIsNotNone(snippet)
+        assert snippet is not None
         result = snippet_name_remove(self.session, snippet.checksum, "test")
         self.assertIsNone(result)
 
@@ -765,7 +794,7 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
     def test_snippet_compare_nonexistent_snippet(self):
         """Test comparing a non-existent snippet."""
         s1 = snippet_add(self.session, "s1", "MOV EAX, 1")
-        self.assertIsNotNone(s1)
+        assert s1 is not None
         result = snippet_compare(self.session, s1.checksum, "nonexistent")
         self.assertIsNone(result)
 

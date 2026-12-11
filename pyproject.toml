@@ -1,6 +1,6 @@
 [project]
 name = "resembl"
-version = "6.0.0"
+version = "7.0.1"
 description = "Assembly Code Similarity Search (resembl)"
 authors = [{ name = "Marcel Wysocki" }]
 # SPDX expression, not free text: "GPLv3" is not an SPDX id, so indexers and
@@ -59,7 +59,7 @@ repository = "https://github.com/maci0/resembl"
 [project.optional-dependencies]
 dev = [
     "pytest>=9.2.0",
-    "mypy>=2.4.1",
+    "ty==1.3.0",
     "ruff>=0.17.4",
     "black>=26.10.1",
     "pre-commit>=4.7.0",
@@ -159,7 +159,7 @@ enable = [
 ]
 # Pylint is the defect gate (error-level checks stay on). The messages below
 # are disabled with cause: they conflict with deliberate project conventions
-# or duplicate checks owned by ruff/mypy. Revisit when the underlying cause
+# or duplicate checks owned by ruff/ty. Revisit when the underlying cause
 # changes; do not extend this list to silence a one-off (use an inline,
 # scoped `# pylint: disable=<msg>` instead).
 # A repo-wide disable that only one directory needs belongs in that
@@ -287,53 +287,16 @@ extend-immutable-calls = ["typer.Argument", "typer.Option"]
 [tool.ruff.lint.isort]
 known-first-party = ["resembl"]
 
-[tool.mypy]
-python_version = "3.14"
-files = ["resembl", "tests", "fuzzers", "benchmarks"]
-ignore_missing_imports = true
-# Strict flags the whole tree (package + tests) already passes.
-no_implicit_optional = true
-warn_redundant_casts = true
-warn_unused_ignores = true
-warn_unused_configs = true
-strict_equality = true
-warn_unreachable = true
-# A function whose declared return type is not `None` that can still fall off
-# its end returns None at runtime; the whole tree already passes this.
-warn_no_return = true
-disallow_subclassing_any = true
-# bytes stays bytes: passing a bytearray/memoryview where bytes is declared is
-# a type error, not a silent copy.
-strict_bytes = true
-extra_checks = true
-# Extra error codes the whole tree passes; each catches a defect class:
-# unscoped (bare) suppressions, tautological expressions, always-truthy
-# assertions on bool-typed objects.
-enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+[tool.ty.environment]
+python-version = "3.14"
+python-platform = "all"
 
-# Ratchet: the library package must stay fully annotated; tests remain gradual.
-# The pattern is listed twice on purpose: mypy reads `resembl.*` as the
-# submodules of the package and does not match the package module itself, so
-# `resembl/__init__.py` (the `__all__` and the PEP 562 `__getattr__` every
-# consumer's `from resembl import X` goes through) would otherwise be the one
-# module in the package held to no annotation rule at all.
-[[tool.mypy.overrides]]
-module = ["resembl", "resembl.*"]
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-disallow_untyped_globals = true
-disallow_untyped_decorators = true
-# The package is fully annotated, so these strict flags hold there even
-# though tests/fuzzers (gradual typing) do not pass them yet.
-disallow_untyped_calls = true
-check_untyped_defs = true
-warn_return_any = true
+[tool.ty.src]
+include = ["resembl", "tests", "fuzzers", "benchmarks"]
 
-# numpy is type-checked through its shipped stubs.  An earlier
-# `follow_imports = "skip"` override for `numpy.*` was needed while the check
-# target was Python 3.11, which could not parse the PEP 695 syntax those stubs
-# use; the target is 3.14 and the stubs parse, so the override is gone and
-# resembl.minhash is checked against real numpy types instead of `Any`.
+[tool.ty.analysis]
+# The fuzzing runtime is optional on the regular test and lint lanes.
+allowed-unresolved-imports = ["atheris"]
 
 [tool.pytest.ini_options]
 # --benchmark-disable keeps the microbenchmarks out of the plain gate

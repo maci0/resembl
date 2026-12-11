@@ -22,6 +22,7 @@ from unittest import mock
 from sqlmodel import Session, SQLModel, create_engine
 
 from resembl.core import db_backup, db_restore, db_verify_backup, snippet_add, snippet_name_add
+from tests import require_value
 from tests.test_collections_merge import BaseDBTest
 
 
@@ -357,7 +358,7 @@ class TestDbBackup(FileDBTest):
         backup_dir = os.path.join(self._tmpdir.name, "backups")
         original_localtime = time.localtime
 
-        def located_localtime(epoch=None):
+        def located_localtime(epoch=None, /) -> time.struct_time:
             if epoch is None:
                 epoch = time.time()
             return time.gmtime(epoch - 14400)
@@ -366,7 +367,7 @@ class TestDbBackup(FileDBTest):
         # the test does not depend on wall-clock timing (the old ±60s window
         # was flaky under CI load and second-boundary straddles).
         pinned_epoch = calendar.timegm((2024, 6, 1, 12, 0, 0, 0, 0, 0))
-        time.localtime = located_localtime
+        setattr(time, "localtime", located_localtime)  # noqa: B010
         try:
             with mock.patch.dict(
                 os.environ,
@@ -555,7 +556,7 @@ class TestDbBackup(FileDBTest):
 
     def test_backup_after_a_metadata_change_writes_a_new_file(self):
         """An alias/tag change is a content change: the old backup is stale."""
-        snippet = snippet_add(self.session, "foo", "mov eax, 1\nret")
+        snippet = require_value(snippet_add(self.session, "foo", "mov eax, 1\nret"))
         backup_dir = os.path.join(self._tmpdir.name, "backups")
         first = db_backup(self.session, backup_dir, keep=7)
         snippet_name_add(self.session, snippet.checksum, "alias")

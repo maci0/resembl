@@ -30,7 +30,7 @@ import sys
 import threading
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,7 +38,7 @@ from typing import Any, cast
 
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
-from sqlmodel import Session
+from sqlmodel import Session, col
 
 from .cache import lsh_index_build
 from .clock import monotonic_now
@@ -198,7 +198,7 @@ _INFLIGHT_LOCK = threading.Lock()
 
 
 @contextmanager
-def _inflight(key: tuple) -> Iterator[None]:
+def _inflight(key: tuple) -> Generator[None]:
     """Hold *key*'s compute lock, joining any thread already computing it.
 
     The wait is also why the caller re-reads the database version once it
@@ -786,10 +786,17 @@ _MAX_BODY_BYTES = 8 * 1024 * 1024
 MAX_BATCH_QUERIES = 1000
 
 #: Largest ``/score`` ``source`` or candidate, in UTF-8 bytes.  The text ratio
-#: is quadratic in length (two 80,000-line listings took 15.6 s of CPU in one
-#: handler thread, which goes on after the caller gives up), so the bound is
-#: on each text, not only on the body.  Public for callers that split input.
-MAX_SCORE_TEXT_BYTES = 1024 * 1024
+#: is quadratic in length and its handler thread goes on after the caller gives
+#: up, so the bound is on each text, not only on the body.  At this size one pair
+#: is :data:`MAX_SCORE_WORK`.  Public for callers that split input.
+MAX_SCORE_TEXT_BYTES = 256 * 1024
+
+#: Largest ``/score`` request work: ``source`` UTF-8 bytes times the candidates'
+#: total UTF-8 bytes.  ``fuzz.ratio`` CPU is proportional to that product, about
+#: 0.024 s per 2**30 on the 2026-12-09 probe (two listings that differ on every
+#: line), so a request at the bound is about 1.5 s of CPU; a 1 MiB pair was 25 s.
+#: Public for callers that split candidates across requests.
+MAX_SCORE_WORK = 1 << 36
 
 #: Largest ``top_n`` one request may ask for.  Every other find parameter is
 #: range-checked, and without this one ``POST /find`` answers the whole corpus:
@@ -1021,12 +1028,21 @@ def _score_payload(body: dict, params: ResemblConfig) -> dict:
     if _has_lone_surrogate(source):
         raise BadRequestError("source input is not valid UTF-8")
     candidates = _texts_field(body, "candidates")
+    sizes = []
     for field, text in (
         ("source", source),
         *((f"candidates[{i}]", c) for i, c in enumerate(candidates)),
     ):
-        if len(text.encode("utf-8")) > MAX_SCORE_TEXT_BYTES:
+        size = len(text.encode("utf-8"))
+        if size > MAX_SCORE_TEXT_BYTES:
             raise BadRequestError(f"{field} must be at most {MAX_SCORE_TEXT_BYTES} UTF-8 bytes")
+        sizes.append(size)
+    work = sizes[0] * sum(sizes[1:])
+    if work > MAX_SCORE_WORK:
+        raise BadRequestError(
+            f"source bytes times total candidate bytes is {work}, over {MAX_SCORE_WORK}:"
+            " split the candidates across requests"
+        )
     floor = body.get("jaccard_floor")
     if floor is None:
         floor = 0.0
@@ -1379,7 +1395,7 @@ class _FindHandler(BaseHTTPRequestHandler):
         """
         if not self._in_flight:
             self._in_flight = True
-            self.server.request_started()  # type: ignore[attr-defined]
+            cast("_FindServer", self.server).request_started()
         if not super().parse_request():
             return False
         # HTTP/0.9 supplies an empty mapping, with no framing fields to inspect.
@@ -1428,7 +1444,7 @@ class _FindHandler(BaseHTTPRequestHandler):
                     self.close_connection = True
         finally:
             if self._in_flight:
-                self.server.request_finished()  # type: ignore[attr-defined]
+                cast("_FindServer", self.server).request_finished()
 
     def _drain_body(self) -> bool:
         """Read and discard an unread request body; False if none remains.
@@ -1556,13 +1572,13 @@ class _FindHandler(BaseHTTPRequestHandler):
         ``serve()`` calls in one process must never retarget an older,
         still-serving server's handler threads to the newer engine.
         """
-        return self.server.engine  # type: ignore[attr-defined]
+        return cast("_FindServer", self.server).engine
 
     @property
     def find_defaults(self) -> ResemblConfig:
         """This server's configured find defaults (see :func:`serve`)."""
         # Lives on the server instance, like ``engine`` above.
-        return cast("ResemblConfig", self.server.find_defaults)  # type: ignore[attr-defined]
+        return cast("_FindServer", self.server).find_defaults
 
     def _read_body(self) -> dict | None:
         """Read and parse the JSON request body; None if malformed.
@@ -1625,7 +1641,7 @@ class _FindHandler(BaseHTTPRequestHandler):
         but the names the server answers to closes that path.  A non-loopback
         bind is unrestricted (see :func:`_loopback_allowed_hosts`).
         """
-        allowed = self.server.allowed_hosts  # type: ignore[attr-defined]
+        allowed = cast("_FindServer", self.server).allowed_hosts
         if not allowed:
             return True
         return ascii_fold_lower((self.headers.get("Host") or "").strip()) in allowed
@@ -1800,7 +1816,9 @@ class _FindHandler(BaseHTTPRequestHandler):
             return
         if self.route == "/runtime-generation":
             if not self._stateless_refused():
-                self._respond(200, {"generation": self.server.runtime_generation})  # type: ignore[attr-defined]
+                self._respond(
+                    200, {"generation": cast("_FindServer", self.server).runtime_generation}
+                )
             return
         if self.route == "/scheme":
             self._handle_computed(_scheme_get_payload, {})
@@ -1949,7 +1967,7 @@ class _FindHandler(BaseHTTPRequestHandler):
         if (
             not isinstance(artifact, str)
             or not manifest_path
-            or generation != self.server.runtime_generation  # type: ignore[attr-defined]
+            or generation != cast("_FindServer", self.server).runtime_generation
         ):
             self._respond(503, {"error": "runtime identity unavailable"})
             return
@@ -2643,7 +2661,7 @@ def serve(
                 from .models import Snippet
 
                 num_snippets = session.exec(
-                    select(func.count(Snippet.checksum))  # type: ignore[arg-type]
+                    select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
                 ).one()
                 reindex_result = db_reindex(
                     session,

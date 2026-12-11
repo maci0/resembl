@@ -31,6 +31,7 @@ import operator
 import os
 import signal
 import sys
+import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from datetime import UTC, tzinfo
@@ -106,6 +107,8 @@ from .lsh import banding_params, lsh_meta_get, lsh_meta_matches
 from .paths import (
     _ASCII_LOWER_TABLE,
     LOG_LEVEL_ENV_VAR,
+    SERVER_PORT_MAX,
+    SERVER_PORT_MIN,
     ascii_fold_lower,
     cache_dir_get,
     console_utf8_reconfigure,
@@ -115,6 +118,7 @@ from .paths import (
     port_file_cleanup,
     serve_allow_unauthenticated_get,
     serve_token_get,
+    server_port_allowed,
     server_port_path,
     terminal_text_clean,
 )
@@ -246,7 +250,7 @@ def _install_click_error_hook() -> None:
     # Patch the function in its module so that path also emits the envelope.
     import typer.rich_utils
 
-    typer.rich_utils.rich_format_error = _rich_format_error
+    setattr(typer.rich_utils, "rich_format_error", _rich_format_error)  # noqa: B010
 
 
 def _install_hooks() -> None:
@@ -672,10 +676,7 @@ def _server_request(path: str, body: dict, timeout: float) -> dict | None:
             port = int(f.read().strip())
     except OSError, ValueError:
         return None
-    # Same ephemeral-range guard as the standalone client (find_client.py):
-    # a planted port file must not steer the query to a privileged local
-    # service (22, 3306, 6379) — treat it as no server and fall back.
-    if not 1024 <= port <= 65535:
+    if not server_port_allowed(port):
         return None
 
     request = urllib.request.Request(
@@ -886,7 +887,7 @@ def serve(
     host: str = typer.Option(
         "127.0.0.1", "--host", help="Interface to bind (default: loopback only)."
     ),
-    port: int = typer.Option(0, "--port", help="Port to bind (0 = auto-assign)."),
+    port: int = typer.Option(0, "--port", help="Port to bind: 0 (auto-assign) or 1024-65535."),
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Log every served request (DEBUG)."
     ),
@@ -920,8 +921,14 @@ def serve(
     and ``RESEMBL_SERVE_TOKEN`` (environment only) makes it require a bearer
     token.
     """
-    if not 0 <= port <= 65535:
-        err_console.print(f"[red]Error:[/red] --port must be between 0 and 65535 (got {port}).")
+    port_refusal = (
+        f"[red]Error:[/red] --port must be 0 or between {SERVER_PORT_MIN} and"
+        f" {SERVER_PORT_MAX} (got {port})."
+    )
+    # The find clients dial only server_port_allowed ports; a server bound
+    # elsewhere would never be used.
+    if port != 0 and not server_port_allowed(port):
+        err_console.print(port_refusal)
         raise typer.Exit(code=USAGE_ERROR)
     from .server import serve as serve_start
     from .server import serve_token_check
@@ -1009,7 +1016,7 @@ def serve(
         # ("bind(): port must be 0-65535"), not OSError.  The range check
         # above rejects it first; keep this as a safety net so a future
         # caller that bypasses it still gets a clean usage error.
-        err_console.print(f"[red]Error:[/red] --port must be between 0 and 65535 (got {port}).")
+        err_console.print(port_refusal)
         raise typer.Exit(code=USAGE_ERROR) from None
     except OSError as e:
         # e.g. --port already in use by another process.
@@ -1022,33 +1029,39 @@ def serve(
 
     # Service managers (systemd, Docker stop, kill) send SIGTERM, whose
     # default disposition kills the process without running the atexit
-    # cleanup — leaving a stale port file behind.  Turn SIGTERM into a
-    # KeyboardInterrupt so the normal shutdown path runs (server close +
-    # port-file removal); the thin client tolerates a stale file, but a
-    # clean lifecycle keeps the cache dir tidy across restarts.
-    def _handle_sigterm(signum: int, frame: object) -> None:
-        raise KeyboardInterrupt
+    # cleanup — leaving a stale port file behind.  The first stop asks
+    # serve_forever to return between requests; it must not raise in the
+    # accept loop: socketserver closes the connection when anything is raised
+    # inside process_request, including one a handler thread already owns, so
+    # that request would get no answer.  A second stop raises to end the drain.
+    stop_requested = threading.Event()
 
-    signal.signal(signal.SIGTERM, _handle_sigterm)
+    def _handle_stop(_signum: int, _frame: object) -> None:
+        if stop_requested.is_set():
+            raise KeyboardInterrupt
+        stop_requested.set()
+        # shutdown() waits for serve_forever to return, which runs on this thread.
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
     # Windows has no SIGTERM.  What a service manager sends there is
     # CTRL_BREAK_EVENT, which arrives as SIGBREAK, and its default disposition
     # ends the process without running the shutdown above — the same stale port
     # file this handler exists to prevent.  SIGBREAK is the Windows spelling of
     # the same request, so it takes the same handler.
     if hasattr(signal, "SIGBREAK"):
-        signal.signal(signal.SIGBREAK, _handle_sigterm)
+        signal.signal(signal.SIGBREAK, _handle_stop)
 
     try:
         httpd.serve_forever()
+        if not httpd.drain(SERVE_DRAIN_SECONDS):
+            err_console.print(
+                f"[yellow]Warning:[/yellow] requests still running after "
+                f"{SERVE_DRAIN_SECONDS}s were cut off at shutdown."
+            )
     except KeyboardInterrupt:
-        try:
-            if not httpd.drain(SERVE_DRAIN_SECONDS):
-                err_console.print(
-                    f"[yellow]Warning:[/yellow] requests still running after "
-                    f"{SERVE_DRAIN_SECONDS}s were cut off at shutdown."
-                )
-        except KeyboardInterrupt:
-            pass  # a second stop signal ends the drain
+        pass  # a second stop signal ends serving or the drain at once
     finally:
         httpd.server_close()
 
@@ -1190,14 +1203,14 @@ def _resolve_checksum(prefix: str) -> str | None:
     # real number without pulling every match through the ORM (a 1-char
     # prefix used to materialize the whole matching set in memory just to
     # print its size).
-    from sqlmodel import func
+    from sqlmodel import col, func
 
     # Checksums are hex, so a legitimate prefix never contains SQL LIKE
     # metacharacters — escape them so garbage input ("%", "_") is matched
     # literally and reports "no snippet found" instead of silently resolving
     # to (and e.g. deleting) an arbitrary wildcard-matched snippet.
     escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    like_expr = SnippetModel.checksum.like(f"{escaped}%", escape="\\")  # type: ignore[attr-defined]
+    like_expr = col(SnippetModel.checksum).like(f"{escaped}%", escape="\\")
     candidate_checksums: Sequence[str] = state.session.exec(
         select(SnippetModel.checksum).where(like_expr).limit(2)
     ).all()
@@ -1207,7 +1220,7 @@ def _resolve_checksum(prefix: str) -> str | None:
         return None
     if len(candidate_checksums) > 1:
         total = state.session.exec(
-            select(func.count(SnippetModel.checksum)).where(like_expr)  # type: ignore[arg-type]
+            select(func.count(col(SnippetModel.checksum))).where(like_expr)
         ).one()
         err_console.print(
             f"[red]Error:[/red] Ambiguous prefix '{_display(prefix)}' matches {total} snippets."
@@ -1317,12 +1330,12 @@ def app_callback(
         command = ctx.command
         original_mode = getattr(command, "rich_markup_mode", None)
         if original_mode is not None:
-            command.rich_markup_mode = None  # type: ignore[attr-defined]
+            setattr(command, "rich_markup_mode", None)  # noqa: B010
         try:
             help_text = ctx.get_help()
         finally:
             if original_mode is not None:
-                command.rich_markup_mode = original_mode  # type: ignore[attr-defined]
+                setattr(command, "rich_markup_mode", original_mode)  # noqa: B010
         err_console.print(help_text)
         raise typer.Exit(code=2)
 
@@ -1442,8 +1455,9 @@ def app_callback(
     except ValueError as e:
         err_console.print(f"[red]Error:[/red] {_display(str(e))}.")
         raise typer.Exit(code=2) from e
-    # serve opens the database itself, and not at all under --stateless.
-    if ctx.invoked_subcommand != "serve":
+    # serve opens the database itself, and not at all under --stateless; verify-backup reads only
+    # the backup, and opening the configured database would create the default one in the cwd.
+    if ctx.invoked_subcommand not in ("serve", "verify-backup"):
         _db_open()
 
 
@@ -2558,7 +2572,7 @@ def verify_backup_cmd(
     if not os.path.isfile(backup_path):
         err_console.print(f"[red]Error:[/red] File not found: {_display(backup_path)}")
         raise typer.Exit(code=1)
-    result = db_verify_backup(state.session, backup_path, max_age_days=max_age_days)
+    result = db_verify_backup(None, backup_path, max_age_days=max_age_days)
     if state.format in ("json", "csv"):
         _echo_format(result)
     else:

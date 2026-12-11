@@ -5,14 +5,20 @@ import signal
 import subprocess
 
 
+def require_value[T](value: T | None) -> T:
+    """Assert a lookup found its required test fixture."""
+    assert value is not None
+    return value
+
+
 def serve_stop_flags() -> dict:
     """Return ``Popen`` kwargs that let the platform stop ``serve`` cleanly.
 
     POSIX sends SIGTERM, which the serve command turns into a shutdown (server
     close plus port-file removal).  Windows has no SIGTERM: ``Popen.terminate``
     calls TerminateProcess, which runs no cleanup at all, so what a service
-    manager sends there is CTRL_BREAK_EVENT, which raises KeyboardInterrupt in
-    the child and takes the same clean path.  A child needs its own process
+    manager sends there is CTRL_BREAK_EVENT, which arrives as SIGBREAK and
+    takes the same clean path.  A child needs its own process
     group to be addressed that way without the event reaching the test runner
     that started it.
     """

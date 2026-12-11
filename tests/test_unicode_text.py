@@ -15,6 +15,7 @@ import os
 import tempfile
 import unicodedata
 import unittest
+from email.message import Message
 from unittest.mock import patch
 
 from sqlmodel import Session, SQLModel, create_engine, select
@@ -35,6 +36,7 @@ from resembl.core import (
     snippet_tag_remove,
 )
 from resembl.models import Collection, Snippet, name_normalize
+from tests import require_value
 
 #: The composed and decomposed spellings of one filename.  macOS stores
 #: the decomposed form, so this pair is the same file as far as a user is
@@ -64,13 +66,13 @@ class TestNameNormalization(BaseDBTest):
         self.assertEqual(name_normalize(_NFC_NAME), name_normalize(_NFD_NAME))
 
     def test_add_stores_the_composed_spelling(self):
-        snippet = snippet_add(self.session, _NFD_NAME, "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, _NFD_NAME, "MOV EAX, 1"))
         self.assertEqual(snippet.name_list, [_NFC_NAME])
 
     def test_add_twice_under_both_spellings_yields_one_alias(self):
         """The same file reached from macOS and from Linux is one alias."""
-        first = snippet_add(self.session, _NFD_NAME, "MOV EAX, 1")
-        second = snippet_add(self.session, _NFC_NAME, "MOV EAX, 1")
+        first = require_value(snippet_add(self.session, _NFD_NAME, "MOV EAX, 1"))
+        second = require_value(snippet_add(self.session, _NFC_NAME, "MOV EAX, 1"))
         self.assertEqual(first.checksum, second.checksum)
         self.assertEqual(second.name_list, [_NFC_NAME])
 
@@ -82,7 +84,7 @@ class TestNameNormalization(BaseDBTest):
 
     def test_get_by_name_finds_a_non_ascii_name(self):
         """`json.dumps` escapes the column, so the probe must escape too."""
-        snippet = snippet_add(self.session, "résumé", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "résumé", "MOV EAX, 1"))
         found = Snippet.get_by_name(self.session, "résumé")
         self.assertIsNotNone(found)
         assert found is not None
@@ -90,7 +92,7 @@ class TestNameNormalization(BaseDBTest):
 
     def test_get_by_name_finds_a_name_stored_before_normalization(self):
         """A row written in the other canonical form still resolves."""
-        snippet = snippet_add(self.session, "unused", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "unused", "MOV EAX, 1"))
         snippet.names = json.dumps([_NFD_NAME])
         self.session.add(snippet)
         self.session.commit()
@@ -102,7 +104,7 @@ class TestNameNormalization(BaseDBTest):
     def test_get_by_name_still_handles_quotes_and_backslashes(self):
         """The escaping the probe does must not break these two."""
         tricky = 'we"ird\\name'
-        added = snippet_add(self.session, tricky, "MOV EAX, 1")
+        added = require_value(snippet_add(self.session, tricky, "MOV EAX, 1"))
         found = Snippet.get_by_name(self.session, tricky)
         self.assertIsNotNone(found)
         assert found is not None
@@ -125,9 +127,10 @@ class TestNameNormalization(BaseDBTest):
             # The stored JSON contains the quoted query as a substring, so
             # the LIKE probe returns the row, and the decoded name does not
             # equal the query, so verification rejects it.
+            assert decoy is not None
             decoy.names = json.dumps(['x"mov_label'])
             self.session.add(decoy)
-        real = snippet_add(self.session, "mov_label", "MOV EAX, 1\nRET")
+        real = require_value(snippet_add(self.session, "mov_label", "MOV EAX, 1\nRET"))
         self.session.commit()
 
         calls: list[str] = []
@@ -179,7 +182,7 @@ class TestNameNormalization(BaseDBTest):
         """
         snippet = snippet_add(self.session, "mov_label", "MOV EAX, 1\nRET")
         for i in range(5):
-            snippet_name_add(self.session, snippet.checksum, f"alias_{i}")
+            snippet_name_add(self.session, require_value(snippet).checksum, f"alias_{i}")
         self.session.commit()
 
         calls: list[str] = []
@@ -189,20 +192,20 @@ class TestNameNormalization(BaseDBTest):
             return name_normalize(value)
 
         with patch("resembl.core.name_normalize", side_effect=counting):
-            updated = snippet_name_add(self.session, snippet.checksum, "fresh_alias")
+            updated = snippet_name_add(self.session, require_value(snippet).checksum, "fresh_alias")
 
         assert updated is not None
         self.assertIn("fresh_alias", updated.name_list)
         self.assertEqual(calls, ["fresh_alias"])
 
     def test_name_add_is_idempotent_across_normalization_forms(self):
-        snippet = snippet_add(self.session, _NFC_NAME, "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, _NFC_NAME, "MOV EAX, 1"))
         same = snippet_name_add(self.session, snippet.checksum, _NFD_NAME)
         assert same is not None
         self.assertEqual(same.name_list, [_NFC_NAME])
 
     def test_name_remove_accepts_either_spelling(self):
-        snippet = snippet_add(self.session, "unused", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "unused", "MOV EAX, 1"))
         snippet_name_add(self.session, snippet.checksum, _NFD_NAME)
         removed = snippet_name_remove(self.session, snippet.checksum, _NFC_NAME)
         assert removed is not None
@@ -219,7 +222,7 @@ class TestNameNormalization(BaseDBTest):
         self.assertEqual(len(self.session.exec(select(Collection)).all()), 1)
 
     def test_collection_lookup_and_delete_accept_either_spelling(self):
-        snippet = snippet_add(self.session, "unused", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "unused", "MOV EAX, 1"))
         collection_create(self.session, _NFC_NAME)
         added = collection_add_snippet(self.session, _NFD_NAME, snippet.checksum)
         assert added is not None
@@ -227,7 +230,7 @@ class TestNameNormalization(BaseDBTest):
         self.assertTrue(collection_delete(self.session, _NFD_NAME))
 
     def test_padded_and_unicode_space_spellings_are_one_name(self):
-        snippet = snippet_add(self.session, " café ", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, " café ", "MOV EAX, 1"))
         self.assertEqual(snippet.name_list, ["café"])
         self.assertIsNotNone(Snippet.get_by_name(self.session, " café "))
         self.assertIsNotNone(Snippet.get_by_name(self.session, "\u00a0café\u00a0"))
@@ -249,12 +252,12 @@ class TestNameNormalization(BaseDBTest):
         self.assertEqual(name_normalize("\ufeff café"), "café")
         self.assertEqual(name_normalize("\ufeff  café  "), "café")
         self.assertEqual(name_normalize(" \ufeff café "), "café")
-        snippet = snippet_add(self.session, "\ufeff café", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "\ufeff café", "MOV EAX, 1"))
         self.assertEqual(snippet.name_list, ["café"])
 
     def test_merge_does_not_duplicate_a_decomposed_name(self):
         """Merging a macOS-written database creates no second alias."""
-        snippet = snippet_add(self.session, "unused", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "unused", "MOV EAX, 1"))
         snippet_name_add(self.session, snippet.checksum, _NFC_NAME)
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -263,10 +266,10 @@ class TestNameNormalization(BaseDBTest):
             SQLModel.metadata.create_all(source_engine)
             with Session(source_engine) as source_session:
                 source_snippet = Snippet(
-                    checksum=snippet.checksum,
+                    checksum=require_value(snippet).checksum,
                     names=json.dumps([_NFD_NAME]),
                     code="MOV EAX, 1",
-                    minhash=snippet.minhash,
+                    minhash=require_value(snippet).minhash,
                 )
                 source_session.add(source_snippet)
                 source_session.commit()
@@ -290,6 +293,7 @@ class TestNameNormalization(BaseDBTest):
             SQLModel.metadata.create_all(source_engine)
             with Session(source_engine) as source_session:
                 source_snippet = snippet_add(source_session, "seed", "MOV EBX, 2")
+                assert source_snippet is not None
                 source_snippet.names = '["café", "  pad", "\\u0041bc", "café"]'
                 source_session.add(source_snippet)
                 source_session.commit()
@@ -392,7 +396,7 @@ class TestTagNormalizationForms(BaseDBTest):
     """Tags are identity like names: one NFC form, whichever spelling arrives."""
 
     def test_add_is_idempotent_across_normalization_forms(self):
-        snippet = snippet_add(self.session, "s", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "s", "MOV EAX, 1"))
         snippet.tags = json.dumps([_NFD_NAME])
         self.session.add(snippet)
         self.session.commit()
@@ -400,7 +404,7 @@ class TestTagNormalizationForms(BaseDBTest):
         self.assertEqual(snippet.tag_list, [_NFD_NAME])
 
     def test_remove_accepts_either_spelling(self):
-        snippet = snippet_add(self.session, "s", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "s", "MOV EAX, 1"))
         snippet.tags = json.dumps([_NFD_NAME])
         self.session.add(snippet)
         self.session.commit()
@@ -416,7 +420,7 @@ class TestTagNormalizationForms(BaseDBTest):
         lookup could reach.  Tags share the name normalization, which
         loops over BOM and whitespace together.
         """
-        snippet = snippet_add(self.session, "s", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "s", "MOV EAX, 1"))
         added = snippet_tag_add(self.session, snippet.checksum, "\ufeff mytag")
         assert added is not None
         self.assertEqual(added.tag_list, ["mytag"])
@@ -429,7 +433,7 @@ class TestTagNormalizationForms(BaseDBTest):
 
     def test_remove_finds_a_tag_stored_with_leading_space(self):
         """A row written by the old BOM bug still resolves."""
-        snippet = snippet_add(self.session, "s", "MOV EAX, 1")
+        snippet = require_value(snippet_add(self.session, "s", "MOV EAX, 1"))
         snippet.tags = json.dumps([" mytag"])
         self.session.add(snippet)
         self.session.commit()
@@ -472,15 +476,10 @@ class TestSurrogateAndLengthUnits(unittest.TestCase):
 
         handler = object.__new__(_FindHandler)
         handler.request_id = "minted"
-        handler.headers = {"X-Request-Id": "é" * 64}
-
-        class _Headers(dict):
-            def get(self, key):
-                return dict.get(self, key)
-
-        handler.headers = _Headers({"X-Request-Id": "é" * 64})
+        handler.headers = Message()
+        handler.headers["X-Request-Id"] = "é" * 64
         self.assertEqual(handler._correlation_id(), "minted")
-        handler.headers = _Headers({"X-Request-Id": "é" * 32})
+        handler.headers.replace_header("X-Request-Id", "é" * 32)
         self.assertEqual(handler._correlation_id(), "é" * 32)
 
     def test_csv_safe_sees_other_invisible_prefixes(self):

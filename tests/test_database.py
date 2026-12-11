@@ -7,8 +7,10 @@ tests compile each statement with SQLAlchemy's MySQL dialect and compare the tex
 
 import contextlib
 import unittest
+from typing import cast
 
 from sqlalchemy.dialects import mysql
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
 from resembl.database import _ensure_indexes
@@ -37,7 +39,7 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
         """MySQL has no CREATE INDEX IF NOT EXISTS, needs a TEXT prefix length,
         and DROP INDEX names its table."""
         engine = _MySQLRecorder()
-        _ensure_indexes(engine)
+        _ensure_indexes(cast("Engine", engine))
         self.assertEqual(
             engine.sent,
             [
@@ -57,10 +59,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
         for code in (1061, 1091):
             with self.subTest(code=code):
                 engine = _MySQLRecorder(fail_with=code)
-                _ensure_indexes(engine)
+                _ensure_indexes(cast("Engine", engine))
                 self.assertEqual(len(engine.sent), 5)
         with self.assertRaises(OperationalError):
-            _ensure_indexes(_MySQLRecorder(fail_with=1146))  # no such table
+            _ensure_indexes(cast("Engine", _MySQLRecorder(fail_with=1146)))  # no such table
 
 
 if __name__ == "__main__":

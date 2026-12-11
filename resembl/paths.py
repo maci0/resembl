@@ -155,12 +155,12 @@ def _expand_home(path: str) -> str:
     expanded = os.path.expanduser(path)
     if expanded == path and path.startswith("~"):
         rest = path[1:].lstrip(os.sep + "/")
-        return (
+        expanded = (
             os.path.join(tempfile.gettempdir(), "resembl-home-fallback", rest)
             if rest
             else tempfile.gettempdir()
         )
-    # ``expanduser`` keeps the forward slashes of the ``~/.cache`` spelling
+    # Both branches keep the forward slashes of the ``~/.cache`` spelling
     # verbatim, so on Windows the result mixes separators
     # (``C:\Users\u/.cache\resembl``).  The OS accepts both spellings, but a
     # caller comparing the returned path as a string against an
@@ -283,6 +283,23 @@ def server_port_path(db_url: str, cache_dir: str) -> str:
     """
     digest = hashlib.sha256(db_url.encode("utf-8")).hexdigest()[:12]
     return os.path.join(cache_dir, f"server_{digest}.port")
+
+
+#: Lowest and highest port ``serve --port`` binds and the find clients dial.
+SERVER_PORT_MIN = 1024
+SERVER_PORT_MAX = 65535
+
+
+def server_port_allowed(port: int) -> bool:
+    """Return whether *port* is one ``serve`` binds and both find clients dial.
+
+    The one port rule: ``serve --port`` refuses anything else except ``0``
+    (the OS assigns a port), and ``resembl find`` and ``resembl-find`` treat
+    a port file naming anything else as no server. The port file is
+    unauthenticated (THREAT_MODEL R3), so a planted file must not steer a
+    query to a privileged local service (22, 3306, 6379).
+    """
+    return SERVER_PORT_MIN <= port <= SERVER_PORT_MAX
 
 
 def port_file_cleanup(port_file: str, port: int) -> None:

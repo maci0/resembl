@@ -15,7 +15,7 @@ import os
 import random
 import threading
 
-from sqlmodel import Session, func, select
+from sqlmodel import Session, col, func, select
 
 from .models import Snippet
 from .scoring import (
@@ -142,7 +142,10 @@ def _random_snippet_rows(
     over the 64-hex key space, so a contiguous run starting at a random key
     is a uniform sample, and the PK index makes it O(limit) regardless of
     table size (~0.6 ms measured).  Keys near the end of the key space wrap
-    around via a second indexed query.  The starting key comes from
+    around via a second indexed query.  A table of *n* rows has only *n*
+    such runs, each drawn with the probability of the key gap before its
+    first row, so two draws return the same run with probability about
+    ``2/n``.  The starting key comes from
     :func:`_sample_key`, so the sample is reproducible from a seed.
 
     Callers that need only a subset of columns pass *columns* (e.g.
@@ -177,7 +180,7 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
     """
     if sample_size < 1:
         raise ValueError(f"sample_size must be at least 1, got {sample_size!r}")
-    count = session.exec(select(func.count(Snippet.checksum))).one()  # type: ignore[arg-type]
+    count = session.exec(select(func.count(col(Snippet.checksum)))).one()  # type: ignore[arg-type]
     if count < 2:
         return 1.0
 
@@ -256,7 +259,7 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
 def db_stats(session: Session) -> dict:
     """Return a dictionary of database statistics."""
     num_snippets = session.exec(
-        select(func.count(Snippet.checksum))  # type: ignore[arg-type]
+        select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
     ).one()
     if num_snippets == 0:
         return {
