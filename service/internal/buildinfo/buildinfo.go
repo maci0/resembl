@@ -898,7 +898,7 @@ func levelDiffers(level, shipped string) bool {
 	return major != shipMajor || minor != shipMinor
 }
 
-func parseLevel(level string) (major, minor int, ok bool) {
+func parseLevel(level string) (major, minor int64, ok bool) {
 	rest, found := strings.CutPrefix(level, "v")
 	if !found {
 		return 0, 0, false
@@ -932,18 +932,22 @@ func parseLevel(level string) (major, minor int, ok bool) {
 // hand-written -d parser rejects hex and underscore spellings
 // (verified: -d=checkptr=0x0 and -d=gcstart=1_0 are invalid debug
 // values), so sharing this parser would read a hex checkptr=0
-// the compiler never accepted as the off spelling. bitSize 0 is
-// the platform int, so an overflowing value errors and its caller
-// fails closed on every arch.
-func concurrencyValue(s string) (int, bool) {
+// the compiler never accepted as the off spelling. bitSize 64
+// (not 0, the platform int) keeps the verdict arch-independent:
+// a value past int32 ("9999999999", which a 64-bit host's compiler
+// accepts and records) reads clean here on a 32-bit reader too,
+// instead of overflowing int and failing closed on that arch
+// alone. Only a value past int64 errors, and its caller fails
+// closed.
+func concurrencyValue(s string) (int64, bool) {
 	if s == "" {
 		return 0, false
 	}
-	n, err := strconv.ParseInt(s, 0, 0)
+	n, err := strconv.ParseInt(s, 0, 64)
 	if err != nil {
 		return 0, false
 	}
-	return int(n), true
+	return n, true
 }
 
 // intValue parses one signed decimal integer the way the compiler
@@ -953,12 +957,14 @@ func concurrencyValue(s string) (int, bool) {
 // judged by their numeric value here, unlike atoiLevel level
 // components, where a sign names a level no toolchain emits. An
 // empty, non-digit or overflowing value is unparseable, so its
-// caller fails closed.
-func intValue(s string) (int, bool) {
+// caller fails closed. Parsed at bitSize 64 (ParseInt, not Atoi)
+// so a value past int32 judges identically on every arch; the
+// Atoi text above names the compiler's base-10 signed reading.
+func intValue(s string) (int64, bool) {
 	if s == "" {
 		return 0, false
 	}
-	n, err := strconv.Atoi(s)
+	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
 		return 0, false
 	}
@@ -971,7 +977,10 @@ func intValue(s string) (int, bool) {
 // emits and could match a shipped default numerically.
 // An empty or non-digit component (and an overflowing one, via
 // Atoi) is likewise unparseable, so levelDiffers names it not-shipped.
-func atoiLevel(s string) (int, bool) {
+// Parsed at bitSize 64 so a component past int32 compares against
+// the shipped level identically on every arch instead of reading
+// unparseable on a 32-bit reader alone.
+func atoiLevel(s string) (int64, bool) {
 	if s == "" {
 		return 0, false
 	}
@@ -980,7 +989,7 @@ func atoiLevel(s string) (int, bool) {
 			return 0, false
 		}
 	}
-	n, err := strconv.Atoi(s)
+	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
 		return 0, false
 	}
