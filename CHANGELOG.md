@@ -27,6 +27,15 @@ project follows [Semantic Versioning](https://semver.org/).
   the SBOM normalization writes JSON and newline in one open and
   chmods to 644, so the inventory is byte- and mode-identical from
   any umask.
+- The bandit (`S`) lane in `ruff` is now actually selected: S101, S104,
+  S105, S108, S110, S310, S311, S324, S602, S603, S607 and S608 were
+  only named in `per-file-ignores`, which does not enable a rule, so
+  the shipped-package lane the comments described never ran. They are
+  now selected tree-wide with file-scoped exemptions only where their
+  proven deliberate hits live, the remaining clean stable groups
+  (COM818/COM819, T100, DJ/FAST/AIR/PD, PLW0604/PLW0245 and the
+  docstring-whitespace D codes) are enabled, and `ty` promotes
+  `import-not-found` to an error.
 - Documentation now matches the code on three points: the defaults
   comment in `resembl/find_client.py` sits on `_CFG_DEFAULTS` again
   instead of the unrelated `_MAX_RESPONSE_BYTES` ceiling below it, and

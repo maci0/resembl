@@ -466,19 +466,31 @@ select = [
     "ANN206",
     # flake8-bandit security rules the tree already passes (S102-S113,
     # S501-S507, S604-S612, S701/S702/S704; each verified by a
-    # standalone ruff run).  The remaining live S rules are held off
-    # resembl/** by the per-file lane below, not left unselected
-    # tree-wide: S101 (assert), S104 (bind-all), S105 (hardcoded
-    # password), S108 (temp file), S110 (try-except-pass), S310 (url
-    # open), S311 (non-crypto random), S324 (insecure hash; the one
-    # sha1 now passes via usedforsecurity=False), S602/S603 (subprocess),
-    # S607 (partial path) and S608 (hardcoded SQL).
+    # standalone ruff run).  The remaining live S rules are selected
+    # here and carved out only where their deliberate hits live (see
+    # per-file-ignores below): S101 (assert), S104 (bind-all), S105
+    # (hardcoded password), S108 (temp file), S110 (try-except-pass),
+    # S310 (url open), S311 (non-crypto random), S324 (insecure hash;
+    # the one sha1 now passes via usedforsecurity=False), S602/S603
+    # (subprocess), S607 (partial path) and S608 (hardcoded SQL).
     "S102",
     "S103",
     "S106",
     "S107",
     "S112",
     "S113",
+    "S104",
+    "S108",
+    "S110",
+    "S310",
+    "S324",
+    "S602",
+    "S607",
+    "S101",
+    "S105",
+    "S311",
+    "S603",
+    "S608",
     "S501",
     "S502",
     "S503",
@@ -612,49 +624,95 @@ select = [
     # PYI034 (return Self from __ior__-style helpers): the one hit
     # is fixed by annotating the test helper __ior__ -> Self.
     "PYI034",
+    # Remaining stable groups verified clean tree-wide (each by a
+    # standalone `ruff check --select <code>` run): COM818/COM819
+    # (trailing-comma shape), T100 (debugger calls, alongside T10/T203),
+    # DJ/FAST/AIR/PD (framework-specific spellings this tree does not
+    # use), PLW0604 (global at module level) and PLW0245 (super()
+    # without parentheses).  Enabling them turns a new such call
+    # into a lint failure instead of joining an unselected tail.
+    "COM818",
+    "COM819",
+    "T100",
+    "DJ",
+    "FAST",
+    "AIR",
+    "PD",
+    "PLW0604",
+    "PLW0245",
+    # Docstring-whitespace shape rules verified clean tree-wide
+    # (standalone runs): blank-line placement, triple-quote spacing
+    # and section shape.  The missing-docstring rules stay off
+    # (test scaffolding carries none by design); these only police
+    # docstrings that exist.
+    "D200",
+    "D204",
+    "D206",
+    "D207",
+    "D208",
+    "D210",
+    "D211",
+    "D214",
+    "D215",
+    "D300",
+    "D400",
+    "D402",
+    "D405",
+    "D406",
+    "D407",
+    "D408",
+    "D409",
+    "D410",
+    "D411",
+    "D412",
+    "D414",
+    "D415",
+    "D416",
+    "D417",
+    "D418",
+    "D419",
 ]
 
 [tool.ruff.lint.per-file-ignores]
 # The shipped package is held to its annotation and subprocess/security
-# lane (ANN001/ANN002/ANN003/ANN201/ANN202/ANN204/ANN205/ANN206,
-# S101/S104/S105/S108/S110/S310/S311/S324/S602/S603/S607/
-# S608 all verified zero under resembl/ once the named exceptions below
-# are carved out): a new unannotated signature, subprocess call,
+# lane (ANN001/ANN002/ANN003/ANN201/ANN202/ANN204/ANN205/ANN206;
+# S101/S105/S311/S608 carved out below for their named deliberate
+# hits, and S104/S108/S110/S310/S324/S602/S603/S607 verified zero-hit
+# under resembl/ by standalone `ruff check --isolated --select <code>`
+# runs and now held tree-wide): a new unannotated signature, subprocess call,
 # ``assert`` or string-built SQL statement in shipped code fails lint
 # instead of joining a tail.  Tests, fuzzers and benchmarks stay on the
 # global set plus the narrower carve-outs below (their subprocess,
 # random, assert-driven and unannotated shapes are deliberate).
-"resembl/**" = [
-    "S101",
-    "S104",
-    "S105",
-    "S108",
-    "S110",
-    "S310",
-    "S311",
-    "S324",
-    "S602",
-    "S603",
-    "S607",
-    "S608",
-]
+# S101/S105/S311/S608 exemptions are file-scoped to the proven hits
+# below (verified by `ruff check --isolated --select <code>` runs), so
+# a new assert / hardcoded-token name / pseudo-random draw / string-
+# built SQL elsewhere in the package fails lint.  S104/S108/S110/
+# S310/S324/S602/S603/S607 are zero-hit under resembl/ and held
+# tree-wide with no exemption.
+"resembl/cli.py" = ["S105"]
+"resembl/core.py" = ["S608"]
+"resembl/database.py" = ["S101", "S608"]
+"resembl/diagnostics.py" = ["S311"]
+"resembl/find_client.py" = ["S105"]
+"resembl/lsh.py" = ["S608"]
+"resembl/paths.py" = ["S105"]
 # The lane-contract self-test is a test harness shipped inside the
 # package: it asserts (S101) and draws pseudo-random lanes (S311) by
-# design, while every other S rule above still applies to it.  It is
-# fully annotated, so no ANN carve-out is needed.
+# design, while every other S rule still applies to it.  It is fully
+# annotated, so no ANN carve-out is needed.
 "resembl/_lane_contract_selftest.py" = ["S101", "S311"]
 # The two shipped ``assert`` statements narrow types for the checker
-# (isinstance / None-narrowing), not runtime guards; the lane above
-# keeps every other S rule on both files.
-"resembl/database.py" = ["S101"]
+# (isinstance / None-narrowing), not runtime guards.
 "resembl/server.py" = ["S101"]
 # Test/fuzzer/benchmark harnesses: assert-driven checks (S101),
-# subprocess drivers (S603) and pseudo-random fixtures (S311) are the
-# shape of the code, so those three rules are carved out here while
-# the rest of the S lane (S104/S105/S108/S110/S602/S608/S607…) stays on
-# for new test code.  S608 in these trees fires only on fixed table
-# names / literal DDL, never on interpolated values.
-"tests/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ARG001", "S101", "S311", "S603", "S608"]
+# subprocess drivers (S602/S603/S607), pseudo-random fixtures (S311),
+# bind-all/url-open/temp-file fixtures (S104/S108/S310) are the shape
+# of the code, so those rules are carved out here for tests/** while
+# the rest of the S lane (S105/S110/S324) stays on for new test code.
+# S608 in these trees fires only on fixed table names / literal DDL,
+# never on interpolated values.
+"tests/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ARG001", "S101", "S104", "S108", "S310", "S311", "S602", "S603", "S607", "S608"]
 "fuzzers/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ARG001", "S101", "S110", "S311", "S608"]
 "benchmarks/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "S311", "S603"]
 # Unannotated test scaffolding (ANN001/ANN002/ANN003/ANN201/ANN202/ANN204,
@@ -702,6 +760,7 @@ experimental-syntax = "error"
 ineffective-final = "error"
 invalid-enum-member-annotation = "error"
 invalid-ignore-comment = "error"
+import-not-found = "error"
 invalid-legacy-positional-parameter = "error"
 invalid-named-tuple-override = "error"
 mismatched-enum-name = "error"
