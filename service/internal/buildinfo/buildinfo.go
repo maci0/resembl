@@ -315,7 +315,9 @@ func optimizationDisabled(gcflags string) bool {
 			// field still fails closed; "-c" followed by another
 			// flag is likewise no value.
 			if field == "-c" && i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "-") {
-				continue
+				if n, ok := intValue(fields[i+1]); ok && n >= 1 {
+					continue
+				}
 			}
 			return true
 		}
@@ -341,14 +343,21 @@ func flagName(field string) string {
 // any name not listed here — including a future compiler flag —
 // is judged codegen-changing. -c is build concurrency, not codegen.
 // A -d subflag is clean only when listed below as dump-only, or
-// when it is checkptr=0 (the toolchain's off-spelling) or gcstart
-// with an explicit numeric value (a heap-size knob, verified
+// when it is checkptr at a zero numeric level (the toolchain's
+// off-spelling) or gcstart with an explicit numeric value (a
+// heap-size knob, verified
 // go1.27.4); every other -d subflag fails closed.
 func gcflagClean(field string) bool {
 	name, value, hasValue := strings.Cut(field, "=")
 	switch name {
 	case "-c":
-		return hasValue
+		// The compiler reads -c as an integer of at least 1
+		// ("-c=0"/"-c=abc" are rejected), so only that numeric
+		// spelling is the clean concurrency knob; any other
+		// recorded value fails closed rather than reading clean
+		// on presence alone.
+		n, ok := intValue(value)
+		return hasValue && ok && n >= 1
 	case "-d":
 		if !hasValue || value == "" {
 			return false
@@ -366,8 +375,9 @@ func gcflagClean(field string) bool {
 // debugSubflagClean classifies one comma-separated -d entry. Dump /
 // print-only subflags (verified against go1.27.4 `go tool compile
 // -d help`: astdump, and the *hash/*dump print family that only
-// reports) stay clean; checkptr=0 stays clean; gcstart with a
-// value stays clean (heap knob). Everything else — softfloat,
+// reports) stay clean; checkptr at a zero numeric level stays
+// clean; gcstart with a numeric value stays clean (heap knob).
+// Everything else — softfloat,
 // loopvar/loopvarhash, tailcall, escapealiascheck, rangefunccheck,
 // libfuzzer, pgodevirtualize/pgoinline/alignhot, wrapglobalmapctl,
 // converthash/fmahash (hash values for use in debugging changes to
@@ -388,11 +398,19 @@ func debugSubflagClean(sub string) bool {
 	subName, subValue, hasValue := strings.Cut(sub, "=")
 	switch subName {
 	case "checkptr":
-		// "checkptr=0" is the toolchain's own spelling for the
-		// instrumentation off; every other form instruments.
-		return hasValue && subValue == "0"
+		// The compiler reads the level numerically, so its off
+		// spellings are the zero-valued ones ("checkptr=0",
+		// "checkptr=00"); every other level instruments, and an
+		// unparseable or overflowing one fails closed.
+		n, ok := intValue(subValue)
+		return hasValue && ok && n == 0
 	case "gcstart":
-		return hasValue && subValue != ""
+		// Clean only with an explicit numeric value, as the
+		// compiler reads it: a present-but-unparseable value
+		// ("gcstart=abc", an overflowing one) fails closed
+		// rather than reading clean on presence alone.
+		_, ok := intValue(subValue)
+		return hasValue && ok
 	}
 	if diagnosticDebugSubflags[subName] {
 		return true
@@ -610,7 +628,11 @@ func nonShippedReason(key, value string) (string, bool) {
 			return fmt.Sprintf("instruction-set level GO386=%s (shipped level is sse2)", value), true
 		}
 	case "GOARM":
-		if value != "7" {
+		// The go tool records GOARM verbatim (GOARM=07 records
+		// "07"), and the level is numeric, so the padded spelling
+		// of the shipped level is the shipped level; an
+		// unparseable value fails closed via atoiLevel.
+		if n, ok := atoiLevel(value); !ok || n != 7 {
 			return fmt.Sprintf("instruction-set level GOARM=%s (shipped level is 7)", value), true
 		}
 	case "GORISCV64":
@@ -730,6 +752,25 @@ func parseLevel(level string) (major, minor int, ok bool) {
 		return 0, 0, false
 	}
 	return major, minor, true
+}
+
+// intValue parses one signed decimal integer the way the compiler
+// reads a -c/-d numeric value: an optional sign, then digits.
+// strconv.Atoi accepts a leading sign, which the compiler accepts
+// too (checkptr=-0 reads as level 0), so signed spellings are
+// judged by their numeric value here, unlike atoiLevel level
+// components, where a sign names a level no toolchain emits. An
+// empty, non-digit or overflowing value is unparseable, so its
+// caller fails closed.
+func intValue(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 // atoiLevel parses one unsigned decimal level component. A sign is
