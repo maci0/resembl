@@ -235,14 +235,22 @@ def test_one_input(data):
 
 
 def _run_stored_case(fdp, stored: str, names: list[str]) -> None:
-    """Run one stored-row case; caller holds ``_ENGINE_LOCK``."""
-    # ``ck_snippet_names`` (``length(names) > 0``) refuses an empty
-    # spelling and no writer stores one, so an empty draw (a
-    # zero-length raw-junk document) cannot be inserted -- the pure
-    # reader lane above already covered that shape.  Inserting it
-    # would crash the harness on the schema, not on the readers.
-    # SQLite ``length`` stops at the first NUL, so a NUL-first value
-    # (``"\x00..."``) is empty to the constraint for the same reason.
+    """Run one stored-row case; caller holds ``_ENGINE_LOCK``.
+
+    An empty ``stored`` document never reaches the readers: the
+    schema's ``ck_snippet_names`` requires ``length(names) > 0``, so
+    inserting it fails at the harness's own INSERT -- a crash, not a
+    reader verdict.  Every writer spells a name list as JSON (``"[]"``
+    at minimum), so an empty draw takes that spelling here; the
+    readers still see every non-empty hostile document verbatim.
+    """
+    if not stored:
+        stored = "[]"
+        names = []
+    # ``ck_snippet_names`` (``length(names) > 0``) refuses a NUL-first
+    # spelling too: SQLite ``length`` stops at the first NUL, so
+    # ``"\x00..."`` is empty to the constraint, and no writer stores
+    # one.  The pure reader lane above already covered that shape.
     if stored.split("\x00", 1)[0] == "":
         return
     with Session(_ENGINE) as session:

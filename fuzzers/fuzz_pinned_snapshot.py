@@ -113,15 +113,27 @@ def _blob_value(fdp: atheris.FuzzedDataProvider) -> bytes:
 
 
 def _text_value(fdp: atheris.FuzzedDataProvider) -> str:
-    """Return one fuzzer-chosen TEXT value (never NULL, per the schema)."""
+    """Return one fuzzer-chosen TEXT value (never NULL, per the schema).
+
+    Never empty either: ``ck_snippet_names`` / ``ck_snippet_tags``
+    require ``length(...) > 0``, so an empty draw (``ConsumeBytes(0)``,
+    an empty unicode draw, an empty interesting text) would fail at
+    INSERT -- a harness crash, not a digest verdict.  SQLite sees a
+    string ending at its first NUL (``length`` stops there), so a
+    draw whose countable head is empty takes the ``"[]"`` spelling.
+    """
     value = _value(fdp)
     if value is None:
         return "[]"
     if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    if isinstance(value, float) and not math.isfinite(value):
+        text = value.decode("utf-8", errors="replace")
+    elif isinstance(value, float) and not math.isfinite(value):
         return "[]"
-    return str(value)
+    else:
+        text = str(value)
+    if not text.split("\x00", 1)[0]:
+        return "[]"
+    return text
 
 
 def _nonempty_text_value(fdp: atheris.FuzzedDataProvider) -> str:
