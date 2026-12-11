@@ -624,3 +624,18 @@ func TestPinnedBatchFirstWaveFatalStopsLaterWaves(t *testing.T) {
 		t.Fatalf("distinct queries dispatched %d, want %d (wave 1 only): %v", len(perQuery), maxBatchFanOut, perQuery)
 	}
 }
+
+// A nil or zero-value TokenAuthority has no credential: it must deny
+// (never panic per handler goroutine, never allow the all-zero token
+// against an empty resource).
+func TestTokenAuthorityNilAndZeroDeny(t *testing.T) {
+	zeroToken := "Bearer " + strings.Repeat("00", 32)
+	var nilAuth *TokenAuthority
+	if got, err := nilAuth.Allow(context.Background(), zeroToken, "", "query"); err != nil || got {
+		t.Fatalf("nil authority Allow = %v, %v; want deny", got, err)
+	}
+	zero := &TokenAuthority{}
+	if got, err := zero.Allow(context.Background(), zeroToken, "", "query"); err != nil || got {
+		t.Fatalf("zero authority Allow = %v, %v; want deny", got, err)
+	}
+}

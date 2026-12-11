@@ -254,12 +254,12 @@ func TestRecordLargeFloatSaturatesNsSum(t *testing.T) {
 	}
 	key := [2]string{"/v1/find", "2xx"}
 	m.record("/v1/find", 200, math.MaxFloat64)
-	if got := m.sumsNs[key]; got != math.MaxInt64 {
-		t.Fatalf("MaxFloat64 seconds ns sum = %d, want saturation at %d", got, int64(math.MaxInt64))
+	if got, ok := m.snapshotNs(key); !ok || got != math.MaxInt64 {
+		t.Fatalf("MaxFloat64 seconds ns sum = %d (recorded=%v), want saturation at %d", got, ok, int64(math.MaxInt64))
 	}
 	m.record("/v1/find", 200, 0.001)
-	if got := m.sumsNs[key]; got != math.MaxInt64 {
-		t.Fatalf("ns sum after ordinary sample = %d, want saturated %d", got, int64(math.MaxInt64))
+	if got, ok := m.snapshotNs(key); !ok || got != math.MaxInt64 {
+		t.Fatalf("ns sum after ordinary sample = %d (recorded=%v), want saturated %d", got, ok, int64(math.MaxInt64))
 	}
 	if out := m.render(); !strings.Contains(out, "9223372036.854775") || strings.Contains(out, "-9223372036") {
 		t.Fatalf("saturated render must spell MaxInt64 ns, not a negative:\n%s", out)
@@ -272,7 +272,7 @@ func TestRecordLargeFloatSaturatesNsSum(t *testing.T) {
 	}
 	m2.record("/v1/find", 200, -5)
 	m2.record("/v1/find", 200, math.NaN())
-	if _, ok := m2.sumsNs[key]; ok {
-		t.Fatalf("refused samples seeded sumsNs: %v", m2.sumsNs[key])
+	if got, ok := m2.snapshotNs(key); ok {
+		t.Fatalf("refused samples seeded sumsNs: %v", got)
 	}
 }

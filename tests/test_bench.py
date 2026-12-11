@@ -938,14 +938,20 @@ def _check_harness_pins() -> None:
             _holder_mid.append(gc.isenabled())
 
     with _gc_paused():
-        _holder_thread = threading.Thread(target=_holder)
+        _holder_thread = threading.Thread(target=_holder, daemon=True)
         _holder_thread.start()
-        assert _entered.wait(timeout=10), "holder thread never entered its pause"
-        assert not gc.isenabled(), "overlapping pause must keep GC disabled"
-        _gc_set_enabled(True)
-        assert not gc.isenabled(), "deferred enable must not re-enable mid-pause"
-        _release.set()
-        _holder_thread.join(timeout=10)
+        try:
+            assert _entered.wait(timeout=10), "holder thread never entered its pause"
+            assert not gc.isenabled(), "overlapping pause must keep GC disabled"
+            _gc_set_enabled(True)
+            assert not gc.isenabled(), "deferred enable must not re-enable mid-pause"
+        finally:
+            # Release the holder even when an assert above failed:
+            # without this it stayed parked in its pause (GC disabled
+            # process-wide, pause count held) until its wait timed out,
+            # and as a non-daemon thread it blocked interpreter exit.
+            _release.set()
+            _holder_thread.join(timeout=10)
         assert not _holder_thread.is_alive(), "holder thread never finished"
         assert _holder_mid == [
             False,

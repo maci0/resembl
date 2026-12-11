@@ -94,6 +94,13 @@ func (a *TokenAuthority) Allow(ctx context.Context, credential, resource, verb s
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	// A nil or zero-value authority was never constructed with a
+	// credential: deny without touching its fields. Without this a
+	// typed nil panics in the handler goroutine, and a zero value
+	// matches an empty resource with the all-zero token.
+	if a == nil || a.resource == "" {
+		return false, nil
+	}
 	scheme, token, present := strings.Cut(credential, " ")
 	if resource != a.resource || verb != "query" || !present || !asciiEqualFold(scheme, "bearer") {
 		return false, nil

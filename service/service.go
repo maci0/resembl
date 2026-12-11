@@ -497,6 +497,16 @@ func (m *serviceMetrics) snapshot(key [2]string) (sum float64, count int64, reco
 	return sum, count, recorded
 }
 
+// snapshotNs returns the integer-nanosecond latency sum for key,
+// taken under mu, so tests asserting the exact total do not read
+// sumsNs unlocked while handler goroutines record into it.
+func (m *serviceMetrics) snapshotNs(key [2]string) (int64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ns, ok := m.sumsNs[key]
+	return ns, ok
+}
+
 func (m *serviceMetrics) render() string {
 	// Read the clock before taking mu: m.now is a caller-supplied func
 	// and must not run under the lock (a callback re-entering record/
