@@ -39,7 +39,9 @@ def _benchmark_refusal(config: pytest.Config) -> str | None:
     time nothing while exiting 0:
 
     - ``--benchmark-skip`` skips every benchmark test;
-      ``--benchmark-enable`` does not override it in either order.
+      ``--benchmark-enable`` does not override it in either order
+      (``--benchmark-only`` does: the session clears skip when
+      only is set, so skip beside only times and must not refuse).
     - ``--benchmark-disable`` runs each callable once untimed.
       ``pyproject.toml`` addopts carries it for the plain gate, so
       addopts alone is the legal untimed correctness run -- but an
@@ -56,6 +58,12 @@ def _benchmark_refusal(config: pytest.Config) -> str | None:
       parsed on. An invocation with no enable asked is the untimed
       gate and passes; enable parsed on with disable off times and
       passes.
+    - an xdist worker (``PYTEST_XDIST_WORKER`` set, or a ``dist``
+      mode): the session sets ``disabled`` for any active dist
+      when neither skip nor disable already holds, so an enabled
+      run under ``-n``/``--dist`` (or an inherited worker env)
+      times nothing while exiting 0; ``test_bench.py`` then reads
+      ``benchmark-disable`` and its plain gate passes untimed.
 
     ``build_mode`` in ``test_bench.py`` names the mode beside figures
     already taken; this refusal covers the run that never reaches it
@@ -85,10 +93,17 @@ def _benchmark_refusal(config: pytest.Config) -> str | None:
     # enable asked with disable parsed on and enable unparsed is the
     # same shape (the enable text rode a non-option argument).
     enable_asked_early = "--benchmark-enable" in invoked
+    # ``--benchmark-only`` clears skip in the session
+    # (``if self.skip and self.only: self.skip = False``), so skip
+    # beside only times; refusing it would fail a run that does
+    # time. Only skips, beside enable, and only beside disabled
+    # (the session refuses that pair itself) still time nothing.
+    benchmark_only = bool(config.getoption("benchmark_only", False))
+    skip_active = bool(config.getoption("benchmark_skip", False)) and not benchmark_only
     if not bench_named and not (
         enable_asked_early
         and (
-            config.getoption("benchmark_skip", False)
+            skip_active
             or (
                 bool(config.getoption("benchmark_disable", False))
                 and not bool(config.getoption("benchmark_enable", False))
@@ -96,7 +111,7 @@ def _benchmark_refusal(config: pytest.Config) -> str | None:
         )
     ):
         return None
-    if config.getoption("benchmark_skip", False):
+    if skip_active:
         return (
             "--benchmark-skip is active, so every benchmark test skips "
             "and nothing is timed (--benchmark-enable does not override "
@@ -142,6 +157,26 @@ def _benchmark_refusal(config: pytest.Config) -> str | None:
                 "times nothing (each callable runs once untimed and "
                 "exits green); drop --benchmark-disable to time"
             )
+    # xdist disables every benchmark in the session regardless of
+    # the enable/disable pair when dist is active and neither skip
+    # nor disable already held: a timed name under
+    # ``-n``/``--dist``/worker env passes green untimed, which
+    # ``_check_enabled`` in test_bench.py deliberately lets through
+    # as the plain correctness gate. Refuse it here, where the
+    # timed ask is known. ``dist`` is registered only when xdist
+    # is installed, so a failed read means no dist option ran.
+    try:
+        dist_mode = str(config.getoption("dist", "no"))
+    except Exception:  # pylint: disable=broad-exception-caught
+        dist_mode = "no"
+    xdist_active = dist_mode != "no" or bool(os.environ.get("PYTEST_XDIST_WORKER"))
+    if (enable_asked or enable_parsed) and xdist_active:
+        return (
+            "xdist is active (-n/--dist or PYTEST_XDIST_WORKER), so "
+            "pytest-benchmark disables every benchmark and this timed "
+            "run times nothing (each callable runs once untimed and "
+            "exits green); drop xdist to time"
+        )
     return None
 
 
