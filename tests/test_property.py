@@ -16,10 +16,23 @@ from hypothesis import strategies as st
 from resembl.core import (
     code_create_minhash,
     code_tokenize,
+    snippet_lex,
     string_checksum,
     string_normalize,
 )
 from resembl.minhash import MinHash
+from resembl.scoring import (
+    code_tokenize_normalize_lexed,
+    get_lexer,
+    minhash_from_tokens,
+    normalize_unicode,
+)
+
+# The empty-code fingerprint: identical for every invocation (the max
+# sentinel in every lane), and ``MinHash.jaccard`` does not mutate its
+# operands, so one shared instance replaces a fresh empty lex+hash per
+# example.
+_EMPTY_MINHASH = code_create_minhash("")
 
 # Strategy for generating random assembly-like strings.
 asm_text = st.text(
@@ -143,8 +156,14 @@ class TestPropertyNormalize(unittest.TestCase):
         so raw string idempotency is not expected. But tokenizing the
         normalized output twice should yield the same token list.
         """
-        tokens_once = code_tokenize(code, normalize=True)
-        normalized = string_normalize(code)
+        # One lexed stream yields both sides from a single pass: the
+        # fused pass returns the token list and the normalized string
+        # together, so only the second tokenize (of the normalized
+        # output, which is the property under test) lexes again --
+        # instead of lexing *code* twice (once per helper).
+        tokens_once, normalized = code_tokenize_normalize_lexed(
+            get_lexer().get_tokens(normalize_unicode(code)), True
+        )
         tokens_twice = code_tokenize(normalized, normalize=True)
         self.assertEqual(tokens_once, tokens_twice)
 
@@ -164,11 +183,17 @@ class TestPropertyMinHash(unittest.TestCase):
         A bounds assertion also passed a degenerate all-constant
         fingerprint.
         """
-        m = code_create_minhash(code)
+        # Lex once: the token list decides the empty-vs-empty verdict
+        # and builds the fingerprint, instead of a second full
+        # ``code_tokenize`` lex to ask the same question, plus a fresh
+        # empty-code fingerprint per example.
+        lexed = snippet_lex(code)
+        tokens = lexed[1] if lexed is not None else []
+        m = minhash_from_tokens(tokens, 3)
         self.assertIsInstance(m, MinHash)
         self.assertEqual(m.jaccard(m), 1.0)
-        expected_vs_empty = 0.0 if code_tokenize(code) else 1.0
-        self.assertEqual(m.jaccard(code_create_minhash("")), expected_vs_empty)
+        expected_vs_empty = 0.0 if tokens else 1.0
+        self.assertEqual(m.jaccard(_EMPTY_MINHASH), expected_vs_empty)
 
     @given(code=asm_text)
     @settings(max_examples=100, deadline=None)
@@ -672,11 +697,22 @@ class TestPropertyPackedStorage(unittest.TestCase):
         # on this StaticPool engine shares one connection/transaction,
         # so a concurrent example's commit would publish (or rollback
         # discard) this example's pending delete/add.
+        # One lex for the expected values: ``snippet_prepare`` derives the
+        # checksum and the packed fingerprint from a single token stream,
+        # instead of lexing *code* three more times here (lookup key,
+        # checksum assertion, fingerprint assertion) on top of the lex
+        # ``snippet_add`` itself performs. The strategy filters to
+        # non-whitespace code, so prepare never returns ``None`` here.
+        from resembl.core import snippet_prepare
+
+        prepared = snippet_prepare("prop", code)
+        assert prepared is not None  # narrow for the type checker
+        expected_checksum, _name, _stored_code, expected_minhash = prepared
         with _SHARED_MEMORY_USE_LOCK, Session(engine) as session:
             session.exec(delete(Snippet))
             session.commit()
             snippet_add(session, "prop", code)
-            snippet = snippet_get(session, string_checksum(code))
+            snippet = snippet_get(session, expected_checksum)
             self.assertIsNotNone(snippet)
             assert snippet is not None  # narrow for the type checker
             self.assertTrue(snippet.minhash.startswith(b"RMLH"))
@@ -685,10 +721,8 @@ class TestPropertyPackedStorage(unittest.TestCase):
             # minhash is the minhash of *code* -- a ``RMLH`` header over
             # zeros (or another snippet's sketch) passes startswith yet
             # breaks every later find/jaccard against this row.
-            from resembl.models import minhash_pack
-
-            self.assertEqual(snippet.checksum, string_checksum(code))
-            self.assertEqual(snippet.minhash, minhash_pack(code_create_minhash(code)))
+            self.assertEqual(snippet.checksum, expected_checksum)
+            self.assertEqual(snippet.minhash, expected_minhash)
 
     @given(data=st.binary(max_size=128))
     @settings(max_examples=200, deadline=None)

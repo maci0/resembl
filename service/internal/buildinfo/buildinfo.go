@@ -64,20 +64,25 @@ func RaceEnabled() bool {
 // or record reads, instead of only in the startup log. The verdict
 // is computed once, like String's: build settings do not change
 // after process start, and a metrics scrape was re-reading them on
-// every exposition.
+// every exposition. The once is shared with String() (buildOnce):
+// each entry point had its own Once but both scanned the same
+// settings list for the same verdict, so the first String+Shipped
+// pair paid the settings scan (and the per-setting classification)
+// twice. One computation now serves both.
 func Shipped() bool {
-	shippedOnce.Do(func() {
+	buildOnce.Do(func() {
 		info, ok := readBuildInfo()
 		var settings []debug.BuildSetting
 		if info != nil {
 			settings = info.Settings
 		}
 		shippedAtomic.Store(shippedVerdict(raceEnabled, ok, settings))
+		stringAtomic.Store(buildStringWith(info, ok, shippedAtomic.Load()))
 	})
 	return shippedAtomic.Load()
 }
 
-var shippedOnce sync.Once
+var buildOnce sync.Once
 
 // shippedAtomic makes the shipped verdict's publication explicit:
 // sync.Once already synchronizes the write before any Do return, so
@@ -138,21 +143,36 @@ func shippedVerdict(race, readable bool, settings []debug.BuildSetting) bool {
 // shipped claim. The line is computed once: build settings do not
 // change after process start, so re-reading them was pure repeat work.
 func String() string {
-	stringOnce.Do(func() { stringAtomic.Store(buildString()) })
+	// Settings scan + line build happen once in buildOnce (shared
+	// with Shipped): the verdict this line branches on is the same
+	// shippedAtomic value Shipped() returns, so the line and the
+	// metrics label can never disagree -- and neither pays a second
+	// scan of the settings list.
+	buildOnce.Do(func() {
+		info, ok := readBuildInfo()
+		var settings []debug.BuildSetting
+		if info != nil {
+			settings = info.Settings
+		}
+		shippedAtomic.Store(shippedVerdict(raceEnabled, ok, settings))
+		stringAtomic.Store(buildStringWith(info, ok, shippedAtomic.Load()))
+	})
 	if v := stringAtomic.Load(); v != nil {
 		return v.(string)
 	}
 	return ""
 }
 
-var (
-	stringOnce   sync.Once
-	stringAtomic atomic.Value // holds string
-)
+var stringAtomic atomic.Value // holds string
 
-func buildString() string {
+// buildStringWith renders the one startup line from an already-read
+// build info and the already-computed shipped verdict. The reason
+// text is recovered with a single nonShippedReason scan (first
+// reason wins, as before); the verdict itself is never recomputed
+// here, so a non-shipped build still names its first reason while
+// the boolean comes from the shared computation.
+func buildStringWith(info *debug.BuildInfo, ok bool, shipped bool) string {
 	version := "devel"
-	info, ok := readBuildInfo()
 	if ok && info != nil && info.Main.Version != "" {
 		version = info.Main.Version
 	}
@@ -160,14 +180,15 @@ func buildString() string {
 	switch {
 	case raceEnabled:
 		mode = "race-instrumented (not the shipped mode; timings are not comparable)"
-	case !ok || len(info.Settings) == 0:
+	case !ok || info == nil || len(info.Settings) == 0:
 		mode = "unknown mode (no build settings recorded; not known to be the shipped mode)"
-	default:
+	case shipped:
 		mode = "optimized (shipped mode: no race detector)"
-		// First recorded reason wins. Order is fixed so the line is
-		// stable for a given build regardless of setting order.
-		// nonShippedReason owns -cover too, so no second rule here
-		// can drift from it.
+	default:
+		// Not shipped with readable settings: name the first
+		// recorded reason ("-cover" included -- nonShippedReason
+		// owns it, so no second rule here can drift from it).
+		mode = "optimized (shipped mode: no race detector)"
 		for _, setting := range info.Settings {
 			if reason, bad := nonShippedReason(setting.Key, setting.Value); bad {
 				mode = fmt.Sprintf("%s (not the shipped mode; timings are not comparable)", reason)
