@@ -1143,9 +1143,13 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                         sum(1 for a, b in zip(query_lanes, lane, strict=True) if a == b)
                         for lane in lanes
                     ]
+                    # Bits, not ``==`` on the float list: ``0.0 == -0.0``
+                    # would pass this guard over a signed-zero scalar
+                    # lane while claiming the counts match (the file's
+                    # lanes are compared as raw bits everywhere else).
                     self.assertEqual(
-                        [count / num_perm for count in counts],
-                        expected,
+                        _float_bits([count / num_perm for count in counts]),
+                        _float_bits(expected),
                         "re-derived counts do not match the scalar lanes; "
                         "float32 guard would grade nothing",
                     )
@@ -1853,14 +1857,18 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         # with ``band_buckets`` for *any* split -- including a tail-free
         # ``(32, 4)`` at 128 permutations, where the tail lanes this
         # test exists to cover would silently stop being exercised.
-        expected_banding = {(128, 0.5): (25, 5), (97, 0.5): (19, 5), (128, 0.8): (9, 13)}
-        for num_perm, threshold in shapes:
+        # Parallel to ``shapes`` (same order), never keyed by the
+        # float threshold: a computed threshold (``0.1 + 0.4``-style
+        # reassociation, a config parse) need not hash-equal the
+        # literal key even when it names the same shape.
+        expected_banding = ((25, 5), (19, 5), (9, 13))
+        for (num_perm, threshold), want_banding in zip(shapes, expected_banding, strict=True):
             with self.subTest(num_perm=num_perm, threshold=threshold):
                 blobs = blobs_by_num_perm[num_perm]
                 bands, rows = banding_params(threshold, num_perm)
                 self.assertEqual(
                     (bands, rows),
-                    expected_banding[(num_perm, threshold)],
+                    want_banding,
                     "banding split drifted from the shape this check pins",
                 )
                 self.assertLess(
@@ -1918,16 +1926,22 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         _assert_corpus_pinned(self, files)
         picked = files[::20]
         texts = [_read(name) for name in picked]
-        blobs = _corpus_blobs(picked, num_perm=100)
+        # One width for every site below (blob shape, unpack format,
+        # per-pair division, exact-mean denominator): hand-inlining
+        # ``100`` at each site lets a one-site width edit leave the
+        # reference mean computing ``count / 100`` over lanes of a
+        # different width -- a wrong expected value, not a loud one.
+        num_perm = 100
+        blobs = _corpus_blobs(picked, num_perm=num_perm)
         self.assertEqual(
             len(set(blobs)),
             len(blobs),
             "picked corpus blobs are not distinct; average-similarity check would be vacuous",
         )
-        lanes = [struct.unpack(">100I", blob[8:]) for blob in blobs]
+        lanes = [struct.unpack(f">{num_perm}I", blob[8:]) for blob in blobs]
         # One pairwise pass yields both the integer lane counts (the
         # exact-mean numerator) and the per-pair values (the naive-mean
-        # input and the interior/zero non-vacuity picks): ``count / 100``
+        # input and the interior/zero non-vacuity picks): ``count / num_perm``
         # is the same correctly rounded int/int division
         # ``minhash_jaccard`` performs, so the pair lanes are bit-identical
         # without a second O(pairs x lanes) rescore.
@@ -1936,7 +1950,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             for i in range(len(blobs))
             for j in range(i + 1, len(blobs))
         ]
-        pair_values = [count / 100 for count in pair_counts]
+        pair_values = [count / num_perm for count in pair_counts]
         # ``len(blobs) < 2`` leaves zero pairs: both divisions below
         # (the exact-mean ``Fraction`` and the naive float mean) divide
         # by the pair count, so name the degenerate pick instead of
@@ -1955,7 +1969,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             "no zero pair; the zero lane of the mean is untested",
         )
         total = sum(pair_counts)
-        expected = float(Fraction(total, 100 * (len(blobs) * (len(blobs) - 1) // 2)))
+        expected = float(Fraction(total, num_perm * (len(blobs) * (len(blobs) - 1) // 2)))
         self.assertTrue(0.0 < expected < 1.0, "exact mean is not interior; check would be vacuous")
         # The reassociated float mean must not already equal the exact
         # mean over this corpus, or the bit check below could not catch
