@@ -756,6 +756,31 @@ class CiImagePinTests(unittest.TestCase):
                         block = text.split(f"path: {uploaded_path}", 1)[1]
                         self.assertIn("if-no-files-found: error", "\n".join(block.splitlines()[:3]))
 
+    def test_artifact_names_are_unique_per_run(self) -> None:
+        """Concurrent runs of one workflow must not collide on artifact names.
+
+        `upload-artifact` v4+ refuses a second upload under a name that
+        already exists in the run's artifact namespace, and a commit
+        pushed to `main` and then tagged fires both a branch run and a
+        tag run for the same sha: sha-only names (`resembl-dist-<sha>`,
+        `sbom-cyclonedx-<sha>`) collide across those runs, and the
+        concurrency group keyed on `github.ref` does not serialize them
+        (branch and tag refs differ). The name therefore carries the
+        run id and attempt like the junit names do, and the group keys
+        on the sha so the two runs cannot race.
+        """
+        for rel in (".github/workflows/build.yml", ".github/workflows/sbom.yml"):
+            text = _cached_text(_ROOT / rel)
+            with self.subTest(workflow=rel):
+                self.assertIn("group: ", text.split("jobs:", 1)[0])
+                self.assertIn("${{ github.sha }}", text.split("jobs:", 1)[0])
+                self.assertNotIn("${{ github.ref }}", text.split("jobs:", 1)[0])
+                for name in re.findall(r"(?m)^\s+name: (\S+)\s*$", text):
+                    if "${{ github.sha }}" in name:
+                        with self.subTest(artifact=name):
+                            self.assertIn("${{ github.run_id }}", name)
+                            self.assertIn("${{ github.run_attempt }}", name)
+
 
 if __name__ == "__main__":
     unittest.main()

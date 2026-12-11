@@ -1571,8 +1571,12 @@ class TestIndexBuild(BaseScalingTest):
                     workers = [threading.Thread(target=draw) for _ in range(threads)]
                     for worker in workers:
                         worker.start()
+                    # Join all before asserting: an assert here would
+                    # raise out of the patch context while peers still
+                    # draw from the generator the finally block restores.
                     for worker in workers:
                         worker.join(timeout=30)
+                    for worker in workers:
                         self.assertFalse(worker.is_alive())
         finally:
             diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED = saved
@@ -2704,19 +2708,25 @@ class TestBenchmarkWorkload(BaseScalingTest):
             args = [(f"generated_func_{i:04d}", i, 20, threaded_dir, 7) for i in range(20)]
             barrier = threading.Barrier(20)
             errors: list[BaseException] = []
+            errors_lock = threading.Lock()
 
             def build_one(one_arg) -> None:
                 try:
                     barrier.wait(timeout=30)
                     _generate_one(one_arg)
                 except BaseException as exc:
-                    errors.append(exc)
+                    with errors_lock:
+                        errors.append(exc)
 
             workers = [threading.Thread(target=build_one, args=(a,)) for a in args]
             for worker in workers:
                 worker.start()
+            # Join every worker before asserting: asserting inside this
+            # loop would abort on the first stuck thread and leave the
+            # rest running into the file comparisons below.
             for worker in workers:
                 worker.join(timeout=60)
+            for worker in workers:
                 self.assertFalse(worker.is_alive())
             self.assertEqual(errors, [])
             for name in sorted(os.listdir(serial_dir)):
@@ -2731,18 +2741,21 @@ class TestBenchmarkWorkload(BaseScalingTest):
             # directory lock instead of interleaving sweep/write/count.
             shared_dir = os.path.join(work, "shared")
             gen_errors: list[BaseException] = []
+            gen_lock = threading.Lock()
 
             def generate() -> None:
                 try:
                     generate_files(data_dir=shared_dir, num_files=20, jobs=1, seed=7)
                 except BaseException as exc:
-                    gen_errors.append(exc)
+                    with gen_lock:
+                        gen_errors.append(exc)
 
             racers = [threading.Thread(target=generate) for _ in range(2)]
             for racer in racers:
                 racer.start()
             for racer in racers:
                 racer.join(timeout=60)
+            for racer in racers:
                 self.assertFalse(racer.is_alive())
             self.assertEqual(gen_errors, [])
             self.assertEqual(len(os.listdir(shared_dir)), 20)

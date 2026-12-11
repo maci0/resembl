@@ -9,6 +9,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -48,9 +49,9 @@ func TestBusyAnswers429WithRetryAfter(t *testing.T) {
 }
 
 func TestBoundaryAndLocalAdapter(t *testing.T) {
-	calls := 0
+	var calls atomic.Int32
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 		if r.URL.Path != "/find" {
 			t.Errorf("path %s", r.URL.Path)
 		}
@@ -90,8 +91,8 @@ func TestBoundaryAndLocalAdapter(t *testing.T) {
 			t.Fatal("invalid result")
 		}
 	}
-	if calls != 1 {
-		t.Fatalf("backend calls %d", calls)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("backend calls %d", got)
 	}
 	if _, err = NewLocalEngine("https://example.test"); err == nil {
 		t.Fatal("accepted remote engine")
