@@ -26,7 +26,25 @@ of a crash:
   symmetric — the vectorized batch path must agree with the scalar one
   position for position, since the two are used interchangeably on the same
   candidate set, including for non-self queries and short final chunks
-  (``chunk_size=1``) and raw float64 bits (``-0.0`` lanes included).
+  (``chunk_size=1``) and raw float64 bits (``-0.0`` lanes included);
+* the same bit agreement at a non-dyadic permutation count (97): at the
+  control's 128 perms every ``count / 128`` ratio is exact even in
+  float32 (128 is a power of two), so a narrower or reassociated lane
+  division passes there while corrupting every odd-width fingerprint a
+  configured ``num_perm`` produces — the batch and object-lane checks
+  below therefore also run at 97, with non-vacuity (an interior lane
+  reached) so the comparison cannot pass over a collapsed candidate set;
+* the object lane (``MinHash.jaccard`` over unpacked digests, the
+  ``count_nonzero`` path) agrees bit-for-bit with the scalar packed
+  path at that width — the two are used interchangeably and only the
+  packed forms were compared here before;
+* the diagnostics pairwise lane (``db_calculate_average_similarity``:
+  NumPy equality counts over every pair, one integer total, one final
+  division) is exactly the rational mean of the lane matches — the
+  documented exact-mean property — including skipping a stale-width
+  row instead of comparing across widths.  No fuzzer reached this
+  form before; the unit tests cover it, this harness must not pass
+  having never run it.
 """
 
 import os
@@ -182,6 +200,8 @@ def _check_control() -> None:
         assert (
             minhash_pack(minhash_unpack(_CONTROL)) == _CONTROL
         ), "control blob does not round-trip"
+        _check_odd_width_lanes_fixed()
+        _check_pairwise_average()
 
 
 def test_one_input(data):
@@ -293,6 +313,134 @@ def test_one_input(data):
     # vacuously even when the batch took the scalar path for every lane.
     with _PATCH_LOCK:
         _check_scalar_fallback(candidate, candidates)
+    fuzz_lanes = tuple(fdp.ConsumeIntInRange(0, 2**32 - 1) for _ in range(97))
+    _check_odd_width_lanes(fuzz_lanes)
+
+
+def _check_odd_width_lanes_fixed() -> None:
+    """Run the odd-width lane check over fixed lanes (the per-process control).
+
+    Fixed lanes keep the check deterministic and guaranteed to run
+    once per process: behind only the fuzzed count equalling 128, a
+    corpus of draws that never lands on 128 would leave the
+    odd-width lanes unexamined in every run.
+    """
+    lanes = tuple((i * 2654435761 + 97) % (2**32) for i in range(97))
+    _check_odd_width_lanes(lanes)
+
+
+def _check_odd_width_lanes(query_lanes: tuple[int, ...]) -> None:
+    """Assert batch and object lanes keep scalar bits at a non-dyadic width.
+
+    The comparisons above run only when the fuzzed count equals the
+    control's 128 — a power of two, where every ``count / 128`` ratio
+    is exact in float32 as well as float64, so a lane that divided in
+    float32 (or reassociated its count) would pass every lane there
+    while corrupting odd-width fingerprints.  This check builds its
+    own packed blobs at 97 permutations from *query_lanes* (match
+    counts fixed by construction, so interior lanes are reached
+    whatever the lanes are), then compares every lane of the
+    vectorized batch and of ``MinHash.jaccard`` over the unpacked
+    objects against scalar ``minhash_jaccard`` as raw float64 bits,
+    at a chunk size that leaves a short final batch.
+    """
+    width = 97
+
+    def packed(lanes: tuple[int, ...]) -> bytes:
+        """Return a packed blob carrying *lanes* at the odd width."""
+        return MINHASH_MAGIC + struct.pack(">I", width) + struct.pack(f">{width}I", *lanes)
+
+    query = packed(query_lanes)
+    # Flipping the low bit always differs (including the 2**32-1 -> 2**32-2
+    # case), so each candidate matches in a known number of lanes.
+    flipped = tuple(lane ^ 1 for lane in query_lanes)
+    candidates = [
+        query,  # every lane matches: 1.0
+        packed(flipped),  # no lane matches: 0.0 (the signed-zero lane)
+        packed((*query_lanes[: width - 1], flipped[-1])),  # all but one: interior
+        packed((query_lanes[0], *flipped[1:])),  # exactly one: interior
+    ]
+    expected = [minhash_jaccard(query, candidate) for candidate in candidates]
+    expected_bits = [struct.pack(">d", value) for value in expected]
+    assert any(
+        0.0 < value < 1.0 for value in expected
+    ), "odd-width lanes collapsed to endpoints; bit compare would be vacuous"
+    for chunk_size in (3, 50_000):
+        batch = minhash_jaccard_batch(query, candidates, chunk_size=chunk_size)
+        assert len(batch) == len(candidates), f"odd-width batch length at chunk_size={chunk_size}"
+        assert [
+            struct.pack(">d", value) for value in batch
+        ] == expected_bits, (
+            f"odd-width batch lanes disagree with scalar bits at chunk_size={chunk_size}"
+        )
+    # Object lane: MinHash.jaccard counts equal lanes via count_nonzero
+    # and divides in float64; it must land on the same bits.  Unpacking
+    # first also pins the unpacked digest lanes to the packed ones.
+    query_obj = minhash_unpack(query)
+    for candidate, expected_value in zip(candidates, expected, strict=True):
+        assert struct.pack(">d", query_obj.jaccard(minhash_unpack(candidate))) == struct.pack(
+            ">d", expected_value
+        ), "object MinHash.jaccard lanes disagree with scalar bits at odd width"
+
+
+def _check_pairwise_average() -> None:
+    """Assert the pairwise diagnostics lane is the exact rational mean.
+
+    ``db_calculate_average_similarity`` counts equal lanes over every
+    pair with NumPy, accumulates one Python-int total, and divides
+    once — the documented property that the result is the exact
+    rational mean on every build, however the lanes are blocked.
+    Recompute that mean with :class:`fractions.Fraction` over
+    hand-built packed blobs (one stale-width row included: it must be
+    skipped, not compared across widths) and compare raw float64
+    bits.  A lane form that averaged per-pair floats would drift
+    from the rational; this asserts it does not.  Runs from the
+    once-per-process control so no fuzzed corpus can pass having
+    never reached the form.
+    """
+    from fractions import Fraction
+
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from resembl.diagnostics import db_calculate_average_similarity
+    from resembl.models import Snippet
+
+    def packed(lanes: list[int]) -> bytes:
+        """Return a packed blob carrying *lanes*."""
+        return (
+            MINHASH_MAGIC + struct.pack(">I", len(lanes)) + struct.pack(f">{len(lanes)}I", *lanes)
+        )
+
+    rows = [
+        [1, 2, 3],
+        [1, 9, 9],  # one match against each of the identical rows
+        [1, 2, 3],
+        [7, 7],  # stale width: skipped, never compared
+    ]
+    kept = [row for row in rows if len(row) == len(rows[0])]
+    total = sum(
+        sum(1 for a, b in zip(left, right, strict=True) if a == b)
+        for i, left in enumerate(kept)
+        for right in kept[i + 1 :]
+    )
+    pairs = len(kept) * (len(kept) - 1) // 2
+    expected = float(Fraction(total, len(rows[0]) * pairs))
+    assert (
+        0.0 < expected < 1.0
+    ), "pairwise control collapsed to an endpoint; compare would be vacuous"
+
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        for index, lanes in enumerate(rows):
+            session.add(
+                Snippet(checksum=f"pair{index}", names="[]", code="ret", minhash=packed(lanes))
+            )
+        session.commit()
+        got = db_calculate_average_similarity(session, sample_size=1000)
+    assert struct.pack(">d", got) == struct.pack(
+        ">d", expected
+    ), f"pairwise average {got!r} is not the exact rational mean {expected!r}"
 
 
 def _check_scalar_fallback(candidate: bytes, candidates: list[bytes]) -> None:
