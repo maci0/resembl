@@ -291,8 +291,18 @@ def _documented_find_refusal(body: dict[str, Any]) -> bool:
 
 
 def _has_lone_surrogate(text: str) -> bool:
-    """Return whether *text* holds a lone surrogate code point."""
-    return any(0xD800 <= ord(char) <= 0xDFFF for char in text)
+    """Return whether *text* holds a lone surrogate code point.
+
+    One strict UTF-8 encode in C instead of a per-character ``ord``
+    scan: strict encoding fails exactly on a surrogate code point
+    (paired halves included, which the scan also flags), so the
+    verdict is identical per character.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
 
 
 def _texts_field_refusal(body: dict[str, Any], name: str) -> bool:

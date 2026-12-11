@@ -198,6 +198,23 @@ _COUNT_UNPACK = struct.Struct(">I").unpack
 #: checks build it per call from a constant width.
 _HEADER_97 = MINHASH_MAGIC + _COUNT_PACK(97)
 
+#: Header carrying the impossible count 99: the later-chunk refusal
+#: fixture built it per call with ``struct.pack`` re-parsing ``">I"``.
+_HEADER_99 = MINHASH_MAGIC + _COUNT_PACK(99)
+
+
+def _packed(lanes: list[int]) -> bytes:
+    """Return a packed blob carrying *lanes*.
+
+    One shared builder for the fixed pairwise/multichunk fixtures:
+    each local ``packed`` re-parsed ``">I"`` and ``f">{n}I"`` per blob,
+    where the header is the pre-parsed ``_COUNT_PACK`` and the lane
+    format is built once per call here rather than at every call
+    site.  Bytes are identical: magic + big-endian count + lanes.
+    """
+    count = len(lanes)
+    return MINHASH_MAGIC + _COUNT_PACK(count) + struct.Struct(f">{count}I").pack(*lanes)
+
 
 def _payload(fdp: atheris.FuzzedDataProvider, length: int) -> bytes:
     """Return *length* fuzzer-chosen hash-value bytes."""
@@ -626,11 +643,7 @@ def _check_pairwise_average() -> None:
     from resembl.diagnostics import db_calculate_average_similarity
     from resembl.models import Snippet
 
-    def packed(lanes: list[int]) -> bytes:
-        """Return a packed blob carrying *lanes*."""
-        return (
-            MINHASH_MAGIC + struct.pack(">I", len(lanes)) + struct.pack(f">{len(lanes)}I", *lanes)
-        )
+    packed = _packed
 
     rows = [
         [1, 2, 3],
@@ -688,11 +701,7 @@ def _check_pairwise_sampled() -> None:
     from resembl.diagnostics import _similarity_estimate
     from resembl.models import Snippet
 
-    def packed(lanes: list[int]) -> bytes:
-        """Return a packed blob carrying *lanes*."""
-        return (
-            MINHASH_MAGIC + struct.pack(">I", len(lanes)) + struct.pack(f">{len(lanes)}I", *lanes)
-        )
+    packed = _packed
 
     rows = [
         [0] * 100,
@@ -878,18 +887,13 @@ def _check_malformed_batch_past_first_chunk() -> None:
             return (type(exc).__name__, str(exc))
         raise AssertionError("malformed lane in a later chunk was scored instead of refused")
 
-    def _packed(lanes: list[int]) -> bytes:
-        """Return a packed blob carrying *lanes*."""
-        fmt = ">" + str(len(lanes)) + "I"
-        return MINHASH_MAGIC + struct.pack(">I", len(lanes)) + struct.pack(fmt, *lanes)
-
     query = _packed([10, 20, 30, 40])
     genuine = _packed([10, 99, 99, 99])
     assert genuine != query, "genuine lane must differ from the query; refusal check vacuous"
     malformed = {
         "truncated payload": genuine[:-4],
         "over-long payload": genuine + b"XX",
-        "header count contradicts length": MINHASH_MAGIC + struct.pack(">I", 99) + genuine[8:],
+        "header count contradicts length": _HEADER_99 + genuine[8:],
         "bad magic at full length": b"XXXX" + genuine[4:],
         "sub-header stub": genuine[:6],
     }
@@ -934,10 +938,7 @@ def _check_multichunk_batch() -> None:
     reducing checksum.
     """
 
-    def packed(lanes: list[int]) -> bytes:
-        """Return a packed blob carrying *lanes*."""
-        fmt = ">" + str(len(lanes)) + "I"
-        return MINHASH_MAGIC + struct.pack(">I", len(lanes)) + struct.pack(fmt, *lanes)
+    packed = _packed
 
     query_lanes = [1, 2, 3, 4]
     # Candidate k matches the query in k lanes, so each chunk frame
@@ -1036,11 +1037,7 @@ def _check_pairwise_mixed_corrupt_lanes() -> None:
     from resembl.diagnostics import _similarity_estimate
     from resembl.models import Snippet
 
-    def packed(lanes: list[int]) -> bytes:
-        """Return a packed blob carrying *lanes*."""
-        return (
-            MINHASH_MAGIC + struct.pack(">I", len(lanes)) + struct.pack(f">{len(lanes)}I", *lanes)
-        )
+    packed = _packed
 
     width = 100
     rng = _random.Random(11)
@@ -1137,11 +1134,7 @@ def _check_pairwise_majority_tie() -> None:
     from resembl.diagnostics import _similarity_estimate
     from resembl.models import Snippet
 
-    def packed(lanes: list[int]) -> bytes:
-        """Return a packed blob carrying *lanes*."""
-        return (
-            MINHASH_MAGIC + struct.pack(">I", len(lanes)) + struct.pack(f">{len(lanes)}I", *lanes)
-        )
+    packed = _packed
 
     early = [[0] * 100, [0] * 50 + [1] * 50]
     late = [[0] * 25 + [1] * 25, [0] * 25 + [1] * 25]

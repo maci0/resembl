@@ -186,13 +186,18 @@ def _matched_bytes(text: str) -> bytes:
     """The bytes a rule for *text* must match.
 
     A lone surrogate has no UTF-8 form and becomes ``?`` by design;
-    everything else must survive.  (One join and one encode instead of
-    a per-character encode: same bytes, the surrogatepass here is a
-    no-op because surrogates were already replaced.)
+    everything else must survive.  One strict encode in C takes the
+    common case; only a string carrying a surrogate pays the
+    per-character replace below (same bytes either way: the
+    ``surrogatepass`` here is a no-op because surrogates were already
+    replaced).
     """
-    return "".join("?" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text).encode(
-        "utf-8", errors="surrogatepass"
-    )
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        return "".join("?" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text).encode(
+            "utf-8", errors="surrogatepass"
+        )
 
 
 def _check_escape(text: str) -> None:

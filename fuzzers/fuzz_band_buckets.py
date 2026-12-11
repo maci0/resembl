@@ -76,6 +76,15 @@ _COUNT_PACK = struct.Struct(">I").pack
 #: re-parsed the format on every refusal check this harness ran.
 _COUNT_UNPACK = struct.Struct(">I").unpack
 
+#: Pre-parsed 128-lane unpacker for the fixed control blob:
+#: ``struct.unpack(">128I", ...)`` re-parsed the format on the
+#: once-per-process control check.
+_CONTROL_UNPACK = struct.Struct(">128I").unpack
+
+#: Pre-parsed 5-lane packer for the control's ``(4, 5)`` bands:
+#: ``struct.Struct(">5I")`` re-parsed on the control check.
+_FIVE_PACK = struct.Struct(">5I").pack
+
 #: Permutation count of ``_CONTROL``, read through the production header
 #: parser: ``(len - 8) // 4`` would silently truncate a payload whose
 #: length is not a multiple of 4, and the ``or 128`` fallback would invent
@@ -202,18 +211,19 @@ def _check_band_buckets(blob: bytes, fdp: atheris.FuzzedDataProvider) -> None:
         assert (
             len(key) == 8 * r_value
         ), f"key length {len(key)} disagrees with r {r_value}: a slice overran the blob"
-    # Exact lanes, not just shape: re-derive every key by unpacking the
-    # stored lanes and re-packing each band big-endian.  A slicer with a
-    # wrong base or step (or little-endian packing) still returns b
-    # lowercase hex keys of length 8*r and still passes the tail and
-    # fixed-point checks below, so only this comparison catches it.
-    lanes = struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm])
-    # One pre-parsed packer for every band: ``struct.pack`` re-parses
-    # the format string per band (``b_value`` up to 260 per input).
-    pack_band = struct.Struct(f">{r_value}I").pack
-    expected_keys = [
-        pack_band(*lanes[i * r_value : (i + 1) * r_value]).hex() for i in range(b_value)
-    ]
+    # Exact lanes, not just shape: derive every key straight from the
+    # stored bytes (one hex pass over the used range, chunked at
+    # ``8 * r`` -- hex is per-byte, so this is the stored big-endian
+    # run per band).  A slicer with a wrong base or step (or
+    # little-endian packing) still returns b lowercase hex keys of
+    # length 8*r and still passes the tail and fixed-point checks
+    # below, so only this comparison catches it.  The unpack +
+    # per-band ``Struct`` re-pack it replaces re-parsed the lane
+    # format and re-packed every band per input (``b_value`` up to
+    # 260), where this is one C hex pass over ``4 * b * r`` bytes.
+    width = 8 * r_value
+    encoded = blob[8 : 8 + b_value * width].hex()
+    expected_keys = [encoded[i * width : (i + 1) * width] for i in range(b_value)]
     assert (
         keys == expected_keys
     ), f"band keys disagree with scalar lane slicing: {keys!r} vs {expected_keys!r}"
@@ -258,10 +268,9 @@ def _check_control() -> None:
         # The control must also pin exact lanes: a base/step fault keeps
         # this shape check green on every run, including runs whose
         # fuzzed split is refused before the per-call exact check.
-        control_lanes = struct.unpack(">128I", _CONTROL[8 : 8 + 4 * 128])
-        pack_five = struct.Struct(">5I").pack
+        control_lanes = _CONTROL_UNPACK(_CONTROL[8 : 8 + 4 * 128])
         assert keys == [
-            pack_five(*control_lanes[i * 5 : (i + 1) * 5]).hex() for i in range(4)
+            _FIVE_PACK(*control_lanes[i * 5 : (i + 1) * 5]).hex() for i in range(4)
         ], f"control band keys disagree with scalar lane slicing: {keys!r}"
         _CONTROL_PID = os.getpid()
 
