@@ -743,6 +743,35 @@ class TestWorkerCount(unittest.TestCase):
         ):
             self.assertEqual(available_cpu_count(), 3)
 
+        # process_cpu_count() itself returns None when the count is
+        # indeterminable (its documented 3.13+ answer): that must fall
+        # through to the affinity mask, not floor to 1 band on a
+        # many-core machine and not crash band sizing.
+        with (
+            patch("resembl.core.os.process_cpu_count", return_value=None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value={0, 1, 2, 3}, create=True),
+            patch("resembl.core.os.cpu_count", return_value=64),
+        ):
+            self.assertEqual(available_cpu_count(), 4)
+
+        # An indeterminable affinity mask (raises, or empty) must fall
+        # through to cpu_count; a zero/None cpu_count still floors at 1
+        # so no caller is handed a zero-sized pool.
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch(
+                "resembl.core.os.sched_getaffinity", side_effect=OSError("no affinity"), create=True
+            ),
+            patch("resembl.core.os.cpu_count", return_value=9),
+        ):
+            self.assertEqual(available_cpu_count(), 9)
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value=set(), create=True),
+            patch("resembl.core.os.cpu_count", return_value=0),
+        ):
+            self.assertEqual(available_cpu_count(), 1)
+
         # The band count is capped by that count and floored at 1 even
         # for a zero-CPU caller.
         self.assertEqual(adaptive_worker_count(10_000, 3), 3)
