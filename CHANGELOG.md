@@ -64,42 +64,6 @@ project follows [Semantic Versioning](https://semver.org/).
   absent from the dev environment, so a green check on a runtime-only
   sync read as covering them. Build only.
 
-### Changed
-
-- **Breaking:** the database schema now enforces its own invariants. Deleting
-  a snippet cascades to its LSH bucket rows and version history, deleting a
-  collection ungroups its snippets (`collection` becomes NULL), and
-  `lsh_meta` carries CHECK constraints (`id = 1`, threshold in [0, 1],
-  `num_perm >= 1`). Fresh databases get the constraints from `create_all`;
-  existing databases migrate on the next `db_create` (SQLite rebuilds the
-  affected tables in place, PostgreSQL/MySQL add the CHECKs; DuckDB keeps
-  the application-level cleanup because its FK parser rejects ON DELETE
-  actions). A corrupt `lsh_meta` row (e.g. a second row, a threshold above
-  1) refuses the migration instead of being silently adopted — fix or drop
-  the row and reopen. Tag/name/collection updates are now compare-and-swap,
-  so concurrent writes no longer silently overwrite each other. The alias
-  merges inside `snippet_add`, `snippet_add_batch` and `db_merge` use the
-  same compare-and-swap now, so a concurrent alias write is no longer
-  silently dropped by a re-add, a batch import or a merge.
-
-### Changed
-
-- The `README.md` mascot image now reserves its 200x200 rendered box before it
-  loads (`height="200"` beside `width="200"`, from the asset's intrinsic
-  640x640 aspect) and loads lazily off the critical path (`loading="lazy"`,
-  `decoding="async"`). It is the only image the entry page renders, at
-  38,765 bytes for a 200px box; with only `width` set, the browser had no
-  height to reserve until the PNG arrived.
-- **Breaking:** `POST /score` bounds the work of one request, not only each text. A `source` or
-  candidate is at most 256 KiB as UTF-8 (`resembl.server.MAX_SCORE_TEXT_BYTES`, was 1 MiB), and a
-  request whose `source` bytes times its candidates' total bytes is over 2^36
-  (`resembl.server.MAX_SCORE_WORK`) answers `400` naming both numbers. One request could carry
-  many 1 MiB candidates at 25 s of CPU each in a handler thread that goes on after the caller
-  gives up; a request at the new bound took 1.5 s. Split the candidates across requests.
-  (D-engines10-002)
-
-### Fixed
-
 - The lint gate passes again end to end. `ty` flagged four diagnostics
   the configured ignores no longer matched: `_fail` now returns
   `NoReturn` so the `file.read()` narrowing follows, one fuzzer stub
@@ -274,6 +238,36 @@ project follows [Semantic Versioning](https://semver.org/).
   find finished read the result cache, and the test passed with no
   single-flight at all. Test only.
 
+### Changed
+
+- **Breaking:** the database schema now enforces its own invariants. Deleting
+  a snippet cascades to its LSH bucket rows and version history, deleting a
+  collection ungroups its snippets (`collection` becomes NULL), and
+  `lsh_meta` carries CHECK constraints (`id = 1`, threshold in [0, 1],
+  `num_perm >= 1`). Fresh databases get the constraints from `create_all`;
+  existing databases migrate on the next `db_create` (SQLite rebuilds the
+  affected tables in place, PostgreSQL/MySQL add the CHECKs; DuckDB keeps
+  the application-level cleanup because its FK parser rejects ON DELETE
+  actions). A corrupt `lsh_meta` row (e.g. a second row, a threshold above
+  1) refuses the migration instead of being silently adopted — fix or drop
+  the row and reopen. Tag/name/collection updates are now compare-and-swap,
+  so concurrent writes no longer silently overwrite each other. The alias
+  merges inside `snippet_add`, `snippet_add_batch` and `db_merge` use the
+  same compare-and-swap now, so a concurrent alias write is no longer
+  silently dropped by a re-add, a batch import or a merge.
+- The `README.md` mascot image now reserves its 200x200 rendered box before it
+  loads (`height="200"` beside `width="200"`, from the asset's intrinsic
+  640x640 aspect) and loads lazily off the critical path (`loading="lazy"`,
+  `decoding="async"`). It is the only image the entry page renders, at
+  38,765 bytes for a 200px box; with only `width` set, the browser had no
+  height to reserve until the PNG arrived.
+- **Breaking:** `POST /score` bounds the work of one request, not only each text. A `source` or
+  candidate is at most 256 KiB as UTF-8 (`resembl.server.MAX_SCORE_TEXT_BYTES`, was 1 MiB), and a
+  request whose `source` bytes times its candidates' total bytes is over 2^36
+  (`resembl.server.MAX_SCORE_WORK`) answers `400` naming both numbers. One request could carry
+  many 1 MiB candidates at 25 s of CPU each in a handler thread that goes on after the caller
+  gives up; a request at the new bound took 1.5 s. Split the candidates across requests.
+  (D-engines10-002)
 ## [7.0.1] - 2026-12-09
 
 ### Changed

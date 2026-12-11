@@ -40,8 +40,8 @@ rendered with the password intact, falling back to `sqlite:///assembly.db`
 when no database URL is set in the environment), so one process can serve several databases. The
 file is removed when the server exits.
 
-Set `RESEMBL_DATABASE_URL` even when you rely on the default (the digest must
-be of the *resolved* URL), start `resembl serve`, then print the port file's
+Set `RESEMBL_DATABASE_URL` (with no database URL set, both sides resolve to
+the `sqlite:///assembly.db` default above), start `resembl serve`, then print the port file's
 path with Python (stdlib only) so the same command works on Linux, macOS and
 Windows where `sha256sum`/`cut`/`$()` do not exist:
 

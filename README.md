@@ -268,6 +268,8 @@ resembl/
 │   ├── server.py
 │   ├── status_colors.py
 │   └── theme.py
+├── benchmarks/
+├── service/         # experimental Go query service (separate module)
 ├── docs/            # listed under Documentation above
 ├── fuzzers/
 ├── tests/
