@@ -103,9 +103,23 @@ jobs:
       # older than service/go.mod. Same patch as service.yml
       # (tests/test_ci_images.py holds them together).
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: setup-go
         with:
           go-version: '1.27.4'
           cache-dependency-path: service/go.sum
+
+      # setup-go caches the module and build caches keyed on go.sum; name
+      # the outcome like setup-uv names its cache, or a cache that stopped
+      # hitting reads as an ordinary green setup step.
+      - name: Name the Go cache outcome
+        run: |
+          if [ "${{ steps.setup-go.outputs.cache-hit }}" = "true" ]; then
+            echo "note: Go cache exact key hit: ${{ steps.setup-go.outputs.cache-primary-key }}"
+          elif [ -n "${{ steps.setup-go.outputs.cache-matched-key }}" ]; then
+            echo "note: Go cache prefix restore (matched ${{ steps.setup-go.outputs.cache-matched-key }}): ${{ steps.setup-go.outputs.cache-primary-key }}"
+          else
+            echo "note: Go cache cold cache (no restore): ${{ steps.setup-go.outputs.cache-primary-key }}"
+          fi
 
       - name: Install dependencies
         # Installs exactly the committed uv.lock (hash-verified, reproducible)
@@ -177,9 +191,20 @@ jobs:
 
       # Same Go as the test job above (macOS has none, Windows an older one).
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: setup-go
         with:
           go-version: '1.27.4'
           cache-dependency-path: service/go.sum
+
+      - name: Name the Go cache outcome
+        run: |
+          if [ "${{ steps.setup-go.outputs.cache-hit }}" = "true" ]; then
+            echo "note: Go cache exact key hit: ${{ steps.setup-go.outputs.cache-primary-key }}"
+          elif [ -n "${{ steps.setup-go.outputs.cache-matched-key }}" ]; then
+            echo "note: Go cache prefix restore (matched ${{ steps.setup-go.outputs.cache-matched-key }}): ${{ steps.setup-go.outputs.cache-primary-key }}"
+          else
+            echo "note: Go cache cold cache (no restore): ${{ steps.setup-go.outputs.cache-primary-key }}"
+          fi
 
       - name: Install dependencies
         uses: ./.github/actions/uv-sync

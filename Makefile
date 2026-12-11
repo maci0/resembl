@@ -64,9 +64,13 @@ UV_RUN := uv run --frozen --extra dev
 # is expanded inside the single-quoted trap string, where one would end the
 # quoting (the pre-extraction trap spelled them `'\''`, and the version probe
 # below needs its `'.'` separator -- hence `chr(46)` for the dot).
-SKIP_NOTES = if [ -z "$${RESEMBL_TEST_PG_URL:-}" ] || [ -z "$${RESEMBL_TEST_MYSQL_URL:-}" ]; then \
-		echo "note: the PostgreSQL and MySQL integration tests were skipped (unset"; \
-		echo "RESEMBL_TEST_PG_URL / RESEMBL_TEST_MYSQL_URL). CI runs them; make db-test does too."; \
+SKIP_NOTES = if [ -z "$${RESEMBL_TEST_PG_URL:-}" ]; then \
+		echo "note: the PostgreSQL integration tests were skipped (unset RESEMBL_TEST_PG_URL)."; \
+		echo "CI runs them; make db-test runs them too (it needs both URLs)."; \
+	fi; \
+	if [ -z "$${RESEMBL_TEST_MYSQL_URL:-}" ]; then \
+		echo "note: the MySQL integration tests were skipped (unset RESEMBL_TEST_MYSQL_URL)."; \
+		echo "CI runs them; make db-test runs them too (it needs both URLs)."; \
 	fi; \
 	if ! command -v go >/dev/null 2>&1; then \
 		echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \

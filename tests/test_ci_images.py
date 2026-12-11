@@ -775,6 +775,44 @@ class CiImagePinTests(unittest.TestCase):
         self.assertIn("prefix restore", text, "partial-restore line is named")
         self.assertIn("cold cache", text, "cold-cache line is named")
 
+    def test_go_cache_hit_and_key_are_named(self) -> None:
+        """Every setup-go step names its Go cache outcome and key in the job log.
+
+        setup-go caches the module and build caches keyed on go.sum,
+        and without a named outcome a cache that stopped hitting
+        reads as an ordinary green setup step -- the same invisible
+        miss the uv cache note above exists to prevent. Each of the
+        four setup-go jobs (tests x2, coverage, service) carries an
+        ``id: setup-go`` and a note step reading its cache-hit,
+        cache-primary-key and cache-matched-key outputs: exact hit,
+        prefix restore, or cold, with the key that decided it.
+        """
+        found = 0
+        for workflow in _WORKFLOWS:
+            text = _cached_text(workflow)
+            setups = text.count("actions/setup-go@")
+            if not setups:
+                continue
+            with self.subTest(workflow=workflow.name):
+                self.assertEqual(
+                    text.count("id: setup-go"),
+                    setups,
+                    f"{workflow.name}: every setup-go step needs id: setup-go",
+                )
+                self.assertEqual(
+                    text.count("- name: Name the Go cache outcome"),
+                    setups,
+                    f"{workflow.name}: every setup-go job names its cache outcome",
+                )
+                self.assertIn("steps.setup-go.outputs.cache-hit", text)
+                self.assertIn("steps.setup-go.outputs.cache-primary-key", text)
+                self.assertIn("steps.setup-go.outputs.cache-matched-key", text)
+                self.assertIn("Go cache exact key hit", text)
+                self.assertIn("Go cache prefix restore", text)
+                self.assertIn("Go cache cold cache", text)
+            found += setups
+        self.assertEqual(found, 4, "expected tests x2, coverage and service setup-go steps")
+
     def test_fork_pull_request_skip_is_named(self) -> None:
         """The release-drafter job names a fork-PR skip it would otherwise hide.
 

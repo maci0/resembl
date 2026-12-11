@@ -367,13 +367,11 @@ class MakefileShellTests(unittest.TestCase):
                     # way; the note (or its absence) is the only signal.
                     self.assertEqual(result.returncode, 0, out)
                     if urls_set:
-                        self.assertNotIn(
-                            "PostgreSQL and MySQL integration tests were skipped", out, out
-                        )
+                        self.assertNotIn("PostgreSQL integration tests were skipped", out, out)
+                        self.assertNotIn("MySQL integration tests were skipped", out, out)
                     else:
-                        self.assertIn(
-                            "PostgreSQL and MySQL integration tests were skipped", out, out
-                        )
+                        self.assertIn("PostgreSQL integration tests were skipped", out, out)
+                        self.assertIn("MySQL integration tests were skipped", out, out)
             # `coverage` shares the note through the same trap, but its
             # recipe does not take PYTEST_ARGS, so assert the trap text
             # instead of running it under coverage.
