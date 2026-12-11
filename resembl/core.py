@@ -4061,7 +4061,7 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
     try:
         source_engine = create_db_engine(source_url)
         source_session = Session(source_engine)
-    except Exception as e:
+    except Exception:
         if source_engine is not None:
             source_engine.dispose()
         # Mask credentials: a URL source may embed a password, and the
@@ -4070,7 +4070,7 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
         # The driver error text (SQL, host, credentials) stays in the log
         # only; the caller gets a stable message naming the masked source.
         masked = db_url_mask(source_db_path)
-        logger.exception("Failed to open source database %r: %s", masked, e)
+        logger.exception("Failed to open source database %r", masked)
         return {"error": f"failed to open source database {masked}"}
 
     added = 0
@@ -4369,8 +4369,8 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
                 _fingerprint_stamps_clear(session)
             return {"error": "merge collided with a concurrent writer"}
         return db_merge(session, source_db_path, _merge_retry_seen=True)
-    except Exception as e:
-        logger.exception("Merge failed for %r: %s", db_url_mask(source_db_path), e)
+    except Exception:
+        logger.exception("Merge failed for %r", db_url_mask(source_db_path))
         # Chunks already through ``flush_new_rows`` are committed (it commits
         # as each chunk fills), so a failure can leave a partial merge behind.
         # End the aborted transaction so the caller's session stays usable,

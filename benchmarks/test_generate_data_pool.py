@@ -126,7 +126,9 @@ def _counted_generate_one(one_arg, submitted, errors, lock) -> None:
         submitted.append(one_arg)
     try:
         _generate_one(one_arg)
-    except BaseException as exc:  # pylint: disable=broad-except
+    except (
+        BaseException
+    ) as exc:  # pylint: disable=broad-exception-caught  # record every failure for the caller
         with lock:
             errors.append(exc)
 
@@ -148,7 +150,9 @@ class _CountingExecutor:
         future: Future = Future()
         try:
             future.set_result(fn(args))
-        except BaseException as exc:  # pylint: disable=broad-except
+        except (
+            BaseException
+        ) as exc:  # pylint: disable=broad-exception-caught  # record every failure for the caller
             future.set_exception(exc)
         return future
 

@@ -23,7 +23,7 @@ class TestPostgresIntegration(unittest.TestCase):
     """Full cycle against a real PostgreSQL database."""
 
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         from sqlmodel import Session, SQLModel, create_engine
 
         assert RESEMBL_TEST_PG_URL is not None
@@ -32,7 +32,7 @@ class TestPostgresIntegration(unittest.TestCase):
         cls.session = Session(cls.engine)
 
     @classmethod
-    def tearDownClass(cls):
+    def tearDownClass(cls) -> None:
         from sqlmodel import SQLModel
 
         cls.session.close()

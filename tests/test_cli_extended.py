@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from typing import cast
+from typing import Any, cast
 from unittest.mock import patch
 
 import typer
@@ -1613,7 +1613,7 @@ class TestServerFallback(unittest.TestCase):
     """The thin-client fallback must not orphan a slow-but-live server."""
 
     @staticmethod
-    def _opener_with(open_side_effect):
+    def _opener_with(open_side_effect: Any) -> Any:
         """Return a fake OpenerDirector whose open() has the given behavior."""
         from unittest.mock import MagicMock
 

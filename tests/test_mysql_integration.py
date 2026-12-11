@@ -20,7 +20,7 @@ class TestMySQLIntegration(unittest.TestCase):
     """Full cycle against a real MySQL/MariaDB database."""
 
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         from sqlmodel import Session, SQLModel, create_engine
 
         assert RESEMBL_TEST_MYSQL_URL is not None
@@ -29,7 +29,7 @@ class TestMySQLIntegration(unittest.TestCase):
         cls.session = Session(cls.engine)
 
     @classmethod
-    def tearDownClass(cls):
+    def tearDownClass(cls) -> None:
         from sqlmodel import SQLModel
 
         cls.session.close()

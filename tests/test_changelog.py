@@ -183,7 +183,7 @@ class TestChangelog(unittest.TestCase):
     """The changelog, the manifest version and the tag links agree."""
 
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         cls.root = project_root()
         cls.text = (cls.root / "CHANGELOG.md").read_text(encoding="utf-8")
         cls.security = (cls.root / "SECURITY.md").read_text(encoding="utf-8")

@@ -234,10 +234,8 @@ def _check_display(text: str) -> None:
     assert isinstance(stripped, str)
     for ch in stripped:
         code = ord(ch)
-        assert (
-            code == 0x09
-            or code == 0x0A
-            or not (code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F)
+        assert code in {0x09, 0x0A} or not (
+            code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F
         ), f"control survived terminal_text_clean: {text!r} -> {stripped!r}"
     assert "\x1b" not in stripped, f"ESC survived: {text!r}"
     displayed = _display(text)
@@ -251,10 +249,8 @@ def _check_display(text: str) -> None:
     assert not _rendered.spans, f"rich markup survived _display: {text!r} -> {displayed!r}"
     for ch in displayed:
         code = ord(ch)
-        assert (
-            code == 0x09
-            or code == 0x0A
-            or not (code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F)
+        assert code in {0x09, 0x0A} or not (
+            code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F
         ), f"control survived _display: {text!r} -> {displayed!r}"
 
 

@@ -109,7 +109,9 @@ def _numpy_simd_extensions() -> str:
         # Private numpy runtime dict (no public stub); the fallback
         # below is the contract when numpy is absent or reshapes it.
         from numpy._core._multiarray_umath import __cpu_features__  # ty: ignore[import-not-found]
-    except Exception:  # pylint: disable=broad-except
+    except (
+        Exception
+    ):  # pylint: disable=broad-exception-caught  # numpy may be absent or reshaped; name it, never crash
         return "unavailable (numpy import failed)"
     enabled = sorted(k for k, v in __cpu_features__.items() if v)
     return ",".join(enabled) if enabled else "none"

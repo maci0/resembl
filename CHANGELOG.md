@@ -28,7 +28,15 @@ project follows [Semantic Versioning](https://semver.org/).
   `make bench` output (`.benchmarks/`) is gitignored, so the first
   benchmark run no longer leaves an untracked directory for the next
   commit to add.
-
+- Ruff now also rejects the redundant `e` argument in
+  `logger.exception(...)` calls (the traceback already prints it),
+  a repeated equality in an `or` chain that could be one membership
+  test, a redundant `int` beside `float` in a parameter union, and an
+  unannotated `setUpClass`/`_opener_with` test helper; the four
+  violations found were fixed in `resembl.core`, `resembl.config`,
+  `resembl.find_client` and the fuzz/test helpers. The benchmark that
+  `black` reformats to 3.14's parenthesized-`except` removal is now
+  formatted too, so `make check`'s formatting step passes. Build only.
 - The Go gate now keeps its per-test times. `make service-check` runs
   `go test -json` beside `-v` and saves the event stream to
   `build/junit-go.json`, which the Go service workflow uploads

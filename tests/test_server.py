@@ -19,7 +19,7 @@ import unittest
 import urllib.error
 import urllib.request
 from email.message import Message
-from typing import cast
+from typing import Any, cast
 from unittest.mock import patch
 
 from sqlmodel import Session, SQLModel, col, create_engine
@@ -138,7 +138,7 @@ class _ServeTestCase(unittest.TestCase):
                 os.remove(path)
 
     @staticmethod
-    def _opener_with(open_side_effect):
+    def _opener_with(open_side_effect: Any) -> Any:
         """Return a fake OpenerDirector whose open() has the given behavior."""
         from unittest.mock import MagicMock
 

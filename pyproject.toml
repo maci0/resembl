@@ -308,15 +308,29 @@ select = [
     "TC006",
     "TC007",
     # Pylint-derived correctness the tree already passes: chained
-    # comparisons, collapsible else-if, and subprocess-without-shell
-    # (PLW1510). Deliberately lazy-load architecture is untouched.
+    # comparisons, collapsible else-if, redundant-elif and repeated
+    # equality-to-membership simplification (PLR1714), and
+    # subprocess-without-shell (PLW1510). Deliberately lazy-load
+    # architecture is untouched.
     "PLR1716",
     "PLR5501",
+    "PLR1714",
     "PLW1510",
     # Leftover-work markers (FIXME/HACK-style tags beyond TODO) and
     # todo-tag hygiene: the tree carries none, so a new one is visible.
     "FIX",
     "TD",
+    # Redundant `int` in a union with `float` (a float parameter already
+    # accepts ints, and callers pass both).
+    "PYI041",
+    # `logger.exception(...)` already prints the caught exception; passing
+    # it again as an argument duplicates the traceback text.
+    "TRY401",
+    # Unannotated test scaffolding (`setUpClass`, the `_opener_with`
+    # fakes): the rest of the tree is annotated, so a new bare signature
+    # is visible instead of silently joining the untyped tail.
+    "ANN205",
+    "ANN206",
 ]
 
 [tool.ruff.lint.flake8-bugbear]

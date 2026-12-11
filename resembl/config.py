@@ -420,7 +420,7 @@ def _read_config_dict() -> dict:
     return config
 
 
-def update_config(key: str, value: int | float | str) -> dict:
+def update_config(key: str, value: float | str) -> dict:
     """Update ``key`` in the config file with ``value`` and return the new config.
 
     Raises :class:`ConfigError` (an ``OSError``) when the existing file
