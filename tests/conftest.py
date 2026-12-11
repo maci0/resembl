@@ -31,9 +31,42 @@ _PIN_VARIABLES = ("RESEMBL_NOW", "RESEMBL_SEED")
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Drop exported databases and pins; give the session its own config/cache."""
+    """Drop exported databases and pins; give the session its own config/cache.
+
+    Refuse a ``--benchmark-skip`` figure on a ``test_bench.py`` run:
+    pytest-benchmark's ``--benchmark-skip`` skips every benchmark
+    test and exits 0, and ``--benchmark-enable`` does not override
+    it in either flag order, so ``make bench
+    PYTEST_ARGS=--benchmark-skip`` timed nothing while reporting
+    green. The Makefile's text scan cannot see the
+    ``-o addopts=--benchmark-skip`` spelling, but the parsed option
+    is the same either way, so the refusal reads
+    ``config.option`` here rather than the flag text. The plain
+    gate keeps ``--benchmark-disable`` from ``addopts`` (untimed
+    correctness runs), and ``--benchmark-skip`` on any other file
+    stays legal.
+    """
     for name in _DATABASE_VARIABLES + _PIN_VARIABLES:
         os.environ.pop(name, None)
+    # ``make bench``/``test-one`` name ``test_bench.py`` on the pytest
+    # command line (``make bench`` passes the file; ``test-one`` the
+    # file or one ``test_bench_...`` nodeid under it), and GNU make
+    # does not export MAKECMDGOALS to recipes, so the invocation --
+    # not the shell text -- is checked. A direct
+    # ``pytest --benchmark-skip`` run on the same file is likewise
+    # refused: it asked for a figure and timed nothing. A plain-gate
+    # run (``--benchmark-disable`` from ``addopts``, every non-benchmark
+    # test) never carries ``benchmark_skip``, so it is untouched.
+    invoked = " ".join(config.invocation_params.args)
+    if "test_bench.py" in invoked:
+        option = config.option
+        if getattr(option, "benchmark_skip", False):
+            raise pytest.UsageError(
+                "benchmark run refused: --benchmark-skip is active, so every "
+                "benchmark test skips and nothing is timed (--benchmark-enable "
+                "does not override --benchmark-skip in either order); "
+                "drop --benchmark-skip (including -o addopts= spelling) to time"
+            )
     scratch = Path(tempfile.mkdtemp(prefix="resembl-tests-"))
     config.add_cleanup(lambda: _remove_tree(scratch))
     os.environ["RESEMBL_CONFIG_DIR"] = str(scratch / "config")

@@ -187,6 +187,42 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("carries --benchmark-disable", result.stdout + result.stderr)
         self.assertIn("test-one", result.stdout + result.stderr)
 
+    def test_bench_refuses_benchmark_skip(self) -> None:
+        """``--benchmark-skip`` refuses instead of exiting 0 having timed nothing.
+
+        pytest-benchmark skips every benchmark test under
+        ``--benchmark-skip`` and exits 0, and ``--benchmark-enable``
+        does not override it in either order, so this passed green
+        having timed nothing. The ``-o addopts=`` spelling carries
+        no ``--benchmark-disable`` text for the Makefile scan, so
+        the refusal reads the parsed option in ``conftest.py``.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        for args in (
+            ["bench", "PYTEST_ARGS=--benchmark-skip"],
+            ["bench", "PYTEST_ARGS=-o addopts=--benchmark-skip"],
+            [
+                "test-one",
+                "TEST=tests/test_bench.py::test_bench_tokenize",
+                "PYTEST_ARGS=--benchmark-enable --benchmark-skip",
+            ],
+        ):
+            with self.subTest(args=args[0]):
+                result = subprocess.run(
+                    [make, *args],
+                    cwd=_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(
+                    "benchmark run refused: --benchmark-skip",
+                    result.stdout + result.stderr,
+                )
+
     @unittest.skipIf(os.name == "nt", "the fake uv is a POSIX shell script")
     def test_make_test_names_database_skip(self) -> None:
         """`make test` names the PG/MySQL skip `make check` names.
