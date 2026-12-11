@@ -381,6 +381,68 @@ class TestAverageSimilarity(BaseDBTest):
                     self.session.delete(snippet)
                 self.session.commit()
 
+    def test_avg_similarity_every_lane_matches_scalar_bits_short_batch(self):
+        """Every numpy lane matches the scalar int count, short final batch included.
+
+        ``db_calculate_average_similarity``'s ``values`` matrix is the
+        vector form; the scalar reference is the Python-int equality
+        count over the same unpacked lanes.  The rational-mean test
+        above reduces the lanes first, which can hide a lane that
+        differs yet cancels in the total.  Compare each lane's packed
+        ``>u4`` value (what ``np.frombuffer(...).reshape`` reads) to
+        the scalar unpack, and the final float's bits (``struct.pack``)
+        to the one-division ``Fraction`` value, over a short batch
+        (5 rows: fewer than a blocking width, so a short-batch load
+        past the end or a spare lane would show) at a non-dyadic perm,
+        with duplicate and edge lanes (0, max ``>u4``).
+        """
+        import json as _json
+        import random as _random
+        import struct as _struct
+        from fractions import Fraction
+
+        from resembl.models import Snippet
+
+        perm, count, seed = 7, 5, 99
+        rng = _random.Random(seed)
+        unpacked = [[rng.randrange(50) for _ in range(perm)] for _ in range(count)]
+        unpacked[0][0] = 0
+        unpacked[1][0] = 0xFFFFFFFF
+        unpacked[2] = list(unpacked[0])
+        blobs = [
+            b"RMLH" + _struct.pack(">I", perm) + _struct.pack(f">{perm}I", *values)
+            for values in unpacked
+        ]
+        import numpy as np
+
+        values = np.frombuffer(b"".join(blob[8:] for blob in blobs), dtype=">u4").reshape(
+            count, perm
+        )
+        self.assertEqual(values.shape, (count, perm))
+        for row, want in enumerate(unpacked):
+            self.assertEqual(values[row].tolist(), want, f"lane row {row} differs")
+
+        for idx, blob in enumerate(blobs):
+            self.session.add(
+                Snippet(
+                    checksum=f"lane-{idx}".rjust(64, "0"),
+                    names=_json.dumps([f"lane{idx}"]),
+                    code=f"MOV EAX, {idx}",
+                    minhash=blob,
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        self.session.commit()
+        total = sum(
+            sum(1 for a, b in zip(unpacked[i], unpacked[j], strict=True) if a == b)
+            for i in range(count)
+            for j in range(i + 1, count)
+        )
+        expected = float(Fraction(total, perm * (count * (count - 1) // 2)))
+        got = db_calculate_average_similarity(self.session, sample_size=1000)
+        self.assertEqual(_struct.pack(">d", got), _struct.pack(">d", expected))
+
 
 # snippet_export — covers lines 735, 740-744
 

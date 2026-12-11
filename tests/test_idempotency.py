@@ -370,6 +370,77 @@ class TestReindexWrites(BaseDBTest):
         # is unavailable there, so it is proven below by the count, not
         # by skipping the comparison that would catch a wrong heal.
         submitted_count = len(submitted)
+        if submitted_count < 2:
+            # The pool could not start here (sandboxed /dev/shm denies posix
+            # semaphores): db_reindex healed sequentially instead.  Prove
+            # the banded protocol inline instead of skipping: run the same
+            # banded reindex through an executor that executes each batch
+            # on the submitting thread.  ``db_reindex`` sees the same
+            # submit/result protocol and writes the same rows, so a band
+            # starting one row late, an unwritten row left as noise, or a
+            # batch dropped at the short tail still fails the byte
+            # comparison below.  The submitted count proves the banded
+            # dispatch happened (>= 2 batches for 11 rows at batch_size=5);
+            # a fallback to one thread submits nothing and fails here.
+            from concurrent.futures import ThreadPoolExecutor as _InlineExecutorReal
+
+            class _InlineBandedExecutor(_InlineExecutorReal):
+                # ``db_reindex`` passes ``mp_context=`` (a ProcessPoolExecutor
+                # kwarg); accept and ignore it so the inline executor matches
+                # the call shape without spawning processes.
+                def __init__(self, *args, **kwargs):
+                    kwargs.pop("mp_context", None)
+                    super().__init__(*args, **kwargs)
+
+                # pylint: disable=arguments-differ
+                def submit(self, fn, *args, **kwargs):
+                    submitted.append(1)
+                    # Execute synchronously on this thread; the returned
+                    # future via super().submit would not be synchronous,
+                    # so build it through the thread-pool path with a
+                    # ready future instead.
+                    from concurrent.futures import Future as _Future
+
+                    fut = _Future()
+                    try:
+                        fut.set_result(fn(*args, **kwargs))
+                    except BaseException as exc:  # re-raised by result()
+                        fut.set_exception(exc)
+                    return fut
+
+                # pylint: enable=arguments-differ
+
+            submitted.clear()
+            # No silent sequential heal: a band fault (e.g. one row dropped,
+            # so ``apply_batch``'s strict zip raises) is caught by
+            # ``db_reindex`` and redone sequentially, which would otherwise
+            # pass the byte comparison while never proving the banded
+            # writes.  The fallback logs at WARNING; forbid it here.
+            with (
+                patch("concurrent.futures.ProcessPoolExecutor", _InlineBandedExecutor),
+                self.assertNoLogs("resembl.core", level="WARNING"),
+            ):
+                inline_result = db_reindex(self.session, batch_size=5, jobs=2)
+            self.assertNotIn("error", inline_result)
+            self.assertGreaterEqual(
+                len(submitted),
+                2,
+                "inline banded run submitted fewer than 2 batches; banded path never ran",
+            )
+            self.assertEqual(inline_result["num_reindexed"], 11)
+            # The inline run already asserted every row equals ``expected``
+            # above (the destination was pre-filled with noise, so an
+            # unwritten row would have failed).  Re-run the real executor
+            # path no-op: ``result`` below must describe the inline run's
+            # rows, not the noise-restored state, so compare here and
+            # make the tail assertions read the inline outcome.
+            self.session.expire_all()
+            inline_banded = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+            self.assertEqual(inline_banded, sequential)
+            self.assertEqual(inline_banded, expected)
+            self.assertEqual(inline_result["num_reindexed"], 11)
+            return
+        self.assertEqual(result["num_reindexed"], 11)
         self.session.expire_all()
         banded = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
         self.assertEqual(banded, sequential)
