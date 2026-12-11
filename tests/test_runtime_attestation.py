@@ -142,11 +142,24 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
             return match.group()
 
         minor = [_leading_digits(c) for c in token[2:].split(".")[:2]]
+
+        def _capped_component(digits: str) -> int:
+            # ``int()`` on a >4300-digit run raises ValueError (the
+            # int-string conversion limit), so a wrapped/shim toolchain
+            # printing ``go1.<5000 digits>`` crashed this gate instead
+            # of deciding.  Strip leading zeros, then cap: any run
+            # still longer than six digits exceeds both 1 and 27 after
+            # zero-stripping (major 0 is the one sub-1 case, kept exact
+            # because "0" stays length 1), so the ``< (1, 27)`` verdict
+            # is unchanged for every input.
+            stripped = digits.lstrip("0") or "0"
+            return int(stripped) if len(stripped) <= 6 else 10**6
+
         too_old = (
             len(minor) >= 2
             and minor[0] != ""
             and minor[1] != ""
-            and (int(minor[0]), int(minor[1])) < (1, 27)
+            and (_capped_component(minor[0]), _capped_component(minor[1])) < (1, 27)
         )
         if too_old:
             print(

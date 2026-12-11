@@ -181,6 +181,19 @@ class TestScoreHybrid(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cast("Any", score_hybrid)(*args, **kwargs)
 
+    def test_signed_zero_and_subnormal_weight(self):
+        """-0.0 is in range and scores +0.0; a subnormal weight is kept.
+
+        ``-0.0`` compares equal to ``0.0`` (never ``< 0``), so it must
+        not be rejected as negative, and the clamp returns positive
+        zero, not -0.0, for serialization.  The smallest subnormal
+        weight (5e-324) rounds ``1 - w`` back to exactly 1.0, leaving
+        the Levenshtein term untouched rather than flushing it.
+        """
+        self.assertEqual(struct.pack(">d", score_hybrid(-0.0, -0.0)), struct.pack(">d", 0.0))
+        self.assertEqual(score_hybrid(1.0, 42.0, jaccard_weight=-0.0), 42.0)
+        self.assertEqual(score_hybrid(0.0, 42.0, jaccard_weight=5e-324), 42.0)
+
     def test_asymmetric_scores(self):
         """Jaccard high, Levenshtein low."""
         # Jaccard=0.9 → 90 * 0.4 = 36, Levenshtein=20 * 0.6 = 12 → 48.
@@ -465,6 +478,23 @@ class TestCfgSimilarity(unittest.TestCase):
         # division, so the result is bit-equal to 2.0 / 3.0.
         self.assertEqual(cfg_similarity(cfg1, cfg2), 2.0 / 3.0)
 
+    def test_huge_counts_ratio_without_float_overflow(self):
+        """Counts beyond float range still ratio exactly, never OverflowError.
+
+        ``10**400`` overflows a float conversion, so a ``float(a) /
+        float(b)`` ratio would raise; the integer ratio is correctly
+        rounded instead: identical huge counts give 1.0, and 1 against
+        ``10**400`` underflows to 0.0 (below the smallest subnormal)
+        in both ratios, leaving ``(0 + 0 + 1) / 3`` bit-equal to
+        ``1.0 / 3.0``.
+        """
+        huge = 10**400
+        big = {"num_blocks": huge, "num_edges": huge, "block_sizes": [1], "adj": {}}
+        one = {"num_blocks": 1, "num_edges": 1, "block_sizes": [1], "adj": {}}
+        self.assertEqual(cfg_similarity(big, big), 1.0)
+        self.assertEqual(cfg_similarity(big, one), 1.0 / 3.0)
+        self.assertEqual(cfg_similarity(one, big), 1.0 / 3.0)
+
     def test_non_integer_counts_rejected(self):
         """NaN/inf/bool/float counts and sizes raise instead of yielding NaN."""
         good = {"num_blocks": 1, "num_edges": 1, "block_sizes": [1], "adj": {}}
@@ -713,6 +743,19 @@ class TestBatchJaccardBitParity(unittest.TestCase):
                             [struct.pack(">d", value) for value in batch], expected_bits
                         )
                 self.assertEqual(minhash_jaccard_batch(query, []), [])
+                # chunk_size is the range() step over candidates: 0
+                # would raise a bare range-step ValueError, negative
+                # would silently yield [], and bool/float/NaN would
+                # step by a non-int -- all must raise the named guard
+                # before any lane is scored, even for an empty batch.
+                for bad_chunk in (0, -3, True, 1.5, float("nan"), float("inf")):
+                    with self.subTest(num_perm=num_perm, chunk_size=bad_chunk):
+                        with self.assertRaisesRegex(ValueError, "chunk_size must be at least 1"):
+                            cast("Any", minhash_jaccard_batch)(
+                                query, candidates, chunk_size=bad_chunk
+                            )
+                        with self.assertRaisesRegex(ValueError, "chunk_size must be at least 1"):
+                            cast("Any", minhash_jaccard_batch)(query, [], chunk_size=bad_chunk)
                 self.assertEqual(
                     [struct.pack(">d", value) for value in minhash_jaccard_batch(query, [query])],
                     [struct.pack(">d", 1.0)],

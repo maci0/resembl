@@ -16,7 +16,7 @@ import tempfile
 import unicodedata
 import unittest
 from email.message import Message
-from typing import ClassVar
+from typing import Any, ClassVar, cast
 from unittest.mock import patch
 
 from sqlalchemy import func
@@ -664,6 +664,13 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             self.assertIsNone(none_got)
             self.assertEqual(none_compared, 1)
             self.assertEqual(db_calculate_average_similarity(session, 100), 1.0)
+            # Out-of-domain sample sizes raise ValueError, never a
+            # silently wrong mean: 0/-1 would divide by the pair count
+            # of an empty sample, bool is an int subclass (True == 1),
+            # and NaN/inf would reach the LIMIT/comparison as float.
+            for bad_size in (0, -1, True, 1.5, float("nan"), float("inf")):
+                with self.assertRaises(ValueError):
+                    cast("Any", db_calculate_average_similarity)(session, bad_size)
         finally:
             session.close()
             engine.dispose()
