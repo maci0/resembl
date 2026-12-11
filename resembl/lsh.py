@@ -509,8 +509,14 @@ _STAMP_KEYS = (_VERSION_STAMP_KEY, _NGRAM_STAMP_KEY, _PERM_STAMP_KEY)
 def _stamp_get(session: Session, key: str) -> int | None:
     """Return one integer ``app_meta`` stamp, or ``None`` if unset or corrupt."""
     key_col, value_col = _app_meta_cols(session)
+    # ``key`` is the primary key, so at most one row can match; the explicit
+    # ``LIMIT 1`` keeps the fetch bounded (one row) on every dialect instead
+    # of relying on ``one_or_none`` raising only after the driver buffered a
+    # malformed duplicate-key population.
     row = OrmSession.execute(
-        session, text(f"SELECT {value_col} FROM app_meta WHERE {key_col} = :key"), {"key": key}
+        session,
+        text(f"SELECT {value_col} FROM app_meta WHERE {key_col} = :key LIMIT 1"),
+        {"key": key},
     ).one_or_none()
     if row is None:
         return None
