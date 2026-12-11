@@ -16,7 +16,22 @@ or, for name-changing threads, overcounts them.
 
 import math
 import threading
+from dataclasses import dataclass, field
 from types import TracebackType
+
+
+@dataclass
+class _LockProbeState:
+    """Outstanding attempts and holder for one :class:`ReachedLock`.
+
+    ``arriving`` counts each counted thread's not-yet-settled attempts;
+    ``holder``/``holds`` name the wrapped lock's holder (thread +
+    reentry count), set only on a successful acquire.
+    """
+
+    arriving: dict[threading.Thread, int] = field(default_factory=dict)
+    holder: threading.Thread | None = None
+    holds: int = 0
 
 
 def _valid_timeout(timeout: float) -> float:
@@ -74,24 +89,85 @@ class ReachedLock:
         # ``Thread`` hashes by identity, so re-entry by the same thread
         # counts once, as required.
         self._seen: set[threading.Thread] = set()
+        # Outstanding attempt counts for threads counted in ``_seen`` whose
+        # acquire has not yet succeeded. ``reached``/``all_reached`` mean
+        # "queued to acquire or holding", so an arrival counts while its
+        # attempt is outstanding and is un-counted if that attempt fails
+        # (timeout/non-blocking miss): a holder released by a failed
+        # attempt it never queued behind would corrupt the verdict the
+        # tests synchronize on (see the module docstring). Holder
+        # identity/count for the wrapped lock live here too: a plain
+        # ``Lock`` has no owner, so without it a foreign ``release``
+        # silently unlocks another thread's section; an ``RLock``
+        # raises itself, but tracking it uniformly gives one verdict.
+        self._state = _LockProbeState()
         self._guard = threading.Lock()
         self.reached = threading.Event()
         self.all_reached = threading.Event()
 
     def _record_arrival(self) -> None:
         """Count this thread's arrival once, by ``Thread`` identity."""
-        # Fast path: once the threshold is met _seen stays >= threads
-        # forever (entries are never removed), so repeat arrivals need
-        # neither the guard lock nor set inserts. Contention matters
-        # when many threads pile onto a hot guard lock.
+        # Fast path: once the threshold is met every distinct-thread
+        # verdict stays fired forever, so repeat arrivals need neither
+        # the guard lock nor set inserts. The attempt is still
+        # registered as outstanding (below) so a failed acquire by a
+        # NEW thread cannot un-count a verdict production code already
+        # consumed. Contention matters when many threads pile onto a
+        # hot guard lock.
+        current = threading.current_thread()
+        arriving = self._state.arriving
         if self.all_reached.is_set():
             self.reached.set()
+            with self._guard:
+                arriving[current] = arriving.get(current, 0) + 1
             return
         with self._guard:
-            self._seen.add(threading.current_thread())
+            self._seen.add(current)
+            arriving[current] = arriving.get(current, 0) + 1
             self.reached.set()
             if len(self._seen) >= self._threads:
                 self.all_reached.set()
+
+    def _record_outcome(self, acquired: bool) -> None:
+        """Settle one outstanding attempt after its ``acquire`` returned.
+
+        A successful acquire keeps the arrival counted. A failed one
+        drops this thread's arrival (and any re-set of the events it
+        alone fired) unless another of its attempts is still
+        outstanding -- so ``reached``/``all_reached`` only ever report
+        threads queued behind or holding the wrapped lock.
+        """
+        current = threading.current_thread()
+        arriving = self._state.arriving
+        with self._guard:
+            outstanding = arriving.get(current, 0)
+            if outstanding <= 1:
+                arriving.pop(current, None)
+            else:
+                arriving[current] = outstanding - 1
+            if acquired:
+                self._state.holder = current
+                self._state.holds += 1
+                return
+            if outstanding > 1 or current not in self._seen:
+                return
+            self._seen.discard(current)
+            if not self._seen:
+                self.reached.clear()
+            if len(self._seen) < self._threads:
+                self.all_reached.clear()
+
+    def _check_releasable(self) -> None:
+        """Refuse a release from a thread that does not hold the lock."""
+        current = threading.current_thread()
+        with self._guard:
+            holder = self._state.holder
+        if holder is not current:
+            raise AssertionError(
+                "ReachedLock.release called from a thread that does not "
+                "hold the wrapped lock: a plain Lock has no owner, and a "
+                "foreign release would unlock another thread's section"
+            )
 
     def wait_reached(self, timeout: float) -> bool:
         """Wait up to *timeout* seconds for the first arrival; return whether it came."""
@@ -138,15 +214,41 @@ class ReachedLock:
         if timeout != -1:
             timeout = _valid_timeout(timeout)
         self._record_arrival()
-        return self._lock.acquire(blocking, timeout)
+        try:
+            acquired = self._lock.acquire(blocking, timeout)
+        except BaseException:
+            self._record_outcome(False)
+            raise
+        self._record_outcome(bool(acquired))
+        return acquired
 
     def release(self) -> None:
-        """Delegate to the wrapped lock's ``release``."""
+        """Release the wrapped lock, refusing a foreign release.
+
+        A plain ``threading.Lock`` has no owner, so releasing it from
+        any thread other than its holder silently unlocks someone
+        else's critical section -- the exact corruption this probe
+        exists to synchronize tests against. ``_check_releasable``
+        names that by ``AssertionError``; an ``RLock`` released by
+        its owner delegates normally.
+        """
+        self._check_releasable()
         self._lock.release()
+        with self._guard:
+            self._state.holds -= 1
+            if self._state.holds <= 0:
+                self._state.holds = 0
+                self._state.holder = None
 
     def __enter__(self):
         self._record_arrival()
-        return self._lock.__enter__()
+        try:
+            self._lock.__enter__()
+        except BaseException:
+            self._record_outcome(False)
+            raise
+        self._record_outcome(True)
+        return self
 
     def __exit__(
         self,
@@ -154,7 +256,11 @@ class ReachedLock:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> bool | None:
-        return self._lock.__exit__(exc_type, exc, traceback)
+        # Route through ``release`` so the holder check and bookkeeping
+        # apply however the wrapped lock was entered; a plain Lock's
+        # ``__exit__`` is ``release`` anyway, and an RLock's ``__exit__``
+        # is likewise ``release``.
+        self.release()
 
 
 def wait_with_budget(event: threading.Event, timeout: float, label: str) -> None:
