@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -326,6 +327,53 @@ func TestAdvanceHintNeverRewinds(t *testing.T) {
 	c.advanceHint(101)
 	if got := c.hint.Load(); got != 101 {
 		t.Fatalf("hint = %d, want 101", got)
+	}
+}
+
+// TestAdvanceHintAtUint64WrapDoesNotRePoison pins the hint arithmetic
+// at the uint64 wrap: a claim starting at MaxUint64 lands k probes
+// from a start whose start+k+1 wraps to a small value. Advancing to
+// the unwrapped release target (start+k = MaxUint64) CAS-ed the hint
+// back to MaxUint64 after the claim's Add had already wrapped it
+// to 0, so every later claim restarted at MaxUint64 % n and the
+// round-robin spread collapsed onto one slot permanently. The skip
+// loses only the wrap claim's hint; the next claim advances normally.
+func TestAdvanceHintAtUint64WrapDoesNotRePoison(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewFileCustody(dir, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.hint.Store(math.MaxUint64)
+	// MaxUint64 % 3 == 0, so the wrap claim lands slot-00 at k=0.
+	release, err := c.Claim()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "slot-00")); err != nil {
+		t.Fatalf("wrap claim did not land slot-00: %v", err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.hint.Load(); got == math.MaxUint64 {
+		t.Fatal("release re-poisoned hint to MaxUint64 across the wrap")
+	}
+	if got := c.hint.Load(); got != 0 {
+		t.Fatalf("hint after wrap release = %d, want 0 (the claim's wrapped Add)", got)
+	}
+	// The next claim starts at the wrapped hint and advances
+	// normally: start=0, lands slot-00 at k=0, hint moves to 1.
+	release, err = c.Claim()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = release() }()
+	if got := c.hint.Load(); got != 1 {
+		t.Fatalf("hint after post-wrap claim = %d, want 1", got)
 	}
 }
 

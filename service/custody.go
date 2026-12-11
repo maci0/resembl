@@ -84,6 +84,14 @@ func NewFileCustody(directory string, capacity int) (*FileCustody, error) {
 // (all later claims re-scanned from the stale slot). The CAS loop
 // keeps the hint monotonic; losing costs nothing, because the
 // winner already moved it at least as far.
+//
+// Callers must not pass a target computed past the uint64 wrap:
+// start+k+1 at start=MaxUint64 wraps to a small value, and a release
+// target of start itself (MaxUint64) CAS-es the hint back to
+// MaxUint64 after the claim's Add already wrapped it to 0 -- every
+// later claim then starts at MaxUint64 again and re-probes the same
+// first slot, collapsing the spread the hint exists to keep. See
+// hintTargets.
 func (f *FileCustody) advanceHint(target uint64) {
 	for {
 		cur := f.hint.Load()
@@ -91,6 +99,24 @@ func (f *FileCustody) advanceHint(target uint64) {
 			return
 		}
 	}
+}
+
+// hintTargets returns the advanceHint targets for a claim that
+// landed k probes from its start: advance (past the landed slot,
+// for the success and sync-error paths) and release (the landed
+// slot itself, for the release closure). ok is false when start+k+1
+// would wrap past MaxUint64: the claim's own Add already wrapped
+// the hint to small values, and advancing to a pre-wrap target
+// would CAS it back across the wrap (see advanceHint), so the
+// caller skips both advances and loses only this claim's spread
+// hint. advance < start detects the wrap: with no wrap
+// advance=start+k+1 > start always (k+1 >= 1).
+func hintTargets(start, k uint64) (advance, release uint64, ok bool) {
+	advance = start + k + 1
+	if advance < start {
+		return 0, 0, false
+	}
+	return advance, start + k, true
 }
 
 // syncDir flushes directory entries; Windows directory sync remains best effort.
@@ -173,15 +199,20 @@ func (f *FileCustody) Claim() (func() error, error) {
 			}
 			return nil, err
 		}
+		advance, releaseTarget, hintOK := hintTargets(start, k)
 		if err := syncDirFile(dirFile, directory); err != nil {
 			// The mkdir already published the slot durably enough
 			// that a later Claim must see it as occupied (same
 			// retention the sequential scan had); point the hint
 			// past it so the next claim does not re-pay its probe.
-			f.advanceHint(start + k + 1)
+			if hintOK {
+				f.advanceHint(advance)
+			}
 			return nil, err
 		}
-		f.advanceHint(start + k + 1)
+		if hintOK {
+			f.advanceHint(advance)
+		}
 		var once sync.Once
 		var releaseErr error
 		return func() error {
@@ -198,7 +229,9 @@ func (f *FileCustody) Claim() (func() error, error) {
 				// of exist failures. mkdir remains the authority
 				// either way; a hint behind the freed slot only
 				// costs that lap.
-				f.advanceHint(start + k)
+				if hintOK {
+					f.advanceHint(releaseTarget)
+				}
 			})
 			return releaseErr
 		}, nil
