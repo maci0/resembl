@@ -1572,6 +1572,52 @@ def test_unusable_uptime_and_pinned_text_rows_decide_nothing() -> None:
         else:
             os.environ["RESEMBL_NOW"] = previous
     assert _time_elapsed_row({"time_elapsed": 0.3}) == ("Time elapsed", "0.3000s")
+    # Pinned durations themselves ship ``None`` on the JSON path, not
+    # only the average derived from them: a pinned ``time_elapsed`` of
+    # 0.0 beside the ``clock`` field still passed a field-only budget
+    # check as an instant verdict.  An unpinned genuine 0.0 stays exact.
+    from resembl.cli import _verdictless_averages
+
+    try:
+        os.environ["RESEMBL_NOW"] = "2024-01-01T00:00:00+00:00"
+        pinned_row = _verdictless_averages(
+            {
+                "time_elapsed": 0.0,
+                "avg_time_per_snippet": 0.0,
+                "num_reindexed": 5,
+                "latency_ms": 0.0,
+                "uptime_seconds": 0.0,
+            }
+        )
+        assert isinstance(pinned_row, dict)
+        assert pinned_row["time_elapsed"] is None, "pinned elapsed must ship no figure"
+        assert pinned_row["avg_time_per_snippet"] is None, "pinned average must ship no figure"
+        assert pinned_row["latency_ms"] is None, "pinned latency must ship no figure"
+        assert pinned_row["uptime_seconds"] is None, "pinned uptime must ship no figure"
+        nested = _verdictless_averages({"results": [{"time_elapsed": 0.0, "num_reindexed": 5}]})
+        assert isinstance(nested, dict) and isinstance(nested["results"], list)
+        assert nested["results"][0]["time_elapsed"] is None, "nested pinned elapsed must null"
+    finally:
+        if previous is None:
+            os.environ.pop("RESEMBL_NOW", None)
+        else:
+            os.environ["RESEMBL_NOW"] = previous
+    unpinned_zero = _verdictless_averages(
+        {"time_elapsed": 0.0, "avg_time_per_snippet": 0.0, "num_reindexed": 5}
+    )
+    assert isinstance(unpinned_zero, dict)
+    assert unpinned_zero["time_elapsed"] == 0.0, "unpinned zero elapsed stays exact"
+    assert unpinned_zero["avg_time_per_snippet"] == 0.0, "unpinned zero average stays exact"
+    # An empty reindex did no work: its durations ship ``None`` (never the
+    # no-work 0 that reads as an instant pass) on both the dict and the
+    # text-row paths, beside a measured run staying exact.
+    empty_reindex = {"num_reindexed": 0, "time_elapsed": None, "avg_time_per_snippet": None}
+    empty_out = _verdictless_averages(empty_reindex)
+    assert isinstance(empty_out, dict) and empty_out["time_elapsed"] is None
+    assert _time_elapsed_row(empty_reindex) == (
+        "Time elapsed",
+        "not measured (unusable reading)",
+    ), "no-work elapsed must carry no figure, not 0.0000s"
 
 
 def test_stored_counts_are_never_truncated_to_identity() -> None:

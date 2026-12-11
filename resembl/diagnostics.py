@@ -281,7 +281,10 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
     this numeric helper keeps its historical 1.0 guard for direct callers.
     Verdict-shaped callers (``db_stats`` / the CLI) must use
     :func:`_similarity_estimate`, which carries ``None`` plus the compared
-    count instead of a perfect-similarity verdict on no pairs.
+    count instead of a perfect-similarity verdict on no pairs.  Direct
+    callers of this helper must do the same discrimination themselves:
+    1.0 here means "no pairs or a genuinely perfect sample", and only
+    ``_similarity_estimate``'s count tells the two apart.
     """
     result, _sampled = _similarity_estimate(session, sample_size)
     return 1.0 if result is None else result

@@ -179,7 +179,11 @@ def avg_time_per_item(time_elapsed: float, item_count: int) -> float:
     cost.  The 0.0 here decides nothing by itself: it is the division
     guard, not a measurement.  Callers must not serialize it as a verdict
     for a no-work or unusable reading (see
-    :func:`resembl.cli._echo_format`, which withholds it there).
+    :func:`resembl.cli._echo_format`, which withholds it there).  A pinned
+    clock (``time_elapsed == 0.0`` from :func:`monotonic_now`) yields the
+    same 0.0 over any count: callers that serialize the average must
+    also name the clock pin (``clock_pinned`` / ``_echo_format``) or a
+    field-only reader passes it as an instant verdict.
     """
     # A bool is an int subclass (``True`` reads as a one-item count) and a
     # count beyond float range overflows the division's int-to-float

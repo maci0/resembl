@@ -2056,7 +2056,12 @@ def _db_reindex(
         fingerprint_version_set(session, FINGERPRINT_VERSION)
         fingerprint_ngram_set(session, ngram_size)
         fingerprint_perm_set(session, num_perm)
-        return {"num_reindexed": 0, "time_elapsed": 0, "avg_time_per_snippet": 0}
+        # No work ran, so no duration verdict exists: ``time_elapsed: 0``
+        # beside ``num_reindexed: 0`` reads as an instant pass to a
+        # field-only reader, exactly the no-work average the JSON path
+        # nulls.  ``None`` keeps a genuinely measured fast reindex
+        # distinguishable from this empty run.
+        return {"num_reindexed": 0, "time_elapsed": None, "avg_time_per_snippet": None}
 
     reindexed = 0
     parallel = jobs > 1 and num_snippets > batch_size
@@ -2113,8 +2118,8 @@ def _db_reindex(
                 "to this database); retry once it is idle"
             ),
             "num_reindexed": 0,
-            "time_elapsed": 0,
-            "avg_time_per_snippet": 0,
+            "time_elapsed": None,
+            "avg_time_per_snippet": None,
         }
 
     def reindex_sequentially() -> None:

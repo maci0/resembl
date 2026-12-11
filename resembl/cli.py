@@ -603,7 +603,14 @@ def _verdictless_averages(data: object) -> object:
     The same refusal covers ``latency_ms``/``uptime_seconds``, a present
     work count that is not a genuine count, and a similarity figure
     outside [0, 1] (or non-finite): each ships ``None``, never a figure
-    a budget could pass or fail on.
+    a budget could pass or fail on.  A pinned clock extends the refusal
+    to the durations themselves: ``time_elapsed``/``latency_ms``/
+    ``uptime_seconds``/``avg_time_per_snippet`` read 0.0 by construction
+    under ``RESEMBL_NOW``, and the ``clock`` field :func:`_echo_format`
+    adds names only a dict/list row it recurses into -- a field-only
+    reader (or one reading through another serializer) would still pass
+    0.0 against any budget, so the figures themselves ship ``None``.
+    A present genuine reading under an *unpinned* clock is untouched.
     The guard reapplies through nested lists and dicts (a per-query
     payload inside a batch document, ``{"results": [{...}]}``): a
     poisoned figure nested one level down shipped beside the nulled
@@ -612,6 +619,16 @@ def _verdictless_averages(data: object) -> object:
     """
     if isinstance(data, dict):
         out = {k: _verdictless_averages(v) for k, v in data.items()}
+        # Pinned clock: every duration is 0.0 by construction (see the
+        # docstring).  Null the figures themselves, not only averages
+        # derived from them, so no serializer of this tree can pass a
+        # pinned 0.0 as an instant verdict; ``_echo_format`` still names
+        # the pin beside the nulled fields.  ``clock_pinned()`` raises on
+        # an unparseable pin exactly as every other read path does.
+        if clock_pinned():
+            for _field in ("time_elapsed", "latency_ms", "uptime_seconds", "avg_time_per_snippet"):
+                if _field in out:
+                    out[_field] = None
         elapsed_unusable = "time_elapsed" in out and not _usable_duration(out.get("time_elapsed"))
         if elapsed_unusable:
             out["time_elapsed"] = None
@@ -749,6 +766,10 @@ def _time_elapsed_row(result: dict) -> tuple[str, str]:
     figure here either: ``f"{float('inf'):.4f}s"`` is ``"infs"``, a
     verdict-shaped token beside a genuine measurement, where the JSON
     path nulls the same reading (:func:`_verdictless_averages`).
+    A ``None`` reading (a no-work run -- see ``core.db_reindex`` on an
+    empty store) is unusable here too: ``0.0000s`` for a run that did
+    nothing reads as an instant pass, and ``None`` must not crash the
+    ``:.4f`` format on its way there.
     """
     if not _usable_duration(result["time_elapsed"]):
         return ("Time elapsed", "not measured (unusable reading)")
