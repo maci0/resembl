@@ -8,6 +8,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The `lsh_meta` permutation-count CHECK now requires at least 2
+  permutations (`ck_lsh_meta_num_perm_min2`): a count of 1 passed the old
+  `>= 1` bound yet no banding can be built from it, so a stray writer
+  could persist an index-parameters row that only failed later as a
+  corrupt-index rebuild. Existing databases gain the tighter bound on
+  the next `db_create`/`serve` startup (SQLite rebuilds the table);
+  a database holding such a row refuses that migration until the index
+  is rebuilt.
 - `make hygiene` without uv on PATH now names uv (with its install
   docs) instead of relabelling the shell's `uv: not found` as a
   workflow YAML parse failure, and `make help` drops its ANSI colour

@@ -77,7 +77,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "AND CONSTRAINT_TYPE = 'CHECK'"
                 ),
                 "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_id CHECK (id = 1)",
-                "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_num_perm CHECK (num_perm >= 1)",
+                (
+                    "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_num_perm_min2 "
+                    "CHECK (num_perm >= 2)"
+                ),
                 (
                     "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_threshold "
                     "CHECK (threshold >= 0 AND threshold <= 1)"
@@ -214,7 +217,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "AND CONSTRAINT_TYPE = 'CHECK'"
             ),
             "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_id CHECK (id = 1)",
-            "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_num_perm CHECK (num_perm >= 1)",
+            (
+                "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_num_perm_min2 "
+                "CHECK (num_perm >= 2)"
+            ),
             (
                 "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_threshold "
                 "CHECK (threshold >= 0 AND threshold <= 1)"
@@ -406,6 +412,62 @@ class TestTableEnsureBackfillsIndexes(unittest.TestCase):
                 session.rollback()
                 self.assertIsNone(lsh_meta_get(session))
             engine.dispose()
+
+
+class TestLSHMetaChecks(unittest.TestCase):
+    """lsh_meta permutation count is a database invariant (>= 2, as ResemblLSH)."""
+
+    def test_num_perm_below_two_is_rejected(self):
+        """A count of 1 is positive yet unusable; reject it fresh and after migration."""
+        import os
+        import tempfile
+
+        from sqlalchemy.exc import IntegrityError
+        from sqlmodel import Session, SQLModel
+
+        from resembl.database import create_db_engine, ensure_schema
+        from resembl.models import LSHMeta
+
+        for legacy in (False, True):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "meta.db")
+                eng = create_db_engine(f"sqlite:///{path}")
+                try:
+                    if legacy:
+                        with eng.begin() as conn:
+                            conn.exec_driver_sql(
+                                "CREATE TABLE lsh_meta (id INTEGER NOT NULL, "
+                                "threshold FLOAT NOT NULL, num_perm INTEGER NOT NULL, "
+                                "PRIMARY KEY (id))"
+                            )
+                            conn.exec_driver_sql(
+                                "INSERT INTO lsh_meta (id, threshold, num_perm) "
+                                "VALUES (1, 0.5, 128)"
+                            )
+                        ensure_schema(eng)
+                        # The renamed constraint lands; the retired bound is gone.
+                        with eng.connect() as conn:
+                            ddl = conn.exec_driver_sql(
+                                "SELECT sql FROM sqlite_master WHERE type='table' "
+                                "AND name='lsh_meta'"
+                            ).scalar()
+                        self.assertIn("ck_lsh_meta_num_perm_min2", ddl)
+                        self.assertNotIn("num_perm >= 1", ddl)
+                    else:
+                        SQLModel.metadata.create_all(eng)
+                    with Session(eng) as session:
+                        session.add(LSHMeta(id=1, threshold=0.5, num_perm=1))
+                        with self.assertRaises(IntegrityError):
+                            session.commit()
+                        session.rollback()
+                        existing = session.get(LSHMeta, 1)
+                        if existing is not None:
+                            session.delete(existing)
+                            session.commit()
+                        session.add(LSHMeta(id=1, threshold=0.5, num_perm=2))
+                        session.commit()
+                finally:
+                    eng.dispose()
 
 
 class TestLSHBucketChecks(unittest.TestCase):

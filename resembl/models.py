@@ -689,11 +689,11 @@ class LSHMeta(SQLModel, table=True):
     The CHECK constraints make the singleton and parameter ranges database
     invariants rather than writer conventions: exactly one row (``id = 1``,
     the key ``lsh_meta_get``/``lsh_meta_set`` read and delete by), a real
-    similarity threshold in ``[0, 1]``, and a positive permutation count.
-    ``db_verify`` already treats a zero ``num_perm`` as corrupt; without
-    the constraints a stray writer (or a hand edit) could persist values
-    the banding search cannot run with, and ``find`` would take the
-    corrupt-row path instead of failing at the write.
+    similarity threshold in ``[0, 1]``, and a permutation count the banding
+    can run with (at least 2, matching ``ResemblLSH``'s refusal).  Without
+    the constraints a stray writer (or a hand edit) could persist a count
+    of 1 — positive, yet unusable — and ``find`` would take the
+    corrupt-row rebuild path instead of failing at the write.
     """
 
     __tablename__ = "lsh_meta"
@@ -701,7 +701,7 @@ class LSHMeta(SQLModel, table=True):
     __table_args__ = (
         CheckConstraint("id = 1", name="ck_lsh_meta_id"),
         CheckConstraint("threshold >= 0 AND threshold <= 1", name="ck_lsh_meta_threshold"),
-        CheckConstraint("num_perm >= 1", name="ck_lsh_meta_num_perm"),
+        CheckConstraint("num_perm >= 2", name="ck_lsh_meta_num_perm_min2"),
     )
 
     id: int = Field(default=1, primary_key=True)

@@ -676,7 +676,7 @@ def _ensure_constraints_sqlite(eng: Engine) -> None:
         ("lsh_bucket", LSHBucket),
     )
     expected = {
-        "lsh_meta": {"ck_lsh_meta_id", "ck_lsh_meta_threshold", "ck_lsh_meta_num_perm"},
+        "lsh_meta": {"ck_lsh_meta_id", "ck_lsh_meta_threshold", "ck_lsh_meta_num_perm_min2"},
         "collection": {"ck_collection_name", "ck_collection_created_at"},
         "app_meta": {"ck_app_meta_key"},
         "snippet": {
