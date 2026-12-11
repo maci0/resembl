@@ -1760,6 +1760,15 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             for j in range(i + 1, len(blobs))
         ]
         pair_values = [count / 100 for count in pair_counts]
+        # ``len(blobs) < 2`` leaves zero pairs: both divisions below
+        # (the exact-mean ``Fraction`` and the naive float mean) divide
+        # by the pair count, so name the degenerate pick instead of
+        # leaking a bare ``ZeroDivisionError`` from either one.  Named
+        # before the pair-value asserts: over zero pairs they would
+        # fire first with a misleading interior/zero message.
+        self.assertGreaterEqual(
+            len(blobs), 2, "fewer than two blobs; no pair to average, check would be vacuous"
+        )
         self.assertTrue(
             any(0.0 < value < 1.0 for value in pair_values),
             "no interior pair; average-similarity check would be vacuous",
@@ -1769,13 +1778,6 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             "no zero pair; the zero lane of the mean is untested",
         )
         total = sum(pair_counts)
-        # ``len(blobs) < 2`` leaves zero pairs: both divisions below
-        # (the exact-mean ``Fraction`` and the naive float mean) divide
-        # by the pair count, so name the degenerate pick instead of
-        # leaking a bare ``ZeroDivisionError`` from either one.
-        self.assertGreaterEqual(
-            len(blobs), 2, "fewer than two blobs; no pair to average, check would be vacuous"
-        )
         expected = float(Fraction(total, 100 * (len(blobs) * (len(blobs) - 1) // 2)))
         self.assertTrue(0.0 < expected < 1.0, "exact mean is not interior; check would be vacuous")
         # The reassociated float mean must not already equal the exact
