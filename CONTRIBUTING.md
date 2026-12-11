@@ -111,7 +111,7 @@ resembl is developed test-first.
     ```bash
     make bench
     ```
-    `make help` lists every target: `sync`, `install`, `format`, `lint`, `types`, `hygiene`, `test`, `test-one`, `bench`, `coverage`, `db-test`, `backup`, `backup-drill`, `backup-restore-drill`, `service-check`, `service-test-one`, `service-fuzz`, `fuzz`, `check`, `dist`, `dist-verify`, `sbom`.
+    `make help` lists every target: `sync`, `install`, `format`, `lint`, `types`, `hygiene`, `test`, `test-one`, `bench`, `benchmarks`, `coverage`, `db-test`, `backup`, `backup-drill`, `backup-restore-drill`, `service-check`, `service-test-one`, `service-fuzz`, `fuzz`, `check`, `dist`, `dist-verify`, `sbom`.
 
 - **Database Integration Tests:** `tests/test_pg_integration.py` and `tests/test_mysql_integration.py` skip themselves unless `RESEMBL_TEST_PG_URL` and `RESEMBL_TEST_MYSQL_URL` are set, so the suite is green without a database server. CI sets both and runs them, which means a local `uv run --frozen --extra dev pytest` covers strictly less than CI. If your change touches the PostgreSQL or MySQL dialects, point the variables at your own servers and run those two modules:
     ```bash

@@ -38,10 +38,10 @@ The pre-commit hooks run over the project rather than the staged files
 
 | Hook   | Command            | Scope                      |
 | ------ | ------------------ | -------------------------- |
-| black  | `uv run --locked black .`   | project                    |
-| ruff   | `uv run --locked ruff check --fix --exit-non-zero-on-fix` | project |
+| black  | `uv run --locked --extra dev black .`   | project                    |
+| ruff   | `uv run --locked --extra dev ruff check --fix --exit-non-zero-on-fix` | project |
 | ty  | `uv run --locked --extra dev ty check`      | `include` in `pyproject.toml` |
-| pylint | `uv run --locked pylint`    | `resembl/ tests/ fuzzers/ benchmarks/` |
+| pylint | `uv run --locked --extra dev pylint`    | `resembl/ tests/ fuzzers/ benchmarks/` |
 
 The same config also runs three mirror hooks: `check-yaml`,
 `end-of-file-fixer` and `trailing-whitespace`. No CI workflow runs them, so

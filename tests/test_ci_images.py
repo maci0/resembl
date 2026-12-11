@@ -386,6 +386,26 @@ class CiImagePinTests(unittest.TestCase):
             with self.subTest(doc=doc):
                 self.assertIn("uv run --frozen --extra dev pytest", text)
 
+    def test_pre_commit_hooks_name_the_dev_extra(self) -> None:
+        """The commit gate carries `--extra dev` like the Makefile loop does.
+
+        Fresh-clone bootstrap is `uv sync --locked` (runtime-only) followed
+        by a commit, or a `.venv` synced without the dev extra: the hooks
+        then fail with `Failed to spawn: black` at commit time, while
+        `make test`/`make lint` self-heal because UV_RUN names the extra.
+        `ty` already carried it; black/ruff/pylint must too, so the first
+        commit works without `make install` having run.
+        """
+        text = (_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+        for entry in (
+            "uv run --locked --extra dev black",
+            "uv run --locked --extra dev ruff check",
+            "uv run --locked --extra dev ty check",
+            "uv run --locked --extra dev pylint",
+        ):
+            with self.subTest(entry=entry):
+                self.assertIn(entry, text)
+
     def test_every_uv_sync_retries_through_the_shared_action(self) -> None:
         """Every workflow sync runs uv_sync.sh through the uv-sync action.
 

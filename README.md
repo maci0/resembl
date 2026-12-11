@@ -287,6 +287,9 @@ The script works in a new temporary directory, which it removes when done; nothi
 
 ```bash
 uv run --frozen python benchmarks/benchmark.py
+# or, via the Makefile (same command, plus --extra dev so it self-heals
+# after a runtime-only sync): make benchmarks
+# scale run: make benchmarks SCRIPT=benchmark_scale.py BENCH_ARGS="--num-files 5000"
 ```
 
 The script will:

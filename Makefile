@@ -64,7 +64,7 @@ UV_CHECK = if ! command -v uv >/dev/null 2>&1; then \
 
 .DEFAULT_GOAL := help
 
-.PHONY: help sync install format lint types hygiene test test-one bench coverage db-test service-check service-test-one service-fuzz fuzz check dist dist-verify sbom backup backup-drill backup-restore-drill
+.PHONY: help sync install format lint types hygiene test test-one bench benchmarks coverage db-test service-check service-test-one service-fuzz fuzz check dist dist-verify sbom backup backup-drill backup-restore-drill
 
 PYTEST_ARGS ?=
 
@@ -210,6 +210,17 @@ test-one:  ## Run one test file or one test (make test-one TEST=tests/test_cli.p
 bench:  ## Run the microbenchmarks in tests/test_bench.py
 	@$(UV_CHECK)
 	$(UV_RUN) pytest -q tests/test_bench.py --benchmark-enable $(PYTEST_ARGS)
+
+# The standalone timing scripts in benchmarks/ (README "Benchmarking"):
+# `bench` above runs the pytest-benchmark tests, these measure bulk
+# import/find wall time.  SCRIPT selects the script (default the quick
+# benchmark.py smoke run, 1000 files); BENCH_ARGS passes script flags,
+# e.g. `make benchmarks SCRIPT=benchmark_scale.py BENCH_ARGS="--num-files 5000"`.
+BENCH_ARGS ?=
+SCRIPT ?= benchmark.py
+benchmarks:  ## Run a benchmarks/ timing script (make benchmarks SCRIPT=benchmark_scale.py)
+	@$(UV_CHECK)
+	$(UV_RUN) python benchmarks/$(SCRIPT) $(BENCH_ARGS)
 
 # The command the Code Coverage workflow runs, so the number a contributor
 # reads locally and the one Codecov stores come from the same invocation.

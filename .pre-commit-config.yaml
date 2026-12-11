@@ -10,7 +10,10 @@
 # "the project's own locked environment" true: plain `uv run` re-resolves and
 # rewrites uv.lock in the working tree when pyproject.toml has drifted, so the
 # hook would then check the code against a lockfile no other contributor, and
-# no CI run, ever sees.
+# no CI run, ever sees.  `--extra dev` on every entry is the same lesson as
+# the Makefile's UV_RUN: without it a runtime-only `uv sync --locked` (or no
+# sync at all) leaves black/ruff/pylint unspawnable at the first commit,
+# while `make lint` self-heals.
 repos:
 -   repo: https://github.com/pre-commit/pre-commit-hooks
     # Pinned to the commit, not the tag: a tag is a mutable ref, so whoever
@@ -28,7 +31,7 @@ repos:
     hooks:
     -   id: black
         name: black
-        entry: uv run --locked black
+        entry: uv run --locked --extra dev black
         language: system
         types: [python]
         pass_filenames: false
@@ -36,7 +39,7 @@ repos:
 
     -   id: ruff
         name: ruff
-        entry: uv run --locked ruff check
+        entry: uv run --locked --extra dev ruff check
         language: system
         types: [python]
         pass_filenames: false
@@ -51,7 +54,7 @@ repos:
 
     -   id: pylint
         name: pylint
-        entry: uv run --locked pylint
+        entry: uv run --locked --extra dev pylint
         language: system
         types: [python]
         pass_filenames: false

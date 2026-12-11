@@ -556,6 +556,33 @@ class MakefileShellTests(unittest.TestCase):
         self.assertEqual(enabled.returncode, 0, enabled.stdout + enabled.stderr)
         self.assertIn("--benchmark-enable", enabled.stdout)
 
+    def test_benchmarks_target_runs_timing_script(self) -> None:
+        """benchmarks wraps benchmarks/benchmark.py; bench stays the pytest one."""
+        make = shutil.which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = Path(__file__).resolve().parent.parent
+        result = subprocess.run(
+            [make, "-n", "benchmarks"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("benchmarks/benchmark.py", result.stdout)
+        self.assertIn("--extra dev", result.stdout)
+        scaled = subprocess.run(
+            [make, "-n", "benchmarks", "SCRIPT=benchmark_scale.py", "BENCH_ARGS=--num-files 5000"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(scaled.returncode, 0, scaled.stderr)
+        self.assertIn("benchmarks/benchmark_scale.py", scaled.stdout)
+        self.assertIn("--num-files 5000", scaled.stdout)
+
     def test_bench_tests_name_their_build_mode(self) -> None:
         """Every benchmark test records its mode, read from a real disabled run.
 
