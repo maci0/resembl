@@ -97,19 +97,35 @@ class BaseDBTest(unittest.TestCase):
         source_engine = create_engine(f"sqlite:///{tmp.name}")
         SQLModel.metadata.create_all(source_engine)
         with Session(source_engine) as src_session:
-            # One commit for the fixture: per-collection commits paid a
-            # transaction (and, on a file DB, an fsync) per row for rows
-            # no reader observes until the whole source is built.
+            # One pass for the whole fixture: ``snippet_add`` plus a
+            # ``snippet_tag_add``/``collection_add_snippet`` per row each
+            # committed (an fsync on this file DB) and re-queried by checksum,
+            # for rows no reader observes until the source is built.
+            # ``snippet_add_batch`` inserts in one transaction; tags and
+            # collection are then set on those same rows and committed once.
+            # ``snippet_prepare`` normalizes names exactly as ``snippet_add``
+            # does, and duplicate codes in *snippets* merge aliases in the
+            # batch the same way repeated ``snippet_add`` calls merge them.
+            import json
+
+            from resembl.core import snippet_add_batch, snippet_prepare
+
             for name, desc in collections or []:
                 src_session.add(Collection(name=name, description=desc))
-            if collections:
-                src_session.commit()
-            for name, code, tags, col in snippets:
-                s = snippet_add(src_session, name, code)
-                for tag in tags:
-                    snippet_tag_add(src_session, require_value(s).checksum, tag)
+            src_session.commit()
+            prepared: list[tuple[str, str, str, bytes] | None] = [
+                snippet_prepare(name, code) for name, code, _tags, _col in snippets
+            ]
+            snippet_add_batch(src_session, [p for p in prepared if p is not None])
+            for prepared_row, (_name, _code, tags, col) in zip(prepared, snippets, strict=True):
+                if prepared_row is None:
+                    continue
+                row = require_value(src_session.get(Snippet, prepared_row[0]))
+                if tags:
+                    row.tags = json.dumps(tags)
                 if col:
-                    collection_add_snippet(src_session, col, require_value(s).checksum)
+                    row.collection = col
+            src_session.commit()
         source_engine.dispose()
         return tmp.name
 
