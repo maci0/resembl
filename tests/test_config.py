@@ -521,6 +521,29 @@ class TestConfigValueRanges(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertIsNone(validate_value(key, value))
 
+    def test_validate_value_accepts_inclusive_bounds(self):
+        """A value exactly at an inclusive bound is usable, not refused.
+
+        OUT_OF_RANGE pins rejection past each bound; the inclusive
+        maxima (ngram_size = 32, jaccard_weight = 1.0,
+        num_permutations = MAX_NUM_PERM) must stay accepted, and
+        lsh_threshold = 0.0 is the inclusive low end.  Flipping a
+        high_inclusive flag would reject values the shipped
+        defaults and the server both accept, with no test noticing.
+        """
+        for key, value in (
+            ("lsh_threshold", 0.0),
+            ("jaccard_weight", 0.0),
+            ("jaccard_weight", 1.0),
+            ("num_permutations", 2),
+            ("num_permutations", MAX_NUM_PERM),
+            ("ngram_size", 1),
+            ("ngram_size", 32),
+            ("top_n", 1),
+        ):
+            with self.subTest(key=key, value=value):
+                self.assertIsNone(validate_value(key, value))
+
     def test_load_config_keeps_out_of_range_values_out(self):
         """A hand-edited out-of-range value is warned about and ignored."""
         for key, value in self.OUT_OF_RANGE:

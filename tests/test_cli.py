@@ -217,6 +217,24 @@ class TestCLICommands(BaseCLITest):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("threshold", result.stderr)
 
+    def test_find_rejects_non_finite_threshold(self):
+        """``nan``/``inf`` thresholds exit 2, never reach the banding search.
+
+        ``float("nan")`` parses cleanly at the CLI, and every comparison
+        against NaN is false, so a check written as ``threshold < 0`` /
+        ``threshold > 0.99`` would wave it through to ``optimal_param``;
+        ``1e400`` likewise parses to ``inf``.  The chained range check
+        rejects all of them: pin each spelling so an inverted rewrite
+        fails here instead of returning an arbitrary (1, 1) banding.
+        """
+        for bad in ("nan", "inf", "-inf", "1e400", "-0.5", "0.99"):
+            with self.subTest(threshold=bad):
+                result = self.run_command(f"find --threshold {bad} --query 'MOV EAX, 1'")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("threshold", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_reindex_uses_the_configured_num_permutations(self):
         """``reindex`` fingerprints at the config's count, so the next find keeps it."""
         from resembl.lsh import fingerprint_perm_get
@@ -285,7 +303,13 @@ class TestCLICommands(BaseCLITest):
         self.assertEqual(compared.returncode, 0, compared.stderr)
         scores = {m["checksum"]: m["score"] for m in json.loads(found.stdout)["matches"]}
         hybrid = json.loads(compared.stdout)["comparison"]["hybrid_score"]
-        self.assertAlmostEqual(hybrid, scores[second], places=6)
+        # Exact equality, not AlmostEqual: both paths compute the integer
+        # equality count, divide it by num_perm (correctly rounded in
+        # either path), and emit JSON via repr, which round-trips a float
+        # exactly.  A places=6 tolerance would pass a formatter or a
+        # float32 path drifting the score by up to 5e-7 -- a wrong score
+        # shipped as equal.
+        self.assertEqual(hybrid, scores[second])
 
     def test_add_command(self):
         """Test the add command."""
