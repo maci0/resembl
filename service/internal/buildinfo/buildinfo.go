@@ -456,12 +456,16 @@ func debugSubflagClean(sub string) bool {
 	subName, subValue, hasValue := strings.Cut(sub, "=")
 	switch subName {
 	case "checkptr":
-		// The compiler reads the level numerically, so its off
-		// spellings are the zero-valued ones ("checkptr=0",
-		// "checkptr=00"); every other level instruments, and an
-		// unparseable or overflowing one fails closed.
+		// The compiler reads the level numerically and emits
+		// instrumentation only at level >= 1 (ShouldCheckPtr:
+		// Checkptr >= level, checked at levels 1 and 2), so every
+		// non-positive level ("checkptr=0", "checkptr=00",
+		// "checkptr=-0", "checkptr=-1") is the off spelling;
+		// judging "-1" by != 0 named a build whose object is
+		// byte-identical to checkptr=0 as instrumented. An
+		// unparseable or overflowing value fails closed.
 		n, ok := intValue(subValue)
-		return hasValue && ok && n == 0
+		return hasValue && ok && n <= 0
 	case "gcstart":
 		// Clean only with an explicit numeric value, as the
 		// compiler reads it: a present-but-unparseable value

@@ -14,7 +14,9 @@ from typing import ClassVar
 from sqlalchemy import inspect
 
 #: Compiled once at module scope so the DDL width check does not recompile per call.
-_BUCKET_WIDTH_RE = re.compile(r"bucket VARCHAR\((\d+)\)")
+#: Anchored to the column line (tab, name, width, NOT NULL) so the
+#: ``length(bucket) <= 640`` CHECK constraint can never supply the match.
+_BUCKET_WIDTH_RE = re.compile(r"(?m)^\tbucket VARCHAR\((\d+)\) NOT NULL")
 
 
 class _FakePreparer:
@@ -231,6 +233,14 @@ class TestSchemaPortability(unittest.TestCase):
         # a bare ``VARCHAR(\d+)`` regex and a ``VARCHAR(64)`` substring
         # (satisfied by the checksum column) passed for width 10000 too,
         # whose 40260-byte key MySQL rejects at CREATE TABLE time.
+        # The pattern is anchored to the column definition (leading
+        # tab + ``bucket VARCHAR(N) NOT NULL``): the CHECK constraint
+        # spells its own ``length(bucket) <= 640`` bound, and a bare
+        # ``bucket VARCHAR`` search that ever matched past the column
+        # would read the constraint's 640 while the column itself
+        # widened past the InnoDB limit.
+        matches = _BUCKET_WIDTH_RE.findall(bucket_ddl)
+        self.assertEqual(len(matches), 1, f"bucket column width matches: {matches}")
         match = _BUCKET_WIDTH_RE.search(bucket_ddl)
         self.assertIsNotNone(match, bucket_ddl)
         assert match is not None  # narrows for the type checker
