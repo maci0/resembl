@@ -1,5 +1,9 @@
 """Tests for the __main__ module."""
 
+# pylint: disable=protected-access  # the flush-straddle test drives the
+# CLI in-process through ``resembl.cli``'s session helpers, like
+# ``tests/test_cli.py``'s ``BaseCLITest.run_command``.
+
 import json
 import os
 import runpy
@@ -8,10 +12,23 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextvars import Context
 from pathlib import Path
+from typing import cast
 from unittest.mock import patch
 
+from click import Command
+from click.testing import CliRunner
+from typer.main import get_command
+
+from resembl import cli, database
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+#: The Click command for the in-process CLI drive below, built once:
+#: ``get_command`` walks the Typer app (~20 ms) and the built command
+#: carries no per-run state.
+_CLI_COMMAND = get_command(cli.app)
 
 
 class TestMain(unittest.TestCase):
@@ -249,6 +266,242 @@ class TestParallelImportBandEdges(unittest.TestCase):
                 )
                 parallel = self._import_with(tmp, src, jobs, "par.db", parallel=True)
                 self.assertEqual(parallel, sequential)
+
+
+class TestParallelImportAliasOrderAcrossFlush(unittest.TestCase):
+    """Banded import keeps alias-merge order across the flush boundary.
+
+    The band-edge shapes above give every file distinct content, so
+    each prepare lands in its own row and only row order is at stake.
+    Identical content under two names is the order-sensitive case the
+    replay contract also owns: ``snippet_add_batch`` merges the second
+    name onto the first row, so the merged ``names`` order is the
+    submission order only if the parallel consumer applies results in
+    submission order (never completion order) across a flush boundary.
+    ``flush_prepared`` commits ``import_chunk_size`` rows mid-import, so
+    the duplicate must sit astride that boundary: its first copy is in
+    the first flushed chunk and its second copy is flushed later,
+    forcing an alias merge against a committed row.  A consumer that
+    applied the later copy first would record ``("second", "first")``
+    and replaying the same file list would not reproduce the same
+    database.
+
+    The pool is the in-process fake the band-edge tests in
+    ``tests/test_cli_extended.py`` use, extended to finish the latest
+    pending future first on every ``wait``: completions arrive in
+    reverse window order on every run (deterministic, unlike a real
+    ``spawn`` pool whose scheduling only sometimes finishes out of
+    order), while the production submit / bounded-window / refill /
+    in-order-consume loop and the real ``_import_prepare_file`` worker
+    run for every submission.  It records every submission, so the
+    test cannot pass by falling back to sequential -- that would leave
+    the recording empty and compare the one-thread code with itself.
+    A real ``spawn`` pool is refused first: where semaphores exist the
+    production pool would spawn, and a fake-only run there would
+    silently stop covering the real thing.
+    """
+
+    def test_parallel_import_alias_merge_matches_sequential(self) -> None:
+        import multiprocessing
+
+        try:
+            with multiprocessing.get_context("spawn").Lock():
+                pass
+        except OSError:
+            pass  # No spawn pool on this runner: the fake below is the only run.
+        else:
+            self.skipTest("spawn pool available; real-pool band edges cover the pool path")
+
+        from collections.abc import Callable, Collection
+        from concurrent.futures import FIRST_COMPLETED, Future
+        from typing import Self
+
+        from sqlmodel import Session as _Session
+        from sqlmodel import create_engine as _create_engine
+        from sqlmodel import text as _text
+
+        from resembl.cli import import_cmd
+
+        # ``import_chunk_size`` is a local of ``import_cmd`` (10_000),
+        # so crossing one flush boundary needs that many prepared rows.
+        # The duplicate pair straddles it: index 0 lands in the first
+        # flushed chunk, its twin at index ``chunk_size`` in the second.
+        chunk_size = 10_000
+        # Not a small immediate: ``MOV EAX, 7`` normalizes identically to
+        # the ``MOV EAX, i`` body at i=7, which would add a second
+        # duplicate in the middle of the corpus and break the row-count
+        # and name-order assertions below.
+        duplicate_body = "MOV EAX, 700001\nNOP\nRET\n"
+        # The twin's stored code differs (comment padding) while its
+        # normalized tokens -- and therefore its checksum -- match the
+        # first copy: ``snippet_add_batch`` aliases on checksum, so
+        # both names land on the first row in submission order.
+        padded_twin = duplicate_body + "; pad\n" * 64
+
+        class _ReversedCompletionPool:
+            """Holds work pending; ``wait_latest`` finishes the newest first.
+
+            ``submit`` only records; the patched ``wait`` below runs
+            the real worker for the latest pending future on every
+            call, exactly as the window-refill fake in
+            ``tests/test_cli_extended.py`` does.
+            """
+
+            def __init__(self) -> None:
+                self.pending: list[
+                    tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
+                ] = []
+                self.submitted: list[tuple[str, int, int]] = []
+
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(
+                self, fn: Callable[[tuple[str, int, int]], object], arg: tuple[str, int, int]
+            ) -> Future:
+                future: Future = Future()
+                self.pending.append((future, fn, arg))
+                self.submitted.append(arg)
+                return future
+
+        pools: list[_ReversedCompletionPool] = []
+        finished: list[str] = []
+
+        def make_pool(*_args: object, **_kwargs: object) -> _ReversedCompletionPool:
+            pools.append(_ReversedCompletionPool())
+            return pools[-1]
+
+        def wait_latest(
+            futures: Collection[Future], return_when: str
+        ) -> tuple[set[Future], set[Future]]:
+            self.assertEqual(return_when, FIRST_COMPLETED)
+            self.assertEqual(len(pools), 1)
+            waiting = [entry for entry in pools[0].pending if entry[0] in futures]
+            future, fn, arg = [entry for entry in waiting if not entry[0].done()][-1]
+            future.set_result(fn(arg))
+            finished.append(os.path.basename(arg[0]))
+            done = {entry[0] for entry in waiting if entry[0].done()}
+            return done, {entry[0] for entry in waiting} - done
+
+        def snapshot(db_path: str) -> list[tuple[str, tuple[str, ...], str, bytes]]:
+            from sqlalchemy.orm import Session as _OrmSession
+
+            engine = _create_engine(f"sqlite:///{db_path}")
+            try:
+                with _Session(engine) as session:
+                    rows = _OrmSession.execute(
+                        session,
+                        _text("SELECT checksum, names, code, minhash FROM snippet ORDER BY rowid"),
+                    ).all()
+            finally:
+                engine.dispose()
+            return [(r[0], tuple(json.loads(r[1])), r[2], bytes(r[3])) for r in rows]
+
+        def run_import(db_path: str, jobs: int, *, parallel: bool) -> dict:
+            env = {"DATABASE_URL": f"sqlite:///{db_path}"}
+            args = [
+                "--format",
+                "json",
+                "import",
+                "--force",
+                "--jobs",
+                str(jobs),
+                str(src),
+            ]
+            patches: list = [
+                patch.object(database, "_engine", None),
+                patch.object(cli, "state", cli.State()),
+                patch.object(cli, "_active_session", None),
+            ]
+            if parallel:
+                patches.extend(
+                    [
+                        patch.object(cli, "ProcessPoolExecutor", make_pool),
+                        patch.object(cli, "wait", wait_latest),
+                    ]
+                )
+            for patcher in patches:
+                patcher.start()
+            try:
+                result = Context().run(
+                    CliRunner().invoke,
+                    cast("Command", _CLI_COMMAND),
+                    args,
+                    env=env,
+                    catch_exceptions=False,
+                )
+            finally:
+                cli._close_active_session()
+                if database._engine is not None:
+                    database._engine.dispose()
+                for patcher in reversed(patches):
+                    patcher.stop()
+            self.assertEqual(result.exit_code, 0, result.stderr)
+            result = subprocess.CompletedProcess(
+                args, result.exit_code, result.stdout, result.stderr
+            )
+            payload = json.loads(result.stdout)
+            # chunk_size + 1 files, one duplicated checksum: chunk_size
+            # added rows and one aliased name.  A dropped or duplicated
+            # submission moves at least one of the two counters.
+            self.assertEqual(payload["num_imported"], chunk_size)
+            self.assertEqual(payload["aliased"], 1)
+            return payload
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            for i in range(chunk_size + 1):
+                if i == 0:
+                    body = duplicate_body
+                elif i == chunk_size:
+                    body = padded_twin
+                else:
+                    body = f"MOV EAX, {i}\nNOP\nRET\n"
+                (src / f"s{i:05d}.asm").write_text(body, encoding="utf-8")
+
+            # Pin the boundary the shape is built around: if the flush
+            # chunk in ``import_cmd`` moves, this import stops
+            # straddling it and neither run exercises a cross-flush
+            # alias merge.
+            import inspect
+
+            self.assertIn(f"import_chunk_size = {chunk_size:_}", inspect.getsource(import_cmd))
+
+            seq_db = os.path.join(tmp, "seq.db")
+            run_import(seq_db, 0, parallel=False)
+            expected = snapshot(seq_db)
+            self.assertEqual(len(expected), chunk_size)
+            # The duplicate is the first row and carries both names in
+            # file order; every other row is a singleton in file order.
+            self.assertEqual(expected[0][1], ("s00000", f"s{chunk_size:05d}"))
+            self.assertEqual(expected[0][2], duplicate_body)
+            self.assertEqual(
+                [names for _cs, names, _code, _blob in expected[1:]],
+                [(f"s{i:05d}",) for i in range(1, chunk_size)],
+            )
+
+            par_db = os.path.join(tmp, "par.db")
+            run_import(par_db, 4, parallel=True)
+            self.assertEqual(len(pools), 1)
+            # Every job exactly once, in submission order, and the
+            # completions really did arrive newest-first (else the
+            # comparison above never exercised out-of-order delivery).
+            submitted_names = [os.path.basename(arg[0]) for arg in pools[0].submitted]
+            self.assertEqual(submitted_names, [f"s{i:05d}.asm" for i in range(chunk_size + 1)])
+            self.assertEqual(len(finished), chunk_size + 1)
+            # The window holds ``max(jobs * 4, 16)`` futures and
+            # ``wait_latest`` finishes the newest pending one first, so
+            # the first completion is the newest of the initial fill
+            # (s00015 at jobs=4) -- never s00000.  That is the delivery
+            # disorder the in-order consumer must absorb; the alias
+            # order asserted just below is what it protects.
+            self.assertEqual(finished[0], "s00015.asm")
+            self.assertNotEqual(finished, sorted(finished))
+            self.assertEqual(snapshot(par_db), expected)
 
 
 if __name__ == "__main__":
