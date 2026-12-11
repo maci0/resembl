@@ -2,6 +2,8 @@
 
 # pylint: disable=use-implicit-booleaness-not-comparison  # exact comparison with [] is tested
 
+import hashlib
+import itertools
 import os
 import sys
 
@@ -37,6 +39,28 @@ def _read_text(path: str) -> str:
 
 _LARGE_CODE = "\n".join(_read_text(p) for p in _SAMPLE_FILES[:5])
 
+# Names plus contents of every corpus file this suite reads its workload
+# from, hashed once at import.  Recorded in each benchmark's ``extra_info``
+# so a saved figure names the workload it timed: without it, a corpus (or
+# sample-selection) change silently moves every verdict's sample and two
+# figures read as comparable when they timed different inputs.
+_corpus_digest = hashlib.sha256()
+for _path in _SAMPLE_FILES:
+    _corpus_digest.update(os.path.basename(_path).encode("utf-8"))
+    with open(_path, "rb") as _f:
+        _corpus_digest.update(_f.read())
+_CORPUS_FINGERPRINT = _corpus_digest.hexdigest()[:16]
+_CORPUS_SIZE = len(_SAMPLE_FILES)
+
+# Queries for the find benchmark: one per populated snippet, in sorted-file
+# order.  Rotating them means a round never re-times the previous round's
+# query; repeating one query instead times whichever caches that query
+# leaves warm (the LSH banding cache at minimum) and, on the first round,
+# the one-shot cold index build.
+_FIND_QUERIES = [open(p, encoding="utf-8").read() for p in _SAMPLE_FILES[:20]]
+assert _FIND_QUERIES and all(q.strip() for q in _FIND_QUERIES)
+_FIND_ROUNDS = 20
+
 # Fixed, hand-computed fixture: exact expectations below pin the
 # tokenize/normalize/minhash behaviour this suite benchmarks.  The corpus
 # benchmarks only need to prove the timed call did real work, the fixed
@@ -49,21 +73,53 @@ _FIXED_NORMALIZED = "MOV EAX , 1\nRET"
 
 
 def _benchmark_mode(benchmark) -> str:
-    """Name the mode a timing was (or was not) taken in.
+    """Name the workload and the mode a timing was (or was not) taken in.
 
     ``--benchmark-disable`` (the ``pyproject.toml`` addopt) makes the
     fixture run the callable once with no stats: a named single-test
     run then passes with nothing timed, indistinguishable from a real
     measurement in the output. Naming the mode in the recorded stats
     and on stderr keeps a disabled run from standing in for a figure.
+
+    The corpus fingerprint rides along so a saved figure names the input
+    files it timed; a figure whose fingerprint differs timed different
+    work and is not comparable.
     """
     mode = "benchmark-enable" if not benchmark.disabled else "benchmark-disable"
     benchmark.extra_info["build_mode"] = (
         f"python {sys.version.split()[0]}; {mode} (no optimized/unoptimized split: "
         "interpreted code, no compile flag)"
     )
+    benchmark.extra_info["corpus"] = (
+        f"{_CORPUS_SIZE} corpus files, sha256:{_CORPUS_FINGERPRINT} "
+        f"(truncated; names+contents, sorted)"
+    )
     print(f"resembl bench: {benchmark.extra_info['build_mode']}", file=sys.stderr)
     return mode
+
+
+def _check_enabled(benchmark) -> None:
+    """Refuse to let benchmark-disabled passes read as measurements.
+
+    In disabled mode the fixture runs each callable once, untimed, with
+    empty stats, so a default ``make test`` run passes this file green
+    while timing nothing.  That is intended for the correctness pins
+    below, but a run that asked for figures (``make bench`` passes
+    ``--benchmark-enable``) must never silently degrade: if a later flag
+    or addopt flips the mode back, fail loudly naming the mode instead
+    of reporting a pass with no rounds behind it.  The plain gate keeps
+    its untimed correctness run.
+    """
+    if benchmark.disabled:
+        return
+    stats = benchmark.stats
+    data = stats.stats.data if stats is not None else []
+    rounds = len(data)
+    assert rounds >= 1, (
+        "benchmark enabled but no rounds recorded: the timed call did not run; "
+        "refusing to report a figure with nothing timed (build_mode: "
+        f"{benchmark.extra_info.get('build_mode', 'unnamed')})"
+    )
 
 
 # --- Pure function benchmarks (no DB) ---
@@ -73,6 +129,7 @@ def test_bench_tokenize(benchmark):
     """Benchmark tokenizing a real assembly sample."""
     _benchmark_mode(benchmark)
     result = benchmark(code_tokenize, _SAMPLE_CODE)
+    _check_enabled(benchmark)
     assert isinstance(result, list) and result, "tokenize returned no tokens"
     assert all(isinstance(t, str) and t for t in result)
     # Exact pin on the fixed fixture: a silent tokenizer regression
@@ -85,6 +142,7 @@ def test_bench_tokenize_no_normalize(benchmark):
     """Benchmark tokenizing without normalization."""
     _benchmark_mode(benchmark)
     result = benchmark(code_tokenize, _SAMPLE_CODE, False)
+    _check_enabled(benchmark)
     assert isinstance(result, list) and result, "unnormalized tokenize returned no tokens"
     assert all(isinstance(t, str) and t for t in result)
     assert code_tokenize(_FIXED_CODE, normalize=False) == _FIXED_TOKENS_RAW
@@ -95,6 +153,7 @@ def test_bench_normalize(benchmark):
     """Benchmark string normalization."""
     _benchmark_mode(benchmark)
     result = benchmark(string_normalize, _SAMPLE_CODE)
+    _check_enabled(benchmark)
     assert isinstance(result, str) and result.strip(), "normalize returned empty text"
     assert string_normalize(_FIXED_CODE) == _FIXED_NORMALIZED
     assert string_normalize("") == ""
@@ -104,6 +163,7 @@ def test_bench_minhash_small(benchmark):
     """Benchmark MinHash creation on a small snippet."""
     _benchmark_mode(benchmark)
     result = benchmark(code_create_minhash, _SAMPLE_CODE)
+    _check_enabled(benchmark)
     assert result.jaccard(result) == 1.0, "minhash must be self-identical"
     # Self-identity alone holds for any deterministic hash, even a broken
     # one.  Pin: identical code scores 1.0, different code scores < 1.0.
@@ -116,6 +176,7 @@ def test_bench_minhash_large(benchmark):
     """Benchmark MinHash creation on a larger combined snippet."""
     _benchmark_mode(benchmark)
     result = benchmark(code_create_minhash, _LARGE_CODE)
+    _check_enabled(benchmark)
     assert result.jaccard(result) == 1.0, "minhash must be self-identical"
     assert result.jaccard(code_create_minhash(_LARGE_CODE)) == 1.0
     assert 0.0 <= result.jaccard(code_create_minhash(_FIXED_CODE)) < 1.0
@@ -140,12 +201,54 @@ def db_session():
 
 
 def test_bench_find_matches(benchmark, db_session):
-    """Benchmark finding matches in a populated database."""
+    """Benchmark finding matches in a populated database.
+
+    ``pedantic`` with a rotating query, not ``benchmark(...)`` on one
+    repeated query:
+
+    - The first find on a freshly populated database builds the LSH
+      index (one-shot work, ~40x a warm find).  ``benchmark(...)``
+      calibration absorbs that build into an untimed call only by
+      accident of its loop count; an explicit untimed warm-up round
+      here builds the index on purpose, so no measured round ever
+      contains the build -- and a build regression is not silently
+      averaged into, or hidden behind, the warm-find figure.  The cold
+      build is measured where it belongs: ``benchmarks/`` cold-find
+      timing and the reindex tests, not inside this warm benchmark.
+    - Repeating one query times its own cache residue: the returned
+      ``(candidate_count, matches)`` is identical every round while
+      per-query caches (e.g. the LSH banding cache) stay warm.  Rotating
+      one distinct corpus query per round keeps every round doing the
+      uncached query work at the same marked state (index built).
+    - Fixed rounds, not wall-time-bounded rounds: ``benchmark(...)``
+      samples until ~1s elapse, so a faster build is sampled more often
+      (more rounds among the same queries does not change the mean, but
+      a round count that varies run to run makes two stored runs'
+      per-round lists non-comparable).  ``_FIND_ROUNDS`` is the sample.
+    """
     _benchmark_mode(benchmark)
-    _count, result = benchmark(snippet_find_matches, db_session, _SAMPLE_CODE, top_n=5)
+    queries = itertools.cycle(_FIND_QUERIES)
+
+    def _setup():
+        return ((db_session, next(queries)), {"top_n": 5})
+
+    _count, result = benchmark.pedantic(
+        snippet_find_matches,
+        setup=_setup,
+        rounds=_FIND_ROUNDS,
+        warmup_rounds=1,
+        iterations=1,
+    )
+    _check_enabled(benchmark)
     assert isinstance(result, list) and result, "find_matches returned no matches"
     assert all(score > 0 for _snippet, score in result), "match scores must be positive"
     scores = [score for _snippet, score in result]
     assert scores == sorted(scores, reverse=True), "find_matches must return best-first"
     assert all(0.0 < score <= 100.0 for score in scores), "match scores must be in (0, 100]"
     assert len(result) <= 5, "top_n must bound the result"
+    # Every populated snippet is its own query's exact match, so each
+    # round's work must reach scoring and return a self-match at 100.
+    # The returned result is whichever query ran last; asserting the
+    # self-match properties above on it proves the timed path reached
+    # real scoring for the rotating set, not an empty/cached path.
+    assert scores[0] == 100.0, "rotated find must return the exact self-match first"
