@@ -42,6 +42,7 @@ shapes, not from captured traffic.
 
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -167,19 +168,44 @@ def _check_backup_reuse(raw: bytes, tmp: str) -> None:
     ), "reuse is not a fixed point"
 
 
+#: The schema-carrying backup built once per process (see ``_seed_backup``).
+_TEMPLATE_BACKUP: str | None = None
+
+
+def _seed_backup(backup: str) -> None:
+    """Write a backup file holding the schema ``db_verify_backup`` checks for.
+
+    Built once and copied per input: the reader opens the backup
+    read-only, so no input can write into the copy or carry state to
+    the next input.
+    """
+    global _TEMPLATE_BACKUP  # pylint: disable=global-statement
+    if _TEMPLATE_BACKUP is None:
+        fd, template = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        connection = sqlite3.connect(template)
+        try:
+            connection.execute(
+                "CREATE TABLE snippet (checksum TEXT, names TEXT, tags TEXT, collection TEXT)"
+            )
+            for table in ("collection", "lsh_bucket", "lsh_meta", "app_meta", "snippetversion"):
+                connection.execute(f"CREATE TABLE {table} (x TEXT)")
+            connection.commit()
+        finally:
+            connection.close()
+        _TEMPLATE_BACKUP = template
+    shutil.copyfile(_TEMPLATE_BACKUP, backup)
+
+
 def _check_verify_backup(raw: bytes, tmp: str) -> None:
     """Drive ``db_verify_backup`` over *raw* placed as its manifest."""
     backup = os.path.join(tmp, "assembly-20200101T000000Z.db")
-    connection = sqlite3.connect(backup)
-    try:
-        connection.execute(
-            "CREATE TABLE snippet (checksum TEXT, names TEXT, tags TEXT, collection TEXT)"
-        )
-        for table in ("collection", "lsh_bucket", "lsh_meta", "app_meta", "snippetversion"):
-            connection.execute(f"CREATE TABLE {table} (x TEXT)")
-        connection.commit()
-    finally:
-        connection.close()
+    # ``db_verify_backup`` only reads the backup (read-only open), so the
+    # schema it checks for can be built once per process and copied per
+    # input: connecting and running six CREATE TABLEs per input spent
+    # most of the run on DDL for a file the reader never writes.  The
+    # copy is still a real file, so the shipped open path runs verbatim.
+    _seed_backup(backup)
     with open(os.path.join(tmp, _db_backup_manifest_name(backup)), "wb") as fh:
         fh.write(raw)
     result = db_verify_backup(None, backup)

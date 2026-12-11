@@ -64,8 +64,12 @@ with atheris.instrument_imports():
 #: one, a short one, a non-hex one, and the empty string.
 _DIGEST_SPELLINGS = ("real", "wrong", "short", "nonhex", "empty")
 
-#: The interpreter digest, computed once per process (see ``_real_digests``).
-_INTERPRETER_DIGEST: str | None = None
+#: File digests computed once per process, keyed by resolved path (see
+#: ``_real_digests``): the interpreter and the warm modules' files are
+#: never written by this harness, so re-reading and re-hashing them on
+#: every input spent the run on bytes that cannot change.  The scratch
+#: module is the one file the harness rewrites, so it stays uncached.
+_FILE_DIGESTS: dict[str, str] = {}
 
 #: Modules imported before the cleared ``sys.modules`` mapping is
 #: installed, and kept inside it, so a lazy import during verification
@@ -96,11 +100,6 @@ def _real_digests(tmp: str) -> dict[str, str]:
     with open(module, "w", encoding="utf-8") as fh:
         fh.write("value = 1\n")
     interpreter = str(Path(sys.executable).resolve())
-    # Hashing the interpreter (~34 MB) per input dominated every run;
-    # its digest cannot change within a process, so compute it once.
-    global _INTERPRETER_DIGEST  # pylint: disable=global-statement
-    if _INTERPRETER_DIGEST is None:
-        _INTERPRETER_DIGEST = hashlib.sha256(Path(interpreter).read_bytes()).hexdigest()
     files = [str(Path(module).resolve())]
     # The warm modules kept inside the cleared mapping are part of
     # the required set verify_runtime walks, so the well-formed
@@ -109,13 +108,34 @@ def _real_digests(tmp: str) -> dict[str, str]:
         filename = getattr(sys.modules.get(name), "__file__", None)
         if isinstance(filename, str):
             files.append(str(Path(filename).resolve()))
-    digests = {interpreter: _INTERPRETER_DIGEST}
+    digests = {interpreter: _cached_digest(interpreter)}
     for path in dict.fromkeys(files):
         # A warm module may be the interpreter binary itself on some
-        # builds; the cached digest already covers that path.
+        # builds; the cached digest already covers that path.  The
+        # scratch module is rewritten above on every call, so its
+        # digest is read fresh; every other covered file is one this
+        # harness never writes, so its digest is computed once.
         if path not in digests:
-            digests[path] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+            digests[path] = (
+                hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                if path == files[0]
+                else _cached_digest(path)
+            )
     return digests
+
+
+def _cached_digest(path: str) -> str:
+    """Return the SHA-256 hexdigest of *path*, computed once per process.
+
+    Only for files this harness never writes (the interpreter and the
+    warm modules' files); the scratch module the harness rewrites per
+    input is hashed fresh by its caller.
+    """
+    digest = _FILE_DIGESTS.get(path)
+    if digest is None:
+        digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        _FILE_DIGESTS[path] = digest
+    return digest
 
 
 # Set by ``_build_document`` when it built mode 0, the only shape
