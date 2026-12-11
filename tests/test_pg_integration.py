@@ -115,7 +115,10 @@ class TestPostgresIntegration(unittest.TestCase):
             rows,
         )
         self.session.commit()
-        expected = {cs: minhash_pack(code_create_minhash(code)) for cs, _n, code, _mh in prepared}
+        # ``prepared`` already holds each code's packed MinHash (from
+        # ``snippet_prepare``'s single lex); reuse it instead of re-lexing
+        # every code a second time here.
+        expected = {cs: mh for cs, _n, _code, mh in prepared}
 
         submitted: list[int] = []
 

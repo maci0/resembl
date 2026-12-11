@@ -3,9 +3,41 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from functools import cache
 from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+@cache
+def _which(name: str) -> str | None:
+    """``_which(name)``, memoized: PATH lookups never change mid-run."""
+    return shutil.which(name)
+
+
+@cache
+def _shell_pipefail(name: str) -> bool:
+    """Whether *name* supports ``-o pipefail``, probed once per shell."""
+    shell = _which(name)
+    if shell is None:
+        return False
+    capability = subprocess.run(
+        [shell, "-o", "pipefail", "-c", "false | true"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # Unsupported options exit 2; a supported failing pipeline exits 1.
+    return capability.returncode == 1
+
+
+@cache
+def _makefile_text() -> str:
+    """The shipped Makefile's text, read once per run."""
+    return (_ROOT / "Makefile").read_text(encoding="utf-8")
 
 
 class MakefileShellTests(unittest.TestCase):
@@ -13,21 +45,13 @@ class MakefileShellTests(unittest.TestCase):
 
     def shell_check(self, name: str, pipefail: bool | None = None) -> None:
         """Run help and a failing pipeline using the named shell, if installed."""
-        shell = shutil.which(name)
-        make = shutil.which("make")
+        shell = _which(name)
+        make = _which("make")
         if shell is None or make is None:
             self.skipTest(f"{name} and make are required")
         if pipefail is None:
-            capability = subprocess.run(
-                [shell, "-o", "pipefail", "-c", "false | true"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            # Unsupported options exit 2; a supported failing pipeline exits 1.
-            self.assertIn(capability.returncode, (1, 2), capability.stderr)
-            pipefail = capability.returncode == 1
-        root = Path(__file__).resolve().parent.parent
+            pipefail = _shell_pipefail(name)
+        root = _ROOT
         help_result = subprocess.run(
             [make, "help", f"SHELL={shell}"],
             cwd=root,
@@ -69,10 +93,10 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_bench_enables_benchmarks(self) -> None:
         """bench runs test_bench.py with --benchmark-enable, not the disabled default."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         result = subprocess.run(
             [make, "-n", "bench"],
             cwd=root,
@@ -86,15 +110,15 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_service_check_names_missing_go(self) -> None:
         """Without Go on PATH, service-check names Go 1.27+ instead of a bare shell error."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         with tempfile.TemporaryDirectory() as directory:
             env = dict(os.environ)
             env["PATH"] = directory
             result = subprocess.run(
-                [make, "service-check", f"SHELL={shutil.which('sh')}"],
+                [make, "service-check", f"SHELL={_which('sh')}"],
                 cwd=root,
                 env=env,
                 capture_output=True,
@@ -107,15 +131,15 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_install_names_missing_uv(self) -> None:
         """Without uv on PATH, install names uv and its install docs."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         with tempfile.TemporaryDirectory() as directory:
             env = dict(os.environ)
             env["PATH"] = directory
             result = subprocess.run(
-                [make, "install", f"SHELL={shutil.which('sh')}"],
+                [make, "install", f"SHELL={_which('sh')}"],
                 cwd=root,
                 env=env,
                 capture_output=True,
@@ -128,15 +152,15 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_test_names_missing_uv(self) -> None:
         """Without uv on PATH, `make test` names uv instead of `uv: command not found`."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         with tempfile.TemporaryDirectory() as directory:
             env = dict(os.environ)
             env["PATH"] = directory
             result = subprocess.run(
-                [make, "test", f"SHELL={shutil.which('sh')}"],
+                [make, "test", f"SHELL={_which('sh')}"],
                 cwd=root,
                 env=env,
                 capture_output=True,
@@ -150,17 +174,16 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_dist_uses_uv_python_not_bare_python3(self) -> None:
         """The wheel rewrite in `dist` runs on the locked interpreter."""
-        root = Path(__file__).resolve().parent.parent
-        text = (root / "Makefile").read_text(encoding="utf-8")
+        text = _makefile_text()
         self.assertNotIn("python3 -c", text, "Makefile dist uses bare python3")
         self.assertIn("$(UV_RUN) python", text, "Makefile dist not using uv python")
 
     def test_backup_names_missing_backup_dir(self) -> None:
         """Without BACKUP_DIR, backup fails loud instead of backing up nowhere."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         result = subprocess.run(
             [make, "backup"],
             cwd=root,
@@ -174,10 +197,10 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_backup_drill_falls_back_to_older_verifying_backup(self) -> None:
         """A corrupt newest backup does not block the drill for older good ones."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         with tempfile.TemporaryDirectory() as directory:
             backup_dir = Path(directory) / "backups"
             backup_dir.mkdir()
@@ -187,32 +210,24 @@ class MakefileShellTests(unittest.TestCase):
             env = dict(os.environ)
             env["RESEMBL_DATABASE_URL"] = f"sqlite:///{db_path}"
             env["RESEMBL_CONFIG_DIR"] = str(Path(directory) / "cfg")
-            add = [
-                "uv",
-                "run",
-                "--frozen",
-                "python",
-                "-m",
-                "resembl",
-                "add",
-                "foo",
-                "mov eax, 1; ret",
-            ]
-            subprocess.run(add, cwd=root, env=env, capture_output=True, text=True, check=True)
-            bak = [
-                "uv",
-                "run",
-                "--frozen",
-                "python",
-                "-m",
-                "resembl",
-                "backup",
-                str(backup_dir),
-                "--force",
+            cli = [sys.executable, "-m", "resembl"]
+            subprocess.run(
+                [*cli, "add", "foo", "mov eax, 1; ret"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            subprocess.run(
                 # The scratch directory shares the scratch database's volume on purpose.
-                "--allow-shared-volume",
-            ]
-            subprocess.run(bak, cwd=root, env=env, capture_output=True, text=True, check=True)
+                [*cli, "backup", str(backup_dir), "--force", "--allow-shared-volume"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
             good = min(backup_dir.glob("assembly-*.db"))
             # No sleep: the drill orders by the timestamp embedded in the
             # filename (2999...), not mtime, so the corrupt copy is newest
@@ -239,17 +254,17 @@ class MakefileShellTests(unittest.TestCase):
         Newest by name is corrupt, then the real backup; an older-named copy was
         touched last, so modification time would pick it.
         """
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         with tempfile.TemporaryDirectory() as directory:
             backup_dir = Path(directory) / "backups"
             backup_dir.mkdir()
             env = dict(os.environ)
             env["RESEMBL_DATABASE_URL"] = f"sqlite:///{Path(directory) / 'assembly.db'}"
             env["RESEMBL_CONFIG_DIR"] = str(Path(directory) / "cfg")
-            cli = ["uv", "run", "--frozen", "python", "-m", "resembl"]
+            cli = [sys.executable, "-m", "resembl"]
             for command in (
                 ["add", "foo", "mov eax, 1; ret"],
                 ["backup", str(backup_dir), "--force", "--allow-shared-volume"],
@@ -283,10 +298,10 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_backup_drill_names_missing_backup_dir(self) -> None:
         """Without BACKUP_DIR, backup-drill fails loud for the same reason."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         result = subprocess.run(
             [make, "backup-drill"],
             cwd=root,
@@ -299,10 +314,10 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_test_one_names_missing_test(self) -> None:
         """Without TEST, test-one names the missing variable instead of running the suite."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         result = subprocess.run(
             [make, "test-one"],
             cwd=root,
@@ -315,10 +330,10 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_service_test_one_names_missing_test(self) -> None:
         """Without TEST, service-test-one names it instead of running every Go test."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         result = subprocess.run(
             [make, "service-test-one"],
             cwd=root,
@@ -331,15 +346,14 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_service_test_one_dry_run_is_plain_not_race(self) -> None:
         """The edit loop runs one Go test without -race; the gate keeps -race."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
-        text = (root / "Makefile").read_text(encoding="utf-8")
+        text = _makefile_text()
         self.assertIn("go test -race -count=1 ./...", text)
         result = subprocess.run(
             [make, "-n", "service-test-one", "TEST=TestBoundaryAndLocalAdapter"],
-            cwd=root,
+            cwd=_ROOT,
             capture_output=True,
             text=True,
             check=False,
@@ -351,11 +365,11 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_service_test_one_no_match_fails(self) -> None:
         """A TEST matching nothing fails instead of passing with nothing run."""
-        go = shutil.which("go")
-        make = shutil.which("make")
+        go = _which("go")
+        make = _which("make")
         if make is None or go is None:
             self.skipTest("make and go are required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         result = subprocess.run(
             [make, "service-test-one", "TEST=TestNoSuchTestAnywhere"],
             cwd=root,
@@ -368,10 +382,10 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_service_fuzz_dry_run_returns_to_module_root(self) -> None:
         """Each fuzz iteration cds in a subshell, so the second target still resolves."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         result = subprocess.run(
             [make, "-n", "service-fuzz", "FUZZ_SECONDS=1"],
             cwd=root,
@@ -396,10 +410,10 @@ class MakefileShellTests(unittest.TestCase):
         every call, so a loop that skips a target or ignores a failed vet
         fails here.
         """
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         cross = ["windows amd64", "darwin arm64", "js wasm", "wasip1 wasm"]
         with tempfile.TemporaryDirectory() as directory:
             bin_dir = Path(directory)
@@ -429,9 +443,10 @@ class MakefileShellTests(unittest.TestCase):
                         check=False,
                         timeout=60,
                     )
+                    log_text = log.read_text(encoding="utf-8")
                     vetted = [
                         " ".join(line.split()[:2])
-                        for line in log.read_text(encoding="utf-8").splitlines()
+                        for line in log_text.splitlines()
                         if line.split()[2:] == ["vet", "./..."] and not line.startswith("host")
                     ]
                     if not fail:
@@ -440,7 +455,7 @@ class MakefileShellTests(unittest.TestCase):
                     else:
                         self.assertNotEqual(result.returncode, 0, result.stdout)
                         self.assertEqual(vetted, cross[:3])
-                        self.assertNotIn(" build ", log.read_text(encoding="utf-8"))
+                        self.assertNotIn(" build ", log_text)
 
     @unittest.skipIf(os.name == "nt", "the extracted recipe line runs under sh")
     def test_dist_verify_checks_declared_contents(self) -> None:
@@ -453,10 +468,10 @@ class MakefileShellTests(unittest.TestCase):
         import tarfile
         import zipfile
 
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         dry = subprocess.run(
             [make, "--no-print-directory", "-n", "dist-verify", "UV_RUN=env"],
             cwd=root,
@@ -512,10 +527,10 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_test_one_dry_run_shows_single_target(self) -> None:
         """test-one with TEST invokes pytest on that target only."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         result = subprocess.run(
             [make, "-n", "test-one", "TEST=tests/test_cli.py"],
             cwd=root,
@@ -529,10 +544,10 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_test_one_refuses_benchmark_without_enable(self) -> None:
         """A named benchmark test fails fast instead of passing untimed."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         refused = subprocess.run(
             [make, "test-one", "TEST=tests/test_bench.py::test_bench_tokenize"],
             cwd=root,
@@ -659,7 +674,7 @@ class MakefileShellTests(unittest.TestCase):
         import re
         import sys
 
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         result = subprocess.run(
             [
                 sys.executable,

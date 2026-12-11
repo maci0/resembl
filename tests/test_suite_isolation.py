@@ -24,10 +24,18 @@ def _held_open(path: str) -> bool:
     target = os.path.realpath(path)
     for fd in os.listdir(fds):
         try:
-            if os.path.realpath(os.readlink(os.path.join(fds, fd))) == target:
-                return True
+            link = os.readlink(os.path.join(fds, fd))
         except OSError:  # the fd closed (or was listdir's own) between listing and reading
             continue
+        # Fast path: the link target is usually already absolute and
+        # canonical, so compare before paying a stat per fd.  Deleted
+        # suffixes (``path (deleted)``) cannot be the live database.
+        if link == target:
+            return True
+        if link.endswith(" (deleted)"):
+            continue
+        if os.path.realpath(link) == target:
+            return True
     return False
 
 

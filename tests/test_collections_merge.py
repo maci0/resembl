@@ -65,16 +65,30 @@ class BaseDBTest(unittest.TestCase):
         SQLModel.metadata.create_all(source_engine)
         with Session(source_engine) as src_session:
             if collections:
-                for name, desc in collections:
-                    src_session.add(Collection(name=name, description=desc))
-                    src_session.commit()
-            for name, code, tags, col in snippets:
-                s = snippet_add(src_session, name, code)
-                if tags:
-                    for t in tags:
-                        snippet_tag_add(src_session, require_value(s).checksum, t)
-                if col:
-                    collection_add_snippet(src_session, col, require_value(s).checksum)
+                src_session.add_all(
+                    [Collection(name=name, description=desc) for name, desc in collections]
+                )
+                src_session.commit()
+            # One batched insert (one commit, one index sync) instead of a
+            # ``snippet_add`` commit per row; the dominant lex cost is
+            # unchanged, the per-row transaction is not.
+            from resembl.core import snippet_add_batch, snippet_prepare
+
+            prepared = [p for p in (snippet_prepare(n, c, 3) for n, c, _t, _col in snippets) if p]
+            snippet_add_batch(src_session, prepared)
+            by_name = {p[1]: p[0] for p in prepared}
+            tag_rows = [
+                (by_name[name], t)
+                for name, _code, tags, _col in snippets
+                if name in by_name
+                for t in tags
+            ]
+            if tag_rows:
+                for checksum, t in tag_rows:
+                    snippet_tag_add(src_session, checksum, t)
+            for name, _code, _tags, col in snippets:
+                if col and name in by_name:
+                    collection_add_snippet(src_session, col, by_name[name])
         source_engine.dispose()
         return tmp.name
 
@@ -658,9 +672,20 @@ class TestDBMerge(BaseDBTest):
         """
         import sqlalchemy.event
 
-        # Seed the local database with 120 snippets.
-        for i in range(120):
-            snippet_add(self.session, f"s{i}", f"PUSH EBP\nMOV EAX, {i}\nPOP EBP\nRET")
+        # Seed the local database with 120 snippets (one batched insert).
+        from resembl.core import snippet_add_batch, snippet_prepare
+
+        snippet_add_batch(
+            self.session,
+            [
+                p
+                for p in (
+                    snippet_prepare(f"s{i}", f"PUSH EBP\nMOV EAX, {i}\nPOP EBP\nRET", 3)
+                    for i in range(120)
+                )
+                if p
+            ],
+        )
 
         # Source: the same 120 codes under new names (forces merges) + 10 new.
         source_snippets = [
@@ -900,8 +925,7 @@ class TestDBMergeFailure(unittest.TestCase):
         engine = create_engine(f"sqlite:///{tmp.name}")
         SQLModel.metadata.create_all(engine)
         with Session(engine) as src_session:
-            for kwargs in rows:
-                src_session.add(Snippet(**kwargs))
+            src_session.add_all([Snippet(**kwargs) for kwargs in rows])
             src_session.commit()
         engine.dispose()
         return tmp.name

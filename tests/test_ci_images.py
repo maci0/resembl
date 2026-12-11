@@ -32,6 +32,42 @@ _UV_SYNC_SCRIPT = _ROOT / ".github" / "actions" / "uv-sync" / "uv_sync.sh"
 _STUBS_UNSUPPORTED = sys.platform == "win32"
 _PINNED = re.compile(r"image:\s*\S+@sha256:[0-9a-f]{64}\s*$", re.MULTILINE)
 _UNPINNED = re.compile(r"image:\s*\S+\s*$", re.MULTILINE)
+_GO_MODULE_RE = re.compile(r"^go (\d+\.\d+)$", re.MULTILINE)
+_GO_PINNED_RE = re.compile(r"go-version:\s*'(\d+\.\d+\.\d+)'")
+_UV_VERSION_RE = re.compile(r'UV_VERSION: "([^"]+)"')
+_UV_DIGEST_RE = re.compile(r'UV_INSTALLER_SHA256: "([0-9a-f]{64})"')
+_RUNS_ON_RE = re.compile(r"^runs-on:\s+\S+-\d")
+_MATRIX_OS_RE = re.compile(r"^(ubuntu|macos|windows)-\d+(?:\.\d+)?$")
+_MATRIX_LABEL_RE = re.compile(r"[\w-]+-\d[\w.]*")
+_GO_IMAGE_PIN_RE = re.compile(r"ARG GO_IMAGE=\S+@sha256:[0-9a-f]{64}")
+_PERMISSIONS_RE = re.compile(r"(?m)^permissions:\s*\n")
+_RUN_UV_SYNC_RE = re.compile(r"(?m)^\s*run: uv sync\b")
+_RESOLVING_UV_RE = re.compile(
+    r"\buv\s+(run|export|sync|lock)\b(?!\s+--frozen(?:\s+--extra\s+dev)?\b)"
+)
+_JOB_SPLIT_RE = re.compile(r"\n  (?=[a-z][a-z0-9_-]*:\n)")
+
+#: Memoized ``read_text`` for the checkout's small config/docs files.
+#: Many tests in this module read the same workflow/Makefile files; the
+#: files do not change during a run, so one read per path suffices.
+#: Bounded by the number of distinct paths read here (dozens of small
+#: text files), retained for the process lifetime.
+_TEXT_CACHE: dict[Path, str] = {}
+
+
+def _cached_text(path: Path) -> str:
+    """``path.read_text(encoding="utf-8")``, memoized per path for this run."""
+    text = _TEXT_CACHE.get(path)
+    if text is None:
+        text = Path(path).read_text(encoding="utf-8")
+        _TEXT_CACHE[path] = text
+    return text
+
+
+def _workflow_texts() -> dict[Path, str]:
+    """The contents of ``_WORKFLOWS`` in this checkout, read once."""
+    return {path: _cached_text(path) for path in _WORKFLOWS}
+
 
 #: The uv release CI installs and its installer's SHA-256 as astral-sh/uv publishes it
 #: (``gh release view <version> -R astral-sh/uv --json assets``, asset uv-installer.sh).
@@ -52,7 +88,7 @@ _GO_IMAGE_RE = re.compile(r"golang:(\d+\.\d+)(?:\.(\d+))?-alpine")
 
 def _go_version_texts() -> dict[str, str]:
     """The contents of ``_GO_VERSION_FILES`` in this checkout."""
-    return {path: (_ROOT / path).read_text(encoding="utf-8") for path in _GO_VERSION_FILES}
+    return {path: _cached_text(_ROOT / path) for path in _GO_VERSION_FILES}
 
 
 def go_version_disagreements(texts: dict[str, str]) -> list[str]:
@@ -63,7 +99,7 @@ def go_version_disagreements(texts: dict[str, str]) -> list[str]:
     patch at run time. A Dockerfile image naming a patch must name that same
     patch, so the CI binary and the image binary are built by one Go.
     """
-    module_version = re.search(r"^go (\d+\.\d+)$", texts["service/go.mod"], re.MULTILINE)
+    module_version = _GO_MODULE_RE.search(texts["service/go.mod"])
     if module_version is None:
         return ["no go directive in service/go.mod"]
     version = module_version.group(1)
@@ -71,7 +107,7 @@ def go_version_disagreements(texts: dict[str, str]) -> list[str]:
     workflow = texts[".github/workflows/service.yml"]
     if "go-version-file: service" in workflow:
         problems.append("service.yml resolves Go from go.mod's minor")
-    pinned_match = re.search(r"go-version:\s*'(\d+\.\d+\.\d+)'", workflow)
+    pinned_match = _GO_PINNED_RE.search(workflow)
     pinned = pinned_match.group(1) if pinned_match else None
     if pinned is None:
         problems.append("service.yml does not pin an exact Go patch")
@@ -97,13 +133,13 @@ class CiImagePinTests(unittest.TestCase):
     def test_service_images_are_digest_pinned(self) -> None:
         checked = 0
         for workflow in _WORKFLOWS:
-            text = workflow.read_text(encoding="utf-8")
+            text = _cached_text(workflow)
             images = _UNPINNED.findall(text)
             with self.subTest(workflow=workflow.name):
                 for line in images:
                     self.assertRegex(
                         line,
-                        r"^image:\s*\S+@sha256:[0-9a-f]{64}\s*$",
+                        _PINNED,
                         f"{workflow.name}: {line.strip()!r} is not digest-pinned",
                     )
                 checked += len(images)
@@ -113,7 +149,7 @@ class CiImagePinTests(unittest.TestCase):
         """No workflow may use a floating `-latest` runner label."""
         checked = 0
         for workflow in _WORKFLOWS:
-            text = workflow.read_text(encoding="utf-8")
+            text = _cached_text(workflow)
             with self.subTest(workflow=workflow.name):
                 for line in text.splitlines():
                     stripped = line.strip()
@@ -122,29 +158,29 @@ class CiImagePinTests(unittest.TestCase):
                             continue
                         self.assertRegex(
                             stripped,
-                            r"^runs-on:\s+\S+-\d",
+                            _RUNS_ON_RE,
                             f"{workflow.name}: unpinned runs-on: {stripped!r}",
                         )
                         checked += 1
                     if stripped.startswith("os: ["):
-                        for label in re.findall(r"[\w-]+-\d[\w.]*", stripped):
+                        for label in _MATRIX_LABEL_RE.findall(stripped):
                             self.assertRegex(
                                 label,
-                                r"^(ubuntu|macos|windows)-\d+(?:\.\d+)?$",
+                                _MATRIX_OS_RE,
                                 f"{workflow.name}: unpinned matrix os {label!r}",
                             )
                             checked += 1
         self.assertGreater(checked, 0, "no runner labels found to check")
 
     def test_dependabot_watches_docker(self) -> None:
-        text = (_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+        text = _cached_text(_ROOT / ".github" / "dependabot.yml")
         self.assertIn("package-ecosystem: docker", text)
 
     def test_service_dockerfile_is_digest_pinned(self) -> None:
-        text = (_ROOT / "service" / "Dockerfile").read_text(encoding="utf-8")
+        text = _cached_text(_ROOT / "service" / "Dockerfile")
         # The build stage pins its base image through the GO_IMAGE arg;
         # the runtime stage is `scratch` and needs no pin.
-        self.assertRegex(text, r"ARG GO_IMAGE=\S+@sha256:[0-9a-f]{64}")
+        self.assertRegex(text, _GO_IMAGE_PIN_RE)
         self.assertIn("FROM ${GO_IMAGE} AS build", text)
         # The module download runs before ENV sets GOTOOLCHAIN=local for
         # the build RUN, so it names the pin itself: otherwise go.mod's
@@ -161,8 +197,8 @@ class CiImagePinTests(unittest.TestCase):
         other would make the two runs test different databases while
         claiming the same coverage.
         """
-        tests = (_ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-        coverage = (_ROOT / ".github" / "workflows" / "coverage.yml").read_text(encoding="utf-8")
+        tests = _cached_text(_ROOT / ".github" / "workflows" / "tests.yml")
+        coverage = _cached_text(_ROOT / ".github" / "workflows" / "coverage.yml")
         for needle in (
             "image: postgres:",
             "image: mysql:",
@@ -192,14 +228,14 @@ class CiImagePinTests(unittest.TestCase):
         left the hook checking fewer trees than `make check` and pylint.yml.
         """
         scope = "resembl/ tests/ fuzzers/ benchmarks/"
-        pre_commit = (_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+        pre_commit = _cached_text(_ROOT / ".pre-commit-config.yaml")
         for tree in ("resembl/", "tests/", "fuzzers/", "benchmarks/"):
             self.assertIn(f'"{tree}"', pre_commit, f".pre-commit-config.yaml {tree}")
-        pylint_yml = (_ROOT / ".github" / "workflows" / "pylint.yml").read_text(encoding="utf-8")
+        pylint_yml = _cached_text(_ROOT / ".github" / "workflows" / "pylint.yml")
         self.assertIn(scope, pylint_yml, "pylint.yml pylint invocation")
-        makefile = (_ROOT / "Makefile").read_text(encoding="utf-8")
+        makefile = _cached_text(_ROOT / "Makefile")
         self.assertIn(scope, makefile, "Makefile pylint invocation")
-        agents = (_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        agents = _cached_text(_ROOT / "AGENTS.md")
         self.assertIn(scope, agents, "AGENTS.md pylint scope")
 
     def test_pre_commit_hooks_carry_the_dev_extra(self) -> None:
@@ -274,7 +310,7 @@ class CiImagePinTests(unittest.TestCase):
         The runner's system python3 is unpinned and uncached, so the check
         would parse with whatever the image ships while uv manages 3.15.2.
         """
-        text = (_ROOT / ".github" / "workflows" / "sbom.yml").read_text(encoding="utf-8")
+        text = _cached_text(_ROOT / ".github" / "workflows" / "sbom.yml")
         self.assertNotIn("python3 -c", text, "sbom.yml uses bare python3")
         self.assertIn("uv run --frozen python", text, "sbom.yml validation step")
 
@@ -285,9 +321,7 @@ class CiImagePinTests(unittest.TestCase):
         downgrade to plain HTTP if astral.sh ever redirected, and a transient
         5xx would fail the whole job instead of retrying the pinned download.
         """
-        text = (_ROOT / ".github" / "actions" / "setup-uv" / "action.yml").read_text(
-            encoding="utf-8"
-        )
+        text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")
         self.assertIn("--proto '=https'", text, "uv installer curl protocol")
         self.assertIn("--retry", text, "uv installer curl retry")
 
@@ -299,11 +333,9 @@ class CiImagePinTests(unittest.TestCase):
         ran in CI.  The recorded hash is the publisher's: the ``digest`` of the
         ``uv-installer.sh`` asset of astral-sh/uv's GitHub release of that version.
         """
-        text = (_ROOT / ".github" / "actions" / "setup-uv" / "action.yml").read_text(
-            encoding="utf-8"
-        )
-        version = re.search(r'UV_VERSION: "([^"]+)"', text)
-        digest = re.search(r'UV_INSTALLER_SHA256: "([0-9a-f]{64})"', text)
+        text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")
+        version = _UV_VERSION_RE.search(text)
+        digest = _UV_DIGEST_RE.search(text)
         assert version is not None and digest is not None
         self.assertEqual((version.group(1), digest.group(1)), _UV_INSTALLER)
 
@@ -319,19 +351,17 @@ class CiImagePinTests(unittest.TestCase):
         contributor docs is held here.
         """
         for doc in ("README.md", "CONTRIBUTING.md"):
-            text = (_ROOT / doc).read_text(encoding="utf-8")
+            text = _cached_text(_ROOT / doc)
             with self.subTest(doc=doc):
                 self.assertNotIn("uv run --locked", text, f"{doc} teaches `uv run --locked`")
                 self.assertIn("uv run --frozen", text, f"{doc} teaches `uv run --frozen`")
 
     def test_contributor_docs_name_the_uv_version_ci_installs(self) -> None:
-        text = (_ROOT / ".github" / "actions" / "setup-uv" / "action.yml").read_text(
-            encoding="utf-8"
-        )
-        version = re.search(r'UV_VERSION: "([^"]+)"', text)
+        text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")
+        version = _UV_VERSION_RE.search(text)
         assert version is not None
         for doc in ("AGENTS.md", "CONTRIBUTING.md"):
-            prose = " ".join((_ROOT / doc).read_text(encoding="utf-8").split())
+            prose = " ".join(_cached_text(_ROOT / doc).split())
             stated = f"CI installs uv {version.group(1)}."
             self.assertTrue(stated in prose, f"{doc} does not say {stated!r}")
 
@@ -404,16 +434,14 @@ class CiImagePinTests(unittest.TestCase):
         covers. `uv build` and `uv pip install` fetch from PyPI, not from a
         release URL, and are not matched here.
         """
-        resolving = re.compile(
-            r"\buv\s+(run|export|sync|lock)\b(?!\s+--frozen(?:\s+--extra\s+dev)?\b)"
-        )
+        resolving = _RESOLVING_UV_RE
         for path in [_ROOT / "Makefile", *_WORKFLOWS]:
-            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for number, line in enumerate(_cached_text(path).splitlines(), 1):
                 if line.lstrip().startswith("#"):
                     continue
                 with self.subTest(file=path.name, line=number):
                     self.assertIsNone(resolving.search(line), line.strip())
-        makefile = (_ROOT / "Makefile").read_text(encoding="utf-8")
+        makefile = _cached_text(_ROOT / "Makefile")
         self.assertIn("UV_SYNC := bash .github/actions/uv-sync/uv_sync.sh\n", makefile)
         self.assertIn("UV_RUN := uv run --frozen --extra dev\n", makefile)
 
@@ -448,7 +476,7 @@ class CiImagePinTests(unittest.TestCase):
                 for needle in needles:
                     self.assertIn(needle, out)
         for doc in ("README.md", "CONTRIBUTING.md"):
-            text = (_ROOT / doc).read_text(encoding="utf-8")
+            text = _cached_text(_ROOT / doc)
             with self.subTest(doc=doc):
                 self.assertIn("uv run --frozen --extra dev pytest", text)
 
@@ -480,7 +508,7 @@ class CiImagePinTests(unittest.TestCase):
         bytes uv then reads start with that page and the sync fails without a retry of
         its own. The lock's hashes refuse wrong bytes, so a retry is safe.
         """
-        script = _UV_SYNC_SCRIPT.read_text(encoding="utf-8")
+        script = _cached_text(_UV_SYNC_SCRIPT)
         for needed in (
             "MAX_ATTEMPTS=3",
             "RETRY_BASE_DELAY_SECONDS=5",
@@ -490,14 +518,14 @@ class CiImagePinTests(unittest.TestCase):
         ):
             with self.subTest(needed=needed):
                 self.assertIn(needed, script)
-        action = (_UV_SYNC_SCRIPT.parent / "action.yml").read_text(encoding="utf-8")
+        action = _cached_text(_UV_SYNC_SCRIPT.parent / "action.yml")
         self.assertIn("UV_SYNC_ARGS: ${{ inputs.args }}", action)
         self.assertIn('bash "${GITHUB_ACTION_PATH}/uv_sync.sh" "${sync_args[@]}"', action)
         syncing = 0
         for path in _WORKFLOWS:
-            text = path.read_text(encoding="utf-8")
+            text = _cached_text(path)
             with self.subTest(workflow=path.name):
-                self.assertNotRegex(text, r"(?m)^\s*run: uv sync\b", "sync without retries")
+                self.assertNotRegex(text, _RUN_UV_SYNC_RE, "sync without retries")
             syncing += text.count("uses: ./.github/actions/uv-sync")
         self.assertGreater(syncing, 0)
 
@@ -510,7 +538,7 @@ class CiImagePinTests(unittest.TestCase):
         never tested.  Linux is the `test` job's `ubuntu-24.04`; macOS and
         Windows are the `portability` job's matrix.
         """
-        text = (_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        text = _cached_text(_ROOT / "pyproject.toml")
         for classifier in (
             "Operating System :: POSIX :: Linux",
             "Operating System :: MacOS",
@@ -519,7 +547,7 @@ class CiImagePinTests(unittest.TestCase):
             with self.subTest(classifier=classifier):
                 self.assertIn(classifier, text)
         self.assertNotIn('"Operating System :: OS Independent"', text)
-        workflows = (_ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+        workflows = _cached_text(_ROOT / ".github" / "workflows" / "tests.yml")
         self.assertIn("runs-on: ubuntu-24.04", workflows)
         self.assertIn("os: [macos-15, windows-2025]", workflows)
 
@@ -536,7 +564,7 @@ class CiImagePinTests(unittest.TestCase):
         def patterns(path: Path) -> set[str]:
             return {
                 line.strip()
-                for line in path.read_text(encoding="utf-8").splitlines()
+                for line in _cached_text(path).splitlines()
                 if line.strip() and not line.lstrip().startswith("#")
             }
 
@@ -573,12 +601,12 @@ class CiImagePinTests(unittest.TestCase):
         On the runner's own Go 1.26.11, go.mod's `go 1.27` is refused and
         `test_service_test_one_no_match_fails` fails (run 47747571538).
         """
-        service = (_ROOT / ".github" / "workflows" / "service.yml").read_text(encoding="utf-8")
-        pinned = re.search(r"go-version:\s*'(\d+\.\d+\.\d+)'", service)
+        service = _cached_text(_ROOT / ".github" / "workflows" / "service.yml")
+        pinned = _GO_PINNED_RE.search(service)
         assert pinned is not None
         for workflow in _WORKFLOWS:
-            text = workflow.read_text(encoding="utf-8")
-            jobs = re.split(r"\n  (?=[a-z][a-z0-9_-]*:\n)", text.split("\njobs:\n", 1)[1])
+            text = _cached_text(workflow)
+            jobs = _JOB_SPLIT_RE.split(text.split("\njobs:\n", 1)[1])
             for job in jobs:
                 if "pytest" not in job and "make coverage" not in job:
                     continue
@@ -624,11 +652,11 @@ class CiImagePinTests(unittest.TestCase):
         ceiling for every job in the file.
         """
         for workflow in _WORKFLOWS:
-            text = workflow.read_text(encoding="utf-8")
+            text = _cached_text(workflow)
             with self.subTest(workflow=workflow.name):
                 self.assertRegex(
                     text,
-                    r"(?m)^permissions:\s*\n",
+                    _PERMISSIONS_RE,
                     f"{workflow.name}: no top-level permissions: block",
                 )
 
@@ -642,7 +670,7 @@ class CiImagePinTests(unittest.TestCase):
         failure whose output happens to match. Capturing the output
         first and grepping the capture works under both.
         """
-        text = (_ROOT / ".github" / "workflows" / "service.yml").read_text(encoding="utf-8")
+        text = _cached_text(_ROOT / ".github" / "workflows" / "service.yml")
         self.assertNotIn(
             "docker run --rm resembl-service:ci -h 2>&1 | grep",
             text,
