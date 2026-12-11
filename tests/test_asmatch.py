@@ -717,6 +717,56 @@ class TestDBCoreFunctions(_IsolatedDBTest):
         got = db_calculate_average_similarity(self.session)
         self.assertEqual(struct.pack(">d", got), struct.pack(">d", expected))
 
+    def test_avg_similarity_bits_at_odd_perm_with_tied_lanes(self):
+        """Vector all-pairs mean bits equal exact rational at perm 97, tied lanes.
+
+        Random uint32 lanes almost never tie, so every pair count is near
+        zero and a one-count drift in the numpy lane reduction could hide
+        behind the same rounded float at other shapes.  Small-domain lanes
+        (values 0..3, plus all-zero/all-one rows) force many ties and
+        widely spread counts; a short 8-row corpus exercises pairs where
+        the vector rows overlap partially.  The oracle is the exact
+        integer/Fraction mean, compared as float64 bits, sign included.
+        """
+        import random
+        import struct
+        from fractions import Fraction
+
+        rng = random.Random(7)
+        perm = 97
+        blobs = []
+        for i in range(8):
+            values = [rng.randrange(4) for _ in range(perm)]
+            if i == 0:
+                values = [0] * perm  # identical to row 1: a 1.0 pair
+            elif i == 1:
+                values = [0] * perm
+            elif i == 2:
+                values = [1] * perm  # disjoint from rows 0/1: 0.0 pairs
+            blob = b"RMLH" + struct.pack(">I", perm) + struct.pack(f">{perm}I", *values)
+            blobs.append(blob)
+            self.session.add(
+                Snippet(
+                    checksum=f"{i:064x}",
+                    names=json.dumps([f"tied_{i}"]),
+                    code=f"MOV EAX, {i}\nRET",
+                    minhash=blob,
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        self.session.commit()
+        unpacked = [struct.unpack(f">{perm}I", blob[8 : 8 + 4 * perm]) for blob in blobs]
+        total = sum(
+            sum(a == b for a, b in zip(left, right, strict=True))
+            for i, left in enumerate(unpacked)
+            for right in unpacked[i + 1 :]
+        )
+        expected = float(Fraction(total, perm * (len(blobs) * (len(blobs) - 1) // 2)))
+        self.assertNotIn(expected, (0.0, 1.0))
+        got = db_calculate_average_similarity(self.session, sample_size=1000)
+        self.assertEqual(struct.pack(">d", got), struct.pack(">d", expected))
+
 
 class TestSnippetCoreFunctions(_IsolatedDBTest):
     """Tests for core snippet functions."""

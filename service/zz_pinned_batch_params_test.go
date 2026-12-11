@@ -132,6 +132,77 @@ func TestPinnedBatchResultsFollowQueryOrder(t *testing.T) {
 	}
 }
 
+// TestPinnedBatchMixedRejectionsPreserveOrderAndBytes pins the banded
+// fan-out against the one-thread order when some entries are rejected:
+// valid, empty, non-string and valid queries interleaved must come back
+// exactly once, in input order, byte-for-byte against an independently
+// built envelope. A fan-out that reordered, dropped or duplicated an
+// entry at a rejection boundary (or substituted a generic error for one
+// of the per-query reasons) would pass the all-valid order test above
+// and the all-identical concurrent test below.
+func TestPinnedBatchMixedRejectionsPreserveOrderAndBytes(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query json.RawMessage `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var queryText string
+		if json.Unmarshal(body.Query, &queryText) != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"bad request: query must be a string"}`))
+			return
+		}
+		if queryText == "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"bad request: query must not be empty"}`))
+			return
+		}
+		quoted, _ := json.Marshal(queryText)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":["ret","",7,"nop"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"results":[{"echo":"ret","query":"ret"},{"error":"query must not be empty","query":""},{"error":"query must be a string","query":7},{"echo":"nop","query":"nop"}]}`
+	if string(got) != want {
+		t.Fatalf("mixed batch bytes differ:\n got %s\nwant %s", got, want)
+	}
+	utf8Backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"bad request: query input is not valid UTF-8"}`))
+	}))
+	defer utf8Backend.Close()
+	utf8Engine, err := NewPinnedSQLiteEngine(utf8Backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer utf8Engine.CloseIdleConnections()
+	gotUTF8, err := utf8Engine.FindBatch(context.Background(), json.RawMessage(`{"queries":["ok","bad"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUTF8 := `{"results":[{"error":"query input is not valid UTF-8","query":"ok"},{"error":"query input is not valid UTF-8","query":"bad"}]}`
+	if string(gotUTF8) != wantUTF8 {
+		t.Fatalf("utf8-rejection batch bytes differ:\n got %s\nwant %s", gotUTF8, wantUTF8)
+	}
+}
+
 // TestPinnedEngineConcurrentFindAndBatch pins that one PinnedSQLiteEngine
 // serves concurrent Find/FindBatch calls without corrupting the shared
 // pre-marshalled pin encodings: the Service dispatches handler goroutines

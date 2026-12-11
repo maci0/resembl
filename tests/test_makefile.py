@@ -1022,6 +1022,12 @@ class MakefileShellTests(unittest.TestCase):
             ("race", ["-race"], {}, "race-instrumented"),
             ("cover", ["-cover"], {}, "coverage-instrumented"),
             ("goamd64-v3", [], {"GOAMD64": "v3"}, "instruction-set level GOAMD64=v3"),
+            # GOEXPERIMENT=simd is a wider/autovectorized codegen level
+            # than the shipped GOAMD64=v1/GOARM64=v8.0 defaults: a simd
+            # binary must name itself not-shipped, or a bench figure
+            # taken on it reads as the shipped level's (perf_bench_test.go
+            # benchLevel prefixes every figure with GOEXPERIMENT=).
+            ("goexperiment-simd", [], {"GOEXPERIMENT": "simd"}, "GOEXPERIMENT=simd"),
         ]
         with tempfile.TemporaryDirectory() as directory:
             for name, flags, extra_env, want in cases:
