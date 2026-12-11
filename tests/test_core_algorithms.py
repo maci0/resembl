@@ -932,6 +932,95 @@ class TestConcurrentMinHashFolds(unittest.TestCase):
                                 )
 
 
+class TestFindCandidateJaccardsChunkAlignment(unittest.TestCase):
+    """Normalized find lanes stay aligned when chunks drop candidates.
+
+    ``_find_candidate_jaccards`` walks ``_FIND_CANDIDATE_CHUNK`` at a
+    time and drops unscorable rows (missing, corrupt, stale-perm)
+    inside ``_candidate_blobs_scorable`` per chunk.  The exact
+    find contract is positional ``(keys, jaccards)`` alignment plus
+    raw float64 bits per surviving lane (scalar ``minhash_jaccard``
+    oracle); chunk-independence alone over all-good rows cannot see
+    a chunk-boundary misalignment, because every chunk agrees on the
+    same wrong pairing.  Here each chunk size must return exactly
+    the scorable keys in input order, each lane bit-equal to its
+    own candidate's scalar Jaccard -- a blob/key shift in any chunk
+    pairs a lane with the wrong key and fails on bits, not order.
+    """
+
+    def test_dropped_candidates_do_not_shift_surviving_chunk_lanes(self):
+        """Missing/corrupt/stale rows drop per chunk; survivors keep keys+bits."""
+        from sqlmodel import Session, SQLModel, create_engine, select
+
+        from resembl import core as core_module
+        from resembl.core import _find_candidate_jaccards, snippet_add_batch, snippet_prepare
+        from resembl.models import Snippet, minhash_jaccard, minhash_pack
+        from resembl.scoring import code_create_minhash
+
+        codes = [
+            "\n".join(
+                [f"mov eax, {j % (i % 9 + 3)}" for j in range(20)]
+                + [f"op_{i % 13} reg{j}" for j in range(i % 17)]
+            )
+            for i in range(23)
+        ]
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        session = Session(engine)
+        try:
+            prepared = [
+                require_value(snippet_prepare(f"align_{i}", code, 3))
+                for i, code in enumerate(codes)
+            ]
+            snippet_add_batch(session, prepared)
+            session.commit()
+            # One unscorable row per chunk size 3, plus a missing key
+            # standing in for a row deleted mid-find.
+            corrupt_at = (4, 9, 16)
+            checksums = [item[0] for item in prepared]
+            dropped = {checksums[i] for i in corrupt_at}
+            stale = minhash_pack(code_create_minhash("NOP", num_perm=2))
+            rows = {row.checksum: row for row in session.exec(select(Snippet)).all()}
+            self.assertEqual(len(rows), 23)
+            rows[checksums[4]].minhash = b"garbage-not-packed"
+            rows[checksums[9]].minhash = stale
+            rows[checksums[16]].minhash = b"RMLH" + struct.pack(">I", 128) + b"short"
+            session.commit()
+            session.expire_all()
+
+            candidates = [*checksums[:10], "0" * 64, *checksums[10:]]
+            packed = minhash_pack(code_create_minhash(codes[0]))
+            expected_keys = [key for key in candidates if key not in dropped and key != "0" * 64]
+            expected_bits = [
+                struct.pack(">d", minhash_jaccard(packed, rows[key].minhash))
+                for key in expected_keys
+            ]
+            self.assertEqual(len(expected_keys), 20)
+            expected_values = [struct.unpack(">d", bits)[0] for bits in expected_bits]
+            self.assertTrue(
+                any(0.0 < value < 1.0 for value in expected_values),
+                "no interior lane; alignment check would pin only endpoints",
+            )
+            # pylint: disable-next=protected-access  # chunk size is the knob under test
+            original = core_module._FIND_CANDIDATE_CHUNK
+            try:
+                for chunk_size in (1, 3, original):
+                    with self.subTest(chunk_size=chunk_size):
+                        # pylint: disable-next=protected-access
+                        core_module._FIND_CANDIDATE_CHUNK = chunk_size
+                        keys, jaccards = _find_candidate_jaccards(session, candidates, packed, 128)
+                        self.assertEqual(keys, expected_keys)
+                        self.assertEqual(
+                            [struct.pack(">d", value) for value in jaccards], expected_bits
+                        )
+            finally:
+                # pylint: disable-next=protected-access
+                core_module._FIND_CANDIDATE_CHUNK = original
+        finally:
+            session.close()
+            engine.dispose()
+
+
 class TestDbUrlMask(unittest.TestCase):
     """db_url_mask hides credentials before URLs reach output/messages."""
 
