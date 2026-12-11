@@ -125,12 +125,14 @@ def generate_arithmetic_block(num_instructions: int, rng: random.Random | None =
     operand = get_random_operand
     for _ in range(num_instructions):
         # ``choice(seq)`` is ``seq[self._randbelow(len(seq))]``; indexing
-        # directly spends the same draw without the call layer.
+        # directly spends the same draw without the call layer. Operand
+        # calls pass ``(32, rng)`` positionally -- the default width and
+        # the same stream -- instead of a keyword binding per call.
         op = ARITHMETIC_OPS[randbelow(_LEN_ARITHMETIC_OPS)]
         if op in _UNARY_OPS:
-            append(f"    {op} {operand(rng=rng)}")
+            append(f"    {op} {operand(32, rng)}")
         else:
-            append(f"    {op} {operand(rng=rng)}, {operand(rng=rng)}")
+            append(f"    {op} {operand(32, rng)}, {operand(32, rng)}")
     return lines
 
 
@@ -144,7 +146,7 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
     operand = get_random_operand
     for _ in range(num_instructions):
         op = BITWISE_OPS[randbelow(_LEN_BITWISE_OPS)]
-        reg = operand(rng=rng)
+        reg = operand(32, rng)
         # Draw the number unconditionally (as the ``choice([...])`` form
         # did: the list was built, so its element was drawn, on every
         # instruction), then let a coin pick it or ``"cl"``.  The forms
@@ -170,7 +172,7 @@ def generate_stack_block(num_instructions: int, rng: random.Random | None = None
     operand = get_random_operand
     for _ in range(num_instructions):
         op = STACK_OPS[randbelow(_LEN_STACK_OPS)]
-        append(f"    {op} {operand(rng=rng)}")
+        append(f"    {op} {operand(32, rng)}")
     return lines
 
 
@@ -184,7 +186,7 @@ def generate_data_block(num_instructions: int, rng: random.Random | None = None)
     operand = get_random_operand
     for _ in range(num_instructions):
         op = DATA_OPS[randbelow(_LEN_DATA_OPS)]
-        append(f"    {op} {operand(rng=rng)}, {operand(rng=rng)}")
+        append(f"    {op} {operand(32, rng)}, {operand(32, rng)}")
     return lines
 
 
@@ -204,7 +206,7 @@ def generate_control_flow_block(
     # Same value, same ``_randbelow`` draw, byte-identical output.
     num_function_names = len(function_names)
     op = TEST_OPS[randbelow(_LEN_TEST_OPS)]
-    lines.append(f"    {op} {operand(rng=rng)}, {operand(rng=rng)}")
+    lines.append(f"    {op} {operand(32, rng)}, {operand(32, rng)}")
     jump_op = CONDITIONAL_JUMPS[randbelow(_LEN_CONDITIONAL_JUMPS)]
     lines.append(f"    {jump_op} .label_{label_id}")
 
@@ -564,8 +566,10 @@ def _generate_files_body(
             f"{data_dir} already holds {foreign_count} .asm file(s) (e.g. {foreign_min}); "
             "generation writes exactly num_files files, so name an empty directory"
         )
+    join = os.path.join
+    remove = os.remove
     for filename in sweep:
-        os.remove(os.path.join(data_dir, filename))
+        remove(join(data_dir, filename))
 
     # Generation is now O(n); the process pool only pays off for large runs
     # (spawning workers costs a couple of seconds regardless of size).
@@ -650,10 +654,12 @@ def _generate_files_body(
     # short write (``written == num_files`` over fewer real files) or
     # saddle a complete generation with a spurious refusal -- either way
     # the count names a corpus other than the one timed.
+    # Bound once, as in the sweep above: same tests, same order, so the
+    # count and its verdict are unchanged byte for byte.
     written = sum(
         1
         for filename in os.listdir(data_dir)
-        if filename.startswith("generated_func_") and filename.endswith(".asm")
+        if startswith(filename, "generated_func_") and endswith(filename, ".asm")
     )
     if written != num_files:
         raise RuntimeError(

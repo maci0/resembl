@@ -85,7 +85,8 @@ def _lex_kth_generated_index(rank: int, num_files: int) -> int:
     the rank here, and mapping that rank through lexicographic order
     reproduces the ``sorted(...)`` pick exactly at every size.
     """
-    max_len = max(4, len(str(num_files - 1)))
+    max_index = num_files - 1
+    max_len = max(4, len(str(max_index)))
     # Powers of ten up to the widest name, built once: ``count_prefix``
     # runs per digit per level and recomputed ``10 ** k`` (and
     # ``len(prefix)`` / ``int(prefix)`` / the leading-zero test) on every
@@ -101,7 +102,7 @@ def _lex_kth_generated_index(rank: int, num_files: int) -> int:
         for length in range(max(prefix_len, 4), max_len + 1):
             span = powers_of_ten[length - prefix_len]
             lo = base * span
-            hi = min(lo + span - 1, 9999 if length == 4 else num_files - 1)
+            hi = min(lo + span - 1, 9999 if length == 4 else max_index)
             if length > 4:
                 if has_leading_zero:
                     continue

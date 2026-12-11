@@ -376,11 +376,15 @@ def corpus_digest(data_dir: str, num_files: int) -> str:
     # part (the file bytes), so binding them once spends one ``update``
     # per file instead of three, and ``b"".join`` hands the hasher the
     # same byte sequence in one call. Identical digest, byte for byte.
+    # ``join`` is bound once (as ``os.path.join`` is elsewhere): the
+    # per-file call resolves the same function, same path bytes.
     separator = b"\0"
+    join = os.path.join
+    update = digest.update
     for i in range(num_files):
         name = f"generated_func_{i:04d}.asm"
-        with open(os.path.join(data_dir, name), "rb") as corpus_file:
-            digest.update(b"".join((name.encode(), separator, corpus_file.read(), separator)))
+        with open(join(data_dir, name), "rb") as corpus_file:
+            update(b"".join((name.encode(), separator, corpus_file.read(), separator)))
     return digest.hexdigest()[:16]
 
 
