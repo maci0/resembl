@@ -11,7 +11,11 @@ from resembl.server import _METRIC_PATHS
 
 _DOC = (Path(__file__).resolve().parents[1] / "docs" / "http_api.md").read_text(encoding="utf-8")
 _FUSED_PATHS_RE = re.compile(r"`(/[^`]*)`")
-_ERROR_STATUS_RE = re.compile(r"^\| `(\d{3})` \|", re.MULTILINE)
+# ``\d+``, not ``\d{3}``: a documented four-digit status (``1000``)
+# would otherwise vanish from the documented set while the server
+# never answers it, and the equality below would pass over a promise
+# the handler cannot keep (and vice versa for an answered ``1000``).
+_ERROR_STATUS_RE = re.compile(r"^\| `(\d+)` \|", re.MULTILINE)
 _METRICS_SENTENCE_RE = re.compile(r"a path outside (.*?) is folded into", re.DOTALL)
 
 

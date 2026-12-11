@@ -566,13 +566,20 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         query = blobs[0]
         batch = minhash_jaccard_batch(query, blobs)
         per_blob = [minhash_jaccard(query, b) for b in blobs]
-        self.assertEqual(batch, per_blob)
+
+        # Bit-identical, not ``==``: list equality cannot tell ``-0.0``
+        # from ``+0.0`` (the signed-zero lane this class guards below),
+        # so a batch lane with the wrong sign bit would pass here.
+        def _bits(values):
+            return [struct.pack(">d", v) for v in values]
+
+        self.assertEqual(_bits(batch), _bits(per_blob))
         self.assertEqual(batch[0], 1.0)
         self.assertEqual(batch[-1], 1.0)  # the duplicate blob
 
         # Chunking must not change results (exercises the 50k boundary).
         chunked = minhash_jaccard_batch(query, blobs, chunk_size=16)
-        self.assertEqual(chunked, per_blob)
+        self.assertEqual(_bits(chunked), _bits(per_blob))
 
     def test_short_last_batch_and_extreme_hashvalues(self):
         """Short final chunk + 0 / max lanes stay bit-identical to scalar.
@@ -607,10 +614,16 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         # batch agreeing on a wrong shared denominator would pass a
         # parity-only check.
         self.assertEqual(expected, [1.0, 0.25, 0.25, 0.0, 0.75])
+        # Raw float64 bits, not ``==``: the 0.0 lane above must not
+        # hide a ``-0.0`` batch lane (``0.0 == -0.0``).
+        expected_bits = [_struct.pack(">d", v) for v in expected]
         for chunk_size in (1, 2, 3, 50_000):
             self.assertEqual(
-                minhash_jaccard_batch(query, blobs, chunk_size=chunk_size),
-                expected,
+                [
+                    _struct.pack(">d", v)
+                    for v in minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
+                ],
+                expected_bits,
                 f"chunk_size={chunk_size}",
             )
 
@@ -620,8 +633,9 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         ``minhash_jaccard_batch`` counts in int64 and divides in float64;
         at 4096 permutations a count fits exactly either way, but a
         float32 intermediate or a narrower accumulator would show first
-        at the extremes.  Compare every lane (as floats, bit-for-bit via
-        ``assertEqual`` on the lists) against scalar ``minhash_jaccard``
+        at the extremes.  Compare every lane as raw float64 bits
+        (``struct.pack`` -- ``assertEqual`` on floats cannot tell
+        ``-0.0`` from ``+0.0``) against scalar ``minhash_jaccard``
         at perm 3 (smallest non-degenerate odd) and 4096 (MAX_NUM_PERM),
         with a chunk size that leaves a short final batch each time.
         """
@@ -644,8 +658,8 @@ class TestPropertyJaccardBatch(unittest.TestCase):
             blobs[0] = query
             expected = [minhash_jaccard(query, b) for b in blobs]
             self.assertEqual(
-                minhash_jaccard_batch(query, blobs, chunk_size=4),
-                expected,
+                [_struct.pack(">d", v) for v in minhash_jaccard_batch(query, blobs, chunk_size=4)],
+                [_struct.pack(">d", v) for v in expected],
                 f"perm={perm}",
             )
 
