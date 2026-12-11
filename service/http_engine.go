@@ -11,10 +11,24 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
 const maxEngineResponseBytes = 8 << 20
+
+// engineDrainBufPool recycles the post-response drain's copy buffer.
+// io.Copy allocates a 32 KiB buffer per call even when the body is
+// already at EOF (every success reply the reads above consumed, every
+// small error reply); the pool pays that allocation once, not per
+// request -- the same drainBufPool pattern service.go uses for its
+// cleanup drain.
+var engineDrainBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32*1024)
+		return &b
+	},
+}
 
 // LocalEngine talks to an already provisioned local warm engine. This adapter
 // is optional; other runtimes supply Engine without a process or socket.
@@ -144,7 +158,11 @@ func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage
 	// second bounded chunk explicitly and then this deferred drain
 	// read another, discarding up to 2 MiB of an already-rejected
 	// body per oversized reply for the same reuse verdict.
-	defer func() { _, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20)) }()
+	defer func() {
+		bufp := engineDrainBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(io.Discard, io.LimitReader(resp.Body, 1<<20), *bufp)
+		engineDrainBufPool.Put(bufp)
+	}()
 	if resp.StatusCode != http.StatusOK {
 		// Consume the error body (discarding it) so the connection is
 		// reusable. Surface its detail: callers and operators relay

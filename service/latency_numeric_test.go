@@ -187,8 +187,9 @@ func TestSubnormalLatencyLanesKeepTheirBits(t *testing.T) {
 	if n != 1 || math.Float64bits(sum) != math.Float64bits(0.0) {
 		t.Fatalf("negative subnormal: sum bits/count = %v (%x)/%d, want +0 bits/1", sum, math.Float64bits(sum), n)
 	}
-	if want := `path="/v1/find",status_class="2xx",le="0.001"} 1`; !strings.Contains(m.render(), want) {
-		t.Fatalf("negative subnormal: want first-bucket cumulative %q:\n%s", want, m.render())
+	rendered := m.render()
+	if want := `path="/v1/find",status_class="2xx",le="0.001"} 1`; !strings.Contains(rendered, want) {
+		t.Fatalf("negative subnormal: want first-bucket cumulative %q:\n%s", want, rendered)
 	}
 }
 
