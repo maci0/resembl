@@ -153,35 +153,44 @@ def _errors(value: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
 class TestDispatchContract(unittest.TestCase):
     """Every op the backend's schema names, through the server the backend deploys."""
 
-    def setUp(self) -> None:
-        # The directory lives for the whole test; addCleanup removes it.
-        workdir = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
-        self.addCleanup(workdir.cleanup)
+    @classmethod
+    def setUpClass(cls) -> None:
+        # One stateless server for the whole class: the endpoints under test
+        # hold no per-test state, so starting one per test only re-paid the
+        # bind + thread + serve_forever startup. Teardown mirrors the old
+        # per-test LIFO order: shutdown, join, check, close (see
+        # test_server._start_server), then env and workdir cleanup.
+        cls._workdir = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
         env = patch.dict(
             os.environ,
             {
-                "RESEMBL_CACHE_DIR": os.path.join(workdir.name, "cache"),
-                "DATABASE_URL": f"sqlite:///{os.path.join(workdir.name, 'missing', 'a.db')}",
+                "RESEMBL_CACHE_DIR": os.path.join(cls._workdir.name, "cache"),
+                "DATABASE_URL": f"sqlite:///{os.path.join(cls._workdir.name, 'missing', 'a.db')}",
             },
         )
+        cls._env = env
         env.start()
-        self.addCleanup(env.stop)
         from resembl.server import serve
 
         with patch("resembl.config.load_config", return_value=ResemblConfig()):
             httpd = serve(None, port=0)
+        cls._httpd = httpd
         thread = threading.Thread(
             target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
         )
+        cls._thread = thread
         thread.start()
-        # LIFO: shutdown, join, check, close (see test_server._start_server).
-        self.addCleanup(httpd.server_close)
-        self.addCleanup(
-            lambda: self.assertFalse(thread.is_alive(), "the serve loop is still running")
-        )
-        self.addCleanup(thread.join, 10)
-        self.addCleanup(httpd.shutdown)
-        self._port = httpd.server_address[1]
+        cls._port = httpd.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        """Stop the shared server, then restore env and remove the workdir."""
+        cls._httpd.shutdown()
+        cls._thread.join(10)
+        assert not cls._thread.is_alive(), "the serve loop is still running"
+        cls._httpd.server_close()
+        cls._env.stop()
+        cls._workdir.cleanup()
 
     def _call(self, method: str, path: str, body: dict[str, Any]) -> Any:
         request = urllib.request.Request(

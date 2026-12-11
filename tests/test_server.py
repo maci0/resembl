@@ -3239,8 +3239,8 @@ class TestStatelessServe(unittest.TestCase):
             ).encode("ascii")
         )
         interim = b""
-        while not interim.endswith(b"\r\n\r\n"):
-            interim += held.recv(1)
+        while b"\r\n\r\n" not in interim:
+            interim += held.recv(4096)
         process_stop(server)
         # The draining flag is set before the listening socket closes.
         deadline = time.monotonic() + 30
@@ -3295,8 +3295,8 @@ class TestStatelessServe(unittest.TestCase):
         with socket.create_connection(("127.0.0.1", port), timeout=60) as sock:
             sock.sendall(head)
             interim = b""
-            while not interim.endswith(b"\r\n\r\n"):
-                interim += sock.recv(1)
+            while b"\r\n\r\n" not in interim:
+                interim += sock.recv(4096)
             self.assertIn(b" 100 ", interim.split(b"\r\n", 1)[0])
             process_stop(server)
             sock.sendall(body)
@@ -3926,7 +3926,7 @@ class TestCLIServerEndToEnd(unittest.TestCase):
             port_file = server_port_path(f"sqlite:///{self._db}", cache_dir_get())
             deadline = time.monotonic() + 20
             while not os.path.exists(port_file) and time.monotonic() < deadline:
-                time.sleep(0.1)
+                time.sleep(0.01)
             if server.poll() is not None:
                 self.fail(f"serve exited early: {require_value(server.stderr).read()}")
             if not os.path.exists(port_file):

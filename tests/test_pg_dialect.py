@@ -11,6 +11,9 @@ import unittest
 
 from sqlalchemy import inspect
 
+#: Compiled once at module scope so the DDL width check does not recompile per call.
+_BUCKET_WIDTH_RE = re.compile(r"bucket VARCHAR\((\d+)\)")
+
 
 class _FakePreparer:
     """Minimal stand-in for a dialect's identifier preparer."""
@@ -171,7 +174,7 @@ class TestSchemaPortability(unittest.TestCase):
         # a bare ``VARCHAR(\d+)`` regex and a ``VARCHAR(64)`` substring
         # (satisfied by the checksum column) passed for width 10000 too,
         # whose 40260-byte key MySQL rejects at CREATE TABLE time.
-        match = re.search(r"bucket VARCHAR\((\d+)\)", bucket_ddl)
+        match = _BUCKET_WIDTH_RE.search(bucket_ddl)
         self.assertIsNotNone(match, bucket_ddl)
         assert match is not None  # narrows for the type checker
         bucket_width = int(match.group(1))
