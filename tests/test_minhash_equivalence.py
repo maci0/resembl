@@ -106,6 +106,71 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
         m.update_batch([])
         np.testing.assert_array_equal(before, m.digest())
 
+    def test_update_batch_odd_widths_and_mixed_folds_match_scalar(self):
+        """Vector/batch lanes keep scalar bits at every lane width and fold mix.
+
+        ``update_batch`` is the NumPy-lane form of ``update``: hv is a
+        (perm, elements) uint64 matrix, ``(hv * a + b) % p & max_hash`` runs
+        lane-wise, and ``phv.min(axis=0)`` reduces the lanes. MinHash output
+        is contractually exact (stored fingerprints must be byte-identical
+        to scalar / datasketch), so a truncated, transposed or off-by-one
+        lane store in a short batch, an odd permutation width, or when a
+        batch fold follows scalar updates would corrupt stored fingerprints
+        while the 64-perm, 10-element and multipass tests still pass.
+        Every lane is compared, not a checksum or Jaccard: the per-lane
+        minimum is the shipped output.
+        """
+        rng = random.Random(20261211)
+        odd_widths = (1, 2, 3, 7, 31, 63, 127, 129, 255)
+        for num_perm in odd_widths:
+            items = [
+                bytes(rng.getrandbits(8) for _ in range(rng.randint(0, 40)))
+                for _ in range(rng.randint(1, 9))
+            ]
+            # Edge elements: empty (hash of ""), maximal bytes, duplicates
+            # (min is idempotent, but a lane must not drop or double-count).
+            items.extend([b"", b"\xff" * 64, items[0], items[0]])
+            scalar = MinHash(num_perm=num_perm)
+            batched = MinHash(num_perm=num_perm)
+            # Mixed folds: scalar updates before, between and after the
+            # batch fold, so a batch path that reset or ignored lanes
+            # written by update() (or vice versa) diverges.
+            for item in items[:2]:
+                scalar.update(item)
+            batched.update_batch(items[2:])
+            for item in items[:2]:
+                batched.update(item)
+            for item in items[2:]:
+                scalar.update(item)
+            batched.update_batch(items[2:])
+            scalar.update(b"tail")
+            batched.update(b"tail")
+            np.testing.assert_array_equal(
+                scalar.digest(), batched.digest(), err_msg=f"num_perm={num_perm}"
+            )
+
+    def test_optimal_param_edges_match_datasketch(self):
+        """Vectorized banding search keeps exact (b, r) at threshold edges.
+
+        ``optimal_param`` evaluates the FP/FN integrals as NumPy lane
+        arrays (``s_pos[:, None] ** rf``) and picks ``argmin`` over every
+        candidate pair; production uses threshold 0.5 but callers pass the
+        edges 0.0 / 1.0 and tiny permutation counts. At an edge one
+        integrand's weights are all zero, so a lane reduction that
+        reassociated or a candidate table built off-by-one would surface
+        only there. Exact tuple equality against the scalar scipy oracle
+        pins the chosen banding, not just a plausible one.
+        """
+        from datasketch.lsh import _optimal_param
+
+        for threshold in (0.0, 0.01, 0.99, 1.0):
+            for num_perm in (1, 2, 3, 16, 127, 128, 256):
+                with self.subTest(threshold=threshold, num_perm=num_perm):
+                    self.assertEqual(
+                        optimal_param(threshold, num_perm, 0.5, 0.5),
+                        _optimal_param(threshold, num_perm, 0.5, 0.5),
+                    )
+
     def test_update_batch_multipass_matches_scalar_update(self):
         """Batched folds spanning _BATCH_PASS passes equal repeated update.
 
@@ -137,8 +202,9 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
         shared = [f"common_{i}".encode() for i in range(30)]
         extra = [f"x_{i}".encode() for i in range(10)]
         ours_a, ours_b = MinHash(128), MinHash(128)
-        theirs_a, theirs_b = DSMinHash(128, scheme=LEGACY_SCHEME), DSMinHash(
-            128, scheme=LEGACY_SCHEME
+        theirs_a, theirs_b = (
+            DSMinHash(128, scheme=LEGACY_SCHEME),
+            DSMinHash(128, scheme=LEGACY_SCHEME),
         )
         # Feed set A through batch updates and set B through per-item updates,
         # exercising both code paths against the oracle on identical inputs.
