@@ -34,6 +34,15 @@ project follows [Semantic Versioning](https://semver.org/).
   the `resembl-find` thin client reports and continues on defaults),
   and the scaling benchmark no longer describes a cold find as an
   LSH cache rebuild plus save now that the index lives in the database.
+- The static-analysis gate now fails on clean-tree defect classes it
+  previously did not select: `ruff` enables the verified-clean
+  PLC/PLR/PLW correctness codes, D104/D106, the remaining bandit
+  codes (including S301 `pickle.loads`, scoped to the one
+  self-round-trip test), T203/TRY201, ARG001 on the shipped
+  package, INP001 and PYI034, and `ty` promotes
+  `possibly-unresolved-reference` to an error. The one real hit,
+  an uninitialized `payload` in the HTTP-handler fuzzer, is
+  initialized before its branches.
 - `make check` is green on a fresh clone again: `resembl/core.py` no
   longer imports `minhash_num_perm` unused (it stays importable from
   `resembl.core` through the re-export block), the shapeless-stats

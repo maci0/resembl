@@ -73,7 +73,7 @@ def create_db_engine(
         # Fixed SQLAlchemy connect-listener signature.
         def _set_sqlite_pragma(
             dbapi_connection: DBAPIConnection,
-            connection_record: ConnectionPoolEntry,  # pylint: disable=unused-argument
+            connection_record: ConnectionPoolEntry,  # noqa: ARG001  # pylint: disable=unused-argument
         ) -> None:
             cursor = dbapi_connection.cursor()
             try:

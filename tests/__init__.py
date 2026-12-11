@@ -6,6 +6,7 @@ import signal
 import subprocess
 import threading
 from collections.abc import Generator
+from typing import Self
 
 
 def require_value[T](value: T | None) -> T:
@@ -151,7 +152,7 @@ class _SelectCounts(dict):
         with self._lock:
             super().update(*args, **kwargs)  # type: ignore[arg-type]
 
-    def __ior__(self, other: object) -> _SelectCounts:
+    def __ior__(self, other: object) -> Self:
         # ``dict.__ior__`` otherwise mutates unlocked; ``c |= other``
         # reaches this slot directly, bypassing ``update``.
         other = self._snapshot_other(other)

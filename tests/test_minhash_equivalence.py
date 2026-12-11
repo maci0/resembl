@@ -988,7 +988,7 @@ class TestMinHashStateRestore(unittest.TestCase):
 
         original = self._seeded()
         before = original.digest().copy()
-        restored = pickle.loads(pickle.dumps(original))
+        restored = pickle.loads(pickle.dumps(original))  # noqa: S301
         np.testing.assert_array_equal(restored.digest(), before)
         self.assertIsNot(restored._lock, original._lock)
         # The restored instance is independently foldable: the same next

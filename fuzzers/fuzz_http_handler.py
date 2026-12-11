@@ -614,6 +614,7 @@ def test_one_input(data):
         # ``Content-Length``) but no body by definition, so neither
         # the JSON-envelope nor the non-empty-payload asserts apply:
         # the status allowlist above is the only body-free check.
+        payload: dict = {}
         if method == "HEAD":
             payload = {}
         # /metrics is a pre-rendered Prometheus string, not JSON;

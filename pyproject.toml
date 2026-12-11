@@ -496,6 +496,122 @@ select = [
     "S701",
     "S702",
     "S704",
+    # Pylint-derived correctness the tree already passes, verified by
+    # standalone ruff runs: PLC1802 (len() == 0 tests), PLR0124
+    # (comparison with itself), PLR0133 (comparison of a constant),
+    # PLR0206 (property with parameters it cannot receive), PLR1722
+    # (sys.exit alias), PLR1736 (unnecessary list-index lookup),
+    # PLR2044 (empty comment), PLW0120 (useless else on a loop),
+    # PLW0127/PLW0128 (self/redeclared assignment), PLW0129
+    # (assert on a string literal), PLW0131 (named expression
+    # without context), PLW0133 (useless exception statement),
+    # PLW0177 (NaN comparison), PLW0211 (bad staticmethod argument),
+    # PLW0406 (import of self), PLW0602 (global not assigned),
+    # PLW0642 (self/cls assignment), PLW0711 (binary-op exception),
+    # PLC0105/PLC0131/PLC0132 (type-parameter name/variance shape),
+    # PLC0205 (single-string __slots__), PLC0206 (dict-index-missing
+    # -items), PLC0207 (split without maxsplit), PLC2401
+    # (non-ASCII name), PLW1501/PLW1507/PLW1508/PLW1509 (open-mode,
+    # environ-copy, envvar-default and preexec-fn hazards).
+    "PLC1802",
+    "PLR0124",
+    "PLR0133",
+    "PLR0206",
+    "PLR1722",
+    "PLR1736",
+    "PLR2044",
+    "PLW0120",
+    "PLW0127",
+    "PLW0128",
+    "PLW0129",
+    "PLW0131",
+    "PLW0133",
+    "PLW0177",
+    "PLW0211",
+    "PLW0406",
+    "PLW0602",
+    "PLW0642",
+    "PLW0711",
+    "PLC0105",
+    "PLC0131",
+    "PLC0132",
+    "PLC0205",
+    "PLC0206",
+    "PLC0207",
+    "PLC2401",
+    "PLW1501",
+    "PLW1507",
+    "PLW1508",
+    "PLW1509",
+    # Docstring/package-shape rules verified clean: D104 (missing
+    # package docstring) and D106 (missing nested-class docstring)
+    # pass tree-wide; the D100-D103/D105/D107 public-docstring rules
+    # stay off (test scaffolding carries no docstrings by design).
+    "D104",
+    "D106",
+    # Pathlib/modernization and stub-shape rules verified clean:
+    # PTH104/PTH124/PTH201/PTH203-PTH206/PTH210 cover the os.path
+    # calls and path spellings the tree does not use; PYI001 covers
+    # unprefixed stub type parameters.
+    "PTH104",
+    "PTH124",
+    "PTH201",
+    "PTH203",
+    "PTH204",
+    "PTH205",
+    "PTH206",
+    "PTH210",
+    "PYI001",
+    # Remaining bandit rules verified clean tree-wide: S201/S202
+    # (Flask debug, tarfile members), S302-S308/S312-S319/S321/S323
+    # (marshal/pickle-family, shell, crypto and subprocess spellings
+    # the tree does not use), S508/S509 (snp-directive shapes),
+    # S601 (paramiko): enabling them turns a new such call into a
+    # lint failure instead of joining an unselected tail.  S301
+    # (pickle.loads) stays selected tree-wide: its one live hit
+    # is the MinHash pickle round-trip test, which loads a blob
+    # it just dumped itself and carries a scoped noqa for it.
+    "S201",
+    "S202",
+    "S301",
+    "S302",
+    "S303",
+    "S304",
+    "S305",
+    "S306",
+    "S307",
+    "S308",
+    "S312",
+    "S313",
+    "S314",
+    "S315",
+    "S316",
+    "S317",
+    "S318",
+    "S319",
+    "S321",
+    "S323",
+    "S508",
+    "S509",
+    "S601",
+    # p-print has no call site; TRY201 (verbose raise) passes.
+    "T203",
+    "TRY201",
+    # Unused plain function arguments: verified zero under the
+    # shipped package once the SQLAlchemy connect-listener fixed
+    # signature is scoped (ARG001 on resembl/database.py carries
+    # a noqa); tests/fuzzers scaffolding carries interface-
+    # conformance fakes that must name their parameters, so the
+    # per-file lane below carves ARG001 out there.  ARG002/ARG005
+    # stay off for the same override reason.
+    "ARG001",
+    # Implicit namespace package: the nested corpus suite under
+    # tests now ships an __init__.py, so a nested suite without
+    # one fails lint.
+    "INP001",
+    # PYI034 (return Self from __ior__-style helpers): the one hit
+    # is fixed by annotating the test helper __ior__ -> Self.
+    "PYI034",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -538,8 +654,8 @@ select = [
 # the rest of the S lane (S104/S105/S108/S110/S602/S608/S607…) stays on
 # for new test code.  S608 in these trees fires only on fixed table
 # names / literal DDL, never on interpolated values.
-"tests/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "S101", "S311", "S603", "S608"]
-"fuzzers/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "S101", "S110", "S311", "S608"]
+"tests/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ARG001", "S101", "S311", "S603", "S608"]
+"fuzzers/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ARG001", "S101", "S110", "S311", "S608"]
 "benchmarks/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "S311", "S603"]
 # Unannotated test scaffolding (ANN001/ANN002/ANN003/ANN201/ANN202/ANN204,
 # carved out above): 472+43+52 violations today, so the ANN lane is
@@ -599,6 +715,7 @@ mismatched-typevar-name = "error"
 mismatched-typevartuple-name = "error"
 possibly-missing-implicit-call = "error"
 possibly-missing-import = "error"
+possibly-unresolved-reference = "error"
 possibly-missing-submodule = "error"
 pydantic-discarded-extra-argument = "error"
 redundant-cast = "error"
