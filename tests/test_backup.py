@@ -777,7 +777,14 @@ class TestDbVerifyBackup(FileDBTest):
         result = db_backup(self.session, backup_dir)
         with open(result["backup"], "r+b") as f:
             data = bytearray(f.read())
-            offset = len(data) // 2
+            # Corrupt the schema page (page 2, at page_size): a flip at
+            # ``len(data) // 2`` can land in a free/unallocated page
+            # (half the 60 KiB file is empty), where ``integrity_check``
+            # still answers "ok" and the corruption this test exists to
+            # catch goes unseen. Page 2 holds ``sqlite_master`` rows;
+            # flipping its btree header breaks the walk deterministically.
+            page_size = int.from_bytes(data[16:18], "big") or 65536
+            offset = page_size
             for i in range(offset, offset + 16):
                 data[i] ^= 0xFF
             f.seek(0)

@@ -590,14 +590,15 @@ class TestTimestampNow(unittest.TestCase):
             sleep.assert_called_once_with(0.25)
 
     def test_avg_time_per_item_guards(self):
-        """Unusable elapsed/count readings yield 0.0, never NaN/negative/ZeroDivision.
+        """Unusable elapsed/count readings yield None, never NaN/negative/ZeroDivision.
 
         Callers print this average beside a verdict and serialize it to
         JSON: a NaN/Inf elapsed (poisoned clock reading), a negative
         reading, a huge-int elapsed overflowing ``math.isfinite``, a
-        non-numeric elapsed, or a non-positive count must read 0.0.
-        Dropping any guard propagates that value (or raises) into
-        ``avg_time_per_snippet`` on export/reindex paths.
+        non-numeric elapsed, or a non-positive count must read None --
+        deciding nothing, not the instant-looking 0.0 every budget
+        accepts.  Dropping any guard propagates that value (or raises)
+        into ``avg_time_per_snippet`` on export/reindex paths.
         """
         from resembl.clock import avg_time_per_item
 
@@ -617,12 +618,16 @@ class TestTimestampNow(unittest.TestCase):
         # quotients the exact equality refuses.
         self.assertEqual(avg_time_per_item(1, 3), 1.0 / 3)
         # -0.0 seconds is a real reading (a clock that has not moved):
-        # ``-0.0 < 0`` is false, so it divides to -0.0. Pin the sign
-        # bit: ``assertEqual`` alone cannot tell -0.0 from 0.0, and a
+        # ``-0.0 < 0`` is false, and ``usable_elapsed`` folds it to
+        # +0.0 (``+ 0.0``), so the quotient is +0.0. Pin the sign bit:
+        # ``assertEqual`` alone cannot tell -0.0 from +0.0, and a
         # "-0.0" in JSON output is a distinct (wrong) shipped value.
         import math
 
-        self.assertEqual(math.copysign(1.0, avg_time_per_item(-0.0, 5)), -1.0)
+        neg_zero_avg = avg_time_per_item(-0.0, 5)
+        self.assertIsNotNone(neg_zero_avg)
+        assert neg_zero_avg is not None
+        self.assertEqual(math.copysign(1.0, neg_zero_avg), 1.0)
         # Subnormal depth: the smallest positive double divided by 2
         # rounds to zero (round-half-even at the subnormal floor) --
         # pinned so a future switch to decimal division is a visible
@@ -641,7 +646,7 @@ class TestTimestampNow(unittest.TestCase):
             # would read as a one-item count and invent 10.0), a float
             # count divides fractionally, and a huge-int count
             # overflows the int-to-float conversion -- each is a
-            # caller bug that must read 0.0 like the other unusable
+            # caller bug that must read None like the other unusable
             # readings instead of fabricating an average.
             (10.0, True),
             (10.0, False),
@@ -652,11 +657,7 @@ class TestTimestampNow(unittest.TestCase):
             with self.subTest(elapsed=elapsed, count=count):
                 # ty: ignore[invalid-argument-type]: non-numeric probe
                 result = avg_time_per_item(elapsed, count)
-                self.assertEqual(result, 0.0)
-                self.assertIs(type(result), float)
-                # ``==`` cannot distinguish 0.0 from -0.0: pin the sign
-                # bit so a ``-0.0`` guard value cannot ship as "-0.0".
-                self.assertEqual(math.copysign(1.0, result), 1.0)
+                self.assertIsNone(result)
 
 
 class TestDBMerge(BaseDBTest):
