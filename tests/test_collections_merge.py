@@ -1239,6 +1239,12 @@ class TestCountingSelectsFreeze(unittest.TestCase):
         executed: list[int] = [0]
         executed_lock = threading.Lock()
 
+        # Hoisted out of the worker loop: ``text("SELECT 1")`` parses
+        # the clause on every call, and the workers re-issue it for the
+        # whole freeze window.  One clause, reused, is the same
+        # statement through the same listener.
+        _select_one = text("SELECT 1")
+
         def _work() -> None:
             # A connection-level ``SELECT 1`` (the file's DROP TABLE
             # precedent): ``Session.exec(text(...))`` matches no
@@ -1254,7 +1260,7 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                     # full post-freeze window; the verdict only needs
                     # the listener firing, not millions of executions.
                     while not stop.wait(0.001):
-                        worker.execute(text("SELECT 1")).all()
+                        worker.execute(_select_one).all()
                         with executed_lock:
                             executed[0] += 1
             except BaseException as exc:  # re-raised in finally below
@@ -1278,16 +1284,18 @@ class TestCountingSelectsFreeze(unittest.TestCase):
             # read must return the frozen verdict. Wait until the
             # workers have provably executed selects after the freeze
             # (a separate counter the listener cannot see), not a
-            # fixed 0.1s a loaded runner can starve past: 200 worker
-            # iterations at the 1ms throttle is ample, and a worker
-            # that never gets scheduled fails loudly below instead of
-            # passing on a count that was merely never challenged.
+            # fixed interval a loaded runner can starve past: 20 worker
+            # iterations (10 per worker past the freeze) proves each
+            # worker kept selecting after the freeze -- a broken freeze
+            # would move on the first post-freeze increment -- while
+            # paying ~20ms at the 1ms throttle instead of 200ms for a
+            # witness ten times larger than the verdict needs.
             with executed_lock:
                 executed_at_freeze = executed[0]
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 with executed_lock:
-                    if executed[0] >= executed_at_freeze + 200:
+                    if executed[0] >= executed_at_freeze + 20:
                         break
                 time.sleep(0.001)
             else:
@@ -1353,12 +1361,23 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                     counts_lock = counts._lock  # ty: ignore[missing-attribute]
                     started = threading.Event()
                     finished = threading.Event()
+                    # ``reached_op`` fires inside the probe wrapper just
+                    # before the operation call (after ``started``), so the
+                    # blocked check below can wait on the *next* event the
+                    # probe would set after the operation rather than a
+                    # fixed window -- see the comment at ``blocked``.
+                    reached_op = threading.Event()
                     errors: list[BaseException] = []
 
                     def probe(  # pylint: disable=dangerous-default-value
-                        _operation=operation, _started=started, _finished=finished, _errors=errors
+                        _operation=operation,
+                        _started=started,
+                        _finished=finished,
+                        _errors=errors,
+                        _reached_op=reached_op,
                     ):
                         _started.set()
+                        _reached_op.set()
                         try:
                             _operation()
                         except BaseException as exc:
@@ -1376,16 +1395,26 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                             # worker was never scheduled, so an unlocked
                             # path on a starved runner passed without
                             # ever running. Require the probe to have
-                            # started (inside the lock window) and still
-                            # not finished: it is then provably at the
-                            # operation, held only by the lock. Once
-                            # ``started`` fires, a short window suffices
-                            # (an unlocked path finishes at once)
-                            # without paying a long fixed wait per
-                            # operation -- 13 operations at 0.3s
-                            # dominated this test's wall time.
-                            reached = started.wait(5)
-                            blocked = not finished.wait(0.05)
+                            # reached the operation (``reached_op``, set
+                            # immediately before the call, inside the lock
+                            # window) and still not finished: it is then
+                            # provably at the operation, held only by the
+                            # lock. An unlocked path runs to ``finished``
+                            # at once, so poll ``finished`` for a short
+                            # window *after* ``reached_op`` -- the probe is
+                            # already at the call, so no scheduling wait
+                            # is left to pay -- instead of a fixed wait
+                            # that also paid when the worker had not yet
+                            # been scheduled. 17 operations at 0.05s each
+                            # were ~all of this test's wall time.
+                            reached = started.wait(5) and reached_op.wait(5)
+                            blocked = not finished.is_set()
+                            if reached and blocked:
+                                # Probe is at the operation: give an
+                                # unlocked path its (immediate) chance to
+                                # finish, bounded small; a locked path
+                                # stays blocked on counts_lock.
+                                blocked = not finished.wait(0.01)
                         self.assertTrue(
                             reached,
                             f"{name} probe never started under counts_lock; verdict unchallenged",

@@ -756,8 +756,23 @@ class TestDuckDBIntegration(unittest.TestCase):
             # Hypothesis shrinks toward degenerate values (e.g. an all-zeros
             # checksum), which can repeat across examples — clear any prior
             # row with this checksum so each example is self-contained.
-            OrmSession.execute(self.session, _delete_snippet, {"c": checksum})
-            self.session.commit()
+            # One commit per example, not three: the delete, the parent
+            # collection insert and the snippet insert are now flushed
+            # into the single transaction the snippet commit closes.
+            # The prior-row delete proved to be dead work when it ran
+            # uncommitted in the same transaction -- DuckDB's FK check
+            # against the last committed snapshot would still see the
+            # prior row -- so the delete keeps its own commit only when
+            # it actually removed a row (``rowcount``); the common
+            # fresh-checksum path then pays one commit per example
+            # instead of three, which at 60 examples was the test's
+            # whole wall time under load.
+            from sqlalchemy.exc import IntegrityError
+
+            deleted = OrmSession.execute(self.session, _delete_snippet, {"c": checksum})
+            # ty: ignore[missing-attribute]: DML Result carries rowcount at runtime
+            if deleted.rowcount:
+                self.session.commit()
             # snippet.collection is a foreign key to collection.name, so a
             # non-null collection needs its parent row first; repeat
             # examples may reuse the same name, hence the duplicate guard.
@@ -768,14 +783,21 @@ class TestDuckDBIntegration(unittest.TestCase):
                 # worse, passed against a collection row left by an
                 # earlier example -- hiding the very escaping bug this
                 # test exists to surface.  Anything but the expected
-                # duplicate must fail the example.
-                from sqlalchemy.exc import IntegrityError
-
+                # duplicate must fail the example.  The parent insert
+                # is flushed, not committed (see above); a duplicate
+                # rolls back only this example's uncommitted work, and
+                # the delete+snippet path below re-runs from a clean
+                # session state on the next example.
                 try:
                     OrmSession.execute(self.session, _insert_collection, {"n": col})
-                    self.session.commit()
+                    self.session.flush()
                 except IntegrityError:
                     self.session.rollback()
+                    # The rollback undid the delete above as well; redo
+                    # it (flushed) so the snippet insert below cannot
+                    # collide with a prior row on this checksum.
+                    OrmSession.execute(self.session, _delete_snippet, {"c": checksum})
+                    self.session.flush()
             # Go through the real production fast path — this is the exact
             # statement builder that import/merge use, so escaping bugs (and
             # text() bind-marker misreads of literal ``$1`` / ``:0``) surface

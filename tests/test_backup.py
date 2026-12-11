@@ -933,11 +933,23 @@ class TestDbVerifyBackup(FileDBTest):
         with open(small, "wb") as f:
             f.write(b"hello")
         self.assertEqual(_read_bounded_file(small), b"hello")
+        # Sparse oversize file: seek to one byte past the bound instead
+        # of materializing ``_MAX_SIDECAR_BYTES + 1`` bytes in memory
+        # and on disk to prove the same refusal.  The boundary verdict
+        # (exactly-at-limit reads, one-past refuses) is unchanged; the
+        # allocation that staged it was the cost.
         big = os.path.join(self._tmpdir.name, "big.bin")
         with open(big, "wb") as f:
-            f.write(b"x" * (_MAX_SIDECAR_BYTES + 1))
+            f.seek(_MAX_SIDECAR_BYTES)
+            f.write(b"x")
         with self.assertRaises(ValueError):
             _read_bounded_file(big)
+        # Exactly at the bound still reads (same sparse staging).
+        at_bound = os.path.join(self._tmpdir.name, "at-bound.bin")
+        with open(at_bound, "wb") as f:
+            f.seek(_MAX_SIDECAR_BYTES - 1)
+            f.write(b"x")
+        self.assertEqual(len(_read_bounded_file(at_bound)), _MAX_SIDECAR_BYTES)
 
 
 class TestFchmodPortability(FileDBTest):
