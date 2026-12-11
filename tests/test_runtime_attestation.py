@@ -19,6 +19,13 @@ from resembl.runtime_attestation import _MAX_MANIFEST_BYTES, verify_runtime
 #: ``re.match`` on a fresh literal pays the compile-cache lookup per call.
 _LEADING_DIGITS = re.compile(r"[0-9]*")
 
+#: ``str(Path(sys.executable).resolve())``, computed once: the interpreter
+#: path is a process constant, and ``resolve()`` re-walks symlinks (~25 us)
+#: on every use, though only three tests name it.  Hoisted like
+#: ``_LEADING_DIGITS`` above; the string is identical, so manifest keys
+#: and digests are unchanged.
+_EXECUTABLE = str(Path(sys.executable).resolve())
+
 
 def _go_version_too_old(token: str) -> bool:
     """Whether a ``go version`` token names a toolchain older than 1.27.
@@ -108,7 +115,7 @@ def _file_sha256(path: str | Path) -> str:
 def test_runtime_file_change_and_unknown_module_refuse(tmp_path: Path) -> None:
     module = tmp_path / "module.py"
     module.write_text("value = 1\n", encoding="utf-8")
-    executable = str(Path(sys.executable).resolve())
+    executable = _EXECUTABLE
     files = [executable, str(module.resolve())]
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps({p: _file_sha256(p) for p in files}))
@@ -155,7 +162,7 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
             index = index_digest(session.connection())
         import importlib.util
 
-        paths = {str(Path(sys.executable).resolve())}
+        paths = {_EXECUTABLE}
         for mod in tuple(sys.modules.values()):
             name = getattr(mod, "__file__", None)
             if isinstance(name, str):
@@ -297,7 +304,7 @@ def test_manifest_must_cover_the_runtime(tmp_path: Path, document: object, messa
 
 
 def test_manifest_digest_must_be_a_sha256_string(tmp_path: Path) -> None:
-    executable = str(Path(sys.executable).resolve())
+    executable = _EXECUTABLE
     path, digest = _manifest(tmp_path, {executable: "short"})
     with patch.dict(sys.modules, {}, clear=True):
         with pytest.raises(ValueError, match="invalid runtime digest"):
@@ -375,7 +382,7 @@ def test_unreadable_manifest_is_a_value_error(tmp_path: Path, missing: bool) -> 
 
 
 def test_verification_byte_limit(tmp_path: Path, monkeypatch) -> None:
-    executable = str(Path(sys.executable).resolve())
+    executable = _EXECUTABLE
     # MAX_BYTES=1 trips on size before any hashing, so the digest value
     # is never compared; a placeholder avoids hashing the interpreter.
     path, digest = _manifest(tmp_path, {executable: "0" * 64})

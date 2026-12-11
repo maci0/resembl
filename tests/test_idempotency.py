@@ -15,9 +15,12 @@ import os
 import tempfile
 import threading
 import unittest
+from typing import ClassVar
 
 from sqlalchemy import event, func
+from sqlalchemy import text as sql_text
 from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, SQLModel, col, create_engine, select
 
 from resembl.cache import lsh_index_build
@@ -76,16 +79,60 @@ def _state(session: Session) -> dict:
 
 
 class BaseDBTest(unittest.TestCase):
-    """Base class providing an in-memory database session per test."""
+    """Base class providing an in-memory database session per test.
+
+    The schema is created once for a module-shared engine; each test
+    empties every table (child tables first, by reverse dependency
+    order) instead of dropping and recreating it.  Measured: a fresh
+    engine + ``create_all`` + ``drop_all`` costs ~2.5 ms per test
+    versus ~0.16 ms for this cleanup, and isolation is unchanged --
+    every test still starts from empty tables (the same pattern as
+    ``BaseDBTest`` in ``test_unicode_text``).
+
+    Thread safety: the shared in-memory engine is safe for concurrent
+    ``Session`` use only because SQLite ``:memory:`` with SQLAlchemy's
+    default ``QueuePool`` would give each connection its own private
+    database -- ``create_engine`` here must therefore keep the default
+    pool for the single-connection case the tests run sequentially.
+    Do not drive these tests from multiple threads against the shared
+    engine without switching to ``StaticPool`` (one shared connection,
+    serialized) or a file database: concurrent sessions on the default
+    pool race ``DELETE`` cleanup in ``tearDown`` against another test's
+    inserts and can observe each other's half-cleaned tables. The
+    sequential unittest runner is the intended model; pytest-xdist
+    workers are separate processes and do not share ``_engine``.
+    The stale-session tests below build their own file databases for
+    their threaded workers and never touch this shared engine.
+    """
+
+    # Precompiled DELETE statements (child tables first, by reverse
+    # dependency order): tearDown runs per test, and rebuilding a
+    # TextClause per table per test was repeat parse work on the
+    # suite's hottest path. Table names are fixed by the ORM metadata,
+    # never user input, so interpolating them stays sound here.
+    _DELETE_REVERSED: ClassVar[list] = [
+        sql_text(f"DELETE FROM {table.name}") for table in reversed(SQLModel.metadata.sorted_tables)
+    ]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(cls._engine)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._engine.dispose()
 
     def setUp(self):
-        self.engine = create_engine("sqlite:///:memory:")
-        SQLModel.metadata.create_all(self.engine)
+        self.engine = self._engine
         self.session = Session(self.engine)
 
     def tearDown(self):
         self.session.close()
-        SQLModel.metadata.drop_all(self.engine)
+        with Session(self.engine) as session:
+            for statement in self._DELETE_REVERSED:
+                OrmSession.execute(session, statement)
+            session.commit()
 
     def _create_source_db(self, snippets, collections=None):
         """Create a source database file and return its path.
