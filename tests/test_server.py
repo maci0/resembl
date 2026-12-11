@@ -39,7 +39,11 @@ _DRAIN_LINES = 6_000
 #: Peak traced bytes that test allows: measured 25.7 MB (180.5 MB before passes).
 _BAND_KEYS_PEAK_CEILING = 64 * 1024 * 1024
 
-#: CPU seconds a /score request at MAX_SCORE_WORK may take: measured 1.5 s (a 1 MiB pair was 25 s).
+#: Wall seconds a /score request at MAX_SCORE_WORK may take end to end:
+#: measured 1.5 s of server CPU on the 2026-12-09 probe (a 1 MiB pair was 25 s).
+#: Judge with a clock that covers the server thread where the work runs;
+#: ``process_time()`` only counts this test process (client and socket wait),
+#: so it passed any server regression that moved work off the client thread.
 _SCORE_CPU_BUDGET_SECONDS = 10.0
 
 
@@ -2854,7 +2858,11 @@ class TestScoreEndpoints(_ServeTestCase):
         A per-text bound alone let one request carry many maximal candidates
         (D-engines10-002). At the bound, two listings that differ on every line
         took 1.5 s of CPU on the 2026-12-09 probe; the budget leaves room for a
-        slower runner.
+        slower runner. Timed with ``perf_counter`` (wall) because the work
+        runs on the server's request thread, which ``process_time()`` -- the
+        calling client thread's clock -- does not count: the old gate passed
+        a server regression however slow the server thread got, while
+        charging this process only for sending the request and waiting.
         """
         import time
 
@@ -2874,9 +2882,15 @@ class TestScoreEndpoints(_ServeTestCase):
         )
         self.assertEqual(status, 400)
         self.assertIn(str(MAX_SCORE_WORK), reply["error"])
-        start = time.process_time()
+        start = time.perf_counter()
         at_bound = _post_json(port, "/score", {"source": source, "candidates": [listing("ecx")]})
-        self.assertLess(time.process_time() - start, _SCORE_CPU_BUDGET_SECONDS)
+        elapsed = time.perf_counter() - start
+        self.assertLess(
+            elapsed,
+            _SCORE_CPU_BUDGET_SECONDS,
+            f"/score at MAX_SCORE_WORK took {elapsed:.2f} wall seconds "
+            f"(budget {_SCORE_CPU_BUDGET_SECONDS} s); 1.5 s CPU measured 2026-12-09",
+        )
         self.assertEqual(len(at_bound["scores"]), 1)
 
     def test_score_and_band_keys_are_post_only_and_counted(self):
