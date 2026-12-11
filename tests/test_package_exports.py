@@ -42,10 +42,19 @@ class TestExportSurface(unittest.TestCase):
                 self.assertEqual(module.__name__, f"resembl.{name}")
 
     def test_public_names_resolve(self):
-        """Every name in ``__all__`` resolves through the lazy dispatch."""
+        """Every name in ``__all__`` resolves to its owning module's object.
+
+        ``assertIsNotNone`` passes a dispatch returning a placeholder;
+        identity against ``resembl.core``/``resembl.models`` is the
+        contract ``__getattr__`` promises.
+        """
         for name in resembl.__all__:
             with self.subTest(name=name):
-                self.assertIsNotNone(getattr(resembl, name))
+                resolved = getattr(resembl, name)
+                self.assertIsNotNone(resolved, name)
+                owner_name = "resembl.core" if name in resembl.CORE_EXPORTS else "resembl.models"
+                owner = __import__(owner_name, fromlist=[name])
+                self.assertIs(resolved, getattr(owner, name), name)
 
     def test_unknown_name_raises(self):
         """An unregistered name is an error, not a silent None."""

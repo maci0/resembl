@@ -1558,21 +1558,48 @@ class TestIndexBuild(BaseScalingTest):
         )
 
     def test_stats_survives_corrupt_fingerprint(self):
-        """A corrupt blob in the similarity sample must not crash `stats`."""
-        from resembl.models import Snippet as SnippetModel
+        """A corrupt blob in the similarity sample must not crash `stats`.
 
-        self._add(30, "st")
+        Assert the value, not just its type: returning ``1.0`` (the
+        ``<2 blobs`` fallback) or ``0.0`` for a 29-blob sample passed the
+        old ``isinstance`` checks.  Distinct mnemonics per snippet (the
+        shared ``_add`` shapes normalize to identical fingerprints, mean
+        1.0, which the fallback also returns) make the expected mean
+        strictly between 0 and 1, computed pairwise over the 29 good
+        blobs like the sibling test below.
+        """
+        from resembl.models import Snippet as SnippetModel
+        from resembl.models import minhash_ensure_packed, minhash_jaccard
+
+        mnemonics = ["mov", "add", "xor", "push", "pop", "inc", "dec", "test", "cmp", "jmp"]
+        prepared = [
+            snippet_prepare(f"st_{i}", f"{mnemonics[i % len(mnemonics)]} eax, {i}\nret", 3)
+            for i in range(30)
+        ]
+        snippet_add_batch(self.session, [x for x in prepared if x is not None])
         corrupt = self.session.exec(select(SnippetModel)).first()
         assert corrupt is not None
         corrupt.minhash = b"corrupt-blob"
         self.session.add(corrupt)
         self.session.commit()
 
+        blobs = [
+            minhash_ensure_packed(row.minhash)
+            for row in self.session.exec(select(SnippetModel)).all()
+            if row.checksum != corrupt.checksum
+        ]
+        n = len(blobs)
+        self.assertEqual(n, 29)
+        expected = sum(
+            minhash_jaccard(blobs[i], blobs[j]) for i in range(n) for j in range(i + 1, n)
+        ) / (n * (n - 1) // 2)
+        self.assertNotIn(expected, (0.0, 1.0))
+
         similarity = db_calculate_average_similarity(self.session)
-        self.assertIsInstance(similarity, float)
+        self.assertEqual(similarity, expected)
         stats = db_stats(self.session)
         self.assertEqual(stats["num_snippets"], 30)
-        self.assertIsInstance(stats["avg_jaccard_similarity"], float)
+        self.assertEqual(stats["avg_jaccard_similarity"], expected)
 
     def test_average_similarity_matches_pairwise_jaccard(self):
         """The vectorized all-pairs estimate must equal the per-pair metric.

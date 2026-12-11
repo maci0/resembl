@@ -3349,7 +3349,7 @@ class TestStatelessServe(unittest.TestCase):
         self.assertEqual(json.loads(body)["scores"], [100.0])
         status, _, body = self._request(port, "GET", "/scheme", f"bearer {self._TOKEN}")
         self.assertEqual(status, 200, body)
-        self.assertTrue(json.loads(body)["scheme"]["id"])
+        self.assertRegex(json.loads(body)["scheme"]["id"], r"^[0-9a-f]{32}$")
         status, _, body = self._request(port, "GET", "/health", None)
         self.assertEqual((status, json.loads(body)["mode"]), (200, "stateless"))
 

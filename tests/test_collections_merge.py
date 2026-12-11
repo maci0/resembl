@@ -417,10 +417,25 @@ class TestTimestampNow(unittest.TestCase):
     """Tests for the injectable clock behind every created_at value."""
 
     def test_wall_clock_when_unset(self):
-        """With no override the real clock is read, as it always was."""
+        """With no override the real clock is read, as it always was.
+
+        Parse it back: ``endswith('+00:00')`` passes ``'now+00:00'`` or a
+        local wall time with a UTC suffix.  Require a parseable UTC
+        instant between the bracketing reads.
+        """
+        from datetime import UTC, datetime, timedelta
+
+        from resembl.clock import parse_instant
+
         with patch.dict(os.environ):
             os.environ.pop(CLOCK_ENV_VAR, None)
-            self.assertTrue(timestamp_now().endswith("+00:00"))
+            before = datetime.now(UTC)
+            stamp = timestamp_now()
+            after = datetime.now(UTC)
+            parsed = require_value(parse_instant(stamp))
+            self.assertEqual(parsed.utcoffset(), timedelta(0))
+            self.assertLessEqual(before, parsed, stamp)
+            self.assertLessEqual(parsed, after, stamp)
 
     def test_env_override_pins_the_stamp(self):
         """A pinned clock makes two runs write identical created_at values."""

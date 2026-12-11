@@ -38,8 +38,12 @@ class TestCache(unittest.TestCase):
         thresholds in the same cent bucket (0.751 and 0.754) map to the
         same legacy file, which is why the path must never be treated as
         identifying a threshold.
+
+        Exact basenames: an ``endswith`` check passes ``lsh_0.750.pkl``
+        or a path under the wrong directory, and a 0.75-only probe misses
+        ``f"{threshold:.2f}"`` drifting (0.5 -> ``lsh_0.5.pkl``).
         """
-        for threshold, suffix in (
+        for threshold, basename in (
             (0.75, "lsh_0.75.pkl"),
             (0.5, "lsh_0.50.pkl"),
             (0.0, "lsh_0.00.pkl"),
@@ -48,7 +52,9 @@ class TestCache(unittest.TestCase):
             (0.756, "lsh_0.76.pkl"),
         ):
             with self.subTest(threshold=threshold):
-                self.assertTrue(lsh_cache_path_get(threshold).endswith(suffix))
+                path = lsh_cache_path_get(threshold)
+                self.assertEqual(os.path.basename(path), basename)
+                self.assertEqual(os.path.dirname(path), os.path.normpath(cache_dir_get()))
         self.assertEqual(lsh_cache_path_get(0.751), lsh_cache_path_get(0.754))
         self.assertNotEqual(lsh_cache_path_get(0.75), lsh_cache_path_get(0.76))
         # -0.0 compares equal to 0.0 but formats distinctly; NaN (which
@@ -56,6 +62,9 @@ class TestCache(unittest.TestCase):
         self.assertTrue(lsh_cache_path_get(-0.0).endswith("lsh_-0.00.pkl"))
         self.assertNotEqual(lsh_cache_path_get(-0.0), lsh_cache_path_get(0.0))
         self.assertTrue(lsh_cache_path_get(float("nan")).endswith("lsh_nan.pkl"))
+        checksum_path = db_checksum_path_get()
+        self.assertEqual(os.path.basename(checksum_path), "db_checksum.txt")
+        self.assertEqual(os.path.dirname(checksum_path), os.path.normpath(cache_dir_get()))
 
     def test_cache_dir_respects_xdg(self):
         """$XDG_CACHE_HOME/resembl is used when no RESEMBL_CACHE_DIR is set."""
@@ -200,7 +209,7 @@ class TestCache(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             with patch.dict(os.environ, {"RESEMBL_CACHE_DIR": tmpdir}):
                 self.assertEqual(cache_dir_get(), tmpdir)
-                self.assertTrue(db_checksum_path_get().startswith(tmpdir))
+                self.assertEqual(db_checksum_path_get(), os.path.join(tmpdir, "db_checksum.txt"))
 
 
 if __name__ == "__main__":

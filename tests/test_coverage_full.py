@@ -589,9 +589,12 @@ class TestMergeEdgeCases(BaseDBTest):
     def test_merge_invalid_source(self):
         """Merging an invalid path (directory) should trigger error handling (lines 911-913)."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            # A directory can't be a SQLite DB — triggers the exception path
+            # A directory can't be a SQLite DB — triggers the exception path.
+            # Exact stable message (masked path, no driver text); a bare
+            # ``"error" in result`` also passes a success dict or a leaked
+            # traceback string.
             result = db_merge(self.session, tmpdir)
-            self.assertIn("error", result)
+            self.assertEqual(result, {"error": f"merge failed for {tmpdir}"})
 
 
 # Cache functions — index build corrupt-fingerprint handling
@@ -635,10 +638,12 @@ class TestDatabaseModule(unittest.TestCase):
                 with patch("resembl.database._engine", engine):
                     db_create()
                 tables = set(inspect(engine).get_table_names())
-                self.assertGreater(len(tables), 0)
-                self.assertIn("snippet", tables)
-                self.assertIn("lsh_bucket", tables)
-                self.assertIn("lsh_meta", tables)
+                # Exact set: SQLModel.metadata is the source of truth, so
+                # a table dropped from models.py (or a stray table) fails.
+                # Subset checks passed when e.g. snippetversion vanished.
+                from sqlmodel import SQLModel as _SQLModel
+
+                self.assertEqual(tables, set(_SQLModel.metadata.tables))
             finally:
                 engine.dispose()
 
@@ -652,12 +657,18 @@ class TestDBStats(BaseDBTest):
     def test_stats_empty_db(self):
         """Stats on empty DB should return zeros."""
         stats = db_stats(self.session)
-        self.assertEqual(stats["num_snippets"], 0)
         # ``0`` (the empty branch's literal), not ``0.0``: equality is
         # the pin here because the non-empty branch returns a float, so
         # a type pin would fail whichever branch a future fix chooses.
-        self.assertEqual(stats["avg_snippet_size"], 0)
-        self.assertEqual(stats["vocabulary_size"], 0)
+        self.assertEqual(
+            stats,
+            {
+                "num_snippets": 0,
+                "avg_snippet_size": 0,
+                "vocabulary_size": 0,
+                "avg_jaccard_similarity": 0.0,
+            },
+        )
 
     def test_stats_with_data(self):
         """Stats with data should return correct counts."""
