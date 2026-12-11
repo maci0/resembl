@@ -59,6 +59,7 @@ class TestHttpApiDoc(unittest.TestCase):
         # send_error definitions below: each extra ast.walk re-traverses
         # every node in server.py (~11k nodes) for the same tree.
         answered: set[int] = set()
+        non_int_statuses: list[object] = []
         send_error_bodies = []
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name == "send_error":
@@ -69,12 +70,19 @@ class TestHttpApiDoc(unittest.TestCase):
                 if node.func.attr != "_respond" or not node.args:
                     continue
                 first = node.args[0]
-                if (
-                    isinstance(first, ast.Constant)
-                    and isinstance(first.value, int)
-                    and first.value >= 400
-                ):
-                    answered.add(first.value)
+                if isinstance(first, ast.Constant):
+                    # Exact int only: bool is an int subclass, and a float
+                    # such as 599.9 would vanish from this scan while the
+                    # stdlib ``%d`` status formatting truncates it to the
+                    # wire status 599 -- the doc equality below would then
+                    # pass with 599 undocumented.  Collect any non-int
+                    # constant status and fail on it explicitly below.
+                    # pylint: disable-next=unidiomatic-typecheck
+                    if type(first.value) is int:
+                        if first.value >= 400:
+                            answered.add(first.value)
+                    else:
+                        non_int_statuses.append(first.value)
         # ``send_error`` is the stdlib hook for a malformed request line
         # (no handler runs); it forwards its code to ``_respond`` as a
         # variable, so the constant scan above cannot see it.  A status
@@ -94,6 +102,12 @@ class TestHttpApiDoc(unittest.TestCase):
             for node in ast.walk(send_error_bodies[0])
         )
         self.assertTrue(forwards_code, "send_error must forward its code argument to _respond")
+        self.assertEqual(
+            non_int_statuses,
+            [],
+            "_respond called with a non-integer constant status; the stdlib "
+            "status formatting truncates it, so it must be an int literal",
+        )
         # Both directions: an answered-but-undocumented status hides a
         # verdict from readers, and a documented-but-never-answered one
         # promises an error the server cannot produce.
