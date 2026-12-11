@@ -827,6 +827,71 @@ class MakefileShellTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("carries a timing flag", result.stdout + result.stderr)
         self.assertIn("service-bench", result.stdout + result.stderr)
+        for args in ("-trace=t.out", "-blockprofile=b.out", "-mutexprofile=m.out"):
+            result = subprocess.run(
+                [
+                    make,
+                    "service-test-one",
+                    "TEST=TestBoundaryAndLocalAdapter",
+                    f"GO_TEST_ARGS={args}",
+                ],
+                cwd=_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("carries a timing flag", result.stdout + result.stderr)
+        env = dict(os.environ)
+        env["GOFLAGS"] = "-cpuprofile=c.out"
+        result = subprocess.run(
+            [make, "service-test-one", "TEST=TestBoundaryAndLocalAdapter"],
+            cwd=_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("GOFLAGS=", result.stdout + result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "the fake go is a POSIX shell script")
+    def test_service_test_one_refuses_named_skip(self) -> None:
+        """A matched `--- SKIP: <TEST>` fails instead of passing with nothing run.
+
+        `go test` exits 0 on an env-gated skip, so a TEST naming a
+        fixture-gated test read as green though nothing executed. A
+        fake `go` answering the skip shape for the exact name must
+        turn the recipe red and name the skip, not the pass.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            (bin_dir / "go").write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "version" ]; then echo "go version go1.27.4 linux/amd64"; exit 0; fi\n'
+                'echo "=== RUN   TestFixtureGated"\n'
+                'echo "--- SKIP: TestFixtureGated (0.00s)"\n'
+                'echo "PASS"\n'
+                'echo "ok \tgithub.com/maci0/resembl/service\t0.003s"\n'
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "go").chmod(0o755)
+            env = dict(os.environ)
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+            result = subprocess.run(
+                [make, "service-test-one", "TEST=TestFixtureGated"],
+                cwd=_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("matched a test that skipped", result.stdout + result.stderr)
 
     def test_service_bench_names_missing_bench(self) -> None:
         """Without BENCH, service-bench names it instead of timing every bench."""

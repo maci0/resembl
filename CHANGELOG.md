@@ -15,6 +15,12 @@ project follows [Semantic Versioning](https://semver.org/).
   service-test-one` likewise refuses a `Benchmark*` name and timing flags
   in `GO_TEST_ARGS`, so a comparable-looking `ns/op` can no longer come
   from a race, coverage or unoptimized build through the edit-loop step.
+  The edit-loop step also refuses `-trace`/`-blockprofile`/`-mutexprofile`
+  in `GO_TEST_ARGS` or the inherited `GOFLAGS`, and a `TEST` matching a
+  test that skips (`--- SKIP`) now fails with nothing run named, instead
+  of passing on an env-gated skip. `service-bench` likewise refuses
+  profile/trace flags in `GO_TEST_ARGS` and notes that an inherited
+  `GOFLAGS` does not reach its timed build (it pins `-mod=readonly`).
 
 ### Fixed
 
