@@ -1228,6 +1228,12 @@ class TestCountingSelectsFreeze(unittest.TestCase):
         # check below.  Collect and re-raise in the finally.
         worker_errors: list[BaseException] = []
         worker_errors_lock = threading.Lock()
+        # Selects the workers actually executed (incremented after each
+        # SELECT returns), so the post-freeze verdict below can wait
+        # for proof the workers kept running instead of sleeping a
+        # fixed interval a loaded runner may starve.
+        executed: list[int] = [0]
+        executed_lock = threading.Lock()
 
         def _work() -> None:
             # A connection-level ``SELECT 1`` (the file's DROP TABLE
@@ -1241,10 +1247,12 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                 with engine.connect() as worker:
                     # Throttle the spin: an unbounded SELECT loop burns a
                     # core per worker and floods the listener lock for the
-                    # full 0.1s post-freeze window; the verdict only needs
+                    # full post-freeze window; the verdict only needs
                     # the listener firing, not millions of executions.
                     while not stop.wait(0.001):
                         worker.execute(text("SELECT 1")).all()
+                        with executed_lock:
+                            executed[0] += 1
             except BaseException as exc:  # re-raised in finally below
                 with worker_errors_lock:
                     worker_errors.append(exc)
@@ -1263,8 +1271,23 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                 self.assertGreater(counts["select"], 0, "SELECT counter never fired")
             frozen = counts["select"]
             # Workers still running and still selecting: every later
-            # read must return the frozen verdict.
-            time.sleep(0.1)
+            # read must return the frozen verdict. Wait until the
+            # workers have provably executed selects after the freeze
+            # (a separate counter the listener cannot see), not a
+            # fixed 0.1s a loaded runner can starve past: 200 worker
+            # iterations at the 1ms throttle is ample, and a worker
+            # that never gets scheduled fails loudly below instead of
+            # passing on a count that was merely never challenged.
+            with executed_lock:
+                executed_at_freeze = executed[0]
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                with executed_lock:
+                    if executed[0] >= executed_at_freeze + 200:
+                        break
+                time.sleep(0.001)
+            else:
+                self.fail("workers did not select after the freeze; verdict unchallenged")
             self.assertEqual(counts["select"], frozen)
             self.assertEqual(counts.get("select"), frozen)
         finally:

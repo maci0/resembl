@@ -4300,7 +4300,17 @@ class TestResultCacheCoherence(unittest.TestCase):
             if hide_password
             else "postgresql+pg8000://user:secret2@dbhost/db"
         )
-        self.assertNotEqual(_db_cache_id(engine_a), _db_cache_id(engine_b))
+        id_a = _db_cache_id(engine_a)
+        id_b = _db_cache_id(engine_b)
+        self.assertNotEqual(id_a, id_b)
+        # The key is a bare hex digest: a masked-URL hash would still
+        # distinguish these two mocks while leaking the shared masked
+        # spelling, and neither digest may carry either password.
+        for digest in (id_a, id_b):
+            self.assertEqual(len(digest), 64)
+            self.assertTrue(all(c in "0123456789abcdef" for c in digest), digest)
+            self.assertNotIn("secret1", digest)
+            self.assertNotIn("secret2", digest)
 
     def test_batch_session_mid_batch_write_is_not_served_as_current(self):
         """A writer committing between two finds of one batch is visible to the second.
@@ -4526,6 +4536,7 @@ class TestLazyPackageInit(unittest.TestCase):
         code = (
             "import sys, importlib; importlib.import_module('resembl.core'); "
             "heavy = [m for m in ('pygments.lexers', 'rapidfuzz') if m in sys.modules]; "
+            "print('HEAVY:' + ','.join(heavy)); "
             "assert not heavy, f'eagerly imported: {heavy}'"
         )
         result = subprocess.run(
@@ -4539,6 +4550,8 @@ class TestLazyPackageInit(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "HEAVY:")
+        self.assertEqual(result.stderr, "")
 
 
 class TestServerConcurrency(_ServeTestCase):

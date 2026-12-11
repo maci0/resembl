@@ -2479,11 +2479,17 @@ class TestFingerprintVersion(BaseScalingTest):
         self._add()
         fingerprint_version_set(self.session, 1)  # pre-weighting format
         with patch("resembl.core.db_reindex", wraps=db_reindex) as mock:
-            _, matches = snippet_find_matches(
+            num, matches = snippet_find_matches(
                 self.session, "push ebx\nmov eax, 5\npop ebx\nret", top_n=3
             )
             self.assertEqual(mock.call_count, 1)
-        self.assertGreater(len(matches), 0)
+        # The migrated index routes to every stored snippet and ranks
+        # the exact query first at a perfect score, not merely
+        # returns something non-empty.
+        self.assertEqual(num, 10)
+        self.assertEqual(len(matches), 3)
+        self.assertEqual(matches[0][0].name_list, ["f5"])
+        self.assertEqual(matches[0][1], 100.0)
         self.assertEqual(fingerprint_version_get(self.session), FINGERPRINT_VERSION)
         # Second find: stamp is current — no reindex.
         with patch("resembl.core.db_reindex", wraps=db_reindex) as mock:
@@ -2523,7 +2529,10 @@ class TestFingerprintVersion(BaseScalingTest):
         n, matches = snippet_find_matches(
             self.session, "push ebx\nmov eax, 5\npop ebx\nret", top_n=3
         )
-        self.assertGreater(len(matches), 0)
+        self.assertEqual(n, 10)
+        self.assertEqual(len(matches), 3)
+        self.assertEqual(matches[0][0].name_list, ["f5"])
+        self.assertEqual(matches[0][1], 100.0)
         self.assertEqual(require_value(lsh_meta_get(self.session))[1], NUM_PERMUTATIONS)
         # And a second find at each count stays consistent (no crash loop).
         snippet_find_matches(
@@ -2541,9 +2550,13 @@ class TestFingerprintVersion(BaseScalingTest):
 
         self._add(10)
         report = db_verify(self.session)
-        # Fresh DB: self-healing states are warnings, not issues.
-        self.assertGreater(len(report["warnings"]), 0)
+        # Fresh DB: self-healing states are warnings, not issues. Pin
+        # the exact warning: a ``> 0`` count passes if the missing-index
+        # warning is replaced by any unrelated warning text.
+        self.assertEqual(report["warnings"], ["no LSH index — the next `find` builds it"])
         self.assertEqual(report["issues"], [])
+        self.assertEqual(report["num_snippets"], 10)
+        self.assertIsNone(report["expected_buckets"])
         snippet_find_matches(self.session, "push ebx\nmov eax, 5\npop ebx\nret", top_n=3)
         report = db_verify(self.session)
         self.assertEqual(report["issues"], [])
@@ -2556,7 +2569,10 @@ class TestFingerprintVersion(BaseScalingTest):
         OrmSession.execute(self.session, text("DELETE FROM lsh_bucket WHERE band = 0"))
         self.session.commit()
         report = db_verify(self.session)
-        self.assertGreater(len(report["issues"]), 0)
+        self.assertEqual(len(report["issues"]), 1)
+        self.assertIn("index may be stale", report["issues"][0])
+        self.assertEqual(report["num_buckets"], 0)
+        self.assertEqual(report["expected_buckets"], 250)
 
     def test_verify_survives_missing_bucket_table(self):
         """verify warns (not crashes) when lsh_bucket is missing but meta exists."""
@@ -2912,8 +2928,9 @@ class TestFingerprintPermStamp(BaseScalingTest):
             self.session, "push ebx\nmov eax, 1\npop ebx\nret", top_n=4
         )
         # The exact-code snippet (f1) must rank first; the stale-perm
-        # victim is excluded rather than scored or crashing the query.
-        self.assertGreater(len(matches), 0)
+        # victim is excluded rather than scored or crashing the query,
+        # leaving the other three healthy snippets as the matches.
+        self.assertEqual(len(matches), 3)
         self.assertEqual(matches[0][0].name_list, ["f1"])
         self.assertEqual(matches[0][1], 100.0)
         self.assertNotIn(victim, [s.checksum for s, _score in matches])

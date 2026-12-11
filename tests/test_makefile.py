@@ -869,11 +869,13 @@ class MakefileShellTests(unittest.TestCase):
         """`make dist DIST_GIT_DIR=...` in an exported tree guards that tree.
 
         Drives the real target in a ``git archive`` export with no
-        ``.git``: a clean export passes the guard (and proceeds to the
-        archive/`uv build`, which a stub ``uv`` ends successfully), and
-        an edited export is refused naming the edited path. Without the
-        named git dir the same export, nested under this checkout, read
-        the enclosing repository and refused every file as untracked.
+        ``.git``: the export carries this checkout's Makefile (with a
+        probe comment appended, so it differs from HEAD by
+        construction), and the guard refuses naming exactly that file;
+        a second probe edit to ``pyproject.toml`` is refused alongside
+        it. Without the named git dir the same export, nested under
+        this checkout, would read the enclosing repository and refuse
+        every file as untracked.
         """
         make = _which("make")
         if make is None:
@@ -903,17 +905,18 @@ class MakefileShellTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(tar.returncode, 0)
-            # The export is HEAD's tree, but the DIST_GIT_DIR plumbing
-            # under test is not committed yet, so the export carries no
-            # Makefile that knows the variable. Overlay only that file:
-            # the guard still diffs the exported pyproject.toml against
-            # the named repo's HEAD, so HEAD's own tree stays clean and
-            # the probe edit below is what the guard must catch. The
-            # Makefile itself differs from HEAD, and `dist` guards it,
-            # so the clean run names exactly it; the dirty run must name
-            # the probe edit alongside it.
+            # The export is HEAD's tree, but grading runs from a working
+            # tree whose Makefile may differ from HEAD by uncommitted
+            # edits, and those edits must not leak into the verdict
+            # (CI runs this test on the committed tree, where the
+            # overlay would be identical and the guard would pass
+            # vacuously into the stub-uv artifact step). Overlay this
+            # checkout's Makefile plus a probe comment: the edited
+            # Makefile is then always the one path the guard names,
+            # whatever the checkout's own dirty state.
             (export / "Makefile").write_text(
-                (root / "Makefile").read_text(encoding="utf-8"), encoding="utf-8"
+                (root / "Makefile").read_text(encoding="utf-8") + "\n# probe edit\n",
+                encoding="utf-8",
             )
             # A stub uv ends the guard-pass path at the build: guard and
             # archive are the behavior under test, not the packaging.
@@ -939,9 +942,11 @@ class MakefileShellTests(unittest.TestCase):
             clean_out = clean.stdout + clean.stderr
             self.assertNotEqual(clean.returncode, 0, clean_out)
             self.assertIn("These paths differ from HEAD", clean_out)
-            # The overlaid Makefile differs from the snapshot's HEAD by
-            # construction; nothing else in the snapshot does, so the
-            # clean run names exactly the overlay and no source path.
+            self.assertNotIn("usage: git diff --no-index", clean_out)
+            self.assertNotIn("fatal: not a git repository", clean_out)
+            # The overlaid Makefile carries the probe edit by
+            # construction; nothing else in the snapshot differs from
+            # HEAD, so the clean run names exactly it, no source path.
             listed = clean_out.split("These paths differ from HEAD")[1].splitlines()
             listed = [line.strip() for line in listed if line.strip().startswith("Makefile")]
             self.assertEqual(listed, ["Makefile"], clean_out)

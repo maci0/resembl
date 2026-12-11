@@ -847,11 +847,6 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 		differ=; \
 	elif ! git $(GIT_DIR_ARG) rev-parse --verify HEAD >/dev/null 2>&1; then \
 		echo "make dist needs a git checkout with a HEAD commit to build from"; exit 1; \
-	else \
-		differ=$$( { git diff --quiet HEAD -- $(DIST_PATHSPEC) || git diff --name-only HEAD -- $(DIST_PATHSPEC); \
-			git ls-files --others --exclude-standard -- $(DIST_PATHSPEC); \
-			git ls-files --others --ignored --exclude-standard -- $(DIST_PATHSPEC); } \
-			| grep -v '__pycache__/' | grep -v '\.py[co]$$' || true); \
 	fi; \
 	if [ -z "$${RESEMBL_DIST_SNAPSHOT:-}" ]; then \
 		differ=$$( { git $(GIT_DIR_ARG) diff --quiet HEAD -- $(DIST_PATHSPEC) || git $(GIT_DIR_ARG) diff --name-only HEAD -- $(DIST_PATHSPEC); \
