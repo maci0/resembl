@@ -613,7 +613,11 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 	mu.Lock()
 	g = &gate{want: 1, ch: make(chan struct{})}
 	mu.Unlock()
-	<-done
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("reversed-completion batch never finished after the first wave (fan-out deadlocked on the short tail?)")
+	}
 	if batchErr != nil {
 		t.Fatal(batchErr)
 	}

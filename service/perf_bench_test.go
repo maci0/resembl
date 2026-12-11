@@ -145,6 +145,29 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Parse each _test.go and walk real call/selector nodes, not raw
+	// bytes: the old bytes.Contains scan credited a benchmark whose
+	// body mentioned benchLevel()/benchSvcLog/benchSink only in a
+	// comment (or a string literal), so a body that dropped the call
+	// but kept the word passed while its figure stayed unnamed (or
+	// deletable). It also cut bodies at the next "\nfunc ", so a raw
+	// string holding that text truncated the body and hid a real
+	// sink after it. The AST names each Benchmark body exactly,
+	// comments and strings excluded. SawBenchmark keeps the vacuity
+	// guard: a package with no Benchmark at all still fails here.
+	//
+	// Only a call that actually emits benchLevel()'s ISA naming
+	// counts: benchMode( alone credits a benchmark whose figure
+	// never names its level (buildinfo.String names mode, never
+	// GOAMD64/GOARM64 on the shipped lane), so a benchMode-only
+	// benchmark passed this test while its figure read as a known
+	// level it never named. benchSvcLog emits the level; a direct
+	// benchLevel() call emits it too.
+	//
+	// A benchmark body must also sink its result or count its work:
+	// a loop whose call returns into nothing lets the compiler delete
+	// it as dead code and times an empty loop under the bench name.
+	// benchSinkBytes contains benchSink, so the byte sink credits too.
 	sawBenchmark := false
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
@@ -157,7 +180,7 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 		}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Benchmark") {
+			if !ok || fn.Recv != nil || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Benchmark") {
 				continue
 			}
 			sawBenchmark = true
@@ -434,6 +457,12 @@ func BenchmarkNewRequestIDUnseeded(b *testing.B) {
 			b.Fatalf("newRequestID returned non-hex %q at iteration %d (timing no draw)", benchSink, i)
 		}
 	}
+	// Clear the memoised RNG so a later reader in this process
+	// re-seeds from its own env value instead of drawing
+	// mid-sequence from state an earlier bench left behind.
+	seedRNGMu.Lock()
+	seedInit = false
+	seedRNGMu.Unlock()
 }
 
 func BenchmarkNewRequestIDSeeded(b *testing.B) {
@@ -617,11 +646,17 @@ func BenchmarkFindPinnedSingle(b *testing.B) {
 // passes a batch regression unseen. Backend echoes one result per
 // query and counts every hit, so a dropped, duplicated or
 // substituted item fails here instead of timing a shorter batch.
+//
+// The batch spans two fan-out waves (maxBatchFanOut+1 queries): a
+// one-wave batch times only the first wave's dispatch, so a wave
+// regression (join cost, second-wave dispatch, retained-buffer
+// reuse across waves) passes unseen. The extra query is real work
+// whose echo the byte-exact wantBatch check still requires.
 func BenchmarkFindPinnedBatch(b *testing.B) {
 	b.Log("bench level: " + benchLevel())
 	benchMode(b)
 	pin := strings.Repeat("a", 64)
-	const batchSize = 8
+	const batchSize = maxBatchFanOut + 1
 	// Pre-marshal one reply per echo query before the timer, as
 	// BenchmarkFindPinnedSingle already does for its single reply:
 	// the old handler re-marshalled req.Query and re-concatenated
