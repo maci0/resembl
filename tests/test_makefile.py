@@ -1015,6 +1015,12 @@ class MakefileShellTests(unittest.TestCase):
             "stray in wheel": (["resembl/stray.so"], [], [], "stray.so"),
             "missing from wheel": ([], ["resembl/extra.py"], [], "extra.py"),
             "service in sdist": ([], [], ["resembl-0.0.0/service/main.go"], "service/ leaked"),
+            "bytecode in sdist": (
+                [],
+                [],
+                ["resembl-0.0.0/tests/test_data/__pycache__/x.cpython-315.pyc"],
+                "bytecode leaked",
+            ),
         }
         for name, (wheel_extra, tree_extra, sdist_extra, refusal) in cases.items():
             with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
@@ -1243,6 +1249,23 @@ class MakefileShellTests(unittest.TestCase):
             if name not in covered and Path(name).suffix.lower() not in binaries
         ]
         self.assertEqual(missing, [], f"tracked text files hygiene never checks: {missing}")
+
+    def test_sdist_excludes_bytecode_from_grafted_trees(self) -> None:
+        """A pytest run's __pycache__ never rides the sdist, path leak aside.
+
+        ``graft tests/test_data`` takes every file present, so the
+        bytecode a suite run leaves beside the parity test (which embeds
+        this tree's absolute path in co_filename) made a dirty tree build
+        different sdist bytes than a clean one for one commit, and
+        dist-verify's same-tree double build could not tell. MANIFEST.in
+        excludes it and dist-verify's contents check refuses it in
+        either archive.
+        """
+        manifest = (_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+        self.assertIn("global-exclude *.pyc", manifest)
+        self.assertIn("global-exclude *.pyo", manifest)
+        self.assertIn("prune tests/test_data/__pycache__", manifest)
+        self.assertIn("bytecode leaked into artifact", _makefile_text())
 
     def test_release_artifacts_fail_when_missing(self) -> None:
         """SBOM/dist uploads error on a missing file, never warn green.

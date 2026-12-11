@@ -434,6 +434,12 @@ class CiImagePinTests(unittest.TestCase):
         digest = _UV_DIGEST_RE.search(text)
         assert version is not None and digest is not None
         self.assertEqual((version.group(1), digest.group(1)), _UV_INSTALLER)
+        # The cache key names the release and hashes build-constraints.txt
+        # beside uv.lock: a setuptools bump changes only the constraints,
+        # and a uv bump changes the cache layout, so either restored a
+        # cache keyed for a build that no longer exists.
+        self.assertIn(f"key: uv-{version.group(1)}-", text)
+        self.assertIn("hashFiles('uv.lock', 'build-constraints.txt')", text)
 
     def test_contributor_docs_use_frozen_uv_run(self) -> None:
         """README/CONTRIBUTING teach the flag make and CI run: `--frozen`, not `--locked`.

@@ -10,8 +10,12 @@
 # refuses a redirect to plain HTTP, and `--retry 3` rides out a transient
 # 5xx from astral.sh instead of failing the job on the first attempt.
 #
-# The cache key is keyed on uv.lock and the interpreter, because uv keys its
-# wheel cache by Python version, so each interpreter uses its own wheels.
+# The cache key is keyed on uv.lock, build-constraints.txt, the uv release
+# and the interpreter: uv.lock alone omits the setuptools hashes the `dist`
+# build fetches under --require-hashes and the tool version whose cache
+# layout a bump invalidates, so either change restored a cache keyed for
+# bytes the build no longer wants. uv keys its wheel cache by Python
+# version, so each interpreter uses its own wheels.
 # A non-empty python-version is also exported as UV_PYTHON, so the
 # interpreter a workflow asks for is the one uv builds the environment from and
 # not only the one the cache is keyed on.
@@ -46,18 +50,18 @@ runs:
         path: |
           ~/.cache/uv
           ~/.local/share/uv
-        key: uv-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock') }}
+        key: uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}
         restore-keys: |
-          uv-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
+          uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
 
     - name: Restore the uv cache (windows)
       if: runner.os == 'Windows'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~\AppData\Local\uv
-        key: uv-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock') }}
+        key: uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}
         restore-keys: |
-          uv-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
+          uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
 
     - name: Install uv (POSIX)
       if: runner.os != 'Windows'

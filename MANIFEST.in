@@ -8,3 +8,14 @@
 graft tests/test_data
 graft docs
 include resembl/py.typed
+# A graft takes every file under its directory, including the __pycache__ a
+# pytest run leaves beside tests/test_data/test_vector_lane_parity.py. That
+# bytecode embeds the build tree's absolute path (co_filename), so a clean
+# checkout and one that ran the suite first build different sdist bytes for
+# one commit -- and dist-verify cannot see it, because both of its builds
+# read the same dirty tree. Exclude compiled bytecode so the sdist ships
+# source only, from either tree state.
+global-exclude *.pyc
+global-exclude *.pyo
+prune tests/test_data/__pycache__
+prune docs/__pycache__
