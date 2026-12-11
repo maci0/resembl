@@ -3,8 +3,11 @@
 ``resembl`` ships two lane forms whose outputs are contractually exact:
 the NumPy-vectorized batch Jaccard (``minhash_jaccard_batch``) and the
 object Jaccard (``MinHash.jaccard``) must agree bit-for-bit with the
-scalar packed path (``minhash_jaccard``), and ``MinHash.update_batch``
-must fold lanes identically to repeated scalar ``update``.  The
+scalar packed path (``minhash_jaccard``), ``MinHash.update_batch``
+must fold lanes identically to repeated scalar ``update``, LSH band
+keys (``band_buckets``) must slice the lanes exactly, and the
+pairwise average-similarity lanes must land on the exact rational
+mean.  The
 synthetic tests pin those equalities on generated blobs; this file pins
 them on the real ``.asm`` corpus in this directory, so a lane-order or
 reduction change that only surfaces on real token streams (rare
@@ -21,13 +24,16 @@ checksum that could hide differing lanes.
 """
 
 import hashlib
+import json
 import os
 import struct
 import unittest
+from fractions import Fraction
 
 from resembl.core import _reindex_prepare, code_create_minhash, code_tokenize
+from resembl.lsh import band_buckets, banding_params
 from resembl.minhash import _BATCH_PASS, MinHash
-from resembl.models import minhash_jaccard, minhash_jaccard_batch, minhash_pack
+from resembl.models import Snippet, minhash_jaccard, minhash_jaccard_batch, minhash_pack
 from resembl.scoring import _shingle_weight_tokens, minhash_from_tokens
 
 _TEST_DATA = os.path.dirname(__file__)
@@ -423,6 +429,140 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     "expected blobs are not distinct; positional batch check would be vacuous",
                 )
                 self.assertEqual(_reindex_prepare((batch_codes, ngram_size, num_perm)), expected)
+
+    def test_band_buckets_match_scalar_slicing_on_corpus(self):
+        """LSH band keys equal an independent scalar slicing of the lanes.
+
+        ``band_buckets`` derives each band key by slicing ``4 * r`` bytes
+        out of the packed blob at stride ``4 * r``; the reference here
+        re-derives the keys from the unpacked uint32 lanes (re-packing
+        each band big-endian), so a stride, base or tail fault in the
+        slice arithmetic cannot hide by construction.  Shapes cover the
+        default ``(25, 5)`` at 128 permutations (tail lanes 125-127
+        ignored), the odd-permutation ``(19, 5)`` at 97 (tail lanes
+        95-96 ignored), and a wide-band ``(9, 13)`` at threshold 0.8.
+
+        Non-vacuity: picked blobs must pack distinct, and their full
+        key lists must be distinct at every shape, so a worker replaying
+        one lane's keys (or a stride fault collapsing bands) cannot pass.
+        """
+        files = _corpus_files()
+        _assert_corpus_pinned(self, files)
+        shapes = ((128, 0.5), (97, 0.5), (128, 0.8))
+        for num_perm, threshold in shapes:
+            with self.subTest(num_perm=num_perm, threshold=threshold):
+                picked = files[::61]
+                blobs = [
+                    minhash_pack(code_create_minhash(_read(name), num_perm=num_perm))
+                    for name in picked
+                ]
+                self.assertEqual(
+                    len(set(blobs)),
+                    len(blobs),
+                    "picked corpus blobs are not distinct; band-key check would be vacuous",
+                )
+                bands, rows = banding_params(threshold, num_perm)
+                lanes = [
+                    struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm]) for blob in blobs
+                ]
+                expected = [
+                    [
+                        struct.pack(f">{rows}I", *band).hex()
+                        for band in (lane[i * rows : (i + 1) * rows] for i in range(bands))
+                    ]
+                    for lane in lanes
+                ]
+                self.assertEqual(
+                    len({tuple(keys) for keys in expected}),
+                    len(expected),
+                    "expected band-key lists are not distinct; band check would be vacuous",
+                )
+                for blob, want in zip(blobs, expected, strict=True):
+                    self.assertEqual(band_buckets(blob, num_perm, bands, rows), want)
+
+    def test_average_similarity_lanes_match_exact_mean_on_corpus(self):
+        """Pairwise-lane average similarity equals the exact rational mean.
+
+        ``db_calculate_average_similarity`` counts equal lanes over all
+        pairs in numpy lanes and divides once; the reference sums the
+        same integer counts per pair and divides via :class:`Fraction`,
+        so a float reassociation (a blocked pairwise float sum, whose
+        last bit depends on the build's reduction blocking) fails at the
+        non-dyadic permutation count used here.  Bit comparison, not a
+        tolerance: the mean is contractually exact.
+
+        Corpus rows are stored at 100 permutations (non-power-of-two, so
+        per-pair values are non-dyadic).  Over this stride the naive
+        float-sum mean lands a last bit away from the exact mean
+        (asserted below), so the check cannot pass on a reassociated
+        float lane.
+
+        Non-vacuity: blobs distinct, the mean interior, and at least one
+        interior and one zero pair, so a collapsed corpus (every value
+        1.0 or 0.0) fails instead of passing.
+        """
+        from sqlmodel import Session, SQLModel, create_engine
+
+        from resembl.diagnostics import db_calculate_average_similarity
+
+        files = _corpus_files()
+        _assert_corpus_pinned(self, files)
+        picked = files[::20]
+        blobs = [minhash_pack(code_create_minhash(_read(name), num_perm=100)) for name in picked]
+        self.assertEqual(
+            len(set(blobs)),
+            len(blobs),
+            "picked corpus blobs are not distinct; average-similarity check would be vacuous",
+        )
+        pair_values = [
+            minhash_jaccard(blobs[i], blobs[j])
+            for i in range(len(blobs))
+            for j in range(i + 1, len(blobs))
+        ]
+        self.assertTrue(
+            any(0.0 < value < 1.0 for value in pair_values),
+            "no interior pair; average-similarity check would be vacuous",
+        )
+        self.assertTrue(
+            any(value == 0.0 for value in pair_values),
+            "no zero pair; the zero lane of the mean is untested",
+        )
+        lanes = [struct.unpack(">100I", blob[8:]) for blob in blobs]
+        total = sum(
+            sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
+            for i in range(len(blobs))
+            for j in range(i + 1, len(blobs))
+        )
+        expected = float(Fraction(total, 100 * (len(blobs) * (len(blobs) - 1) // 2)))
+        self.assertTrue(0.0 < expected < 1.0, "exact mean is not interior; check would be vacuous")
+        # The reassociated float mean must not already equal the exact
+        # mean over this corpus, or the bit check below could not catch
+        # a float-lane regression.
+        naive = sum(pair_values) / len(pair_values)
+        self.assertNotEqual(
+            struct.pack(">d", naive),
+            struct.pack(">d", expected),
+            "naive float mean already equals the exact mean over this corpus; "
+            "the bit check would not catch a reassociated float lane",
+        )
+
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            for index, (name, blob) in enumerate(zip(picked, blobs, strict=True)):
+                session.add(
+                    Snippet(
+                        checksum=f"{index:064d}",
+                        names=json.dumps([name]),
+                        code=_read(name),
+                        minhash=blob,
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+            session.commit()
+            result = db_calculate_average_similarity(session, sample_size=1000)
+        self.assertEqual(struct.pack(">d", result), struct.pack(">d", expected))
 
 
 if __name__ == "__main__":
