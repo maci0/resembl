@@ -1429,7 +1429,6 @@ class TestBandedReindexExactness(unittest.TestCase):
 
         from resembl.core import _reindex_prepare, db_reindex, snippet_prepare
         from resembl.models import Snippet
-        from resembl.scoring import code_create_minhash, minhash_pack
 
         class InlineCountingExecutor(concurrent.futures.ProcessPoolExecutor):
             """Pool stand-in: runs submits inline; records each job once."""
@@ -1464,8 +1463,6 @@ class TestBandedReindexExactness(unittest.TestCase):
                     )
                     for i in range(num_rows)
                 ]
-                expected_by_code = {code: minhash_pack(code_create_minhash(code)) for code in codes}
-                self.assertEqual(len(set(expected_by_code.values())), num_rows)
                 engine = create_engine("sqlite:///:memory:")
                 SQLModel.metadata.create_all(engine)
                 with Session(engine) as session:
@@ -1486,7 +1483,14 @@ class TestBandedReindexExactness(unittest.TestCase):
                                 collection=None,
                             )
                         )
-                        expected[checksum] = expected_by_code[code]
+                        # ``item[3]`` is the packed fingerprint from the
+                        # one lex ``snippet_prepare`` already paid;
+                        # re-deriving it via ``code_create_minhash``
+                        # re-lexed and re-hashed every code for the same
+                        # bytes (``_reindex_prepare``'s batch path is
+                        # still cross-checked against this scalar one).
+                        expected[checksum] = item[3]
+                    self.assertEqual(len(set(expected.values())), num_rows)
                     session.commit()
                     # Only checksum+code are read below; fetching full
                     # Snippet rows pulled each row's minhash/names/tags
@@ -1552,7 +1556,6 @@ class TestBandedReindexAtCapExactness(unittest.TestCase):
 
         from resembl.core import _reindex_prepare, db_reindex, snippet_prepare
         from resembl.models import Snippet
-        from resembl.scoring import code_create_minhash, minhash_pack
 
         class _ReverseCompletionFuture(concurrent.futures.Future):
             """Future that finishes later siblings before answering its own result."""
@@ -1622,12 +1625,6 @@ class TestBandedReindexAtCapExactness(unittest.TestCase):
             )
             for i in range(num_rows)
         ]
-        expected_by_code = {code: minhash_pack(code_create_minhash(code)) for code in codes}
-        self.assertEqual(
-            len(set(expected_by_code.values())),
-            num_rows,
-            "distinctness collapsed; byte compare would be vacuous",
-        )
         engine = create_engine("sqlite:///:memory:")
         SQLModel.metadata.create_all(engine)
         with Session(engine) as session:
@@ -1648,13 +1645,28 @@ class TestBandedReindexAtCapExactness(unittest.TestCase):
                         collection=None,
                     )
                 )
-                expected[checksum] = expected_by_code[code]
+                # Reuse the packed fingerprint from the one lex
+                # ``snippet_prepare`` already paid (see the banded
+                # sibling above); a second ``code_create_minhash``
+                # pass re-lexed every code for identical bytes.
+                expected[checksum] = item[3]
+            self.assertEqual(
+                len(set(expected.values())),
+                num_rows,
+                "distinctness collapsed; byte compare would be vacuous",
+            )
             session.commit()
-            ordered_rows = list(session.exec(select(Snippet).order_by(Snippet.checksum)).all())
-            seq_codes = [row.code for row in ordered_rows]
+            # Only checksum+code are read below; fetching full Snippet
+            # rows pulled names/minhash/tags through the ORM for nothing.
+            ordered_rows = list(
+                session.exec(
+                    select(Snippet.checksum, Snippet.code).order_by(Snippet.checksum)
+                ).all()
+            )
+            seq_codes = [code for _checksum, code in ordered_rows]
             self.assertEqual(
                 _reindex_prepare((seq_codes, 3, 128)),
-                [expected[row.checksum] for row in ordered_rows],
+                [expected[checksum] for checksum, _code in ordered_rows],
                 "sequential worker already diverges; cap check would be vacuous",
             )
             pool = _ReverseCompletionPool(max_workers=jobs)
