@@ -97,6 +97,119 @@ class TestPostgresIntegration(unittest.TestCase):
         )
         self.assertIsNotNone(lsh_meta_get(self.session))
 
+    def test_parallel_reindex_broken_pool_heals_sequentially(self):
+        """A pool that raises on submit heals with the one-thread bytes.
+
+        ``test_parallel_reindex_matches_sequential`` proves the happy
+        pooled path, but ``_db_reindex`` also catches any pool
+        exception, logs it, and redoes every batch sequentially.
+        A heal that skipped a batch, re-ran one, or left a stale row
+        behind would pass every happy-path shape; this one makes
+        the first ``submit`` raise (the pool may be unavailable, e.g.
+        spawned from a stdin script) and requires the healed table
+        to match the dialect-independent recomputation byte-for-byte,
+        exactly as the sequential control below must.  Stale seeded
+        blobs make an unwritten row visible, and the recording pool
+        proves the parallel path was attempted (else the test
+        compares one-thread code with itself).
+        """
+        import json as _json
+        from unittest.mock import patch
+
+        from sqlalchemy.orm import Session as _OrmSession
+        from sqlmodel import select as _select
+        from sqlmodel import text as _text
+
+        from resembl.core import code_create_minhash, db_reindex, snippet_prepare
+        from resembl.models import Snippet as _Snippet
+        from resembl.models import minhash_pack
+
+        codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(31)]
+        raw_prepared = [snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)]
+        self.assertTrue(
+            all(p is not None for p in raw_prepared),
+            "snippet_prepare returned None; refusing a reindex over fewer than 31 cases",
+        )
+        prepared = [p for p in raw_prepared if p]
+        self.assertEqual(len(prepared), 31)
+        self.assertEqual(
+            len({p[0] for p in prepared}), 31, "duplicate checksum collapsed reindex cases"
+        )
+        expected = {cs: mh for cs, _n, _code, mh in prepared}
+
+        def seed_stale() -> None:
+            _OrmSession.execute(self.session, _text("DELETE FROM snippet"))
+            self.session.commit()
+            rows = [
+                {
+                    "checksum": cs,
+                    "names": _json.dumps([name]),
+                    "code": code,
+                    "minhash": minhash_pack(code_create_minhash(code + "\nNOP")),
+                    "tags": "[]",
+                    "collection": None,
+                }
+                for cs, name, code, _mh in prepared
+            ]
+            _OrmSession.execute(
+                self.session,
+                _text(
+                    "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+                    "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+                ),
+                rows,
+            )
+            self.session.commit()
+
+        class _BrokenPool:
+            """Executor-shaped pool whose every submit raises."""
+
+            def __init__(self) -> None:
+                self.submitted = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(self, _fn, _arg):
+                self.submitted += 1
+                raise RuntimeError("planted pool failure")
+
+        pools: list[_BrokenPool] = []
+
+        def make_broken_pool(*_args: object, **_kwargs: object) -> _BrokenPool:
+            pools.append(_BrokenPool())
+            return pools[-1]
+
+        seed_stale()
+        with patch("concurrent.futures.ProcessPoolExecutor", make_broken_pool):
+            with self.assertLogs("resembl.core", level="WARNING"):
+                result = db_reindex(self.session, ngram_size=3, batch_size=10, jobs=2)
+        self.assertEqual(result["num_reindexed"], 31)
+        # The parallel path really was attempted: a silent sequential
+        # run (pool never constructed) would leave this empty and
+        # compare one-thread code with itself.
+        self.assertEqual(len(pools), 1)
+        self.assertGreaterEqual(pools[0].submitted, 1)
+
+        self.session.expire_all()
+        healed_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
+        self.assertEqual(len(healed_rows), 31, "healed row count != submitted cases")
+        healed = dict(healed_rows)
+        # Healed bytes equal the recomputation, and equal the
+        # one-thread (jobs=1) bytes over the same stale seed: a heal
+        # that dropped the 1-row tail batch (31 at batch_size=10)
+        # leaves a stale blob this comparison catches.
+        self.assertEqual(healed, expected)
+        seed_stale()
+        db_reindex(self.session, ngram_size=3, batch_size=10, jobs=1)
+        self.session.expire_all()
+        sequential_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
+        self.assertEqual(len(sequential_rows), 31)
+        self.assertEqual(dict(sequential_rows), healed)
+
     def test_parallel_reindex_matches_sequential(self):
         """Banded (pool) reindex bytes equal the one-thread bytes on PostgreSQL.
 

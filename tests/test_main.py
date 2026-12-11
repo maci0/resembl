@@ -268,6 +268,192 @@ class TestParallelImportBandEdges(unittest.TestCase):
                 self.assertEqual(parallel, sequential)
 
 
+class TestParallelImportRejectedFilesKeepOrder(unittest.TestCase):
+    """Banded import applies ``None`` prepares in submission order too.
+
+    Every pooled-import shape above stores only successful prepares,
+    so a consumer that counted a rejected (empty ``None``) result as a
+    window slot still awaiting its row -- or dropped the counter
+    increment when the ready prefix advanced past it -- would pass
+    them all while misreporting ``skipped`` (and, on a refill fault,
+    starving the window behind the rejected slot).  Files are
+    interleaved good / empty / non-UTF-8 so a rejected slot sits at
+    the head, middle and tail of the submission order and at the
+    head of a refill window; completions arrive newest-first on
+    every ``wait`` (the deterministic fake of the sibling tests), so
+    a reject that completes early must still be consumed only in
+    submission order.  The pooled database must equal the
+    one-thread ``--jobs 0`` bytes (names, code, MinHash) and both runs
+    must report the same ``skipped`` count, and the fake records
+    every submission exactly once -- a sequential fallback leaves
+    the recording empty and compares the one-thread code with
+    itself.  Runs on every runner via the fake pool: no ``spawn``
+    semaphore is needed, and no real pool is refused first, because
+    the rejected-slot consumption is production loop logic either
+    way (the real-pool shapes above cover the spawn itself).
+    """
+
+    def test_parallel_import_rejected_files_match_sequential(self) -> None:
+        import inspect
+        from collections.abc import Callable, Collection
+        from concurrent.futures import FIRST_COMPLETED, Future
+        from typing import Self
+
+        from sqlmodel import Session as _Session
+        from sqlmodel import create_engine as _create_engine
+        from sqlmodel import text as _text
+
+        from resembl.cli import import_cmd
+
+        # Sorted file order is the submission order: s00 good, s01
+        # empty (prepare -> None), s02 good, s03 non-UTF-8 bytes
+        # (read -> None), s04 good, s05 empty.  ``num_imported`` counts
+        # added rows (3), ``skipped`` counts the three rejects.
+        shapes: list[tuple[str, bytes]] = [
+            ("s00.asm", b"MOV EAX, 0\nNOP\nRET\n"),
+            ("s01.asm", b""),
+            ("s02.asm", b"MOV EAX, 2\nNOP\nRET\n"),
+            ("s03.asm", b"MOV EAX, \xff\xfe\nRET\n"),
+            ("s04.asm", b"MOV EAX, 4\nNOP\nRET\n"),
+            ("s05.asm", b""),
+        ]
+
+        class _ReversedCompletionPool:
+            """Holds work pending; ``wait_latest`` finishes the newest first."""
+
+            def __init__(self) -> None:
+                self.pending: list[
+                    tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
+                ] = []
+                self.submitted: list[tuple[str, int, int]] = []
+
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(
+                self, fn: Callable[[tuple[str, int, int]], object], arg: tuple[str, int, int]
+            ) -> Future:
+                future: Future = Future()
+                self.pending.append((future, fn, arg))
+                self.submitted.append(arg)
+                return future
+
+        pools: list[_ReversedCompletionPool] = []
+        finished: list[str] = []
+
+        def make_pool(*_args: object, **_kwargs: object) -> _ReversedCompletionPool:
+            pools.append(_ReversedCompletionPool())
+            return pools[-1]
+
+        def wait_latest(
+            futures: Collection[Future], return_when: str
+        ) -> tuple[set[Future], set[Future]]:
+            self.assertEqual(return_when, FIRST_COMPLETED)
+            self.assertEqual(len(pools), 1)
+            waiting = [entry for entry in pools[0].pending if entry[0] in futures]
+            future, fn, arg = [entry for entry in waiting if not entry[0].done()][-1]
+            future.set_result(fn(arg))
+            finished.append(os.path.basename(arg[0]))
+            done = {entry[0] for entry in waiting if entry[0].done()}
+            return done, {entry[0] for entry in waiting} - done
+
+        def snapshot(db_path: str) -> list[tuple[tuple[str, ...], str, bytes]]:
+            engine = _create_engine(f"sqlite:///{db_path}")
+            try:
+                with _Session(engine) as session:
+                    rows = _Session.execute(
+                        session,
+                        _text("SELECT names, code, minhash FROM snippet ORDER BY rowid"),
+                    ).all()
+            finally:
+                engine.dispose()
+            return [(tuple(json.loads(r[0])), r[1], bytes(r[2])) for r in rows]
+
+        def run_import(db_path: str, jobs: int, *, parallel: bool, src_dir: Path) -> dict:
+            env = {"DATABASE_URL": f"sqlite:///{db_path}"}
+            args = [
+                "--format",
+                "json",
+                "import",
+                "--force",
+                "--jobs",
+                str(jobs),
+                str(src_dir),
+            ]
+            patches: list = [
+                patch.object(database, "_engine", None),
+                patch.object(cli, "state", cli.State()),
+                patch.object(cli, "_active_session", None),
+            ]
+            if parallel:
+                patches.extend(
+                    [
+                        patch.object(cli, "ProcessPoolExecutor", make_pool),
+                        patch.object(cli, "wait", wait_latest),
+                    ]
+                )
+            for patcher in patches:
+                patcher.start()
+            try:
+                result = Context().run(
+                    CliRunner().invoke,
+                    cast("Command", _CLI_COMMAND),
+                    args,
+                    env=env,
+                    catch_exceptions=False,
+                )
+            finally:
+                cli._close_active_session()
+                if database._engine is not None:
+                    database._engine.dispose()
+                for patcher in reversed(patches):
+                    patcher.stop()
+            self.assertEqual(result.exit_code, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["num_imported"], 3)
+            # The ``None`` prepares are counted, not dropped: a pooled
+            # consumer that skipped the reject increment on an
+            # early-finishing slot reports fewer than three here.
+            self.assertEqual(payload["skipped"], 3)
+            return payload
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            for name, body in shapes:
+                (src / name).write_bytes(body)
+
+            # Pin that the pooled run really exchanges through the
+            # production pool loop (submit / wait / consume), not
+            # the in-process sequential prepare.
+            self.assertIn("ProcessPoolExecutor", inspect.getsource(import_cmd))
+
+            seq_db = os.path.join(tmp, "seq.db")
+            run_import(seq_db, 0, parallel=False, src_dir=src)
+            expected = snapshot(seq_db)
+            self.assertEqual(
+                [names for names, _code, _blob in expected],
+                [("s00",), ("s02",), ("s04",)],
+            )
+
+            par_db = os.path.join(tmp, "par.db")
+            run_import(par_db, 4, parallel=True, src_dir=src)
+            self.assertEqual(len(pools), 1)
+            # Every job exactly once, in submission order, and the
+            # completions really did arrive newest-first (else the
+            # byte comparison never exercised out-of-order delivery
+            # of the rejected slots).
+            submitted_names = [os.path.basename(arg[0]) for arg in pools[0].submitted]
+            self.assertEqual(submitted_names, [name for name, _body in shapes])
+            self.assertEqual(len(finished), len(shapes))
+            self.assertEqual(finished[0], "s05.asm")
+            self.assertNotEqual(finished, sorted(finished))
+            self.assertEqual(snapshot(par_db), expected)
+
+
 class TestParallelImportAliasOrderAcrossFlush(unittest.TestCase):
     """Banded import keeps alias-merge order across the flush boundary.
 
