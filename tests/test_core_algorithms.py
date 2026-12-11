@@ -2221,6 +2221,18 @@ class TestOptimalParamLaneWinner(unittest.TestCase):
         weight_list = weights.tolist()
 
         def scalar_best(threshold: float, num_perm: int, w_fp: float, w_fn: float):
+            # Mirror production's weight normalization: dividing both
+            # weights by their maximum is scale-invariant for the argmin
+            # and keeps subnormal weights (5e-324) from underflowing
+            # every candidate error to 0.0, which would collapse the
+            # search to the first candidate (1, 1) regardless of terms.
+            weight_scale = max(w_fp, w_fn)
+            if weight_scale > 0.0:
+                w_fp = w_fp / weight_scale
+                w_fn = w_fn / weight_scale
+            else:
+                w_fp = 0.0
+                w_fn = 0.0
             s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list]
             s_neg_list = [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
             fp_factor = [weight * (threshold / 2.0) for weight in weight_list]
@@ -2260,6 +2272,12 @@ class TestOptimalParamLaneWinner(unittest.TestCase):
             (0.37, 32, 0.9, 0.1),
             (0.8, 16, 1.0, 0.0),
             (0.5, 128, 0.0, 0.0),
+            # Subnormal weights: raw ``fsum * 5e-324`` underflows every
+            # error to 0.0 and the unnormalized oracle returns (1, 1),
+            # while production's normalization finds the true argmin.
+            (0.5, 128, 5e-324, 5e-324),
+            (0.5, 128, 5e-324, 0.0),
+            (0.5, 128, 0.0, 5e-324),
         )
         judged = 0
         for threshold, num_perm, w_fp, w_fn in cases:
@@ -2269,10 +2287,13 @@ class TestOptimalParamLaneWinner(unittest.TestCase):
                     optimal_param(threshold, num_perm, w_fp, w_fn),
                     scalar_best(threshold, num_perm, w_fp, w_fn),
                 )
-        self.assertEqual(judged, 7, f"judged {judged} optimal-param cases, want 7")
+        self.assertEqual(judged, 10, f"judged {judged} optimal-param cases, want 10")
         self.assertEqual(optimal_param(0.1406, 128, 0.5, 0.5), (59, 2))
         self.assertEqual(optimal_param(0.1406009, 128, 0.5, 0.5), (58, 2))
         self.assertEqual(optimal_param(0.5, 128, 0.0, 0.0), (1, 1))
+        # Normalized subnormal search: equal subnormal weights keep the
+        # equal-weight winner, not the (1, 1) collapsed tie.
+        self.assertEqual(optimal_param(0.5, 128, 5e-324, 5e-324), (25, 5))
         self.assertNotEqual(
             scalar_best(0.37, 32, 0.9, 0.1),
             scalar_best(0.37, 32, 0.1, 0.9),
