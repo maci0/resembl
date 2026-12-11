@@ -188,11 +188,15 @@ class TestSchemaPortability(unittest.TestCase):
 
         from resembl.models import Collection, LSHBucket, Snippet, SnippetVersion
 
-        # Double-checked locking: the fast-path read takes the same
-        # lock that publishes ``_DDL_CACHE`` below (and in
-        # ``_index_ddl``). An unlocked read races that publication on
-        # a free-threaded build and can observe the class attribute
-        # mid-store, so the whole check-then-build runs under the lock.
+        # One lock hold covers both caches: the dialect/table snapshot
+        # publication and the per-dialect text lookup/build are one
+        # check-then-build, so a second acquire per call (the old
+        # shape) paid a lock round-trip on every test per dialect for
+        # state that cannot change between the two holds. The fast
+        # path takes this same lock on every call -- an unlocked read
+        # races the publication on a free-threaded build and can
+        # observe the class attribute mid-store -- so correctness is
+        # unchanged, only the redundant re-acquire is gone.
         with type(self)._DDL_CACHE_LOCK:
             cached = type(self)._DDL_CACHE
             if cached is None:
@@ -207,11 +211,6 @@ class TestSchemaPortability(unittest.TestCase):
                 )
                 cached = (dialects, tables)
                 type(self)._DDL_CACHE = cached
-        assert cached is not None  # populated above
-        # The text cache is checked under the same lock that built the
-        # dialect/table snapshot, so a concurrent first build cannot
-        # publish a half-filled entry another thread then reads.
-        with type(self)._DDL_CACHE_LOCK:
             text = type(self)._DDL_TEXT_CACHE.get(dialect)
             if text is None:
                 dialects, tables = cached

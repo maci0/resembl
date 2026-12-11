@@ -67,7 +67,7 @@ var (
 // on the handler's goroutine, outside any recorder lock, so a
 // recorder-side merge that iterates the live map at
 // Write/WriteHeader/Flush races those writes (go test -race:
-// concurrent map iteration and mapassign in mergeLiveLocked).
+// concurrent map iteration and mapassign in snapLiveLocked).
 // The recorder therefore never iterates live while ServeHTTP
 // runs. Instead it snaps live -- a header.Clone() copied under mu
 // -- exactly once, at the first final-status latch (WriteHeader
@@ -172,13 +172,6 @@ func (r *response) snapLiveLocked() {
 	// latch for a map nothing writes into.
 	r.live = nil
 }
-
-// mergeLiveLocked is kept for the seal path naming: a
-// never-latching handler's headers were never published, so seal
-// folds them in with the same one snapshot. All latch paths call
-// snapLiveLocked directly; this alias exists only so the seal
-// call site reads as the publish step it is.
-func (r *response) mergeLiveLocked() { r.snapLiveLocked() }
 
 // Flush implements http.Flusher as a no-op so a handler that probes
 // `w.(http.Flusher)` and flushes (retry loops, streaming helpers)
@@ -397,9 +390,23 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// unlocked reads here were the one access outside the lock
 		// guarding the fields (safe only by the no-concurrent-reader
 		// accident of the pre-dispatch window). One locked snapshot
-		// keeps every field access under the same lock.
+		// keeps every field access under the same lock, and the
+		// refill below happens in that same hold: splitting snapshot
+		// and refill into two holds paid a second lock pair per
+		// encoded invocation for state no concurrent reader can
+		// observe mid-drain (ServeHTTP has not run).
 		br.mu.Lock()
 		brErr, brN := br.err, br.n
+		if derr == nil && brErr == nil && brN <= maxBody {
+			// Serve the checked bytes through the same reader type
+			// the handler already holds (req.Body wraps bodyReader):
+			// refill it with a fresh decoder-free source over buf, so
+			// no second decode runs and the request metadata is
+			// untouched.
+			br.dec = bytes.NewReader(buf.Bytes())
+			br.n = 0
+			br.err = nil
+		}
 		br.mu.Unlock()
 		if derr != nil || brErr != nil {
 			return bad(http.StatusBadRequest)
@@ -407,18 +414,6 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		if brN > maxBody {
 			return bad(http.StatusRequestEntityTooLarge)
 		}
-		// Serve the checked bytes through the same reader type the
-		// handler already holds (req.Body wraps bodyReader): refill
-		// it with a fresh decoder-free source over buf, so no second
-		// decode runs and the request metadata is untouched. No
-		// concurrent reader exists yet (ServeHTTP has not run), but
-		// the refill takes mu so every field write stays under the
-		// same lock Read holds.
-		br.mu.Lock()
-		br.dec = bytes.NewReader(buf.Bytes())
-		br.n = 0
-		br.err = nil
-		br.mu.Unlock()
 	} else if req.Body != nil {
 		// Plain branch: NewRequest wrapped the event string reader
 		// directly, whose Read offset is not safe for concurrent
@@ -538,7 +533,9 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	w.mu.Lock()
 	w.sealed = true
 	if !w.wroteHeader {
-		w.mergeLiveLocked()
+		// Never-latching handler: seal folds its headers in with
+		// the same one snapshot latch paths take.
+		w.snapLiveLocked()
 		w.wroteHeader = true
 		w.status = http.StatusOK
 	} else {
