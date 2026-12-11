@@ -188,10 +188,13 @@ class TestDeclaredEffects(BaseCLITest):
         document = json.loads(schema_result.stdout)
         read_only = [c["name"] for c in document["commands"] if c["effects"] == "read_only"]
         self.assertEqual(sorted(read_only), sorted(arguments))
+        # No index and no stamp: a command that builds one writes. Clean
+        # once before the loop (each read-only command is asserted to write
+        # nothing, so the state stays clean); cleaning per command re-ran a
+        # VACUUM over the whole file 14 times for an identical state.
+        self.assertEqual(self.run_command("clean --force").returncode, 0)
         for name in read_only:
             with self.subTest(command=name):
-                # No index and no stamp: a command that builds one writes.
-                self.assertEqual(self.run_command("clean --force").returncode, 0)
                 before = self._dump()
                 result = self.run_command(f"{name} {arguments[name]}")
                 self.assertEqual(result.returncode, 0, result.stderr)
