@@ -1440,6 +1440,10 @@ def _hybrid_upper_bound(jaccard: float, jaccard_weight: float) -> float:
     ranking loop validates the weight once before the loop and feeds
     jaccards that are counts divided by ``num_perm`` (always in range).
     """
+    # The perfect-match snap mirrors ``score_hybrid``: at ``jaccard == 1``
+    # this bound is the score of a lev=100 candidate, exactly 100.
+    if jaccard == 1:
+        return 100.0
     result = (jaccard * 100 * jaccard_weight) + (100.0 * (1 - jaccard_weight))
     return min(100.0, max(0.0, result))
 
@@ -1605,10 +1609,20 @@ def snippet_find_matches(
             # in range by construction (jaccard is a count over
             # ``num_permutations``; ``fuzz.ratio`` returns [0, 100]), so the
             # per-candidate re-validation bought nothing on this loop.
-            hybrid = min(
-                100.0,
-                max(0.0, (jaccard * 100 * jaccard_weight) + (levenshtein * (1 - jaccard_weight))),
-            )
+            # The endpoint snap mirrors ``score_hybrid`` (perfect match
+            # exactly 100, zero match exactly 0); see there.
+            if jaccard == 1 and levenshtein == 100:
+                hybrid = 100.0
+            elif jaccard == 0 and levenshtein == 0:
+                hybrid = 0.0
+            else:
+                hybrid = min(
+                    100.0,
+                    max(
+                        0.0,
+                        (jaccard * 100 * jaccard_weight) + (levenshtein * (1 - jaccard_weight)),
+                    ),
+                )
             # The negated index makes the heap root the *worst* entry under
             # the final ranking (descending hybrid, ascending index): among
             # candidates tied at the lowest score, the largest index is the

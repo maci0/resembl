@@ -819,7 +819,17 @@ def score_hybrid(jaccard: float, levenshtein: float, jaccard_weight: float = 0.4
     # Clamp to the documented [0, 100] range: at the perfect-match corner
     # the two terms can sum a hair past 100 in binary floating point
     # (w=0.0004: 100.00000000000001), which the JSON API, the CLI table and
-    # the early-exit bound all promise never happens.
+    # the early-exit bound all promise never happens.  The clamp alone
+    # cannot lift the symmetric miss a hair *under* (w=0.00011:
+    # ``100*w + 100*(1-w)`` is 99.99999999999999, one ulp short), so the
+    # exact endpoints snap: a perfect match (both inputs at their maxima,
+    # any weight) is exactly the documented 100, and a zero match is
+    # exactly 0.  ``-0.0`` compares equal to ``0.0`` here, so the snap
+    # also keeps the signed-zero result positive.
+    if jaccard == 1 and levenshtein == 100:
+        return 100.0
+    if jaccard == 0 and levenshtein == 0:
+        return 0.0
     result = (jaccard * 100 * jaccard_weight) + (levenshtein * (1 - jaccard_weight))
     return min(100.0, max(0.0, result))
 

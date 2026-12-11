@@ -1653,6 +1653,78 @@ def test_numeric_parsers_refuse_non_decimal_spellings() -> None:
         except BadRequestError:
             continue
         raise AssertionError(f"count spelling {bad!r} must be a clean 400")
+    # A digit run past ``sys.get_int_max_str_digits`` (4300) raises
+    # ``ValueError`` from ``int()`` itself, not ``BadRequestError``:
+    # ``/band-keys`` catches only the latter, so a 5000-digit ``bands``
+    # answered 500 where every other bad count answers 400.
+    for bad in ("9" * 5000, "-" + "9" * 5000):
+        try:
+            _as_int(bad, "x")
+        except BadRequestError:
+            continue
+        raise AssertionError(f"oversized count spelling must be a clean 400, got {bad[:12]!r}...")
+
+
+def test_hybrid_score_endpoints_snap_exactly() -> None:
+    """A perfect or zero match scores exactly its documented endpoint.
+
+    Pre-fix ``score_hybrid(1.0, 100.0, w)`` is ``100*w + 100*(1-w)`` in
+    binary float: the clamp lifts the overshoot (w=0.0004) but not the
+    undershoot (w=0.00011: 99.99999999999999, one ulp short; 246 of the
+    10001 weights ``i/10000`` miss), so a perfect match shipped below
+    100 beside the promised ``[0, 100]`` ceiling and the replicated
+    bound arithmetic in ``core`` ranked against a different value.
+    Genuine interior scores beside the snap must stay bit-identical to
+    the weighted sum (48.0 at the defaults), so only the endpoints move.
+    """
+    import struct
+
+    from resembl.core import _hybrid_upper_bound
+    from resembl.scoring import score_hybrid
+
+    for index in range(10001):
+        weight = index / 10000
+        assert (
+            score_hybrid(1.0, 100.0, weight) == 100.0
+        ), f"perfect match at weight {weight} must score exactly 100"
+        assert (
+            _hybrid_upper_bound(1.0, weight) == 100.0
+        ), f"upper bound at weight {weight} must stay bit-identical to score_hybrid"
+    assert score_hybrid(1.0, 100.0, 0.00011) == 100.0, "the one-ulp undershoot must snap"
+    assert score_hybrid(1, 100, 0) == 100.0, "integer endpoints must snap"
+    assert score_hybrid(0.0, 0.0, 0.00011) == 0.0, "zero match must score exactly 0"
+    assert struct.pack(">d", score_hybrid(-0.0, -0.0, 0.4)) == struct.pack(
+        ">d", 0.0
+    ), "signed-zero inputs must not ship a -0.0 score"
+    assert score_hybrid(0.9, 20.0) == 48.0, "genuine interior score must stay exact"
+    assert score_hybrid(0.6, 80.0, 0.5) == 70.0, "genuine interior score must stay exact"
+
+
+def test_content_length_parse_refuses_only_unusable_lengths() -> None:
+    """Zero-padded lengths parse; unbounded digit runs refuse cleanly.
+
+    Pre-fix ``int()`` refused any digit run past
+    ``sys.get_int_max_str_digits`` (4300) with ``ValueError``, so a
+    zero-padded header (5001 chars naming length 5) was ruled
+    malformed and its connection closed over padding, not over size.
+    A genuine 5000-digit run names a length over every body cap and
+    must still refuse as ``ValueError`` (the callers' malformed/close
+    path), never materialize, and genuine lengths beside the refusals
+    must stay exact.
+    """
+    from resembl.server import _content_length_parse
+
+    assert _content_length_parse("0005") == 5, "genuine zero-padded length must parse"
+    assert (
+        _content_length_parse("0" * 5000 + "5") == 5
+    ), "length padded past the digit limit must parse by value"
+    assert _content_length_parse(" 42\t") == 42, "genuine padded length must parse"
+    for bad in ("9" * 5000, "18446744073709551616", "-1", "", "1_0"):
+        try:
+            _content_length_parse(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"unusable length {bad[:12]!r} must be refused as ValueError")
 
 
 def test_serve_port_file_out_of_range_reads_as_no_server() -> None:
@@ -1737,6 +1809,8 @@ _CHECKS = (
     test_stored_counts_are_never_truncated_to_identity,
     test_serve_port_file_out_of_range_reads_as_no_server,
     test_numeric_parsers_refuse_non_decimal_spellings,
+    test_hybrid_score_endpoints_snap_exactly,
+    test_content_length_parse_refuses_only_unusable_lengths,
 )
 
 
