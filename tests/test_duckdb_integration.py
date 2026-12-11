@@ -348,6 +348,92 @@ class TestDuckDBIntegration(unittest.TestCase):
         sequential = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
         self.assertEqual(sequential, stored)
 
+    def test_parallel_reindex_fewer_rows_than_bands(self):
+        """Odd shape: fewer rows than bands must still pool and match bytes.
+
+        6 rows at ``batch_size=5, jobs=4`` is two short batches with
+        more pool slots than bands (pool engages only above
+        batch_size) -- the shape the 31-row test cannot reach: spare
+        workers and a 1-row tail. Stale blobs make an unwritten row
+        visible; the counting executor proves both bands submitted.
+        """
+        import json as _json
+        from concurrent.futures import Future
+        from typing import Self
+        from unittest.mock import patch
+
+        from sqlalchemy.orm import Session as _OrmSession
+        from sqlmodel import select as _select
+        from sqlmodel import text as _text
+
+        from resembl.core import code_create_minhash, db_reindex, snippet_prepare
+        from resembl.models import Snippet as _Snippet
+        from resembl.models import minhash_pack
+
+        codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(6)]
+        prepared = [p for p in (snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)) if p]
+        self.assertEqual(len(prepared), 6)
+        rows = [
+            {
+                "checksum": cs,
+                "names": _json.dumps([name]),
+                "code": code,
+                "minhash": minhash_pack(code_create_minhash(code + "\nNOP")),
+                "tags": "[]",
+                "collection": None,
+            }
+            for cs, name, code, _mh in prepared
+        ]
+        _OrmSession.execute(
+            self.session,
+            _text(
+                "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+                "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+            ),
+            rows,
+        )
+        self.session.commit()
+        expected = {cs: mh for cs, _n, _code, mh in prepared}
+        submitted: list[tuple[str, ...]] = []
+
+        class _CountingExecutor:
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(self, fn, arg):
+                submitted.append(tuple(arg[0]))
+                future: Future = Future()
+                future.set_result(fn(arg))
+                return future
+
+        def make_pool(*_args: object, **_kwargs: object) -> _CountingExecutor:
+            return _CountingExecutor()
+
+        with patch("concurrent.futures.ProcessPoolExecutor", make_pool):
+            result = db_reindex(self.session, ngram_size=3, batch_size=5, jobs=4)
+        self.assertEqual(len(submitted), 2, "parallel path must submit both short bands")
+        self.assertEqual(
+            [len(band) for band in submitted],
+            [5, 1],
+            "parallel path submitted band sizes differ from batch_size=5 over 6 rows",
+        )
+        flat_submitted = [code for band in submitted for code in band]
+        self.assertEqual(
+            sorted(flat_submitted), sorted(codes), "parallel path bands do not cover every row once"
+        )
+        self.assertEqual(len(flat_submitted), len(set(flat_submitted)), "a row ran in two bands")
+        self.assertEqual(result["num_reindexed"], 6)
+        self.session.expire_all()
+        stored = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
+        self.assertEqual(stored, expected)
+        db_reindex(self.session, ngram_size=3, batch_size=5, jobs=1)
+        self.session.expire_all()
+        sequential = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
+        self.assertEqual(sequential, stored)
+
     def test_literal_builder_roundtrips_arbitrary_text(self):
         """Randomized round-trip through the DuckDB SQL literal builder.
 

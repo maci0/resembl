@@ -1,14 +1,17 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -325,5 +328,90 @@ func TestBatchOnPinnedEngineUsesPinnedPath(t *testing.T) {
 	handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d, want 503 (engine unreachable)", recorder.Code)
+	}
+}
+
+// TestPinnedBatchFanOutSpansWavesInQueryOrder pins the banded fan-out
+// across a wave boundary: more queries than maxBatchFanOut must come
+// back exactly once, in query order, byte-for-byte, with every job
+// dispatched exactly once. The single-wave tests (3 queries) cannot
+// see a wave-index fault (wave[i] instead of wave[i-start], a second
+// wave overwriting the first, an off-by-one end) because one wave
+// makes start always 0; 2*maxBatchFanOut+1 queries force three waves
+// (full, full, short tail) so a boundary fault changes the bytes.
+// Distinct echo payloads keep a reordered, duplicated or dropped
+// entry visible; expected bytes are built independently of FindBatch.
+func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	const n = 2*maxBatchFanOut + 1
+	queries := make([]string, n)
+	for i := range queries {
+		queries[i] = fmt.Sprintf("q%02d", i)
+	}
+	var calls atomic.Int64
+	var perQueryMu sync.Mutex
+	perQuery := make(map[string]int)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		perQueryMu.Lock()
+		perQuery[body.Query]++
+		perQueryMu.Unlock()
+		quoted, _ := json.Marshal(body.Query)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	rawQueries, err := json.Marshal(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := make([]json.RawMessage, 0, len(queries))
+	for _, q := range queries {
+		quoted, mErr := json.Marshal(q)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entry, mErr := json.Marshal(map[string]json.RawMessage{"echo": quoted, "query": quoted})
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entries = append(entries, entry)
+	}
+	want, err := json.Marshal(map[string]any{"results": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("multi-wave batch bytes differ (wave boundary reorder/drop/duplicate):\n got %s\nwant %s", got, want)
+	}
+	if gotCalls := calls.Load(); gotCalls != int64(n) {
+		t.Fatalf("backend calls = %d, want %d (every job exactly once)", gotCalls, n)
+	}
+	perQueryMu.Lock()
+	defer perQueryMu.Unlock()
+	if len(perQuery) != n {
+		t.Fatalf("distinct queries dispatched %d, want %d", len(perQuery), n)
+	}
+	for _, q := range queries {
+		if perQuery[q] != 1 {
+			t.Fatalf("query %q dispatched %d times, want exactly once", q, perQuery[q])
+		}
 	}
 }
