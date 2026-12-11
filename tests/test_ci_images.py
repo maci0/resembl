@@ -77,8 +77,14 @@ _WIDE_LEVEL_RE = re.compile(
     # assignment (``GOEXPERIMENT= GOFLAGS=... go build``): a shell ``=``
     # form carries its value attached, so whitespace after ``=`` fires
     # only in the spaced Makefile form (``GOEXPERIMENT = simd``) and the
-    # YAML ``:`` form (``GOEXPERIMENT: simd``).
+    # YAML ``:`` form (``GOEXPERIMENT: simd``). The no-space-before-``=``
+    # spaced-value spelling (``GOEXPERIMENT= simd``) takes the same
+    # next-word value in a Makefile variable, so it fires too -- with a
+    # negative lookahead for a following assignment word
+    # (``GOEXPERIMENT= GOFLAGS=...`` is still the shipped empty pin,
+    # the next word being a separate assignment, not the value).
     r"|GOEXPERIMENT(?:[ \t]*:=[ \t]*|[ \t]*:[ \t]*|[ \t]+=[ \t]*"
+    r"|[ \t]*=[ \t]+(?![A-Za-z_][\w]*=)"
     r"|=(?=[\"']?[\w,]))[\"']?[\w,]"
     # An indirect level (``GOAMD64=${GOAMD64:-v3}``, ``GOAMD64=$(cat
     # level.txt)``, a backtick command substitution, or a workflow
@@ -86,7 +92,14 @@ _WIDE_LEVEL_RE = re.compile(
     # build time, so no literal ``v<N>`` arm can judge it: the shipped
     # pins below are literal, and any indirect spelling is a reviewed
     # change arriving with its own literal pin, never a drive-by.
-    r"|(?:GOAMD64|GOARM64|GOEXPERIMENT)\s*[:=]=?\s*[\"']?(?:\$\{|\$\(|`|\$\{\{)"
+    # A bare ``$NAME`` (``GOAMD64=$LEVEL``) names its value at build
+    # time in the same way, one spelling shorter than ``${...}``:
+    # the ``$`` followed by a name character fires, while a
+    # Makefile-escaped ``$${...}`` (the second ``$`` starts the
+    # expansion make performs, and the guard lines reading
+    # ``${GOAMD64:-}`` carry no ``KEY=`` assignment before it) and
+    # the shipped literal pins never match.
+    r"|(?:GOAMD64|GOARM64|GOEXPERIMENT)\s*[:=]=?\s*[\"']?(?:\$\{|\$\(|`|\$\{\{|\$[A-Za-z_])"
     # ``-march=native`` / ``-march = native`` / ``target-cpu=native``
     # and any non-baseline ``-march=x86-64-v<N>`` (N>1): ``\s*=\s*``
     # covers the spaced compiler-flag spellings a Makefile variable or
@@ -513,8 +526,14 @@ class CiImagePinTests(unittest.TestCase):
                 # Makefile's own prose names the refused ambient levels
                 # (``go env -w GOAMD64=v3``) in comments, and a raw scan
                 # failed on that prose instead of on a build spelling.
-                # Strip only lines whose first non-space char is ``#``;
-                # trailing comments and every code spelling still scan.
+                # Strip only lines whose first non-space char is ``#``
+                # (a Makefile recipe comment ``@# ...`` is the same
+                # prose line with the silent-execute ``@`` in front --
+                # the recipe echo of it names the shipped pins in
+                # prose, ``GOEXPERIMENT= pin the...``, which the
+                # spaced-value arm above would otherwise read as a
+                # widening assignment); trailing comments and every
+                # code spelling still scan.
                 # Search per line: wide_level has no multiline construct
                 # spanning lines (no ``^``/``$`` anchors, no ``.``), so the
                 # join-then-search verdict is identical per line. Lines
@@ -527,7 +546,7 @@ class CiImagePinTests(unittest.TestCase):
                     (
                         match
                         for line in _cached_lines(scan_paths[name])
-                        if not line.lstrip().startswith("#")
+                        if not line.lstrip().startswith(("#", "@#"))
                         if (match := wide_level.search(line))
                     ),
                     None,
@@ -595,6 +614,28 @@ class CiImagePinTests(unittest.TestCase):
             "GOAMD64=`cat level.txt`\n",
             "GOAMD64: ${{ vars.GOAMD64 }}\n",
             "GOEXPERIMENT=${GOEXPERIMENT:-simd}\n",
+            # A bare ``$NAME`` indirect spelling names no literal
+            # level either: ``GOAMD64=$LEVEL`` in a workflow step env
+            # or Makefile recipe takes the ambient value at build
+            # time, so the ``v<N>`` arm cannot judge it and the
+            # literal pins below are the only guard -- the same
+            # hole the ``${...}`` arm above closes, one spelling
+            # shorter. A bare ``$v3`` is a literal flag value in the
+            # file, named here so the arm fires on the ``$`` itself,
+            # not on a digit the ``v<N>`` arm might claim.
+            "GOAMD64=$GOAMD64\n",
+            "GOAMD64=$LEVEL\n",
+            "GOARM64=$ARM_LEVEL\n",
+            "GOEXPERIMENT=$GOEXPERIMENT\n",
+            "GOAMD64=$v3\n",
+            # Spaced ``=`` with the value in the next word: the
+            # attached ``=(?=[\w,])`` arm needs the value touching
+            # ``=`` to fire, so ``GOEXPERIMENT= simd`` (no space
+            # before ``=``, value in the next word) passed as the
+            # shipped empty pin while a spaced-Makefile reader
+            # still takes ``simd`` as the value.
+            "GOEXPERIMENT= simd\n",
+            "GOEXPERIMENT=\tsimd\n",
         ):
             stripped_widened = widened.strip()
             with self.subTest(widened=stripped_widened):

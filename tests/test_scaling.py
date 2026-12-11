@@ -1451,6 +1451,52 @@ class TestWorkerCount(unittest.TestCase):
         self.assertEqual(adaptive_worker_count(10_000, 0), 1)
         self.assertEqual(adaptive_worker_count(0, 8), 1)
 
+    def test_adaptive_worker_count_threshold_and_unusable_inputs(self):
+        """Bands earn a second worker only at the documented work size.
+
+        ``adaptive_worker_count`` is the minimum-work threshold every
+        pooled form (``db_reindex``, the import pool) sizes from: one
+        worker per ~100 items, capped at the affinity CPU count. The
+        cap asserts above cannot see a threshold fault: a divisor
+        regressed to ``// 1000`` still caps 10_000 items at 3 CPUs,
+        and a divisor of ``// 10`` still floors 0 items at 1 -- both
+        pass while a 300-item job spawns a full pool it cannot repay
+        (or stays single-process at 500 items). Pin the threshold
+        itself: 99 items stay single-process, 100 earn the second
+        band, each further 100 earns one more, and the CPU cap still
+        binds above the threshold. A negative count on either side
+        floors at 1 band rather than handing a pool a zero/negative
+        size, and a non-integer or bool count -- unusable readings
+        the docstring refuses -- decides single-process (1) as an
+        ``int``, never a float band count a pool would reject with
+        a bare type error instead of the documented fallback.
+        """
+        from resembl.core import adaptive_worker_count
+
+        for num_items, cpu_count, want in (
+            (99, 8, 1),
+            (100, 8, 2),
+            (199, 8, 2),
+            (200, 8, 3),
+            (250, 2, 2),
+            (-1, 8, 1),
+            (100, -1, 1),
+        ):
+            with self.subTest(num_items=num_items, cpu_count=cpu_count):
+                got = adaptive_worker_count(num_items, cpu_count)
+                self.assertEqual(got, want)
+                self.assertIsInstance(got, int)
+        # Wrong-type readings (float/bool on either side) decide a
+        # single band as an int, per the docstring refusal -- a
+        # float ``num_items // 100`` result would otherwise flow
+        # into the pool size typing promises is an int.
+        for num_items, cpu_count in ((250.9, 8), (250, 2.5), (True, 8), (250, True)):
+            with self.subTest(num_items=num_items, cpu_count=cpu_count):
+                # ty: ignore[invalid-argument-type]: wrong-type probes above
+                got = adaptive_worker_count(num_items, cpu_count)  # type: ignore[arg-type]
+                self.assertEqual(got, 1)
+                self.assertIsInstance(got, int)
+
 
 class TestExactMeanOracle(unittest.TestCase):
     """The vectorized mean oracle equals a scalar rational oracle.
