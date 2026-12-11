@@ -129,7 +129,19 @@ def _reset_engine():
     global _ENGINE, _ENGINE_PID  # pylint: disable=global-statement
     pid = os.getpid()
     if _ENGINE is None or pid != _ENGINE_PID:
-        _ENGINE = create_engine("sqlite:///:memory:")
+        # A ``StaticPool`` hands every session the one shared
+        # connection: the default singleton-thread pool gives each
+        # thread its own empty ``:memory:`` database (no tables --
+        # the ``no such table`` failure _CASE_LOCK cannot prevent,
+        # since pool affinity is per-thread).  Mirrors
+        # ``fuzz_snippet_names.py``.
+        from sqlalchemy.pool import StaticPool
+
+        _ENGINE = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
         SQLModel.metadata.create_all(_ENGINE)
         _ENGINE_PID = pid
     with Session(_ENGINE) as session:

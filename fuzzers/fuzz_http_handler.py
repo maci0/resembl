@@ -486,7 +486,6 @@ def _ensure_server() -> tuple[_FindServer, int]:
         _SERVER_THREAD = serve_thread
         _PORT = int(server.server_address[1])
         _PID = pid
-        atexit.register(_shutdown_server)
         return server, _PORT
 
 
@@ -497,15 +496,22 @@ def _shutdown_server() -> None:
     listener and no thread outlives its server.  ``shutdown`` must be
     called from a thread other than the serve thread; ``drain`` waits
     (bounded) for handler threads already answering, and ``join``
-    reaps the serve thread itself.  A forked child that never rebound
-    holds none of this state and exits without touching the parent's
-    server through its inherited copy alone.
+    reaps the serve thread itself.  A forked child that inherited
+    this server but never rebound drops its copy here without
+    calling ``shutdown`` (no serve thread survives the fork to
+    answer it) and exits without touching the parent's server.
     """
     global _SERVER, _SERVER_THREAD
     with _LOCK:
         server, thread = _SERVER, _SERVER_THREAD
         _SERVER, _SERVER_THREAD = None, None
-    if server is None:
+        # A forked child inherits ``_SERVER`` (and its atexit handler)
+        # but not the serve thread that sets the shutdown-complete
+        # event ``shutdown`` waits on, so calling it here blocks
+        # forever; the child's inherited copy is dropped, never shut
+        # down.  ``_PID`` still names the binding process.
+        inherited = server is not None and os.getpid() != _PID
+    if server is None or inherited:
         return
     try:
         server.shutdown()
@@ -521,6 +527,11 @@ def _shutdown_server() -> None:
         pass
     if thread is not None:
         thread.join(timeout=5.0)
+
+
+#: Registered once: registering per rebind would stack one handler per
+#: generation, each re-taking ``_LOCK`` at exit for no work.
+atexit.register(_shutdown_server)
 
 
 #: Pid of the process that has proved the fixed control (a forked child

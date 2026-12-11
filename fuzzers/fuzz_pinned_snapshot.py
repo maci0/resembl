@@ -182,10 +182,12 @@ def _build_rows(fdp: atheris.FuzzedDataProvider) -> list[tuple]:
                 _blob_value(fdp),
                 _nonempty_text_value(fdp),
                 # ``ck_snippet_collection_len`` caps collection at 128
-                # chars (the declared ``String(128)``); a longer draw
-                # would fail at INSERT -- a harness crash, not a digest
-                # verdict.  Truncate to the schema bound, keeping the
-                # fuzzed head.
+                # countable chars (the declared ``String(128)``); a longer
+                # draw would fail at INSERT -- a harness crash, not a
+                # digest verdict (the ``_code_value`` pattern).  Truncate
+                # to the schema bound, keeping the fuzzed head:
+                # ``_text_value`` already guarantees a non-empty countable
+                # head, and truncation keeps it.
                 _text_value(fdp)[:128] if fdp.ConsumeBool() else None,
             )
         )
