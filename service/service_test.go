@@ -341,6 +341,10 @@ func TestBatchOnPinnedEngineUsesPinnedPath(t *testing.T) {
 // (full, full, short tail) so a boundary fault changes the bytes.
 // Distinct echo payloads keep a reordered, duplicated or dropped
 // entry visible; expected bytes are built independently of FindBatch.
+// The handler also witnesses the wave bound: the first wave is held
+// blocked in the backend while the test observes whether any later
+// handler enters -- that entry proves an unbounded fan-out, which
+// byte/order equality alone passes.
 func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	pin := strings.Repeat("a", 64)
 	const n = 2*maxBatchFanOut + 1
@@ -349,6 +353,26 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 		queries[i] = fmt.Sprintf("q%02d", i)
 	}
 	var calls atomic.Int64
+	// Wave-bound witness. The first maxBatchFanOut handlers block
+	// until all of them have entered, then respond; a later handler
+	// entering while any of those is still blocked proves the
+	// dispatcher did not wait for its wave (unbounded fan-out).
+	// A correct dispatcher cannot enter a later handler early: it
+	// joins the wave before dispatching the next. A peak-in-flight
+	// counter cannot show this reliably -- at handler entry it also
+	// counts the previous wave's handlers that have responded but
+	// not yet returned, so it races around the bound either way.
+	var entered atomic.Int64
+	// firstWaveEntered fires when the first wave is fully entered;
+	// the test goroutine then holds it blocked until the dispatcher
+	// has had its chance to (incorrectly) dispatch more, records
+	// whether any later handler entered, and only then releases.
+	// The release lives in the test, not in a handler, so entrants
+	// cannot release each other before a later dispatch is seen.
+	firstWaveEntered := make(chan struct{})
+	releaseFirstWave := make(chan struct{})
+	var enteredOnce sync.Once
+	var maxEntered atomic.Int64
 	var perQueryMu sync.Mutex
 	perQuery := make(map[string]int)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -360,6 +384,25 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 			t.Errorf("decode: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		nth := entered.Add(1)
+		for {
+			seen := maxEntered.Load()
+			if nth <= seen || maxEntered.CompareAndSwap(seen, nth) {
+				break
+			}
+		}
+		if nth <= maxBatchFanOut {
+			if nth == maxBatchFanOut {
+				enteredOnce.Do(func() { close(firstWaveEntered) })
+			}
+			// Hold the first wave until the test releases it (or
+			// a timeout for GOMAXPROCS=1, where the wave can
+			// never be fully entered concurrently).
+			select {
+			case <-releaseFirstWave:
+			case <-time.After(2 * time.Second):
+			}
 		}
 		perQueryMu.Lock()
 		perQuery[body.Query]++
@@ -378,7 +421,39 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	// Run the batch in the background: the first wave blocks in the
+	// backend until released below, so FindBatch cannot return until
+	// then (a correct dispatcher), or returns having dispatched
+	// later waves early (an unbounded one).
+	type batchOutcome struct {
+		got []byte
+		err error
+	}
+	outcome := make(chan batchOutcome, 1)
+	go func() {
+		got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+		outcome <- batchOutcome{got, err}
+	}()
+	// Wait for the first wave to be fully entered, then give an
+	// unbounded dispatcher a bounded window to enter later handlers
+	// before releasing. On a correct dispatcher nothing further
+	// enters in the window and maxEntered stays at the bound.
+	select {
+	case <-firstWaveEntered:
+	case <-time.After(2 * time.Second):
+		// First wave never filled (e.g. GOMAXPROCS=1): release
+		// everything and let the byte/count checks judge.
+	}
+	time.Sleep(100 * time.Millisecond)
+	overlapPeak := maxEntered.Load()
+	close(releaseFirstWave)
+	var got []byte
+	select {
+	case res := <-outcome:
+		got, err = res.got, res.err
+	case <-time.After(10 * time.Second):
+		t.Fatal("FindBatch did not return after first wave released")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,6 +478,16 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	}
 	if gotCalls := calls.Load(); gotCalls != int64(n) {
 		t.Fatalf("backend calls = %d, want %d (every job exactly once)", gotCalls, n)
+	}
+	// The wave bound: while the first wave was held blocked, no
+	// later handler entered. An entered count below the bound would
+	// mean the witness never ran (handler unreachable behind an
+	// error path), so it fails rather than passing.
+	if entered.Load() != int64(n) {
+		t.Fatalf("backend handlers entered %d times, want %d (witness did not run)", entered.Load(), n)
+	}
+	if overlapPeak > maxBatchFanOut {
+		t.Fatalf("fan-out entered %d handlers while first wave blocked, exceeds wave bound %d", overlapPeak, maxBatchFanOut)
 	}
 	perQueryMu.Lock()
 	defer perQueryMu.Unlock()

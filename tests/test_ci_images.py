@@ -78,7 +78,8 @@ _WIDE_LEVEL_RE = re.compile(
     # form carries its value attached, so whitespace after ``=`` fires
     # only in the spaced Makefile form (``GOEXPERIMENT = simd``) and the
     # YAML ``:`` form (``GOEXPERIMENT: simd``).
-    r"|GOEXPERIMENT(?:[ \t]*:=[ \t]*|[ \t]*:[ \t]+|[ \t]+=[ \t]*|=(?=[\"']?[\w,]))[\"']?[\w,]"
+    r"|GOEXPERIMENT(?:[ \t]*:=[ \t]*|[ \t]*:[ \t]*|[ \t]+=[ \t]*"
+    r"|=(?=[\"']?[\w,]))[\"']?[\w,]"
     # ``-march=native`` / ``-march = native`` / ``target-cpu=native``
     # and any non-baseline ``-march=x86-64-v<N>`` (N>1): ``\s*=\s*``
     # covers the spaced compiler-flag spellings a Makefile variable or
@@ -376,6 +377,9 @@ class CiImagePinTests(unittest.TestCase):
             "GOEXPERIMENT=arenas\n",
             "GOEXPERIMENT:=simd\n",
             "GOEXPERIMENT = simd\n",
+            "export GOAMD64=v3\n",
+            'GOAMD64: "v3"\n',
+            "GOARM64: 'v9'\n",
             "-march=native\n",
             "-march = native\n",
             "target-cpu=native\n",

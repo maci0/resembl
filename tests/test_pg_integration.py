@@ -129,7 +129,19 @@ class TestPostgresIntegration(unittest.TestCase):
         from resembl.core import db_reindex, snippet_prepare
         from resembl.models import Snippet as _Snippet
 
-        codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(31)]
+        # Distinct fingerprints per row: a bare immediate normalizes
+        # away (one distinct blob for 31 rows), which would let a band
+        # scored against the wrong row pass by agreeing with itself.
+        # Vary the instruction tail per row, as the _lane_contract
+        # selftest fixture does.
+        codes = [
+            "\n".join(
+                [f"mov eax, {j % (i % 9 + 3)}" for j in range(20)]
+                + [f"op_{i % 13} reg{j}" for j in range(i % 17)]
+                + [f"extra_{i} eax"]
+            )
+            for i in range(31)
+        ]
         raw_prepared = [snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)]
         self.assertTrue(
             all(p is not None for p in raw_prepared),
@@ -139,6 +151,11 @@ class TestPostgresIntegration(unittest.TestCase):
         self.assertEqual(len(prepared), 31)
         self.assertEqual(
             len({p[0] for p in prepared}), 31, "duplicate checksum collapsed reindex cases"
+        )
+        self.assertEqual(
+            len({p[3] for p in prepared}),
+            31,
+            "distinctness: expected blobs collapsed; byte compare would be vacuous",
         )
         expected = {cs: mh for cs, _n, _code, mh in prepared}
 
@@ -259,7 +276,19 @@ class TestPostgresIntegration(unittest.TestCase):
         from resembl.core import db_reindex, snippet_prepare
         from resembl.models import Snippet as _Snippet
 
-        codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(31)]
+        # Distinct fingerprints per row: a bare immediate normalizes
+        # away (one distinct blob for 31 rows), which would let a band
+        # scored against the wrong row pass by agreeing with itself.
+        # Vary the instruction tail per row, as the _lane_contract
+        # selftest fixture does.
+        codes = [
+            "\n".join(
+                [f"mov eax, {j % (i % 9 + 3)}" for j in range(20)]
+                + [f"op_{i % 13} reg{j}" for j in range(i % 17)]
+                + [f"extra_{i} eax"]
+            )
+            for i in range(31)
+        ]
         # Same refusal as the cycle test: a dropped prepare must fail
         # here, not shrink the batch and still satisfy the tail guard.
         raw_prepared = [snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)]
@@ -271,6 +300,11 @@ class TestPostgresIntegration(unittest.TestCase):
         self.assertEqual(len(prepared), 31)
         self.assertEqual(
             len({p[0] for p in prepared}), 31, "duplicate checksum collapsed reindex cases"
+        )
+        self.assertEqual(
+            len({p[3] for p in prepared}),
+            31,
+            "distinctness: expected blobs collapsed; byte compare would be vacuous",
         )
         # Deliberately stale fingerprints: identical recomputation is a
         # no-op a dropped batch could hide behind. Derived from the
@@ -363,7 +397,17 @@ class TestPostgresIntegration(unittest.TestCase):
             "parallel path submitted band sizes differ from batch_size=10 over 31 rows",
         )
         flat_submitted = [code for band in submitted for code in band]
-        self.assertEqual(flat_submitted, codes, "parallel path bands do not cover every row once")
+        # ``iter_batches`` is keyset-ordered by checksum, so the flat
+        # submission equals the seeding codes ordered by their
+        # prepared checksum -- not seeding order.
+        expected_submission = [
+            code for _cs, code in sorted(zip((p[0] for p in prepared), codes, strict=True))
+        ]
+        self.assertEqual(
+            flat_submitted,
+            expected_submission,
+            "parallel path bands do not cover every row once, in keyset order",
+        )
         self.assertEqual(len(flat_submitted), len(set(flat_submitted)), "a row ran in two bands")
         self.assertEqual(result["num_reindexed"], 31)
         self.session.expire_all()
@@ -435,7 +479,7 @@ class TestPostgresIntegration(unittest.TestCase):
                     """Runs each submitted batch in-process, deterministically."""
 
                     def __init__(self) -> None:
-                        self.submitted: list[int] = []
+                        self.submitted: list[tuple[str, ...]] = []
 
                     def __enter__(self) -> Self:
                         return self
@@ -444,7 +488,7 @@ class TestPostgresIntegration(unittest.TestCase):
                         return None
 
                     def submit(self, fn, arg):
-                        self.submitted.append(1)
+                        self.submitted.append(tuple(arg[0]))
                         future: Future = Future()
                         future.set_result(fn(arg))
                         return future
@@ -472,6 +516,29 @@ class TestPostgresIntegration(unittest.TestCase):
                 # heal every row; the 2-batch shape at 8 jobs must submit
                 # both batches (the 1-row tail included).
                 self.assertEqual(sum(len(pool.submitted) for pool in shape_pools), expected_submits)
+                # Every job exactly once, in keyset (checksum) order,
+                # including the 1-row tail shapes above: a shape
+                # executor that records only counts passes a replayed
+                # band beside a dropped row.
+                shape_flat = [
+                    code for pool in shape_pools for band in pool.submitted for code in band
+                ]
+                shape_expected_submission = [
+                    code
+                    for _cs, code in sorted(
+                        zip((p[0] for p in shape_prepared), shape_codes, strict=True)
+                    )
+                ]
+                self.assertEqual(
+                    shape_flat,
+                    shape_expected_submission,
+                    "shape bands do not cover every row once, in keyset order",
+                )
+                self.assertEqual(
+                    len({p[3] for p in shape_prepared}),
+                    num_rows,
+                    "distinctness: shape expected blobs collapsed; byte compare would be vacuous",
+                )
                 self.assertEqual(shape_result["num_reindexed"], num_rows)
                 self.session.expire_all()
                 shape_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()

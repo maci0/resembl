@@ -307,9 +307,34 @@ class TestDuckDBIntegration(unittest.TestCase):
         from resembl.core import db_reindex, snippet_prepare
         from resembl.models import Snippet as _Snippet
 
-        codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(31)]
-        prepared = [p for p in (snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)) if p]
+        # Distinct fingerprints per row: a bare immediate normalizes
+        # away (one distinct blob for 31 rows), which would let a band
+        # scored against the wrong row pass by agreeing with itself.
+        # Vary the instruction tail per row, as the _lane_contract
+        # selftest fixture does.
+        codes = [
+            "\n".join(
+                [f"mov eax, {j % (i % 9 + 3)}" for j in range(20)]
+                + [f"op_{i % 13} reg{j}" for j in range(i % 17)]
+                + [f"extra_{i} eax"]
+            )
+            for i in range(31)
+        ]
+        raw_prepared = [snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)]
+        self.assertTrue(
+            all(p is not None for p in raw_prepared),
+            "snippet_prepare returned None; refusing a reindex over fewer than 31 cases",
+        )
+        prepared = [p for p in raw_prepared if p]
         self.assertEqual(len(prepared), 31)
+        self.assertEqual(
+            len({p[3] for p in prepared}),
+            31,
+            "distinctness: expected blobs collapsed; byte compare would be vacuous",
+        )
+        self.assertEqual(
+            len({p[0] for p in prepared}), 31, "duplicate checksum collapsed reindex cases"
+        )
         # Deliberately stale fingerprints: identical recomputation is a
         # no-op a dropped batch could hide behind. Derived from the
         # prepared blob (flip one hash byte past the 8-byte RMLH header)
@@ -366,23 +391,35 @@ class TestDuckDBIntegration(unittest.TestCase):
             "parallel path submitted band sizes differ from batch_size=10 over 31 rows",
         )
         flat_submitted = [code for band in pools[0].submitted for code in band]
-        # Bands partition the corpus; iteration is keyset-ordered by
-        # checksum, so compare as a set (sorted), not seeding order.
+        # Every job exactly once, in submission (keyset) order: bands
+        # partition the corpus by checksum, so the flat submission
+        # must equal the codes ordered by their prepared checksum --
+        # a set compare alone would pass a reordered band.
+        expected_submission = [
+            code for _cs, code in sorted(zip((p[0] for p in prepared), codes, strict=True))
+        ]
         self.assertEqual(
-            sorted(flat_submitted), sorted(codes), "parallel path bands do not cover every row once"
+            flat_submitted,
+            expected_submission,
+            "parallel path bands do not cover every row once, in keyset order",
         )
         self.assertEqual(len(flat_submitted), len(set(flat_submitted)), "a row ran in two bands")
         self.assertEqual(result["num_reindexed"], 31)
         self.session.expire_all()
-        stored = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
+        stored_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
+        self.assertEqual(len(stored_rows), 31, "stored row count != submitted cases")
+        stored = dict(stored_rows)
         self.assertEqual(stored, expected)
 
         # One-thread bytes must be identical: recompute sequentially and
         # compare every blob (the banded output contract is exact).
         db_reindex(self.session, ngram_size=3, batch_size=10, jobs=1)
         self.session.expire_all()
-        sequential = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
+        sequential_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
+        self.assertEqual(len(sequential_rows), 31)
+        sequential = dict(sequential_rows)
         self.assertEqual(sequential, stored)
+        self.assertEqual(sequential, expected)
 
     def test_parallel_reindex_fewer_rows_than_bands(self):
         """Odd shape: fewer rows than bands must still pool and match bytes.
@@ -403,9 +440,26 @@ class TestDuckDBIntegration(unittest.TestCase):
         from resembl.core import db_reindex, snippet_prepare
         from resembl.models import Snippet as _Snippet
 
-        codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(6)]
-        prepared = [p for p in (snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)) if p]
+        codes = [
+            "\n".join(
+                [f"mov eax, {j % (i % 9 + 3)}" for j in range(20)]
+                + [f"op_{i % 13} reg{j}" for j in range(i % 17)]
+                + [f"extra_{i} eax"]
+            )
+            for i in range(6)
+        ]
+        raw_prepared = [snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)]
+        self.assertTrue(
+            all(p is not None for p in raw_prepared),
+            "snippet_prepare returned None; refusing a reindex over fewer than 6 cases",
+        )
+        prepared = [p for p in raw_prepared if p]
         self.assertEqual(len(prepared), 6)
+        self.assertEqual(
+            len({p[3] for p in prepared}),
+            6,
+            "distinctness: expected blobs collapsed; byte compare would be vacuous",
+        )
         # Stale blob derived from the prepared one (see sibling test):
         # flipping one hash byte past the header avoids a second lex+hash.
         rows = [
@@ -445,18 +499,28 @@ class TestDuckDBIntegration(unittest.TestCase):
             "parallel path submitted band sizes differ from batch_size=5 over 6 rows",
         )
         flat_submitted = [code for band in pools[0].submitted for code in band]
+        expected_submission = [
+            code for _cs, code in sorted(zip((p[0] for p in prepared), codes, strict=True))
+        ]
         self.assertEqual(
-            sorted(flat_submitted), sorted(codes), "parallel path bands do not cover every row once"
+            flat_submitted,
+            expected_submission,
+            "parallel path bands do not cover every row once, in keyset order",
         )
         self.assertEqual(len(flat_submitted), len(set(flat_submitted)), "a row ran in two bands")
         self.assertEqual(result["num_reindexed"], 6)
         self.session.expire_all()
-        stored = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
+        stored_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
+        self.assertEqual(len(stored_rows), 6, "stored row count != submitted cases")
+        stored = dict(stored_rows)
         self.assertEqual(stored, expected)
         db_reindex(self.session, ngram_size=3, batch_size=5, jobs=1)
         self.session.expire_all()
-        sequential = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
+        sequential_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
+        self.assertEqual(len(sequential_rows), 6)
+        sequential = dict(sequential_rows)
         self.assertEqual(sequential, stored)
+        self.assertEqual(sequential, expected)
 
     def test_parallel_reindex_broken_pool_heals_sequentially(self):
         """A pool that raises on submit heals with the one-thread bytes.
@@ -484,9 +548,34 @@ class TestDuckDBIntegration(unittest.TestCase):
         from resembl.core import db_reindex, snippet_prepare
         from resembl.models import Snippet as _Snippet
 
-        codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(31)]
-        prepared = [p for p in (snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)) if p]
+        # Distinct fingerprints per row: a bare immediate normalizes
+        # away (one distinct blob for 31 rows), which would let a band
+        # scored against the wrong row pass by agreeing with itself.
+        # Vary the instruction tail per row, as the _lane_contract
+        # selftest fixture does.
+        codes = [
+            "\n".join(
+                [f"mov eax, {j % (i % 9 + 3)}" for j in range(20)]
+                + [f"op_{i % 13} reg{j}" for j in range(i % 17)]
+                + [f"extra_{i} eax"]
+            )
+            for i in range(31)
+        ]
+        raw_prepared = [snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)]
+        self.assertTrue(
+            all(p is not None for p in raw_prepared),
+            "snippet_prepare returned None; refusing a reindex over fewer than 31 cases",
+        )
+        prepared = [p for p in raw_prepared if p]
         self.assertEqual(len(prepared), 31)
+        self.assertEqual(
+            len({p[3] for p in prepared}),
+            31,
+            "distinctness: expected blobs collapsed; heal compare would be vacuous",
+        )
+        self.assertEqual(
+            len({p[0] for p in prepared}), 31, "duplicate checksum collapsed reindex cases"
+        )
         expected = {cs: mh for cs, _n, _code, mh in prepared}
 
         def seed_stale() -> None:
