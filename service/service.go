@@ -2,6 +2,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	crypto_rand "crypto/rand"
 	"encoding/hex"
@@ -11,10 +12,10 @@ import (
 	"io"
 	"log"
 	"math"
-	"math/big"
 	"math/rand"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -325,24 +326,25 @@ func (m *serviceMetrics) snapshot(key [2]string) (sum float64, count int64, reco
 func (m *serviceMetrics) render() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var b strings.Builder
 	// Cardinality is bounded (≤5 labels × statuses + 9 buckets each);
-	// pre-size so a scrape does not grow the buffer by doubling.
-	b.Grow(1024 + (len(m.requests)+len(m.counts))*256)
+	// pre-size so a scrape does not grow the buffer by doubling. Manual
+	// appends instead of fmt.Fprintf: Fprintf boxed every argument and
+	// re-quoted every label per line (57 allocs/op in the bench profile).
+	buf := make([]byte, 0, 2048+len(m.requests)*128+len(m.counts)*1280)
 	// The latency series below are durations this process measured:
 	// label them with the build mode they were timed in, beside the
 	// figures, so a histogram scraped from a race/-cover/unoptimized
 	// build cannot be read as the shipped mode's. The verdict comes
 	// from buildinfo (the -version/startup line's own rule), never
 	// re-derived here.
-	b.WriteString("# HELP resembl_service_build_shipped 1 when this process was built in the shipped (optimized) mode, 0 otherwise.\n# TYPE resembl_service_build_shipped gauge\n")
+	buf = append(buf, "# HELP resembl_service_build_shipped 1 when this process was built in the shipped (optimized) mode, 0 otherwise.\n# TYPE resembl_service_build_shipped gauge\n"...)
 	if buildinfo.Shipped() {
-		b.WriteString("resembl_service_build_shipped 1\n")
+		buf = append(buf, "resembl_service_build_shipped 1\n"...)
 	} else {
-		b.WriteString("resembl_service_build_shipped 0\n")
+		buf = append(buf, "resembl_service_build_shipped 0\n"...)
 	}
-	b.WriteString("# HELP resembl_service_up 1 while this process is answering requests.\n# TYPE resembl_service_up gauge\nresembl_service_up 1\n")
-	b.WriteString("# HELP resembl_service_uptime_seconds Seconds since this process started serving.\n# TYPE resembl_service_uptime_seconds gauge\n")
+	buf = append(buf, "# HELP resembl_service_up 1 while this process is answering requests.\n# TYPE resembl_service_up gauge\nresembl_service_up 1\n"...)
+	buf = append(buf, "# HELP resembl_service_uptime_seconds Seconds since this process started serving.\n# TYPE resembl_service_uptime_seconds gauge\n"...)
 	now := m.now
 	if now == nil {
 		now = time.Now
@@ -354,44 +356,49 @@ func (m *serviceMetrics) render() string {
 	if uptime < 0 {
 		uptime = 0
 	}
-	fmt.Fprintf(&b, "resembl_service_uptime_seconds %.3f\n", uptime.Seconds())
-	b.WriteString("# HELP resembl_service_busy_total Requests refused because every concurrency slot was held.\n# TYPE resembl_service_busy_total counter\n")
-	fmt.Fprintf(&b, "resembl_service_busy_total %d\n", m.busy)
-	b.WriteString("# HELP resembl_service_requests_total Requests answered, by path and status.\n# TYPE resembl_service_requests_total counter\n")
+	buf = append(buf, "resembl_service_uptime_seconds "...)
+	buf = strconv.AppendFloat(buf, uptime.Seconds(), 'f', 3, 64)
+	buf = append(buf, '\n')
+	buf = append(buf, "# HELP resembl_service_busy_total Requests refused because every concurrency slot was held.\n# TYPE resembl_service_busy_total counter\n"...)
+	buf = append(buf, "resembl_service_busy_total "...)
+	buf = strconv.AppendInt(buf, m.busy, 10)
+	buf = append(buf, '\n')
+	buf = append(buf, "# HELP resembl_service_requests_total Requests answered, by path and status.\n# TYPE resembl_service_requests_total counter\n"...)
 	requestKeys := make([][2]string, 0, len(m.requests))
 	for key := range m.requests {
 		requestKeys = append(requestKeys, key)
 	}
-	sort.Slice(requestKeys, func(i, j int) bool {
-		if requestKeys[i][0] != requestKeys[j][0] {
-			return requestKeys[i][0] < requestKeys[j][0]
-		}
-		// Status compared as its decimal spelling, exactly as the
-		// string-keyed map has always ordered it.
-		return requestKeys[i][1] < requestKeys[j][1]
+	// Status compared as its decimal spelling, exactly as the
+	// string-keyed map has always ordered it.
+	slices.SortFunc(requestKeys, func(a, b [2]string) int {
+		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
 	})
 	for _, key := range requestKeys {
-		count := m.requests[key]
-		fmt.Fprintf(&b, "resembl_service_requests_total{path=%q,status=%q} %d\n", key[0], key[1], count)
+		buf = append(buf, "resembl_service_requests_total{path="...)
+		buf = appendQuoted(buf, key[0])
+		buf = append(buf, ",status="...)
+		buf = appendQuoted(buf, key[1])
+		buf = append(buf, "} "...)
+		buf = strconv.AppendInt(buf, m.requests[key], 10)
+		buf = append(buf, '\n')
 	}
-	b.WriteString("# HELP resembl_service_request_duration_seconds Answered-request latency, by path and status class.\n# TYPE resembl_service_request_duration_seconds histogram\n")
+	buf = append(buf, "# HELP resembl_service_request_duration_seconds Answered-request latency, by path and status class.\n# TYPE resembl_service_request_duration_seconds histogram\n"...)
 	keys := make([][2]string, 0, len(m.counts))
 	for key := range m.counts {
 		keys = append(keys, key)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i][0] != keys[j][0] {
-			return keys[i][0] < keys[j][0]
-		}
-		return keys[i][1] < keys[j][1]
+	slices.SortFunc(keys, func(a, b [2]string) int {
+		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
 	})
-	b.WriteString("# HELP resembl_service_request_latency_unknown_total Answers whose latency entered no duration bucket, sum, or count (pinned RESEMBL_NOW clock); counted in requests_total only.\n# TYPE resembl_service_request_latency_unknown_total counter\n")
-	fmt.Fprintf(&b, "resembl_service_request_latency_unknown_total %d\n", m.latencyUnknown)
+	buf = append(buf, "# HELP resembl_service_request_latency_unknown_total Answers whose latency entered no duration bucket, sum, or count (pinned RESEMBL_NOW clock); counted in requests_total only.\n# TYPE resembl_service_request_latency_unknown_total counter\n"...)
+	buf = append(buf, "resembl_service_request_latency_unknown_total "...)
+	buf = strconv.AppendInt(buf, m.latencyUnknown, 10)
+	buf = append(buf, '\n')
 	if m.pinned {
 		// Durations read 0 by construction under RESEMBL_NOW; without
 		// this line a scraper reads prior/empty histograms as
 		// measurements. Mirrors Python's resembl_clock_pinned.
-		b.WriteString("# HELP resembl_service_clock_pinned 1 while RESEMBL_NOW pins durations to 0.\n# TYPE resembl_service_clock_pinned gauge\nresembl_service_clock_pinned 1\n")
+		buf = append(buf, "# HELP resembl_service_clock_pinned 1 while RESEMBL_NOW pins durations to 0.\n# TYPE resembl_service_clock_pinned gauge\nresembl_service_clock_pinned 1\n"...)
 	}
 	for _, key := range keys {
 		label, class := key[0], key[1]
@@ -403,13 +410,57 @@ func (m *serviceMetrics) render() string {
 		var cumulative int64
 		for idx, boundLabel := range latencyBucketLabels {
 			cumulative += m.buckets[bucketKeys[labelIdx][classIdx][idx]]
-			fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,status_class=%q,le=%q} %d\n", label, class, boundLabel, cumulative)
+			buf = append(buf, "resembl_service_request_duration_seconds_bucket{path="...)
+			buf = appendQuoted(buf, label)
+			buf = append(buf, ",status_class="...)
+			buf = appendQuoted(buf, class)
+			buf = append(buf, ",le="...)
+			buf = appendQuoted(buf, boundLabel)
+			buf = append(buf, "} "...)
+			buf = strconv.AppendInt(buf, cumulative, 10)
+			buf = append(buf, '\n')
 		}
-		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,status_class=%q,le=%q} %d\n", label, class, "+Inf", m.counts[key])
-		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_sum{path=%q,status_class=%q} %.6f\n", label, class, m.sums[key])
-		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_count{path=%q,status_class=%q} %d\n", label, class, m.counts[key])
+		buf = append(buf, "resembl_service_request_duration_seconds_bucket{path="...)
+		buf = appendQuoted(buf, label)
+		buf = append(buf, ",status_class="...)
+		buf = appendQuoted(buf, class)
+		buf = append(buf, ",le="...)
+		buf = appendQuoted(buf, "+Inf")
+		buf = append(buf, "} "...)
+		buf = strconv.AppendInt(buf, m.counts[key], 10)
+		buf = append(buf, '\n')
+		buf = append(buf, "resembl_service_request_duration_seconds_sum{path="...)
+		buf = appendQuoted(buf, label)
+		buf = append(buf, ",status_class="...)
+		buf = appendQuoted(buf, class)
+		buf = append(buf, "} "...)
+		buf = strconv.AppendFloat(buf, m.sums[key], 'f', 6, 64)
+		buf = append(buf, '\n')
+		buf = append(buf, "resembl_service_request_duration_seconds_count{path="...)
+		buf = appendQuoted(buf, label)
+		buf = append(buf, ",status_class="...)
+		buf = appendQuoted(buf, class)
+		buf = append(buf, "} "...)
+		buf = strconv.AppendInt(buf, m.counts[key], 10)
+		buf = append(buf, '\n')
 	}
-	return b.String()
+	return string(buf)
+}
+
+// appendQuoted appends s double-quoted exactly as fmt's %q verb spells
+// a string. The label tables render quotes from are printable ASCII
+// with no '"' or '\\', so they take the copy fast path; anything else
+// (a future label, a non-printable) falls back to strconv.AppendQuote,
+// which is %q's own spelling.
+func appendQuoted(buf []byte, s string) []byte {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c >= 0x7f || c == '"' || c == '\\' {
+			return strconv.AppendQuote(buf, s)
+		}
+	}
+	buf = append(buf, '"')
+	buf = append(buf, s...)
+	return append(buf, '"')
 }
 
 func New(authority Authorizer, engine Engine, resource string, concurrency int, timeout time.Duration) (*Service, error) {
@@ -524,28 +575,30 @@ func parseSeed(s string) (int64, error) {
 	if body[0] == '_' || body[len(body)-1] == '_' || strings.Contains(body, "__") {
 		return 0, strconv.ErrSyntax
 	}
-	digits := strings.ReplaceAll(body, "_", "")
-	if digits == "" {
-		return 0, strconv.ErrSyntax
-	}
-	for i := 0; i < len(digits); i++ {
-		if digits[i] < '0' || digits[i] > '9' {
+	// Fold modulo 2**64 digit by digit: u=(u*10+d) mod 2**64 is exact
+	// in uint64 wraparound, so an arbitrary-magnitude seed needs no
+	// big.Int (which allocated per call) and no stripped-digits copy.
+	// Negation is likewise modulo 2**64, matching the Euclidean fold
+	// the big.Int version computed.
+	var u uint64
+	digits := 0
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if c == '_' {
+			continue
+		}
+		if c < '0' || c > '9' {
 			return 0, strconv.ErrSyntax
 		}
+		u = u*10 + uint64(c-'0')
+		digits++
 	}
-	n, ok := new(big.Int).SetString(digits, 10)
-	if !ok {
+	if digits == 0 {
 		return 0, strconv.ErrSyntax
 	}
 	if neg {
-		n.Neg(n)
+		u = -u
 	}
-	// Fold modulo 2**64 into int64 range. big.Int.Int64() wraps
-	// modulo 2**64 for positive values but mismatches for negative
-	// ones outside int64, so reduce explicitly.
-	modulus := new(big.Int).Lsh(big.NewInt(1), 64)
-	n.Mod(n, modulus) // Euclidean: result in [0, 2**64) even for negatives
-	u := n.Uint64()
 	return int64(u), nil
 }
 
@@ -959,7 +1012,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		if s.metrics != nil {
-			_, _ = w.Write([]byte(s.metrics.render()))
+			_, _ = io.WriteString(w, s.metrics.render())
 		} else {
 			_, _ = w.Write([]byte("resembl_service_up 1\n"))
 		}
