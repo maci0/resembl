@@ -2232,6 +2232,62 @@ class TestIndexBuild(BaseScalingTest):
         expected = float(Fraction(total, 100 * (n * (n - 1) // 2)))
         self.assertEqual(db_calculate_average_similarity(self.session, sample_size=1000), expected)
 
+    def test_average_similarity_sampled_wrap_run_is_bit_exact(self):
+        """Sampled mean (wrap run, short batch) stays bit-exact.
+
+        With ``sample_size`` below the row count the estimate takes the
+        sampled branch: one contiguous checksum run starting at a random
+        key, wrapped at the end of the key space.  Force that start key
+        just below the last row so the run is ``[last, 0, 1, ...]`` with
+        fewer rows than the limit requests from the tail query, and assert
+        the float64 bits equal the exact rational mean over exactly that
+        wrapped set (non-power-of-two perm=100, so a reassociated float
+        sum would land a last bit away).  The whole-corpus mean over all
+        rows is asserted different, so ignoring the wrap (or sampling
+        from the start) fails here rather than passing on a coincidentally
+        equal figure.  Bits are compared via ``struct.pack`` so ``-0.0``
+        would differ from ``+0.0``.
+        """
+        import resembl.diagnostics as diagnostics
+
+        rng = random.Random(20261211)
+        blobs = [
+            b"RMLH"
+            + struct.pack(">I", 100)
+            + struct.pack(">100I", *[rng.randrange(50) for _ in range(100)])
+            for _ in range(20)
+        ]
+        checksums = [f"{i * 8:064x}" for i in range(20)]
+        for idx, (checksum, blob) in enumerate(zip(checksums, blobs, strict=True)):
+            self.session.add(
+                Snippet(
+                    checksum=checksum,
+                    names=json.dumps([f"s{idx}"]),
+                    code=f"MOV EAX, {idx}",
+                    minhash=blob,
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        self.session.commit()
+        # Start key just below the last checksum: the sampled run is the
+        # last row plus the first six, in that wrapping order.
+        sampled = [blobs[-1], *blobs[:6]]
+        expected = _exact_mean_jaccard(sampled)
+        whole = _exact_mean_jaccard(blobs)
+        self.assertNotEqual(
+            struct.pack(">d", expected),
+            struct.pack(">d", whole),
+            "fixture must separate the wrapped sample from the whole corpus",
+        )
+        with patch.object(diagnostics, "_sample_key", return_value=f"{19 * 8 - 1:064x}"):
+            got = db_calculate_average_similarity(self.session, sample_size=7)
+        self.assertEqual(
+            struct.pack(">d", got),
+            struct.pack(">d", expected),
+            f"sampled mean {got!r} != exact wrapped-run mean {expected!r}",
+        )
+
     def test_custom_num_permutations_honored(self):
         """A non-default perm count builds at that count, with no rebuild loop.
 
