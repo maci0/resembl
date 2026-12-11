@@ -1825,6 +1825,24 @@ def test_no_verdict_duration_figures_are_nulled_or_omitted() -> None:
     )
     assert isinstance(no_work, dict)
     assert no_work["avg_time_per_snippet"] is None, "zero-work average must decide nothing"
+    # A whole-run elapsed beside a zero/invalid covered count covers
+    # no work either: the producers ship ``None`` for both there, so
+    # the serializer must null elapsed too -- a measured 0.003s over
+    # zero exported/reindexed/files read as a fast run of nothing
+    # beside the nulled average.  A no-average partial row refuses
+    # the same way; a genuine covered elapsed stays exact beside it.
+    for _zero_work in (
+        {"num_exported": 0, "time_elapsed": 0.003, "avg_time_per_snippet": 0.0},
+        {"num_reindexed": 0, "time_elapsed": 0.003, "avg_time_per_snippet": 0.0},
+        {"num_files": 0, "time_elapsed": 0.003, "avg_time_per_snippet": 0.0},
+        {"num_files": "5", "time_elapsed": 0.003, "avg_time_per_snippet": 0.0},
+        {"num_reindexed": 0, "time_elapsed": 0.003},
+    ):
+        _nulled = _verdictless_averages(dict(_zero_work))
+        assert isinstance(_nulled, dict)
+        assert (
+            _nulled["time_elapsed"] is None
+        ), f"zero-work elapsed {_zero_work!r} must decide nothing, got {_nulled!r}"
     for bad_elapsed in (-1.0, float("nan"), float("inf")):
         poisoned = _verdictless_averages(
             {
@@ -1920,6 +1938,24 @@ def test_text_duration_rows_never_render_non_finite_figures() -> None:
     assert _avg_per_item_row(
         {"time_elapsed": 0.3, "avg_time_per_snippet": 0.0025, "num_exported": 5}
     ) == ("Avg per snippet", "2.5000ms"), "genuine elapsed+count average must stay exact"
+    # The whole-run row carries the same zero-work refusal: a measured
+    # elapsed beside a zero/invalid covered count read ``0.0030s``
+    # beside the average row's refusal above.  A genuine covered
+    # elapsed (and a count-free genuine zero) stays exact beside it.
+    for _zero_count in (
+        {"time_elapsed": 0.003, "num_exported": 0},
+        {"time_elapsed": 0.003, "num_reindexed": 0},
+        {"time_elapsed": 0.003, "num_files": "5"},
+        {"time_elapsed": 0.003, "num_files": -1},
+    ):
+        _label, _value = _time_elapsed_row(dict(_zero_count))
+        assert (
+            _value == "not measured (no items)"
+        ), f"elapsed over no work {_zero_count!r} must carry no figure, got {_value!r}"
+    assert _time_elapsed_row({"time_elapsed": 0.003, "num_reindexed": 2}) == (
+        "Time elapsed",
+        "0.0030s",
+    ), "genuine covered elapsed must stay exact"
 
 
 def test_backup_refuses_non_integer_keep_before_any_work() -> None:

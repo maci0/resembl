@@ -650,6 +650,19 @@ def _verdictless_averages(data: object) -> object:
             out["latency_ms"] = None
         if "uptime_seconds" in out and not _usable_duration(out.get("uptime_seconds")):
             out["uptime_seconds"] = None
+        # A whole-run elapsed beside its covered count decides nothing
+        # on a zero/invalid count even when no average field rides
+        # along (an error-shaped partial row), exactly as the
+        # covered average below: the producers ship ``None`` for both.
+        if "time_elapsed" in out:
+            _elapsed_covered = next(
+                (out[c] for c in ("num_exported", "num_reindexed", "num_files") if c in out),
+                _COUNT_MISSING,
+            )
+            if _elapsed_covered is not _COUNT_MISSING and (
+                not _usable_count(_elapsed_covered) or _elapsed_covered == 0
+            ):
+                out["time_elapsed"] = None
         for field, counts in _WORK_COUNT_FIELDS:
             if field not in out:
                 continue
@@ -662,12 +675,17 @@ def _verdictless_averages(data: object) -> object:
                 # those ship the average over an impossible unit count.
                 covered = next((out[c] for c in counts if c in out), _COUNT_MISSING)
                 covered_invalid = covered is not _COUNT_MISSING and not _usable_count(covered)
-                if (
-                    covered_invalid
-                    or (covered is not _COUNT_MISSING and covered == 0)
-                    or elapsed_unusable
-                    or not _usable_duration(out.get(field))
-                ):
+                if covered_invalid or (covered is not _COUNT_MISSING and covered == 0):
+                    # The average covers no work, and a whole-run
+                    # ``time_elapsed`` beside its covered count does
+                    # not either: the producers ship ``None`` for both
+                    # on a zero count, so the serializer must too, or a
+                    # measured elapsed over zero units reads as a fast
+                    # whole-run verdict beside the nulled average.
+                    out[field] = None
+                    if "time_elapsed" in out:
+                        out["time_elapsed"] = None
+                elif elapsed_unusable or not _usable_duration(out.get(field)):
                     out[field] = None
             elif field == "avg_jaccard_similarity":
                 # No pairs to average (fewer than 2 sampled rows, or a
@@ -778,10 +796,21 @@ def _time_elapsed_row(result: dict) -> tuple[str, str]:
     A ``None`` reading (a no-work run -- see ``core.db_reindex`` on an
     empty store) is unusable here too: ``0.0000s`` for a run that did
     nothing reads as an instant pass, and ``None`` must not crash the
-    ``:.4f`` format on its way there.
+    ``:.4f`` format on its way there.  A covered count naming zero
+    work (``num_exported``/``num_reindexed``/``num_files``) certifies
+    the run did nothing beside the figure, so the elapsed carries no
+    figure either -- the producers ship ``None`` for both there, and
+    ``0.0030s`` beside ``Snippets exported: 0`` read as a fast run of
+    nothing.  A missing count keeps any genuine reading exact.
     """
     if not _usable_duration(result["time_elapsed"]):
         return ("Time elapsed", "not measured (unusable reading)")
+    for _count_field in ("num_exported", "num_reindexed", "num_files"):
+        if _count_field in result:
+            _covered = result[_count_field]
+            if not _usable_count(_covered) or _covered == 0:
+                return ("Time elapsed", "not measured (no items)")
+            break
     if clock_pinned():
         return ("Time elapsed", "not measured (pinned: durations read 0.0)")
     return ("Time elapsed", f"{result['time_elapsed']:.4f}s")
