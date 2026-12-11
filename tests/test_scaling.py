@@ -27,7 +27,7 @@ import tempfile
 import threading
 import unittest
 from collections.abc import Callable
-from typing import ClassVar
+from typing import ClassVar, cast
 from unittest.mock import patch
 
 from sqlalchemy import func
@@ -491,8 +491,8 @@ class TestBatchConsistency(BaseScalingTest):
         )
         for kwargs in param_sets:
             with self.subTest(kwargs=kwargs):
-                singles = [code_create_minhash(code, **kwargs) for code in codes]
-                batch = code_create_minhash_batch(codes, **kwargs)
+                singles = [code_create_minhash(code, **cast("dict", kwargs)) for code in codes]
+                batch = code_create_minhash_batch(codes, **cast("dict", kwargs))
                 self.assertEqual(len(batch), len(singles))
                 for lane, (got, want) in enumerate(zip(batch, singles, strict=True)):
                     self.assertEqual(
@@ -513,7 +513,7 @@ class TestBatchConsistency(BaseScalingTest):
         defaults = [code_create_minhash(code) for code in codes]
         for kwargs in param_sets:
             with self.subTest(kwargs=kwargs):
-                moved = [code_create_minhash(code, **kwargs) for code in codes]
+                moved = [code_create_minhash(code, **cast("dict", kwargs)) for code in codes]
                 differs = any(
                     (
                         got.digest().tolist() != want.digest().tolist()

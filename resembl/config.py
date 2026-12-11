@@ -171,18 +171,22 @@ class ResemblConfig:
         runs the same check, so the two entry points cannot disagree.
         """
         source = other if isinstance(other, dict) else dataclasses.asdict(other)
+
+        def _ignore(key: object, default: object, value: object) -> None:
+            logger.warning(
+                "Ignoring %s: expected %s, got %r.",
+                key,
+                type(default).__name__,
+                value,
+            )
+
         for key, value in source.items():
             if not hasattr(self, key):
                 logger.warning("Ignoring unknown configuration key: %s.", key)
                 continue
             default = DEFAULTS[key]
             if isinstance(value, bool):
-                logger.warning(
-                    "Ignoring %s: expected %s, got %r.",
-                    key,
-                    type(default).__name__,
-                    value,
-                )
+                _ignore(key, default, value)
                 continue
             if isinstance(value, str):
                 # ASCII-only fold: ``casefold`` maps the long s to s, so a
@@ -190,12 +194,7 @@ class ResemblConfig:
                 # while the thin client's check treats it as a string.
                 text = ascii_fold_lower(value.strip())
                 if text in ("true", "false"):
-                    logger.warning(
-                        "Ignoring %s: expected %s, got %r.",
-                        key,
-                        type(default).__name__,
-                        value,
-                    )
+                    _ignore(key, default, value)
                     continue
             # int() truncates (2.9 -> 2), silently accepting a fractional
             # count the file never asked for.  Reject fractional floats for
@@ -203,23 +202,13 @@ class ResemblConfig:
             is_int_field = isinstance(default, int) and not isinstance(default, bool)
             if is_int_field and isinstance(value, float):
                 if not value.is_integer():
-                    logger.warning(
-                        "Ignoring %s: expected %s, got %r.",
-                        key,
-                        type(default).__name__,
-                        value,
-                    )
+                    _ignore(key, default, value)
                     continue
                 value = int(value)
             try:
                 value = type(default)(value)
             except TypeError, ValueError, OverflowError:
-                logger.warning(
-                    "Ignoring %s: expected %s, got %r.",
-                    key,
-                    type(default).__name__,
-                    value,
-                )
+                _ignore(key, default, value)
                 continue
             problem = validate_value(key, value)
             if problem is not None:

@@ -78,10 +78,6 @@ class _SelectCounts(dict):
     # ``dict.__setitem__`` directly (already under the lock), so
     # these wrappers do not deadlock it. ``__eq__``/``__ne__`` compare
     # against a snapshot taken under the lock.
-    def __contains__(self, key: object) -> bool:
-        with self._lock:
-            return super().__contains__(key)  # type: ignore[arg-type]
-
     def __setitem__(self, key: str, value: int) -> None:
         with self._lock:
             super().__setitem__(key, value)

@@ -10,12 +10,10 @@ class TestCLITags(BaseCLITest):
 
     def test_tag_add_and_remove(self):
         """Test adding and removing a tag from a snippet."""
-        # Add a snippet
         with Session(self.engine) as session:
             snippet = require_value(snippet_add(session, "test_func", "MOV EAX, 1\\nRET"))
             checksum = snippet.checksum
 
-        # Add a tag
         result = self.run_command(f"tag add {checksum} 'malware'")
         self.assertEqual(result.returncode, 0)
         self.assertIn("now has tags: malware", result.stdout)
@@ -24,7 +22,6 @@ class TestCLITags(BaseCLITest):
             assert snippet is not None
             self.assertEqual(snippet.tag_list, ["malware"])
 
-        # Remove the tag
         result = self.run_command(f"tag remove {checksum} 'malware'")
         self.assertEqual(result.returncode, 0)
         self.assertIn("now has tags:", result.stdout)

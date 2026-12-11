@@ -557,7 +557,7 @@ def test_banded_import_matches_one_thread_bytes_every_job_once() -> None:
     import os
     import tempfile
     from collections import deque
-    from collections.abc import Callable, Collection
+    from collections.abc import Collection
     from concurrent.futures import FIRST_COMPLETED, Future
     from typing import Self
 

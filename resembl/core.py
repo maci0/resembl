@@ -2786,7 +2786,6 @@ def snippet_export(session: Session, export_dir: str) -> dict:
     written: set[str] = set()
 
     for snippet in Snippet.stream_all(session):
-        # Use the first name as the primary name, sanitized for safety.
         primary_name = _snippet_primary_name(snippet)
         safe_name = _export_safe_filename(primary_name)
         if not safe_name:

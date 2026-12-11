@@ -101,6 +101,14 @@ def ascii_fold_lower(text: str) -> str:
     return text.translate(_ASCII_LOWER_TABLE)
 
 
+def _env_value_get(var: str) -> str | None:
+    """Return stripped ``RESEMBL_*`` value for *var*, or None when blank/unset."""
+    value = os.environ.get(var)
+    if value is None or not value.strip():
+        return None
+    return value.strip()
+
+
 def db_url_get() -> str:
     """Return the database URL configured in the environment.
 
@@ -214,10 +222,10 @@ def serve_allow_unauthenticated_get() -> bool:
     unauthenticated non-loopback bind, which is the R1 corpus exposure.
     Every other non-blank value opts in, including ``1``/``true``/``yes``.
     """
-    value = os.environ.get(SERVE_ALLOW_UNAUTHENTICATED_ENV_VAR)
-    if value is None or not value.strip():
+    value = _env_value_get(SERVE_ALLOW_UNAUTHENTICATED_ENV_VAR)
+    if value is None:
         return False
-    return value.strip().casefold() not in ("0", "false", "no", "off")
+    return value.casefold() not in ("0", "false", "no", "off")
 
 
 def serve_token_get() -> str | None:
@@ -227,10 +235,7 @@ def serve_token_get() -> str | None:
     surrounding whitespace is stripped.  The format is checked by
     :func:`resembl.server.serve`, which refuses a malformed value at startup.
     """
-    value = os.environ.get(SERVE_TOKEN_ENV_VAR)
-    if value is None or not value.strip():
-        return None
-    return value.strip()
+    return _env_value_get(SERVE_TOKEN_ENV_VAR)
 
 
 def runtime_manifest_path_get() -> str | None:
@@ -242,10 +247,7 @@ def runtime_manifest_path_get() -> str | None:
     are the caller's check, since ``backup`` and ``serve`` fail startup
     differently on a missing file.
     """
-    value = os.environ.get(RUNTIME_MANIFEST_ENV_VAR)
-    if value is None or not value.strip():
-        return None
-    return value.strip()
+    return _env_value_get(RUNTIME_MANIFEST_ENV_VAR)
 
 
 def log_level_get() -> str | None:
@@ -256,14 +258,14 @@ def log_level_get() -> str | None:
     standard level names, so an invalid value fails fast at startup
     instead of silently running at the default level.
     """
-    value = os.environ.get(LOG_LEVEL_ENV_VAR)
-    if value is None or not value.strip():
+    value = _env_value_get(LOG_LEVEL_ENV_VAR)
+    if value is None:
         return None
     # ASCII-only fold: ``str.upper`` maps the dotless U+0131 to I and
     # the long s (U+017F) to S, so U+0131nfo would validate as INFO.  A
     # protocol token must fold ASCII a-z only, leaving non-ASCII intact
     # so the caller's membership check rejects it.
-    return value.strip().translate(_ASCII_UPPER_TABLE)
+    return value.translate(_ASCII_UPPER_TABLE)
 
 
 def server_port_path(db_url: str, cache_dir: str) -> str:

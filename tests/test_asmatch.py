@@ -5,6 +5,7 @@
 import json
 import os
 import shutil
+import struct
 import tempfile
 import threading
 import unittest
@@ -51,9 +52,13 @@ from resembl.models import (
 from tests import require_value
 from tests.lock_probe import ReachedLock
 
-# Use an in-memory SQLite database for testing
 DATABASE_URL = "sqlite:///:memory:"
 engine = create_engine(DATABASE_URL)
+
+
+def _packed(values):
+    """Pack *values* as a ``minhash_pack`` blob for hand-built lanes."""
+    return b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
 
 
 class TestResembl(unittest.TestCase):
@@ -226,17 +231,11 @@ class TestResembl(unittest.TestCase):
         reshape with spare lanes absent.
         """
         import random
-        import struct
-
-        def packed(values):
-            return (
-                b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
-            )
 
         perm = 97
         rng = random.Random(97)
-        query = packed([rng.randrange(2**32) for _ in range(perm)])
-        blobs = [packed([rng.randrange(2**32) for _ in range(perm)]) for _ in range(7)]
+        query = _packed([rng.randrange(2**32) for _ in range(perm)])
+        blobs = [_packed([rng.randrange(2**32) for _ in range(perm)]) for _ in range(7)]
         blobs[0] = query
         batch = minhash_jaccard_batch(query, blobs, chunk_size=3)
         expected = [minhash_jaccard(query, b) for b in blobs]
@@ -259,18 +258,12 @@ class TestResembl(unittest.TestCase):
         included), never as a reducing checksum/mean.
         """
         import random
-        import struct
         from fractions import Fraction
-
-        def packed(values):
-            return (
-                b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
-            )
 
         perm = 97
         rng = random.Random(11)
-        query = packed([rng.randrange(4) for _ in range(perm)])
-        blobs = [packed([rng.randrange(4) for _ in range(perm)]) for _ in range(7)]
+        query = _packed([rng.randrange(4) for _ in range(perm)])
+        blobs = [_packed([rng.randrange(4) for _ in range(perm)]) for _ in range(7)]
         blobs[0] = query
         expected = [minhash_jaccard(query, b) for b in blobs]
         # Non-vacuity: interior lanes must exist and carry distinct
