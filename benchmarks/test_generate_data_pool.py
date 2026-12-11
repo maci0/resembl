@@ -39,7 +39,11 @@ from benchmarks.benchmark import (
     require_reindexed_count,
     run_timed_json_command,
 )
-from benchmarks.benchmark_scale import _import_rate_files_per_second
+from benchmarks.benchmark_scale import (
+    _import_rate_files_per_second,
+    _lex_kth_generated_index,
+    _thin_client_avg_ms,
+)
 from benchmarks.generate_data import (
     REGISTERS_8,
     REGISTERS_32,
@@ -96,6 +100,92 @@ class TestImportRateOverflow(unittest.TestCase):
             with self.subTest(num_files=num_files, elapsed=elapsed):
                 with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
                     _import_rate_files_per_second(num_files, elapsed)
+
+
+class TestLexKthGeneratedIndex(unittest.TestCase):
+    """The lex-order pick refuses draws no ``randrange`` spends.
+
+    ``_lex_kth_generated_index(rank, num_files)`` maps one
+    ``randrange(num_files)`` draw through lexicographic corpus-name
+    order. Without a domain check, ``rank=-1`` walked the trie with a
+    negative budget and died converting a 4301-digit ``max_index``
+    (``num_files=0``), ``rank=2.0``/``True`` returned an index for a
+    draw that never happens, ``rank >= num_files`` raised a bare
+    ``IndexError`` from the walk's exhaustion, and ``num_files=5.5``
+    truncated the corpus the rank ranges over.
+    """
+
+    def test_pick_matches_sorted_names_at_every_size(self):
+        # Oracle: the materialized sorted listing the trie walk
+        # replaced, at sizes below and above the 04d padding width.
+        for num_files in (1, 5, 9999, 10000, 10005):
+            oracle = sorted(range(num_files), key=lambda i: f"generated_func_{i:04d}")
+            for rank in (0, num_files // 2, num_files - 1):
+                with self.subTest(num_files=num_files, rank=rank):
+                    self.assertEqual(_lex_kth_generated_index(rank, num_files), oracle[rank])
+
+    def test_out_of_domain_arguments_are_refused_by_name(self):
+        for rank, num_files in (
+            (-1, 5),
+            (5, 5),
+            (2.0, 5),
+            (True, 5),
+            (float("nan"), 5),
+            (0, 0),
+            (0, -3),
+            (0, 5.5),
+            (0, True),
+            (10**400, 5),
+        ):
+            with self.subTest(rank=rank, num_files=num_files):
+                with self.assertRaises(ValueError):
+                    _lex_kth_generated_index(
+                        rank,  # ty: ignore[invalid-argument-type]
+                        num_files,  # ty: ignore[invalid-argument-type]
+                    )
+        # The refusal names the argument, not a bare walk exhaustion.
+        with self.assertRaisesRegex(ValueError, "rank must be"):
+            _lex_kth_generated_index(-1, 5)
+        with self.assertRaisesRegex(ValueError, "num_files must be"):
+            _lex_kth_generated_index(0, 0)
+
+
+class TestThinClientAvgMs(unittest.TestCase):
+    """The amortized thin-client mean refuses dead and overflowing figures.
+
+    Sum-first (``sum(run_elapsed) / n * 1000``) overflowed to ``inf``
+    on five finite 1e308 s runs -- each passing the per-run guard --
+    and a mean below 0.05 ms printed ``0.0`` at ``%.1f`` beside the
+    figure, the dead-figure shape the elapsed guards refuse at
+    ``%.3f``/``%.4f``. The per-entry mean in ``_thin_client_avg_ms``
+    measures the finite cases and refuses the rest by name, never a
+    bare ``ZeroDivisionError``/``OverflowError``.
+    """
+
+    def test_mean_of_measurable_runs(self):
+        self.assertEqual(_thin_client_avg_ms([0.01, 0.02, 0.03, 0.04, 0.05]), 30.0)
+        # At the %.1f print boundary the smallest accepted mean (just
+        # above 0.05 ms) still prints a positive figure.
+        self.assertEqual(f"{_thin_client_avg_ms([0.00006]):.1f}", "0.1")
+
+    def test_dead_and_overflowing_means_are_refused_by_name(self):
+        for run_elapsed in (
+            [],
+            [0.0],
+            [-1.0],
+            [float("nan")],
+            [float("inf")],
+            [True],
+            [4e-5],  # 0.04 ms mean prints 0.0 at %.1f
+            [1e308] * 5,  # ms conversion overflows to inf
+            [10**400],
+            ["0.01"],
+        ):
+            with self.subTest(run_elapsed=run_elapsed):
+                with self.assertRaisesRegex(RuntimeError, "thin-client timing is not measurable"):
+                    _thin_client_avg_ms(
+                        run_elapsed,  # ty: ignore[invalid-argument-type]
+                    )
 
 
 class TestBenchmarkVerdictGuards(unittest.TestCase):

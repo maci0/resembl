@@ -84,7 +84,20 @@ def _lex_kth_generated_index(rank: int, num_files: int) -> int:
     the old pick: ``random.choice`` spends one ``_randbelow`` draw,
     the rank here, and mapping that rank through lexicographic order
     reproduces the ``sorted(...)`` pick exactly at every size.
+
+    Both arguments are strict ints -- *num_files* >= 1 and
+    ``0 <= rank < num_files`` -- refused by name otherwise, like
+    ``_import_rate_files_per_second`` refuses its counts: without the
+    check, ``rank=-1`` walked the trie with a negative budget and
+    died in ``str()`` on a 4301-digit ``max_index`` (``num_files=0``),
+    ``rank=2.0``/``True`` returned an index for a draw no
+    ``randrange`` spends, and ``num_files=5.5`` truncated the corpus
+    the rank ranges over.
     """
+    if isinstance(num_files, bool) or not isinstance(num_files, int) or num_files < 1:
+        raise ValueError(f"num_files must be a positive int, got {num_files!r}")
+    if isinstance(rank, bool) or not isinstance(rank, int) or not 0 <= rank < num_files:
+        raise ValueError(f"rank must be an int in [0, {num_files}), got {rank!r}")
     max_index = num_files - 1
     max_len = max(4, len(str(max_index)))
     # Powers of ten up to the widest name, built once: ``count_prefix``
@@ -273,6 +286,47 @@ def minhash_bytes_per_snippet(db_path: str) -> float:
     finally:
         conn.close()
     return (total / count) if count else 0.0
+
+
+def _thin_client_avg_ms(run_elapsed: list[float]) -> float:
+    """Return the mean thin-client run time in milliseconds, refusing dead figures.
+
+    Each entry must be a positive finite number, as the per-run guard
+    in ``main`` already requires before appending. The mean is
+    computed per-entry (``sum(e / n)``) rather than sum-first
+    (``sum(e) / n``): five finite 1e308 s runs sum to ``inf`` before
+    the division, so the old sum-first form refused a measurable
+    mean as not measurable (and the per-run ``%.1f`` list printed
+    ``inf``), while the per-entry form yields the finite mean
+    ``1e308 * 1000`` overflow aside -- refused below when the
+    millisecond conversion itself overflows. A mean below 0.05 ms
+    prints as ``0.0`` at the ``%.1f`` format beside the figure, the
+    same dead-figure shape the elapsed guards refuse at ``%.3f``/
+    ``%.4f``, so it refuses here instead of printing ``0.0 ms`` over
+    runs the clock measured as positive. An empty list refuses like
+    a zero count in :func:`_import_rate_files_per_second`, never a
+    bare ``ZeroDivisionError``.
+    """
+    if not run_elapsed:
+        raise RuntimeError("thin-client timing is not measurable: no runs")
+    # ``isfinite`` only on floats, before the ``<= 0`` compare, for the
+    # same huge-int reason as in ``_import_rate_files_per_second``.
+    for elapsed in run_elapsed:
+        if (
+            isinstance(elapsed, bool)
+            or not isinstance(elapsed, (int, float))
+            or (isinstance(elapsed, float) and not _math.isfinite(elapsed))
+            or elapsed <= 0
+        ):
+            raise RuntimeError(f"thin-client timing is not measurable: {elapsed!r}s")
+    n_runs = len(run_elapsed)
+    try:
+        avg_ms = sum(elapsed / n_runs for elapsed in run_elapsed) * 1000
+    except OverflowError:
+        raise RuntimeError("thin-client timing is not measurable: elapsed overflow") from None
+    if not _math.isfinite(avg_ms) or avg_ms <= 0 or avg_ms < 0.05:
+        raise RuntimeError(f"thin-client timing is not measurable: {avg_ms!r} ms")
+    return avg_ms
 
 
 def main() -> None:
@@ -669,9 +723,11 @@ def main() -> None:
                 f"thin client timed {len(run_elapsed)} of {n_runs} runs: "
                 "the figure would average fewer units than it names"
             )
-        avg_ms = sum(run_elapsed) / n_runs * 1000
-        if not _math.isfinite(avg_ms) or avg_ms <= 0:
-            raise RuntimeError(f"thin-client timing is not measurable: {avg_ms!r} ms")
+        # Per-entry mean (see ``_thin_client_avg_ms``): sum-first
+        # overflowed to ``inf`` on five finite 1e308 s runs, and a
+        # sub-0.05 ms mean printed ``0.0`` at ``%.1f`` -- both refuse
+        # or measure in the helper now.
+        avg_ms = _thin_client_avg_ms(run_elapsed)
         per_run_ms = ",".join(f"{elapsed * 1000:.1f}" for elapsed in run_elapsed)
         print(
             f"Thin-client warm find via serve: {avg_ms:.1f} ms amortized "
