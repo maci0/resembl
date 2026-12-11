@@ -140,6 +140,12 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 	// sharing it) was pure retained allocation for a per-file scan.
 	// SawBenchmark carries the vacuity guard the whole-src Contains
 	// gave: a package with no Benchmark at all still fails here.
+	benchSep := []byte("\nfunc Benchmark")
+	nextFuncSep := []byte("\nfunc ")
+	parenSep := []byte("(")
+	lvlCall := []byte("benchLevel()")
+	svcLogCall := []byte("benchSvcLog(")
+	modeCall := []byte("benchMode(")
 	sawBenchmark := false
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
@@ -149,7 +155,11 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
-		for chunkIdx, body := range strings.Split(string(raw), "\nfunc Benchmark") {
+		// bytes.Split over raw directly: string(raw) copied every
+		// scanned file whole just to split it, a throwaway allocation
+		// per file in the package sweep. The chunk bytes share raw;
+		// name is materialised as a string only for the (rare) Errorf.
+		for chunkIdx, body := range bytes.Split(raw, benchSep) {
 			// Chunk 0 precedes a file's first Benchmark (Split drops
 			// the separator, so it never contains the literal); a
 			// file with no Benchmark yields only chunk 0. Every later
@@ -159,10 +169,10 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 				continue
 			}
 			sawBenchmark = true
-			end := strings.Index(body, "(")
-			name := body
+			end := bytes.Index(body, parenSep)
+			nameBytes := body
 			if end >= 0 {
-				name = body[:end]
+				nameBytes = body[:end]
 			}
 			// Bound the chunk to this benchmark's own body: a split
 			// chunk runs to the end of the file, so a naming call in a
@@ -174,13 +184,13 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 			// or any later declaration) ends this body. Nested func
 			// literals are "func(" without a leading newline, so
 			// they stay inside the body.
-			if next := strings.Index(body, "\nfunc "); next >= 0 {
+			if next := bytes.Index(body, nextFuncSep); next >= 0 {
 				body = body[:next]
 			}
-			if !strings.Contains(body, "benchLevel()") &&
-				!strings.Contains(body, "benchSvcLog(") &&
-				!strings.Contains(body, "benchMode(") {
-				t.Errorf("Benchmark%s never names its ISA level (no benchLevel/benchSvcLog/benchMode)", name)
+			if !bytes.Contains(body, lvlCall) &&
+				!bytes.Contains(body, svcLogCall) &&
+				!bytes.Contains(body, modeCall) {
+				t.Errorf("Benchmark%s never names its ISA level (no benchLevel/benchSvcLog/benchMode)", string(nameBytes))
 			}
 		}
 	}
@@ -441,11 +451,19 @@ func BenchmarkFindPinnedSingle(b *testing.B) {
 	b.Log("bench level: " + benchLevel())
 	benchMode(b)
 	index, artifact, generation := strings.Repeat("a", 64), strings.Repeat("b", 64), "gen"
+	// Pre-marshal the invariant envelope once: the old handler
+	// re-encoded the same map per request, charging a map marshal
+	// (reflection, sorted keys, fresh buffer) to every timed
+	// iteration of the dispatch this bench prices.
+	replyBytes, err := json.Marshal(map[string]any{"index_sha256": index, "artifact_sha256": artifact, "generation": generation, "result": map[string]any{"matches": []any{}}})
+	if err != nil {
+		b.Fatal(err)
+	}
 	var hits atomic.Int64
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"index_sha256": index, "artifact_sha256": artifact, "generation": generation, "result": map[string]any{"matches": []any{}}})
+		_, _ = w.Write(replyBytes)
 	}))
 	defer backend.Close()
 	pinned, err := NewPinnedSQLiteEngine(backend.URL, index, artifact, generation)

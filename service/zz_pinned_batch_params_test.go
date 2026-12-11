@@ -15,6 +15,7 @@ import (
 
 func TestPinnedBatchForwardsFindParameters(t *testing.T) {
 	pin := strings.Repeat("a", 64)
+	matchesReply := []byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"matches":[]}}`)
 	// The handler runs on the server's own goroutines while the test
 	// goroutine reads gotBodies after FindBatch returns: guard every
 	// append (and copy the slice out under the same lock) so the race
@@ -33,7 +34,7 @@ func TestPinnedBatchForwardsFindParameters(t *testing.T) {
 		gotBodies = append(gotBodies, body)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"matches":[]}}`))
+		_, _ = w.Write(matchesReply)
 	}))
 	defer backend.Close()
 	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
@@ -146,6 +147,9 @@ func TestPinnedBatchResultsFollowQueryOrder(t *testing.T) {
 // single-query serial reference is Find for one entry.
 func TestPinnedBatchShortFinalWaveFatalAndTailRejection(t *testing.T) {
 	pin := strings.Repeat("a", 64)
+	queryStringErr := []byte(`{"error":"bad request: query must be a string"}`)
+	boomTailErr := []byte(`{"error":"engine exploded in tail"}`)
+	boomProofReply := []byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"wrong-generation","result":{"echo":"boom-proof"}}`)
 	var mu sync.Mutex
 	perQuery := make(map[string]int)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +168,7 @@ func TestPinnedBatchShortFinalWaveFatalAndTailRejection(t *testing.T) {
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"bad request: query must be a string"}`))
+			_, _ = w.Write(queryStringErr)
 			return
 		}
 		mu.Lock()
@@ -173,12 +177,12 @@ func TestPinnedBatchShortFinalWaveFatalAndTailRejection(t *testing.T) {
 		if queryText == "boom-tail" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"engine exploded in tail"}`))
+			_, _ = w.Write(boomTailErr)
 			return
 		}
 		if queryText == "boom-proof" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"wrong-generation","result":{"echo":"boom-proof"}}`))
+			_, _ = w.Write(boomProofReply)
 			return
 		}
 		quoted, _ := json.Marshal(queryText)
@@ -299,6 +303,9 @@ func TestPinnedBatchShortFinalWaveFatalAndTailRejection(t *testing.T) {
 // and the all-identical concurrent test below.
 func TestPinnedBatchMixedRejectionsPreserveOrderAndBytes(t *testing.T) {
 	pin := strings.Repeat("a", 64)
+	queryStringErr2 := []byte(`{"error":"bad request: query must be a string"}`)
+	queryEmptyErr := []byte(`{"error":"bad request: query must not be empty"}`)
+	utf8Err := []byte(`{"error":"bad request: query input is not valid UTF-8"}`)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Query json.RawMessage `json:"query"`
@@ -312,13 +319,13 @@ func TestPinnedBatchMixedRejectionsPreserveOrderAndBytes(t *testing.T) {
 		if json.Unmarshal(body.Query, &queryText) != nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"bad request: query must be a string"}`))
+			_, _ = w.Write(queryStringErr2)
 			return
 		}
 		if queryText == "" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"bad request: query must not be empty"}`))
+			_, _ = w.Write(queryEmptyErr)
 			return
 		}
 		quoted, _ := json.Marshal(queryText)
@@ -342,7 +349,7 @@ func TestPinnedBatchMixedRejectionsPreserveOrderAndBytes(t *testing.T) {
 	utf8Backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":"bad request: query input is not valid UTF-8"}`))
+		_, _ = w.Write(utf8Err)
 	}))
 	defer utf8Backend.Close()
 	utf8Engine, err := NewPinnedSQLiteEngine(utf8Backend.URL, pin, pin, "generation")
@@ -625,6 +632,7 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 // to those slices (or a params map shared across calls) would report here.
 func TestPinnedEngineConcurrentFindAndBatch(t *testing.T) {
 	pin := strings.Repeat("a", 64)
+	matchesReply := []byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"matches":[]}}`)
 	var callsMu sync.Mutex
 	var calls int
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -632,7 +640,7 @@ func TestPinnedEngineConcurrentFindAndBatch(t *testing.T) {
 		calls++
 		callsMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"matches":[]}}`))
+		_, _ = w.Write(matchesReply)
 	}))
 	defer backend.Close()
 	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
