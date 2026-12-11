@@ -55,6 +55,7 @@ from resembl import core as core_module
 from resembl.core import (
     _find_candidate_jaccards,
     _find_candidate_raw_jaccards,
+    _hybrid_upper_bound,
     _reindex_prepare,
     code_create_minhash,
     code_tokenize,
@@ -78,6 +79,7 @@ from resembl.scoring import (
     code_create_minhash_batch,
     minhash_from_tokens,
     minhash_new,
+    score_hybrid,
 )
 
 _TEST_DATA = os.path.dirname(__file__)
@@ -753,6 +755,29 @@ def _float_bits(values: list[float]) -> list[bytes]:
         # bit compare exists to forbid needs the sign check.
         if value < 0.0 or value > 1.0 or (value == 0.0 and math.copysign(1.0, value) < 0.0):
             raise ValueError(f"Jaccard lane outside [0.0, 1.0]: {value!r}")
+        bits.append(pack_lane(value))
+    return bits
+
+
+def _bound_bits(values: list[float]) -> list[bytes]:
+    """Raw big-endian float64 bits per score-domain lane, sign included.
+
+    Bound and hybrid scores land in ``[0.0, 100.0]``, outside
+    ``_float_bits``' Jaccard bound, so they need their own validating
+    packer: a bare pack passes two NaN lanes, an int/bool lane against
+    the float lane it packs to, and signed zero -- the same defects
+    ``_float_bits`` refuses for Jaccard lanes, applied here to the
+    score domain.
+    """
+    pack_lane = Struct(">d").pack
+    bits: list[bytes] = []
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, float):
+            raise ValueError(f"non-float bound lane: {value!r}")
+        if not math.isfinite(value):
+            raise ValueError(f"non-finite bound lane: {value!r}")
+        if value < 0.0 or value > 100.0 or (value == 0.0 and math.copysign(1.0, value) < 0.0):
+            raise ValueError(f"bound lane outside [0.0, 100.0]: {value!r}")
         bits.append(pack_lane(value))
     return bits
 
@@ -3840,6 +3865,110 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                         seq_rows,
                         "pooled import bytes/order differ from sequential",
                     )
+
+    def test_hybrid_upper_bound_lanes_match_scalar_bits_on_corpus(self):
+        """Batch-arm upper-bound lanes equal scalar ``score_hybrid`` bits.
+
+        ``snippet_find_matches``' batch arm guards its scored prune
+        with ``_hybrid_upper_bound(jaccard, weight)`` -- the
+        Levenshtein-at-its-maximum corner of scalar ``score_hybrid``
+        -- inlined instead of delegating, so a regrouped lane
+        (``jaccard * (100 * weight) + 100 * (1 - weight)``) that the
+        snap hides at the perfect-match corner would move the prune
+        boundary beside the CLI arm's scalar value for the same pair
+        and weight.  The synthetic selftest pins that equality over
+        hand-built jaccards; this pin drives it over genuine corpus
+        batch lanes (``minhash_jaccard_batch`` counts over 128
+        permutations, scalar-checked first) at weights chosen where
+        the regrouped form is asserted to diverge from the scalar
+        bound on this fixture, so a regrouping planted in the copied
+        arithmetic fails here instead of passing vacuously.
+
+        Non-vacuity: picked corpus blobs must be distinct, the
+        scalar-checked lanes must include an interior value, the
+        exact-match 1.0 and the zero-match 0.0, and every source
+        key's lane must be judged at every weight (literal count).
+        """
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        picked = files[::61]
+        blobs = _corpus_blobs(picked, num_perm=128)
+        self.assertEqual(len(set(blobs)), len(blobs), "picked corpus blobs are not distinct")
+        # Batch lanes first, scalar-checked bit-for-bit: the bound
+        # lanes below are only as genuine as the jaccards they read.
+        lanes: list[tuple[str, list[float]]] = []
+        for name, query in zip(picked, blobs, strict=True):
+            scalar = [minhash_jaccard(query, blob) for blob in blobs]
+            batched = minhash_jaccard_batch(query, blobs)
+            self.assertEqual(
+                _float_bits(batched),
+                _float_bits(scalar),
+                f"batch lanes for {name} diverged from scalar jaccards",
+            )
+            lanes.append((name, batched))
+        judged = 0
+        for _name, source_lanes in lanes:
+            judged += len(source_lanes)
+        self.assertEqual(judged, 144, f"judged {judged} corpus lanes, want 144")
+        scalar_values = [value for _name, row in lanes for value in row]
+        self.assertTrue(
+            any(0.0 < value < 1.0 for value in scalar_values),
+            "no interior corpus lane; upper-bound parity would be vacuous",
+        )
+        self.assertEqual(
+            _float_bits([1.0])[0] in _float_bits(scalar_values),
+            True,
+            "exact-match 1.0 lane missing; upper-bound parity would be vacuous",
+        )
+        self.assertEqual(
+            _float_bits([0.0])[0] in _float_bits(scalar_values),
+            True,
+            "zero-match 0.0 lane missing; upper-bound parity would be vacuous",
+        )
+        # Each weight below is one where the regrouped lane form
+        # differs from the scalar corner on this fixture's lanes
+        # (asserted in the non-vacuity block): 0.0646 on the interior
+        # lane 0.203125, 0.1234 on the exact-match endpoint, and
+        # 0.00011 -- the one-ulp endpoint undershoot the snap exists
+        # to lift -- on that same endpoint.  The shipped default 0.4
+        # is deliberately absent: on these dyadic-over-128 lanes the
+        # regrouped form agrees with the scalar corner at 0.4, so a
+        # pin there could not catch the regrouping it guards against.
+        for weight in (0.0646, 0.1234, 0.00011):
+            self.assertEqual(
+                _hybrid_upper_bound(1.0, weight),
+                100.0,
+                f"perfect-match bound at weight {weight} must snap to 100.0",
+            )
+            # Non-vacuity: the regrouped lane must diverge from the
+            # scalar corner (``score_hybrid`` at lev=100) somewhere on
+            # this weight's corpus lanes, or the bit compare below
+            # cannot catch that regrouping.  At 0.00011 the divergence
+            # is the endpoint lane itself.  The oracle is the scalar
+            # corner, not the bound under test, so a planted regrouping
+            # in the bound fails the bit compare below -- at the
+            # diverging lane -- instead of this guard.
+            self.assertTrue(
+                any(
+                    (value * (100 * weight) + 100 * (1 - weight))
+                    != score_hybrid(value, 100.0, weight)
+                    for value in scalar_values
+                ),
+                f"regrouped bound agrees everywhere at weight {weight}; "
+                "parity pin would be vacuous there",
+            )
+
+            for name, source_lanes in lanes:
+                for index, jaccard in enumerate(source_lanes):
+                    with self.subTest(source=name, lane=index, weight=weight):
+                        # Scalar oracle: the perfect-Levenshtein corner
+                        # of ``score_hybrid`` itself, never re-derived
+                        # from the copied bound arithmetic.
+                        self.assertEqual(
+                            _bound_bits([_hybrid_upper_bound(jaccard, weight)]),
+                            _bound_bits([score_hybrid(jaccard, 100.0, weight)]),
+                        )
 
 
 if __name__ == "__main__":
