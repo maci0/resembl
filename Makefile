@@ -589,7 +589,15 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 # -linkmode=internal stay allowed, as externalLink calls them clean),
 # -tags, a -buildmode other than exe, and a
 # GOAMD64/GOARM64 above the shipped
-# v1/v8.0 or any GOEXPERIMENT. A second bench spelling in GO_TEST_ARGS
+# v1/v8.0 or any GOEXPERIMENT, -toolexec (a wrapper program the go tool
+# runs in place of each toolchain program: buildinfo records the
+# -gcflags the wrapper was handed, never flags the wrapper itself
+# injects, so a wrapper adding -N timed unoptimized code under a
+# shipped-mode log line — verified go1.27.4) and -exec (a wrapper the
+# go tool runs in place of the test binary: a substitute program can
+# print a forged shipped-mode log line and ns/op figure that the
+# post-run greps below cannot tell from a real bench). A second bench
+# spelling in GO_TEST_ARGS
 # (go-test or -test.* form) is likewise refused: go test takes the last
 # bench pattern, so one there would time a different benchmark than
 # BENCH names under this target's own header. It then refuses the two vacuous shapes:
@@ -612,8 +620,8 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 	*) echo "make service-bench: BENCH='$(BENCH)' names no benchmark (want Benchmark*); refusing to time a test or nothing."; exit 1 ;; \
 	esac
 	@case " $(GO_TEST_ARGS) " in \
-	*" -bench "*|*" -bench="*|*" -test.bench"*|*" -benchtime"*|*" -test.benchtime"*|*" -benchmem"*|*" -test.benchmem"*|*" -race"*|*" -test.race"*|*" -asan"*|*" -test.asan"*|*" -msan"*|*" -test.msan"*|*" -cover"*|*" -test.cover"*|*" -tags "*|*" -tags="*|*" -test.tags"*|*" -buildmode="*|*" -buildmode "*|*" -cpuprofile"*|*" -test.cpuprofile"*|*" -memprofile"*|*" -test.memprofile"*|*" -mutexprofile"*|*" -test.mutexprofile"*|*" -blockprofile"*|*" -test.blockprofile"*|*" -trace"*|*" -test.trace"*|*" -coverprofile"*|*" -test.coverprofile"*|*" --bench"*|*" --race"*|*" --asan"*|*" --msan"*|*" --cover"*|*" --tags"*|*" --cpuprofile"*|*" --memprofile"*|*" --mutexprofile"*|*" --blockprofile"*|*" --trace"*|*" --buildmode"*|*" -asmflags"*|*" -test.asmflags"*|*" --asmflags"*|*" -compiler"*|*" -test.compiler"*|*" --compiler"*|*" -pgo"*|*" -test.pgo"*|*" --pgo"*) \
-		echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries -bench/-race/-asan/-msan/-cover/-tags/-cpuprofile/-memprofile/-mutexprofile/-blockprofile/-trace/-coverprofile/-buildmode/-asmflags/-compiler/-pgo (or a -test.* spelling); only the shipped mode is timed here."; \
+	*" -bench "*|*" -bench="*|*" -test.bench"*|*" -benchtime"*|*" -test.benchtime"*|*" -benchmem"*|*" -test.benchmem"*|*" -race"*|*" -test.race"*|*" -asan"*|*" -test.asan"*|*" -msan"*|*" -test.msan"*|*" -cover"*|*" -test.cover"*|*" -tags "*|*" -tags="*|*" -test.tags"*|*" -buildmode="*|*" -buildmode "*|*" -cpuprofile"*|*" -test.cpuprofile"*|*" -memprofile"*|*" -test.memprofile"*|*" -mutexprofile"*|*" -test.mutexprofile"*|*" -blockprofile"*|*" -test.blockprofile"*|*" -trace"*|*" -test.trace"*|*" -coverprofile"*|*" -test.coverprofile"*|*" --bench"*|*" --race"*|*" --asan"*|*" --msan"*|*" --cover"*|*" --tags"*|*" --cpuprofile"*|*" --memprofile"*|*" --mutexprofile"*|*" --blockprofile"*|*" --trace"*|*" --buildmode"*|*" -asmflags"*|*" -test.asmflags"*|*" --asmflags"*|*" -compiler"*|*" -test.compiler"*|*" --compiler"*|*" -pgo"*|*" -test.pgo"*|*" --pgo"*|*" -toolexec"*|*" --toolexec"*|*" -exec "*|*" -exec="*|*" --exec"*) \
+		echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries -bench/-race/-asan/-msan/-cover/-tags/-cpuprofile/-memprofile/-mutexprofile/-blockprofile/-trace/-coverprofile/-buildmode/-asmflags/-compiler/-pgo/-toolexec/-exec (or a -test.* spelling); only the shipped mode is timed here."; \
 		echo "Drop the flag (see 'make service-check' for the race gate); a figure from any other mode is not comparable."; exit 1 ;; \
 	esac
 	@case "$(BENCHTIME)" in \

@@ -1226,6 +1226,10 @@ class MakefileShellTests(unittest.TestCase):
             "--compiler=gccgo",
             "-buildmode=pie",
             "-test.bench=BenchmarkServeHealthz",
+            "-toolexec=/bin/true",
+            "--toolexec=/bin/true",
+            "-exec=/bin/true",
+            "--exec=/bin/true",
         ):
             with self.subTest(args=args):
                 result = subprocess.run(
