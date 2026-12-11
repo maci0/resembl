@@ -110,6 +110,11 @@ def _param(fdp: atheris.FuzzedDataProvider) -> int:
     return _EDGE_VALUES[fdp.ConsumeIntInRange(0, len(_EDGE_VALUES) - 1)]
 
 
+#: Lane-fold width the fixed control folds at, independent of the
+#: fuzzed num_perm: see the lane check in test_one_input.
+_LANE_PERM = 128
+
+
 #: Pid of the process that has proved the fixed control (a forked child
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
@@ -230,6 +235,11 @@ def test_one_input(data):
     # The count straddles one ``_BATCH_PASS`` pass, so a fault that drops
     # or resets later passes fails here; the pass size is imported rather
     # than assumed, so the boundary moves with the constant.
+    # The width is the fixed _LANE_PERM, not the fuzzed num_perm: at
+    # num_perm=4096 the batch fold materializes 4096x4096 uint64 per
+    # pass and the scalar fold 8195 single updates, measured slower
+    # than the verified path it checks, so exec/s collapses on a
+    # near-max draw. The lane property does not depend on the width.
     from resembl.minhash import _BATCH_PASS
 
     # Distinctness is built in, not drawn: ``ConsumeBytes`` on a short
@@ -254,8 +264,8 @@ def test_one_input(data):
     lane_tail = _lane_items(_BATCH_PASS, _BATCH_PASS)
     lane_items = [*lane_head, *lane_tail, b"", lane_head[0], lane_head[0]]
     assert len(set(lane_items)) == len(lane_items) - 2, "lane items are not distinct"
-    lane_scalar = MinHash(num_perm=num_perm, seed=1)
-    lane_batch = MinHash(num_perm=num_perm, seed=1)
+    lane_scalar = MinHash(num_perm=_LANE_PERM, seed=1)
+    lane_batch = MinHash(num_perm=_LANE_PERM, seed=1)
     # Mixed folds: both sides fold every item; the batch side also takes
     # scalar updates after its batch fold (duplicates are idempotent
     # under a per-lane minimum), as production mixes ``update`` (short

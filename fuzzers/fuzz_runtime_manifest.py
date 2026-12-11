@@ -68,8 +68,18 @@ _DIGEST_SPELLINGS = ("real", "wrong", "short", "nonhex", "empty")
 #: ``_real_digests``): the interpreter and the warm modules' files are
 #: never written by this harness, so re-reading and re-hashing them on
 #: every input spent the run on bytes that cannot change.  The scratch
-#: module is the one file the harness rewrites, so it stays uncached.
+#: module is rewritten with identical bytes per input, so its digest
+#: is constant and cached by content (``_content_digest``).
 _FILE_DIGESTS: dict[str, str] = {}
+_SCRATCH_DIGEST: str | None = None
+
+#: Resolved interpreter and warm-module paths, computed once per
+#: process (see ``_real_digests``): ``Path.resolve()`` stats every
+#: path component, and re-resolving ~15 paths per input spent the
+#: run on filesystem walks for paths that cannot change.  Keyed by
+#: pid via a single reset in ``_static_paths``.
+_STATIC_PATHS: dict[str, str] = {}
+_STATIC_PID = -1
 
 #: Serializes the digest cache (a racing pair would both hash the
 #: interpreter, hundreds of MiB, twice) and the ``_MUST_ACCEPT`` flag
@@ -102,34 +112,65 @@ _WARM_MODULES = (
 )
 
 
+def _static_paths() -> tuple[str, list[str]]:
+    """Return (resolved interpreter, cached warm-module paths) per process.
+
+    The interpreter and warm-module files are never written by this
+    harness, so their resolved paths are fixed once per process;
+    re-resolving them per input re-stats every component of ~15
+    paths.  A forked worker child (libFuzzer -fork) has a new pid
+    and re-resolves against its own sys.modules.
+    """
+    global _STATIC_PID  # pylint: disable=global-statement
+    with _CACHE_LOCK:
+        pid = os.getpid()
+        if pid != _STATIC_PID or not _STATIC_PATHS:
+            _STATIC_PID = pid
+            _STATIC_PATHS.clear()
+            _STATIC_PATHS["interpreter"] = str(Path(sys.executable).resolve())
+            for name in _WARM_MODULES:
+                filename = getattr(sys.modules.get(name), "__file__", None)
+                if isinstance(filename, str):
+                    _STATIC_PATHS[name] = str(Path(filename).resolve())
+        warm = [v for k, v in _STATIC_PATHS.items() if k != "interpreter"]
+        return _STATIC_PATHS["interpreter"], warm
+
+
 def _real_digests(tmp: str) -> dict[str, str]:
     """Return digests for the interpreter, warm modules, scratch module."""
     module = os.path.join(tmp, "module.py")
     with open(module, "w", encoding="utf-8") as fh:
         fh.write("value = 1\n")
-    interpreter = str(Path(sys.executable).resolve())
-    files = [str(Path(module).resolve())]
-    # The warm modules kept inside the cleared mapping are part of
-    # the required set verify_runtime walks, so the well-formed
-    # manifest must cover them as well (deduped, order-stable).
-    for name in _WARM_MODULES:
-        filename = getattr(sys.modules.get(name), "__file__", None)
-        if isinstance(filename, str):
-            files.append(str(Path(filename).resolve()))
+    interpreter, warm_paths = _static_paths()
+    # The scratch module path is per-input (tmp differs), resolve fresh.
+    files = [str(Path(module).resolve()), *warm_paths]
     digests = {interpreter: _cached_digest(interpreter)}
     for path in dict.fromkeys(files):
         # A warm module may be the interpreter binary itself on some
         # builds; the cached digest already covers that path.  The
-        # scratch module is rewritten above on every call, so its
-        # digest is read fresh; every other covered file is one this
-        # harness never writes, so its digest is computed once.
+        # scratch module is rewritten above with identical bytes on
+        # every call, so its digest is constant and cached under its
+        # content: keying by path would miss per tmpdir, keying by
+        # content hits every input.  Tamper proofs rewrite the
+        # scratch file and restore it, never changing this content.
         if path not in digests:
-            digests[path] = (
-                hashlib.sha256(Path(path).read_bytes()).hexdigest()
-                if path == files[0]
-                else _cached_digest(path)
-            )
+            digests[path] = _cached_digest(path) if path != files[0] else _content_digest(path)
     return digests
+
+
+def _content_digest(path: str) -> str:
+    """Return the scratch module digest, computed from *path* once.
+
+    The harness rewrites the scratch file with identical bytes on
+    every call, so hashing it on first use and caching the result
+    is exact; later calls reuse it without re-reading a file whose
+    content cannot have changed.  Tamper proofs restore the file.
+    """
+    global _SCRATCH_DIGEST  # pylint: disable=global-statement
+    with _CACHE_LOCK:
+        if _SCRATCH_DIGEST is None:
+            _SCRATCH_DIGEST = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        return _SCRATCH_DIGEST
 
 
 def _cached_digest(path: str) -> str:
