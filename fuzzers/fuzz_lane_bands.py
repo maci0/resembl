@@ -225,6 +225,16 @@ def _check_normalized_find(codes: list[str]) -> None:
     Non-vacuity: fingerprints distinct, at least one interior lane
     below 1.0 plus the exact-text lane at 1.0.
     """
+    # Hold ``_CASE_LOCK`` for the whole check: ``_reset_engine`` empties
+    # the shared engine and the chunk-global swap below is process-wide,
+    # so two concurrent checks would delete each other's rows and score
+    # at each other's chunk size (a spurious lane mismatch).
+    with _CASE_LOCK:
+        _check_normalized_find_locked(codes)
+
+
+def _check_normalized_find_locked(codes: list[str]) -> None:
+    """Body of ``_check_normalized_find``; caller holds ``_CASE_LOCK``."""
     query = codes[0]
     engine = _reset_engine()
     with Session(engine) as session:
@@ -329,6 +339,16 @@ def _check_raw_find(codes: list[str]) -> None:
     every score must keep none, pinning the ``jaccard >= threshold``
     cut on the raw path.
     """
+    # Hold ``_CASE_LOCK`` for the whole check: ``_reset_engine`` empties
+    # the shared engine and the chunk-global swap below is process-wide,
+    # so two concurrent checks would delete each other's rows and score
+    # at each other's chunk size (a spurious lane mismatch).
+    with _CASE_LOCK:
+        _check_raw_find_locked(codes)
+
+
+def _check_raw_find_locked(codes: list[str]) -> None:
+    """Body of ``_check_raw_find``; caller holds ``_CASE_LOCK``."""
     query = codes[-1]
     engine = _reset_engine()
     with Session(engine) as session:
@@ -435,6 +455,19 @@ class _FailFirstResultExecutor(_InlineCountingExecutor):
 
 
 def _check_banded_reindex(codes: list[str], batch_size: int, jobs: int) -> None:
+    """Run the ``_check_banded_reindex`` check under ``_CASE_LOCK``.
+
+    The check resets and rewrites the one shared engine (and any
+    process-wide patch it installs), so concurrent callers would
+    interleave row writes and read each other's fixture state.
+    Delegates to ``_check_banded_reindex_locked``; ``_CASE_LOCK`` is reentrant, so
+    the control path's existing hold composes.
+    """
+    with _CASE_LOCK:
+        _check_banded_reindex_locked(codes, batch_size, jobs)
+
+
+def _check_banded_reindex_locked(codes: list[str], batch_size: int, jobs: int) -> None:
     """Assert banded reindex equals one-thread bytes, every job once.
 
     Pre-fills destinations with noise over odd shapes, then
@@ -579,6 +612,19 @@ class _ReverseCompletionPool(concurrent.futures.ProcessPoolExecutor):
 
 
 def _check_banded_reindex_at_cap(codes: list[str]) -> None:
+    """Run the ``_check_banded_reindex_at_cap`` check under ``_CASE_LOCK``.
+
+    The check resets and rewrites the one shared engine (and any
+    process-wide patch it installs), so concurrent callers would
+    interleave row writes and read each other's fixture state.
+    Delegates to ``_check_banded_reindex_at_cap_locked``; ``_CASE_LOCK`` is reentrant, so
+    the control path's existing hold composes.
+    """
+    with _CASE_LOCK:
+        _check_banded_reindex_at_cap_locked(codes)
+
+
+def _check_banded_reindex_at_cap_locked(codes: list[str]) -> None:
     """Assert cap-reaching bands apply in submission, not completion, order.
 
     12 rows at ``batch_size=2, jobs=2`` submit 6 full bands against an
@@ -675,6 +721,19 @@ def _check_banded_reindex_at_cap(codes: list[str]) -> None:
 
 
 def _check_pooled_import(codes: list[str], jobs: int) -> None:
+    """Run the ``_check_pooled_import`` check under ``_CASE_LOCK``.
+
+    The check resets and rewrites the one shared engine (and any
+    process-wide patch it installs), so concurrent callers would
+    interleave row writes and read each other's fixture state.
+    Delegates to ``_check_pooled_import_locked``; ``_CASE_LOCK`` is reentrant, so
+    the control path's existing hold composes.
+    """
+    with _CASE_LOCK:
+        _check_pooled_import_locked(codes, jobs)
+
+
+def _check_pooled_import_locked(codes: list[str], jobs: int) -> None:
     """Assert pooled import equals sequential import, every job once.
 
     Drives the real ``import_cmd`` loop (submission, bounded window,
@@ -849,6 +908,19 @@ def _check_pooled_import(codes: list[str], jobs: int) -> None:
 
 
 def _check_banded_reindex_pool_failure(codes: list[str]) -> None:
+    """Run the ``_check_banded_reindex_pool_failure`` check under ``_CASE_LOCK``.
+
+    The check resets and rewrites the one shared engine (and any
+    process-wide patch it installs), so concurrent callers would
+    interleave row writes and read each other's fixture state.
+    Delegates to ``_check_banded_reindex_pool_failure_locked``; ``_CASE_LOCK`` is reentrant, so
+    the control path's existing hold composes.
+    """
+    with _CASE_LOCK:
+        _check_banded_reindex_pool_failure_locked(codes)
+
+
+def _check_banded_reindex_pool_failure_locked(codes: list[str]) -> None:
     """Assert a mid-run pool failure still heals every row byte-for-byte.
 
     Drives ``db_reindex`` past its parallel threshold (rows >
@@ -907,6 +979,19 @@ def _check_banded_reindex_pool_failure(codes: list[str]) -> None:
 
 
 def _check_pooled_import_pool_failure(codes: list[str]) -> None:
+    """Run the ``_check_pooled_import_pool_failure`` check under ``_CASE_LOCK``.
+
+    The check resets and rewrites the one shared engine (and any
+    process-wide patch it installs), so concurrent callers would
+    interleave row writes and read each other's fixture state.
+    Delegates to ``_check_pooled_import_pool_failure_locked``; ``_CASE_LOCK`` is reentrant, so
+    the control path's existing hold composes.
+    """
+    with _CASE_LOCK:
+        _check_pooled_import_pool_failure_locked(codes)
+
+
+def _check_pooled_import_pool_failure_locked(codes: list[str]) -> None:
     """Assert a pool that cannot start still imports byte-identical rows.
 
     Drives the real ``import_cmd`` loop at ``jobs=2`` with a pool
@@ -1008,6 +1093,19 @@ def _check_pooled_import_pool_failure(codes: list[str]) -> None:
 
 
 def _check_reindex_threshold_boundary() -> None:
+    """Run the ``_check_reindex_threshold_boundary`` check under ``_CASE_LOCK``.
+
+    The check resets and rewrites the one shared engine (and any
+    process-wide patch it installs), so concurrent callers would
+    interleave row writes and read each other's fixture state.
+    Delegates to ``_check_reindex_threshold_boundary_locked``; ``_CASE_LOCK`` is reentrant, so
+    the control path's existing hold composes.
+    """
+    with _CASE_LOCK:
+        _check_reindex_threshold_boundary_locked()
+
+
+def _check_reindex_threshold_boundary_locked() -> None:
     """Assert rows == batch_size never engages the pool, rows heal anyway.
 
     ``db_reindex`` parallelises only when ``rows > batch_size``; the
@@ -1056,6 +1154,19 @@ def _check_reindex_threshold_boundary() -> None:
 
 
 def _check_banded_reindex_past_commit_interval() -> None:
+    """Run the ``_check_banded_reindex_past_commit_interval`` check under ``_CASE_LOCK``.
+
+    The check resets and rewrites the one shared engine (and any
+    process-wide patch it installs), so concurrent callers would
+    interleave row writes and read each other's fixture state.
+    Delegates to ``_check_banded_reindex_past_commit_interval_locked``;
+    ``_CASE_LOCK`` is reentrant, so the control path's existing hold composes.
+    """
+    with _CASE_LOCK:
+        _check_banded_reindex_past_commit_interval_locked()
+
+
+def _check_banded_reindex_past_commit_interval_locked() -> None:
     """Assert banded reindex past the periodic commit keeps every batch.
 
     On SQLite ``_db_reindex`` commits every 10 applied batches so the
