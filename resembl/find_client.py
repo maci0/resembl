@@ -155,6 +155,13 @@ def _find_payload_validate(payload: object) -> bool:
                 return False
         except OverflowError:
             return False
+        # A hybrid score lives in [0, 100] (``score_hybrid`` clamps to
+        # it): a payload naming -5 or 101 would render as a verdict
+        # outside the scale every other producer stays inside.  ``-0.0``
+        # passes this range check (it compares equal to 0.0); the text
+        # renders fold it to ``0.00`` instead of printing ``-0.00``.
+        if not 0.0 <= score <= 100.0:
+            return False
     return True
 
 
@@ -536,7 +543,12 @@ def _main(argv: list[str] | None = None) -> int:
         print(f"Found {payload['lsh_candidates']} candidates via LSH.", file=sys.stderr)
     for i, match in enumerate(payload["matches"], 1):
         names = ", ".join(terminal_text_clean(name) for name in match["names"])
-        print(f"{i}. {terminal_text_clean(match['checksum'])[:12]}…  {names}  {match['score']:.2f}")
+        # ``+ 0.0`` folds a signed zero to ``0.00``: a server spelling a
+        # zero score ``-0.0`` must not print the fastest-looking verdict
+        # with a minus sign (``-0.00``).
+        score_text = f"{match['score'] + 0.0:.2f}"
+        checksum_text = terminal_text_clean(match["checksum"])[:12]
+        print(f"{i}. {checksum_text}…  {names}  {score_text}")
     return 0
 
 

@@ -1166,7 +1166,11 @@ def _render_find_payload(payload: dict) -> None:
         table.add_column("Names")
         table.add_column("Score (Hybrid)", justify="right")
         for i, match in enumerate(matches, 1):
-            score = match["score"]
+            # ``+ 0.0`` folds a signed zero: ``-0.0`` would print as
+            # ``-0.00`` beside genuine rows (the in-process producers
+            # already fold it in ``score_hybrid``; a server payload that
+            # passed validation with a spelled ``-0.0`` score has not).
+            score = match["score"] + 0.0
             # Tier the color on the printed hundredths, not the raw
             # float: 79.998... formats as "80.00" at two decimals, and
             # colouring that row yellow printed a strong-looking number
