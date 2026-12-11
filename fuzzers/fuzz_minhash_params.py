@@ -200,17 +200,27 @@ def _check_optimal_param_lanes(
     best_error: float | None = None
     result_error: float | None = None
     thr = float(threshold)
+    # Frame constants, hoisted verbatim: ``(thr / 2.0)`` / ``((1.0 - thr)
+    # / 2.0)`` and each node's ``float(x) + 1.0`` / weight's ``float(w)``
+    # are the same bits for every candidate, so building the term lists
+    # reuses them instead of recomputing per (candidate, node).  The
+    # per-term expressions below keep the original operation order;
+    # only the invariant subexpressions are precomputed, so ``fsum``
+    # sees identical terms (checked bit-for-bit over every candidate).
+    fp_half = thr / 2.0
+    fn_half = (1.0 - thr) / 2.0
+    one_minus_thr = 1.0 - thr
+    shifted_nodes = [float(x) + 1.0 for x in nodes]
+    float_weights = [float(w) for w in weights]
     for b in range(1, num_perm + 1):
         for r in range(1, num_perm // b + 1):
             fp_terms = [
-                float(w) * (thr / 2.0) * (1.0 - (1.0 - (thr * (float(x) + 1.0) / 2.0) ** r) ** b)
-                for x, w in zip(nodes, weights, strict=True)
+                w * fp_half * (1.0 - (1.0 - (thr * x / 2.0) ** r) ** b)
+                for x, w in zip(shifted_nodes, float_weights, strict=True)
             ]
             fn_terms = [
-                float(w)
-                * ((1.0 - thr) / 2.0)
-                * (1.0 - (1.0 - (1.0 - (thr + (1.0 - thr) * (float(x) + 1.0) / 2.0) ** r) ** b))
-                for x, w in zip(nodes, weights, strict=True)
+                w * fn_half * (1.0 - (1.0 - (1.0 - (thr + one_minus_thr * x / 2.0) ** r) ** b))
+                for x, w in zip(shifted_nodes, float_weights, strict=True)
             ]
             error = math.fsum(fp_terms) * fp_weight + math.fsum(fn_terms) * fn_weight
             if (b, r) == result:

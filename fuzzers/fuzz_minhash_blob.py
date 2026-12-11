@@ -635,6 +635,8 @@ def _check_pairwise_sampled() -> None:
         ">d", all_result
     ), "sampled lane returned the all-rows mean; sampling never engaged"
     perm = len(rows[0])
+    # ``pairs`` is fixed for this call: compute it once, not per subset.
+    pairs = sample_size * (sample_size - 1) // 2
     subset_means = set()
     for subset in itertools.combinations(rows, sample_size):
         total = sum(
@@ -642,7 +644,6 @@ def _check_pairwise_sampled() -> None:
             for i, left in enumerate(subset)
             for right in subset[i + 1 :]
         )
-        pairs = sample_size * (sample_size - 1) // 2
         subset_means.add(struct.pack(">d", float(Fraction(total, perm * pairs))))
     assert struct.pack(">d", result) in subset_means, (
         "sampled pairwise mean is not the exact rational mean of any "
