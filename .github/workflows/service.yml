@@ -75,5 +75,21 @@ jobs:
         # closed pipe) do not fail the step on a successful smoke test.
         run: |
           set -euo pipefail
-          output=$(docker run --rm resembl-service:ci -h 2>&1 || true)
+          # The expected exit is Go flag's 1 on -h; any other exit is a
+          # failure, not a polluted capture to grep. Tolerating every
+          # non-zero exit (plain || true) would also absorb a docker
+          # failure whose error text happens to contain the Usage line,
+          # passing a never-started entrypoint as a working one.
+          if output=$(docker run --rm resembl-service:ci -h 2>&1); then
+            echo "resembl-service -h exited 0, want flag usage exit 1" >&2
+            printf '%s\n' "$output" >&2
+            exit 1
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              printf '%s\n' "$output" >&2
+              echo "resembl-service -h exited $status, want 1" >&2
+              exit 1
+            fi
+          fi
           printf '%s' "$output" | grep -q 'Usage of resembl-service:'

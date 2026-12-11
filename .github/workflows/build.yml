@@ -116,6 +116,10 @@ jobs:
           # than any investigation into a release takes, and the default 90
           # days only accumulates superseded builds of every push.
           retention-days: 30
+          # A missing archive fails the step (the default is warn): a green
+          # dist job with nothing uploaded would leave the attest job
+          # attesting an empty directory instead of the shipped bytes.
+          if-no-files-found: error
           # Only the archives, not the throwaway environments built above.
           path: |
             dist/*.whl

@@ -9,8 +9,10 @@ import (
 
 // TestLatencyHistogramSplitsByStatusClass pins the unit class: a
 // percentage of a path's histogram must be read within one outcome
-// class. A fast 5xx share must not pull a regressed 2xx tail down,
-// nor a slow 5xx share push an unchanged 2xx tail up.
+// class (buckets included: a percentile is read from buckets, so
+// counts/sums split alone would pass with a pooled tail). A fast
+// 5xx share must not pull a regressed 2xx tail down, nor a slow 5xx
+// share push an unchanged 2xx tail up.
 func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 	m := &serviceMetrics{
 		requests: make(map[[2]string]int64),
@@ -31,16 +33,29 @@ func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 		// alone would pass with pooled sums.
 		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"2xx\"} 0.400000",
 		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"5xx\"} 0.001000",
+		// Per-class cumulative buckets: the 0.4s 2xx sample lands in
+		// le="0.5" and above; the 0.001s 5xx sample in le="0.001".
+		// Pooled buckets would show each class with both samples' tail.
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"0.001\"} 0",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"0.5\"} 1",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"30\"} 1",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"+Inf\"} 1",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"5xx\",le=\"0.001\"} 1",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"5xx\",le=\"0.5\"} 1",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"5xx\",le=\"+Inf\"} 1",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("render missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, `request_duration_seconds_count{path="/v1/find"} `) {
-		t.Fatalf("pooled (classless) histogram still rendered:\n%s", out)
-	}
-	if strings.Contains(out, `request_duration_seconds_sum{path="/v1/find"} `) {
-		t.Fatalf("pooled (classless) sum still rendered:\n%s", out)
+	for _, pooled := range []string{
+		`request_duration_seconds_count{path="/v1/find"} `,
+		`request_duration_seconds_sum{path="/v1/find"} `,
+		`request_duration_seconds_bucket{path="/v1/find",le=`,
+	} {
+		if strings.Contains(out, pooled) {
+			t.Fatalf("pooled (classless) series %q still rendered:\n%s", pooled, out)
+		}
 	}
 	// The latency figures must carry the build mode beside them: the
 	// exposition names shipped (1) only when buildinfo records the

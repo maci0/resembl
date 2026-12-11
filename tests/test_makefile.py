@@ -876,6 +876,24 @@ class MakefileShellTests(unittest.TestCase):
         ]
         self.assertEqual(missing, [], f"tracked text files hygiene never checks: {missing}")
 
+    def test_release_artifacts_fail_when_missing(self) -> None:
+        """SBOM/dist uploads error on a missing file, never warn green.
+
+        ``if-no-files-found`` defaults to warn, so removing it from the
+        SBOM or dist upload would pass a green job that uploaded
+        nothing: an uninventoried release, or an attest job attesting
+        an empty directory. Pin the error beside each upload.
+        """
+        sbom = (_ROOT / ".github/workflows/sbom.yml").read_text(encoding="utf-8")
+        block = sbom.rsplit("- name: Upload SBOM artifact", 1)[-1]
+        self.assertIn("if-no-files-found: error", block)
+        self.assertIn("path: build/sbom.cdx.json", block)
+        build = (_ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        block = build.rsplit("- name: Upload the artifacts", 1)[-1]
+        self.assertIn("if-no-files-found: error", block)
+        self.assertIn("dist/*.whl", block)
+        self.assertNotIn("if-no-files-found: warn", sbom + build)
+
     def test_bench_tests_name_their_build_mode(self) -> None:
         """Every benchmark test records its mode, read from a real disabled run.
 
@@ -974,7 +992,13 @@ class MakefileShellTests(unittest.TestCase):
         -bench` binaries. A -race, -cover or GOAMD64=v3 build of the
         same sources must not read as the shipped build (counts
         compared across different flags/modes). Drive the -version
-        entry point for each mode; a refused build skips, never passes.
+        entry point for each mode; a refused build fails here rather
+        than skipping. A skip on a runner this gate decides merges on
+        (tests.yml installs Go 1.27.4) would let every mode case pass
+        having built nothing: the verdict would read shipped/non-
+        shipped for modes it never measured. Outside CI without Go
+        the whole test skips above; with Go present a failed build is
+        a failed verdict, never a pass.
         """
         go = _which("go")
         if go is None:
@@ -1003,8 +1027,12 @@ class MakefileShellTests(unittest.TestCase):
                         text=True,
                         check=False,
                     )
-                    if build.returncode != 0:
-                        self.skipTest(f"{name} build refused here: {build.stdout + build.stderr}")
+                    self.assertEqual(
+                        build.returncode,
+                        0,
+                        f"{name} build refused here, so its mode cannot be named "
+                        f"as shipped or not: {build.stdout + build.stderr}",
+                    )
                     run = subprocess.run(
                         [bin_path, "-version"],
                         capture_output=True,

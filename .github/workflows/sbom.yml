@@ -65,4 +65,8 @@ jobs:
           # A release SBOM is consumed while a release is being assessed, not
           # kept; a tag run regenerates the same bytes from the same lockfile.
           retention-days: 30
+          # A missing file fails the step (upload-artifact's default is warn):
+          # a green run with no SBOM would let a release ship uninventoried,
+          # like a junit upload with no timings saved.
+          if-no-files-found: error
           path: build/sbom.cdx.json
