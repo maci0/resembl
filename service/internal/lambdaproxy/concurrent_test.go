@@ -7,6 +7,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	service "github.com/maci0/resembl/service"
 )
 
 // TestHandleConcurrentInvocations pins that concurrent Handle calls
@@ -70,4 +73,41 @@ func TestHandleConcurrentOverflowIsolation(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+// TestHandleConcurrentThroughService pins concurrent Handle calls
+// through the real service handler (authorizer, slot accounting, engine)
+// sharing one custody-claimed handler. The fixture engine counter is
+// atomic; a plain increment lost updates under -race (1279 of 1280).
+// Slots are sized to the fan-out so every invocation reaches Find.
+func TestHandleConcurrentThroughService(t *testing.T) {
+	e := &engine{}
+	h, err := service.New(fixtureAuth{}, e, "index", 64, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetCustody(fixtureCustody{}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ev := event(http.MethodPost, "/v1/find")
+			ev.Headers = map[string]string{"Authorization": "Bearer fixture"}
+			ev.Body = `{"query":"needle"}`
+			for j := 0; j < 20; j++ {
+				out, err := Handle(context.Background(), h, ev)
+				if err != nil || out.StatusCode != http.StatusOK {
+					t.Errorf("concurrent find: status=%d err=%v", out.StatusCode, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if got := e.calls.Load(); got != 64*20 {
+		t.Errorf("engine calls = %d, want %d (lost update under concurrency)", got, 64*20)
+	}
 }

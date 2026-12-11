@@ -7,20 +7,19 @@ import (
 	"testing"
 )
 
-// TestStringConcurrent pins the sync.Once lazy init: concurrent first
-// callers must all observe the one computed line, with no torn read of
-// stringValue. Under `go test -race` a missing Once would race here.
+// TestStringConcurrent pins the sync.Once lazy init: concurrent callers
+// must all observe the one computed line, with no torn read of
+// stringValue. Under `go test -race` a missing Once races here: the
+// unlocked form re-writes stringValue/shippedValue on every call.
 //
-// Test order matters for that claim: this test is declared first in
-// the package, so `go test` runs it before any other test in this
-// package has called String/Shipped, and its concurrent first callers
-// are the ones that fire the Once. Calling want := String() above
-// would warm the cache single-threaded and the goroutines below
-// would only re-read the published value, racing with nothing even
-// if the Once were dropped. The verdict each goroutine observes is
-// therefore compared against shippedVerdict computed directly here
-// (the same rule String/Shipped share), never against a warmed
-// Shipped() call.
+// Do NOT rely on test order to make this the first caller: the go tool
+// presents files to the compiler in lexical order, so
+// buildinfo_test.go's TestStringNamesBuildMode (which calls String and
+// Shipped) runs before this file in a full-suite run, and concurrent_test.go
+// is not first. The verdict each goroutine observes is therefore compared
+// against shippedVerdict computed directly here (the same rule
+// String/Shipped share), never against a warmed Shipped() call. Run
+// alone (`-run TestStringConcurrent`) this test is still the first caller.
 func TestStringConcurrent(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < 64; i++ {

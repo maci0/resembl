@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,10 +16,13 @@ import (
 	service "github.com/maci0/resembl/service"
 )
 
-type engine struct{ calls int }
+// engine is shared across goroutines whenever a test drives Handle
+// concurrently (Lambda may dispatch events concurrently), so its
+// counter is atomic: a plain int raced under -race and lost increments.
+type engine struct{ calls atomic.Int64 }
 
 func (e *engine) Find(context.Context, json.RawMessage) (json.RawMessage, error) {
-	e.calls++
+	e.calls.Add(1)
 	return json.RawMessage(`{"ok":true}`), nil
 }
 func event(method, path string) events.APIGatewayV2HTTPRequest {
@@ -34,7 +38,7 @@ func TestActualHandlerRetainsDenyAndLiveness(t *testing.T) {
 	q.Body = `{"query":"secret"}`
 	q.Headers = map[string]string{"Authorization": "Bearer forged", "X-Role": "admin"}
 	out, err := Handle(context.Background(), h, q)
-	if err != nil || out.StatusCode != http.StatusForbidden || e.calls != 0 {
+	if err != nil || out.StatusCode != http.StatusForbidden || e.calls.Load() != 0 {
 		t.Fatalf("grant changed: %d %v", out.StatusCode, err)
 	}
 	out, err = Handle(context.Background(), h, event("GET", "/healthz"))

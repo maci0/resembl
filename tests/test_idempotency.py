@@ -13,6 +13,7 @@ silently duplicating rows on the next retry.
 
 import os
 import tempfile
+import threading
 import unittest
 
 from sqlalchemy import event, func
@@ -367,12 +368,33 @@ class TestReindexWrites(BaseDBTest):
 
         from concurrent.futures import ProcessPoolExecutor as _RealExecutor
 
-        submitted: list[int] = []
+        # ``submit`` is invoked by ``db_reindex`` on its calling thread today,
+        # but the counter is shared with executor callbacks and cleared
+        # between phases: guard every access with a lock so a future
+        # pool-internal submit (or a shutdown-time submit) cannot race the
+        # length read or the clear.  CPython's GIL makes a bare ``+= 1`` on
+        # an int atomic enough here; the lock makes the guarantee explicit
+        # and protects the list clear against a late append.
+        submitted_lock = threading.Lock()
+        submitted_count_box = [0]
+
+        def _note_submit() -> int:
+            with submitted_lock:
+                submitted_count_box[0] += 1
+                return submitted_count_box[0]
+
+        def _submitted_count() -> int:
+            with submitted_lock:
+                return submitted_count_box[0]
+
+        def _reset_submitted() -> None:
+            with submitted_lock:
+                submitted_count_box[0] = 0
 
         class _CountingExecutor(_RealExecutor):
             # pylint: disable=arguments-differ
             def submit(self, fn, *args, **kwargs):
-                submitted.append(1)
+                _note_submit()
                 return super().submit(fn, *args, **kwargs)
 
             # pylint: enable=arguments-differ
@@ -381,15 +403,15 @@ class TestReindexWrites(BaseDBTest):
             result = db_reindex(self.session, batch_size=5, jobs=2)
         self.assertNotIn("error", result)
         self.assertEqual(result["num_reindexed"], 11)
-        # ``submit`` runs only on the submitting thread, but snapshot the
-        # count so a pool-internal submit on a worker thread cannot race
-        # the length read below. The byte comparison runs either way: on
+        # Snapshot the count under its lock, so a pool-internal submit on a
+        # worker thread cannot race the length read below. The byte
+        # comparison runs either way: on
         # a host where the pool cannot start (sandboxed /dev/shm denies
         # posix semaphores) db_reindex healed sequentially, and that
         # outcome must still be byte-checked — only the pool-path claim
         # is unavailable there, so it is proven below by the count, not
         # by skipping the comparison that would catch a wrong heal.
-        submitted_count = len(submitted)
+        submitted_count = _submitted_count()
         if submitted_count < 2:
             # The pool could not start here (sandboxed /dev/shm denies posix
             # semaphores): db_reindex healed sequentially instead.  Prove
@@ -414,7 +436,7 @@ class TestReindexWrites(BaseDBTest):
 
                 # pylint: disable=arguments-differ
                 def submit(self, fn, *args, **kwargs):
-                    submitted.append(1)
+                    _note_submit()
                     # Execute synchronously on this thread; the returned
                     # future via super().submit would not be synchronous,
                     # so build it through the thread-pool path with a
@@ -430,7 +452,7 @@ class TestReindexWrites(BaseDBTest):
 
                 # pylint: enable=arguments-differ
 
-            submitted.clear()
+            _reset_submitted()
             # No silent sequential heal: a band fault (e.g. one row dropped,
             # so ``apply_batch``'s strict zip raises) is caught by
             # ``db_reindex`` and redone sequentially, which would otherwise
@@ -443,7 +465,7 @@ class TestReindexWrites(BaseDBTest):
                 inline_result = db_reindex(self.session, batch_size=5, jobs=2)
             self.assertNotIn("error", inline_result)
             self.assertGreaterEqual(
-                len(submitted),
+                _submitted_count(),
                 2,
                 "inline banded run submitted fewer than 2 batches; banded path never ran",
             )
