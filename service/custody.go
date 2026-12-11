@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -114,14 +115,16 @@ func (f *FileCustody) advanceHint(target uint64) {
 // wrapped the hint to small values, and advancing to a pre-wrap
 // target would CAS it back across the wrap (see advanceHint), so
 // the caller skips the advance and loses only this claim's spread
-// hint. advance < start detects the wrap: with no wrap
-// advance=start+k+1 > start always (k+1 >= 1).
+// hint. The wrap test is start > MaxUint64-(k+1), not
+// advance < start: Claim passes only k < capacity (<=64), where
+// both agree, but a full-circle k (start+k+1 wrapping all the way
+// back to >= start) defeats the bare comparison while still
+// wrapping -- k == MaxUint64 alone would also make k+1 == 0.
 func hintTargets(start, k uint64) (advance uint64, ok bool) {
-	advance = start + k + 1
-	if advance < start {
+	if k == math.MaxUint64 || start > math.MaxUint64-(k+1) {
 		return 0, false
 	}
-	return advance, true
+	return start + k + 1, true
 }
 
 // syncDirFile flushes directory entries against a directory held open at construction:

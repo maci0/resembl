@@ -586,6 +586,14 @@ func TestHintTargetsPinsWrapBoundaries(t *testing.T) {
 		{"wrap past max-1 at k1", max - 1, 1, 0, false},
 		{"wrap past max-2 at k2", max - 2, 2, 0, false},
 		{"wrap at max k2", max, 2, 2, false},
+		// Full-circle wraps: advance=start+k+1 lands back at or
+		// above start, so a bare advance<start check misses them
+		// and reports ok with a target advanceHint can only no-op
+		// or misread serially. Claim passes only k<capacity, but
+		// hintTargets' own contract is no wrap for every input.
+		{"full circle from max", max, max, 0, false},
+		{"full circle from ordinary start", 10, max, 0, false},
+		{"wrap twice lands above start", max - 1, max, 0, false},
 	}
 	for _, tc := range cases {
 		advance, ok := hintTargets(tc.start, tc.k)

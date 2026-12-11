@@ -10,6 +10,7 @@ reference, a breaking change cut as a minor or a patch, and a release whose
 number no policy document acknowledges.
 """
 
+import datetime as dt
 import re
 import tomllib
 import unittest
@@ -77,6 +78,18 @@ def parse_sections(text: str) -> list[tuple[str, str, str]]:
     starts = [
         (index, match) for index, line in enumerate(lines) if (match := _SECTION_RE.match(line))
     ]
+    # The heading shape admits impossible calendar dates (2026-99-99,
+    # 2026-02-30): a release section dated on a day that never existed
+    # would otherwise parse and pass every version/link check beside a
+    # real release. Refuse it where the sections are read, so the
+    # shipped changelog and every synthetic fixture share the verdict.
+    for _index, match in starts:
+        try:
+            dt.date.fromisoformat(match["date"])
+        except ValueError:
+            raise AssertionError(
+                f"section [{match['version']}] carries invalid date {match['date']!r}"
+            ) from None
     sections: list[tuple[str, str, str]] = []
     for position, (index, match) in enumerate(starts):
         end = starts[position + 1][0] if position + 1 < len(starts) else len(lines)
@@ -226,6 +239,28 @@ class TestChangelog(unittest.TestCase):
         """
         released = {version for version, _, _ in self.sections}
         self.assertIn(self.manifest_version, released)
+
+    def test_sections_carry_real_calendar_dates(self):
+        """A section dated 2026-99-99 or 2026-02-30 is refused, not parsed.
+
+        The heading regex admits any 4-2-2 digit shape, so an impossible
+        date would pass every version and link check beside the real
+        releases; ``parse_sections`` validates the calendar date where
+        the sections are read.
+        """
+        for bad_date in ("2026-99-99", "2026-02-30", "2026-13-01"):
+            text = (
+                f"## [9.9.9] - {bad_date}\n\n### Added\n\n- A.\n"
+                "## [9.9.8] - 2026-09-15\n\n### Added\n\n- A.\n"
+            )
+            with self.subTest(date=bad_date), self.assertRaises(AssertionError):
+                parse_sections(text)
+        # A leap day on a leap year is a real date and still parses.
+        leap = parse_sections(
+            "## [9.9.9] - 2024-02-29\n\n### Added\n\n- A.\n"
+            "## [9.9.8] - 2024-02-28\n\n### Added\n\n- A.\n"
+        )
+        self.assertEqual([version for version, _date, _body in leap], ["9.9.9", "9.9.8"])
 
     def test_sections_are_strictly_descending(self):
         """A newer section has to carry a higher version than the one below."""
