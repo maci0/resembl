@@ -68,6 +68,12 @@ Contracts pinned here (all stated exact in the package docstrings and
   last bit build-dependent) fails; the naive float mean is asserted
   to differ on this fixture, and a zero pair plus interior pairs keep
   the check from collapsing onto endpoints.
+- ``MinHash.update_batch`` (NumPy lanes, multipass at ``_BATCH_PASS``)
+  equals repeated scalar ``update`` lane-for-lane at a short final
+  pass, and ``band_buckets`` slices lanes exactly (tail lanes ignored,
+  verified against independent re-packing of the unpacked lanes), so a
+  pass-boundary fold fault or a band stride fault that only surfaces
+  past one pass / at a non-default banding ships silently from a wheel.
 - The server latency figures never render ``inf``: a finite elapsed
   above ~1.8e305 s overflows the seconds-to-milliseconds conversion
   (``resembl.server._health_latency_ms`` / ``_health_latency``), and two
@@ -856,6 +862,132 @@ def test_snippet_list_clamps_window_bounds_to_sql_int_range() -> None:
         assert len(snippet_list(session, 1)) == 0, "genuine offset must stay exact"
 
 
+def test_update_batch_multipass_matches_scalar_update_bits() -> None:
+    """Multipass ``update_batch`` equals repeated scalar ``update``.
+
+    Folds ``_BATCH_PASS + 17`` items (one full pass plus a short
+    final batch) through the batched NumPy lanes (``update_batch``)
+    and through scalar ``update`` at odd widths (97 and 128), then
+    compares digests lane-for-lane as integers.  The existing
+    template pin folds only five items in one pass, so a
+    pass-boundary fault passes there and fails here.  The first pass
+    repeats one token (its per-lane minima are extreme); the short
+    tail carries tokens drawn until each lane is beaten by the tail
+    at both widths, so dropping the tail changes every lane --
+    non-vacuity is asserted, not assumed.  Digests at the two widths
+    must also differ and differ from the sentinel.
+    """
+    from resembl.minhash import _BATCH_PASS, MinHash
+
+    first_pass = [b"alpha"] * _BATCH_PASS
+    tails: dict[int, list[bytes]] = {}
+    for num_perm in (97, 128):
+        pool_start = MinHash(num_perm=num_perm, seed=_MINHASH_SEED)
+        for item in first_pass:
+            pool_start.update(item)
+        baseline = pool_start.digest().tolist()
+        tail: list[bytes] = []
+        beaten = [False] * num_perm
+        candidate_index = 0
+        while not all(beaten):
+            item = f"tail-marker-{candidate_index}".encode()
+            candidate_index += 1
+            probe = MinHash(num_perm=num_perm, seed=_MINHASH_SEED)
+            probe.update(item)
+            for lane, value in enumerate(probe.digest().tolist()):
+                if value < baseline[lane]:
+                    beaten[lane] = True
+            tail.append(item)
+            assert candidate_index < 100_000, "tail search exhausted; fixture would be vacuous"
+        tails[num_perm] = tail
+    assert len(tails[97]) >= 1 and len(tails[128]) >= 1
+    digests: list[list[int]] = []
+    for num_perm in (97, 128):
+        items = first_pass + tails[num_perm]
+        assert len(items) > _BATCH_PASS, "fixture fits one pass; multipass guard is vacuous"
+        batched = MinHash(num_perm=num_perm, seed=_MINHASH_SEED)
+        batched.update_batch(iter(items))
+        scalar = MinHash(num_perm=num_perm, seed=_MINHASH_SEED)
+        for item in items:
+            scalar.update(item)
+        partial = MinHash(num_perm=num_perm, seed=_MINHASH_SEED)
+        partial.update_batch(iter(first_pass))
+        assert scalar.digest().tolist() != partial.digest().tolist(), (
+            f"num_perm={num_perm}: tail moves no lane; dropping passes after "
+            "the first would pass undetected"
+        )
+        assert batched.digest().tolist() == scalar.digest().tolist(), (
+            f"num_perm={num_perm}: multipass update_batch lanes diverged "
+            "from scalar update (pass-boundary or short-final-batch fault)"
+        )
+        assert (
+            scalar.digest().tolist() != [2**32 - 1] * num_perm
+        ), f"num_perm={num_perm}: scalar fold is the empty sentinel; check would be vacuous"
+        digests.append(scalar.digest().tolist())
+    assert digests[0] != digests[1], "widths collapsed to one digest; multipass check vacuous"
+
+
+def test_band_buckets_slice_lanes_exactly_including_tail() -> None:
+    """``band_buckets`` keys equal independent re-packing of the lanes.
+
+    Shapes cover the default ``(25, 5)`` at 128 (tail lanes 125-127
+    ignored), odd ``(19, 5)`` at 97 (tail 95-96 ignored) and wide
+    ``(9, 13)`` at 128, each asserted exact (``b * r < num_perm``,
+    the ignored tail present).  The reference re-derives keys from
+    the unpacked uint32 lanes (re-packing each band big-endian), so a
+    stride/base/tail fault in the slice arithmetic cannot hide by
+    construction.  Non-vacuity: blobs distinct and full key lists
+    distinct at every shape, so replaying one band's keys fails.
+    """
+    from resembl.lsh import band_buckets, banding_params
+    from resembl.minhash import MinHash
+    from resembl.scoring import minhash_pack
+
+    rng = random.Random(23)
+    blobs_by_perm: dict[int, list[bytes]] = {}
+    for num_perm in (128, 97):
+        blobs: list[bytes] = []
+        for index in range(12):
+            m = MinHash(num_perm=num_perm, seed=_MINHASH_SEED)
+            for j in range(20):
+                m.update(f"band-compact-{index}-{j}-{rng.randrange(1000)}".encode())
+            blobs.append(minhash_pack(m))
+        assert len(set(blobs)) == len(blobs), f"num_perm={num_perm}: blobs collapsed; vacuous"
+        blobs_by_perm[num_perm] = blobs
+
+    for threshold, num_perm, want_banding in (
+        (0.5, 128, (25, 5)),
+        (0.5, 97, (19, 5)),
+        (0.8, 128, (9, 13)),
+    ):
+        bands, rows = banding_params(threshold, num_perm)
+        assert (
+            bands,
+            rows,
+        ) == want_banding, (
+            f"threshold={threshold} num_perm={num_perm}: banding split drifted from pinned shape"
+        )
+        assert bands * rows < num_perm, "pinned shape lost its ignored tail lanes"
+        blobs = blobs_by_perm[num_perm]
+        lanes = [struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm]) for blob in blobs]
+        band_format = f">{rows}I"
+        expected = [
+            [
+                struct.pack(band_format, *band).hex()
+                for band in (lane[i * rows : (i + 1) * rows] for i in range(bands))
+            ]
+            for lane in lanes
+        ]
+        assert len({tuple(keys) for keys in expected}) == len(
+            expected
+        ), f"num_perm={num_perm}: expected band keys collapsed; check would be vacuous"
+        for blob, want in zip(blobs, expected, strict=True):
+            assert band_buckets(blob, num_perm, bands, rows) == want, (
+                f"num_perm={num_perm} bands={bands} rows={rows}: "
+                "band keys diverged from independent lane re-packing"
+            )
+
+
 _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
     test_normalized_find_jaccards_chunk_independent_and_bit_exact,
@@ -863,6 +995,8 @@ _CHECKS = (
     test_raw_find_jaccards_chunk_independent_and_bit_exact,
     test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes,
     test_similarity_estimate_lanes_match_exact_rational_mean,
+    test_update_batch_multipass_matches_scalar_update_bits,
+    test_band_buckets_slice_lanes_exactly_including_tail,
     test_server_latency_figures_never_render_inf,
     test_no_verdict_duration_figures_are_nulled_or_omitted,
     test_text_duration_rows_never_render_non_finite_figures,
