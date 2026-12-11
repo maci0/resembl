@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import struct
+import threading
 import unittest
 from fractions import Fraction
 
@@ -55,6 +56,17 @@ _CORPUS_SHA256_OF: tuple[tuple[tuple[str, int, int], ...], str] | None = None
 #: files for work whose answer cannot change unless the file does.
 _TOKEN_COUNTS: dict[str, tuple[tuple[int, int], int]] = {}
 
+# Serializes the three caches above.  This module runs single-threaded
+# under pytest/unittest today, but the helpers are plain functions a
+# caller could run from threads (or a future parallel runner could):
+# without the lock two threads can interleave the stat/read/store
+# sequences below and pair one file version's stamp with another
+# version's count or digest, and a caller mutating the returned
+# canonical list corrupts every other caller's listing.  The lock is
+# held only around cache check/store and the copy-out, never around
+# file I/O or tokenization.
+_CORPUS_LOCK = threading.Lock()
+
 
 def _stat_key(name: str) -> tuple[int, int]:
     """``(size, mtime_ns)`` stamp validating one corpus file's cache entry."""
@@ -68,13 +80,19 @@ def _corpus_files() -> list[str]:
     The listing is re-read on every call and the cached list object is
     replaced only when it changed, so identity checks against the
     canonical listing stay valid while a file added or removed mid-run
-    is picked up instead of judged from the stale listing.
+    is picked up instead of judged from the stale listing.  Callers
+    get a copy: the returned list is theirs to slice or mutate without
+    corrupting the canonical listing other callers (and the digest
+    snapshot) read.  ``_corpus_sha256`` recognizes the canonical
+    listing by comparing against this cached object directly, never
+    by identity with a returned copy.
     """
     global _CORPUS_FILES
     names = sorted(name for name in os.listdir(_TEST_DATA) if name.endswith(".asm"))
-    if names != _CORPUS_FILES:
-        _CORPUS_FILES = names
-    return _CORPUS_FILES
+    with _CORPUS_LOCK:
+        if names != _CORPUS_FILES:
+            _CORPUS_FILES = names
+        return list(_CORPUS_FILES)
 
 
 def _read(name: str) -> str:
@@ -88,14 +106,24 @@ def _token_count(name: str) -> int:
 
     The cache entry carries the file's stat stamp; a rewritten file is
     re-tokenized instead of answered from the count of its predecessor.
+    The stamp is re-taken after the read and the entry is stored only
+    when it still matches: a rewrite landing between the first stat
+    and the read would otherwise pair the old stamp with the new
+    file's count, and a later restore of the old bytes under the old
+    stamp would answer from the wrong version's count forever.  A
+    rewrite during the read leaves the stamps differing, so nothing
+    is cached and the next call re-reads.
     """
     stamp = _stat_key(name)
-    cached = _TOKEN_COUNTS.get(name)
-    if cached is None or cached[0] != stamp:
-        count = len(code_tokenize(_read(name)))
-        _TOKEN_COUNTS[name] = (stamp, count)
-        return count
-    return cached[1]
+    with _CORPUS_LOCK:
+        cached = _TOKEN_COUNTS.get(name)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+    count = len(code_tokenize(_read(name)))
+    if _stat_key(name) == stamp:
+        with _CORPUS_LOCK:
+            _TOKEN_COUNTS[name] = (stamp, count)
+    return count
 
 
 def _largest_by_tokens(files: list[str]) -> str:
@@ -142,12 +170,18 @@ def _corpus_sha256(files: list[str]) -> str:
     as before.
     """
     global _CORPUS_SHA256_OF
-    canonical = files is _corpus_files()
+    # ``_corpus_files`` returns a copy, so canonicality is equality with
+    # the live listing, not identity: re-reading the directory here
+    # also promotes a just-changed listing to canonical instead of
+    # judging the caller's copy against the previous one.  A copy
+    # equal to the live listing hashes the same bytes either way.
+    canonical = files == _corpus_files()
     snapshot: tuple[tuple[str, int, int], ...] | None = None
     if canonical:
         snapshot = tuple((name, *_stat_key(name)) for name in files)
-        if _CORPUS_SHA256_OF is not None and _CORPUS_SHA256_OF[0] == snapshot:
-            return _CORPUS_SHA256_OF[1]
+        with _CORPUS_LOCK:
+            if _CORPUS_SHA256_OF is not None and _CORPUS_SHA256_OF[0] == snapshot:
+                return _CORPUS_SHA256_OF[1]
     digest = hashlib.sha256()
     for name in files:
         digest.update(name.encode("utf-8"))
@@ -155,7 +189,15 @@ def _corpus_sha256(files: list[str]) -> str:
             digest.update(handle.read())
     result = digest.hexdigest()
     if canonical and snapshot is not None:
-        _CORPUS_SHA256_OF = (snapshot, result)
+        # Store only when no file moved during the hash: a snapshot
+        # taken before a mid-hash rewrite would otherwise label the
+        # mixed-bytes digest with the pre-rewrite stamps, and a later
+        # restore under those stamps would answer from it forever.
+        # The digest returned here is still this call's bytes either
+        # way, so the pin verdict stays loud-failing.
+        if tuple((name, *_stat_key(name)) for name in files) == snapshot:
+            with _CORPUS_LOCK:
+                _CORPUS_SHA256_OF = (snapshot, result)
     return result
 
 
