@@ -1380,9 +1380,38 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
         from resembl.core import _EXPORT_STEM_MAX_BYTES, _export_safe_filename
 
         stem = _export_safe_filename("界" * 300)  # 900 bytes of UTF-8
+        # 200 bytes holds 66 whole 3-byte characters (198 bytes); a
+        # 67th would need 201. Pin the byte count, not a char-count
+        # division, so the oracle cannot drift from the byte budget.
+        self.assertEqual(len(stem.encode("utf-8")), 198)
         self.assertLessEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
         # Truncation must yield valid text (no partial codepoint artifacts).
-        self.assertEqual(stem, "界" * (_EXPORT_STEM_MAX_BYTES // 3))
+        self.assertEqual(stem, "界" * 66)
+        # Mixed widths fill bytes greedily: 197 ASCII bytes plus one
+        # 3-byte character land exactly on the 200-byte budget, and a
+        # character that would cross it is dropped whole.
+        exact_fit = _export_safe_filename("a" * 197 + "界" + "b" * 20)
+        self.assertEqual(len(exact_fit.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
+        self.assertTrue(exact_fit.endswith("界"))
+        crossing = _export_safe_filename("a" * 198 + "界" + "b" * 20)
+        self.assertEqual(len(crossing.encode("utf-8")), 198)
+        self.assertNotIn("界", crossing)
+
+    def test_safe_filename_reserved_prefix_byte_verdict(self):
+        """Pin the reserved-prefix byte verdict exactly.
+
+        ``con.<padding>`` truncates to 200 bytes, then the reserved-name
+        prefix adds one more byte -- 201 total, over the stem budget
+        ``snippet_export`` relies on for the ``.asm`` suffix and checksum
+        disambiguator. The expected length is pinned exactly so a
+        budget fix (reserve the prefix byte before truncating) or a
+        regression is visible here, not masked by a ``<=`` check.
+        """
+        from resembl.core import _EXPORT_STEM_MAX_BYTES, _export_safe_filename
+
+        stem = _export_safe_filename("con." + "a" * 300)
+        self.assertTrue(stem.startswith("_con."))
+        self.assertEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES + 1)
 
     def test_safe_filename_truncation_keeps_distinct_names_distinct(self):
         """Two long names sharing a prefix must not overwrite each other."""

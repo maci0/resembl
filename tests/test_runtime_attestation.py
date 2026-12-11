@@ -58,17 +58,19 @@ def _go_version_too_old(token: str) -> bool:
         assert match is not None  # [0-9]* matches even the empty string
         return match.group()
 
-    def _capped(digits: str) -> int:
+    def _version_key(digits: str) -> tuple[int, str]:
         # ``int()`` on a >4300-digit run raises ValueError (the
         # int-string conversion limit), so a wrapped/shim toolchain
         # printing ``go1.<5000 digits>`` crashed this gate instead of
-        # deciding.  Strip leading zeros, then cap: any run still
-        # longer than six digits exceeds both 1 and 27 after
-        # zero-stripping (major 0 is the one sub-1 case, kept exact
-        # because "0" stays length 1), so the ``< (1, 27)`` verdict
-        # is unchanged for every input.
+        # deciding.  Comparing ``(len(stripped), stripped)`` gives
+        # exact numeric order for digit runs of any length without
+        # converting -- the same shaping ``test_changelog`` uses for
+        # release versions.  A flat ``10**6`` cap collided a
+        # legitimate ``1000000`` with every larger component: harmless
+        # against the fixed ``(1, 27)`` threshold today, but it
+        # encoded truncation where exact comparison costs the same.
         stripped = digits.lstrip("0") or "0"
-        return int(stripped) if len(stripped) <= 6 else 10**6
+        return (len(stripped), stripped)
 
     major_digits = _leading(parts[0])
     if not major_digits:
@@ -81,9 +83,9 @@ def _go_version_too_old(token: str) -> bool:
         # new-enough toolchain.  A bare major (no dot) still decides
         # as minor 0 above.
         return False
-    major = _capped(major_digits)
-    minor = _capped(minor_digits) if minor_digits else 0
-    return (major, minor) < (1, 27)
+    major = _version_key(major_digits)
+    minor = _version_key(minor_digits) if minor_digits else (1, "0")
+    return (major, minor) < ((1, "1"), (2, "27"))
 
 
 def test_go_version_gate_reads_bare_major_and_components() -> None:
@@ -117,6 +119,16 @@ def test_go_version_gate_reads_bare_major_and_components() -> None:
     assert _go_version_too_old("go\u0661.27") is False
     assert _go_version_too_old("go\u00b2.27") is False
     assert _go_version_too_old("go1.\u00b27") is False
+    # Past the old six-digit cap the verdict stays exact, never
+    # truncated: a seven-digit minor is newer than 27 however large,
+    # and a seven-digit major dwarfs 1.  A >4300-digit run decides
+    # without ``int()`` (the conversion limit crashed the gate).
+    assert _go_version_too_old("go1.1000000") is False
+    assert _go_version_too_old("go1.1000001") is False
+    assert _go_version_too_old("go1000001.0") is False
+    assert _go_version_too_old("go0.1000001") is True
+    assert _go_version_too_old("go1." + "9" * 5000) is False
+    assert _go_version_too_old("go" + "9" * 5000 + ".0") is False
     # Token selection in the warm-engine test must use the same ASCII
     # gate: ``isdigit`` picked ``go².27`` out of
     # ``go version go².27 go1.26 ...``, decided undecided, and ran
