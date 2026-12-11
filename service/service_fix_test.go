@@ -551,3 +551,47 @@ func TestCustodyConcurrentDoubleRelease(t *testing.T) {
 	}
 	_ = again()
 }
+
+// TestHintTargetsPinsWrapBoundaries pins the exact advance/release
+// arithmetic hintTargets hands advanceHint, including probe counts
+// k > 0 at the wrap. The integration pins above land their claims
+// at k=0 only: an advance computed as start+k (one short) passes
+// both -- the next claim then re-probes the just-landed slot first
+// -- and a wrap check at k>0 (start=MaxUint64-1 landing at k=1,
+// where start+k+1 wraps to 0) is exercised by none of them.
+func TestHintTargetsPinsWrapBoundaries(t *testing.T) {
+	max := uint64(math.MaxUint64)
+	cases := []struct {
+		name         string
+		start, k     uint64
+		advance, rel uint64
+		ok           bool
+	}{
+		{"ordinary claim", 10, 0, 11, 10, true},
+		{"ordinary probes", 10, 3, 14, 13, true},
+		{"advance lands exactly on max", max - 2, 1, max, max - 1, true},
+		{"advance max from max-1 k0", max - 1, 0, max, max - 1, true},
+		{"wrap at max k0", max, 0, 0, max, false},
+		{"wrap past max-1 at k1", max - 1, 1, 0, max, false},
+		{"wrap past max-2 at k2", max - 2, 2, 0, max, false},
+		{"wrap at max k2", max, 2, 2, max + 2, false},
+	}
+	for _, tc := range cases {
+		advance, rel, ok := hintTargets(tc.start, tc.k)
+		if ok != tc.ok {
+			t.Fatalf("%s: hintTargets(%d, %d) ok=%v, want %v (advance/release %d/%d)", tc.name, tc.start, tc.k, ok, tc.ok, advance, rel)
+		}
+		if !ok {
+			continue
+		}
+		// On the ok lane the targets are the exact serial values:
+		// advance one past the landed probe, release on it, and
+		// no wrap anywhere between start and advance.
+		if advance != tc.advance || rel != tc.rel {
+			t.Fatalf("%s: hintTargets(%d, %d) = (%d, %d), want (%d, %d)", tc.name, tc.start, tc.k, advance, rel, tc.advance, tc.rel)
+		}
+		if advance != tc.start+tc.k+1 || rel != tc.start+tc.k {
+			t.Fatalf("%s: targets (%d, %d) not start+k+1/start+k for start=%d k=%d", tc.name, advance, rel, tc.start, tc.k)
+		}
+	}
+}

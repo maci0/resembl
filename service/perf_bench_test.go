@@ -95,17 +95,7 @@ func benchLevel() string {
 	if level == "GOARM64" {
 		ship = "v8.0"
 	}
-	got := "default"
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, s := range info.Settings {
-			if s.Key == level && s.Value != "" {
-				got = s.Value
-			}
-			if s.Key == "GOEXPERIMENT" && s.Value != "" {
-				got += " GOEXPERIMENT=" + s.Value
-			}
-		}
-	}
+	got := benchLevelValue(level, benchBuildSettings())
 	return level + "=" + got + " (shipped " + level + "=" + ship + "); " + buildinfo.String()
 }
 
@@ -465,5 +455,70 @@ func BenchmarkFindPinnedSingle(b *testing.B) {
 	}
 	if !bytes.Equal(benchSinkBytes, wantResult) {
 		b.Fatalf("timed result %q, want the backend result", benchSinkBytes)
+	}
+}
+
+// benchBuildSettings is this binary's recorded build settings, or
+// nil when none are readable (benchLevelValue then reads "default").
+func benchBuildSettings() []debug.BuildSetting {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		return info.Settings
+	}
+	return nil
+}
+
+// benchLevelValue is the level spelling benchLevel names from
+// *settings*: the recorded value for *level*, else "default", with
+// any recorded GOEXPERIMENT appended. The two are collected
+// separately and joined after the scan: appending the experiment
+// in-place and then overwriting with the level value dropped it
+// whenever GOEXPERIMENT preceded the level setting -- which is the
+// recorded order (GOEXPERIMENT sorts before GOAMD64), so an amd64
+// simd build named GOAMD64=v1 with no experiment beside it.
+func benchLevelValue(level string, settings []debug.BuildSetting) string {
+	got := "default"
+	experiment := ""
+	for _, s := range settings {
+		if s.Key == level && s.Value != "" {
+			got = s.Value
+		}
+		if s.Key == "GOEXPERIMENT" && s.Value != "" {
+			experiment = s.Value
+		}
+	}
+	if experiment != "" {
+		got += " GOEXPERIMENT=" + experiment
+	}
+	return got
+}
+
+// TestBenchLevelValueKeepsExperimentBeforeLevel pins the settings
+// order benchLevel names levels from: a GOEXPERIMENT recorded
+// before the level setting (the order the toolchain emits) must
+// survive beside the level value, and an empty experiment records
+// none.
+func TestBenchLevelValueKeepsExperimentBeforeLevel(t *testing.T) {
+	settings := []debug.BuildSetting{
+		{Key: "GOEXPERIMENT", Value: "simd"},
+		{Key: "GOAMD64", Value: "v2"},
+	}
+	if got, want := benchLevelValue("GOAMD64", settings), "v2 GOEXPERIMENT=simd"; got != want {
+		t.Fatalf("benchLevelValue = %q, want %q (experiment before level must be kept)", got, want)
+	}
+	// Level first, experiment after: the same joined spelling.
+	settings = []debug.BuildSetting{
+		{Key: "GOAMD64", Value: "v3"},
+		{Key: "GOEXPERIMENT", Value: "arenas,simd"},
+	}
+	if got, want := benchLevelValue("GOAMD64", settings), "v3 GOEXPERIMENT=arenas,simd"; got != want {
+		t.Fatalf("benchLevelValue = %q, want %q", got, want)
+	}
+	// No level recorded reads "default" beside a recorded experiment.
+	if got, want := benchLevelValue("GOARM64", settings), "default GOEXPERIMENT=arenas,simd"; got != want {
+		t.Fatalf("benchLevelValue = %q, want %q", got, want)
+	}
+	// An empty experiment (the shipped spelling) names nothing extra.
+	if got, want := benchLevelValue("GOAMD64", []debug.BuildSetting{{Key: "GOEXPERIMENT", Value: ""}}), "default"; got != want {
+		t.Fatalf("benchLevelValue = %q, want %q", got, want)
 	}
 }
