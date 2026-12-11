@@ -1319,9 +1319,11 @@ def minhash_from_tokens(
     the empty tuple, so every snippet would fingerprint identically and
     match every other one without any error — the degenerate shape the
     config and request bounds refuse at their own layers, enforced here
-    too so no caller can reach it unchecked.
+    too so no caller can reach it unchecked.  A non-integer size is
+    refused the same way: ``True`` would silently fingerprint at
+    1-grams and a float would leak a bare ``TypeError`` from ``range``.
     """
-    if ngram_size < 1:
+    if isinstance(ngram_size, bool) or not isinstance(ngram_size, int) or ngram_size < 1:
         raise ValueError("ngram_size must be at least 1")
     m = minhash_new(num_perm)
     if not tokens:

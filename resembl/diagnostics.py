@@ -176,9 +176,12 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
     Raises ``ValueError`` for a *sample_size* below 1: a zero size samples
     nothing and would report perfect similarity (1.0) for an empty sample,
     and a negative size is passed to SQL ``LIMIT`` as-is, where SQLite
-    treats ``LIMIT -1`` as "no limit" and loads the whole table.
+    treats ``LIMIT -1`` as "no limit" and loads the whole table.  A
+    non-integer size is refused too: a float truncates or errors at the
+    SQL ``LIMIT`` and a NaN compares false against every count, taking
+    the whole-corpus branch while asking for a sample.
     """
-    if sample_size < 1:
+    if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 1:
         raise ValueError(f"sample_size must be at least 1, got {sample_size!r}")
     count = session.exec(select(func.count(col(Snippet.checksum)))).one()  # type: ignore[arg-type]
     if count < 2:

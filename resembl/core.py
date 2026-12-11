@@ -2236,6 +2236,16 @@ def snippet_list(
     Rendered listings only need the checksum and names; callers that need
     the code still use :meth:`Snippet.get_all` or :meth:`Snippet.stream_all`.
     """
+    # A non-integer window bound is refused in the same spirit as the
+    # negative-start guard below: a float reaches SQL ``OFFSET``/``LIMIT``
+    # only to error there (or truncate on a backend that casts), a bool
+    # silently reads as a 0/1 offset, and a NaN bound makes the window
+    # arithmetic below meaningless rather than empty.
+    for _label, _bound in (("start", start), ("end", end), ("limit", limit)):
+        if _bound is None or isinstance(_bound, _SnippetListLimitUnset):
+            continue
+        if isinstance(_bound, bool) or not isinstance(_bound, int):
+            raise ValueError(f"{_label} must be an integer, got {_bound!r}")
     if start < 0:
         # A window starting before the first row selects no rows: SQLite
         # reads ``OFFSET -1`` as 0, so without this guard the window
