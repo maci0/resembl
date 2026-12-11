@@ -437,9 +437,13 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	@# compiles the Lambda main only for the host GOOS; the artifact is
 	@# GOOS=linux. Both binaries go to a scratch dir so nothing lands in
 	@# the tree; the service binary leaves no trace once built.
+	@# GOAMD64=v1/GOARM64=v8.0/GOEXPERIMENT= pin the shipped ISA level
+	@# explicitly (as service.yml env and the Dockerfile ENV do): an
+	@# ambient wider level or experiment in the caller's env would
+	@# otherwise change the artifact bytes and fault on older CPUs.
 	@mkdir -p .scratch/service-check && \
-	cd service && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go build -trimpath -buildvcs=false -ldflags='-s -w' -o ../.scratch/service-check/resembl-service ./cmd/resembl-service && \
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go build -trimpath -buildvcs=false -ldflags='-s -w' -o ../.scratch/service-check/bootstrap ./cmd/resembl-lambda && \
+	cd service && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT= GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags='-s -w' -o ../.scratch/service-check/resembl-service ./cmd/resembl-service && \
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT= GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags='-s -w' -o ../.scratch/service-check/bootstrap ./cmd/resembl-lambda && \
 	rm -rf ../.scratch/service-check
 
 # One-test shortcut for the Go service, without the race detector: `go test

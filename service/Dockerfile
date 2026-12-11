@@ -11,6 +11,13 @@
 # SOURCE_DATE_EPOCH pins the image's created timestamp and the binary's
 # embedded build time; TZ=UTC and LC_ALL=C keep the build from depending
 # on the host's timezone or locale (reproducible-builds.org).
+# GOAMD64=v1 / GOARM64=v8.0 / GOEXPERIMENT= (empty) pin the shipped
+# instruction-set level explicitly, matching service.yml's env: without
+# them a builder-exported wider level or experiment (via
+# --build-arg/.env/GOENV) would silently change
+# the binary bytes and fault on older CPUs, and buildinfo would name
+# it not-shipped only at runtime. Naming the defaults records the same
+# GOAMD64=v1 build setting the default build records.
 ARG GO_IMAGE=golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
 FROM ${GO_IMAGE} AS build
 WORKDIR /src
@@ -26,7 +33,7 @@ COPY service/*.go ./
 COPY service/cmd ./cmd
 COPY service/internal ./internal
 ARG SOURCE_DATE_EPOCH=0
-ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH} TZ=UTC LC_ALL=C GOFLAGS=-mod=readonly GOTOOLCHAIN=local GOPROXY=off
+ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH} TZ=UTC LC_ALL=C GOFLAGS=-mod=readonly GOTOOLCHAIN=local GOPROXY=off GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=
 # TARGETARCH is BuildKit's predefined arg for the stage's architecture
 # (linux/amd64 -> amd64, linux/arm64 -> arm64). Pinning it makes the
 # Dockerfile build the correct arch for `docker buildx build --platform`

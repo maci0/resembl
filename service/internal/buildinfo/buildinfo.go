@@ -30,10 +30,12 @@
 // reach: GO386=sse2, GOARM=7, GORISCV64=rva20u64, GOPPC64=power8,
 // GOMIPS/GOMIPS64=hardfloat — verified go1.27.4: a default build
 // records exactly these, a shifted one the shifted value): the
-// Dockerfile and Makefile builds set no level, so they record the
-// default, and a v2/v3, a softfloat GO386, a GOARM=5 or a
-// rva22u64/power9 build is a different build measured on
-// different code. s390x/loong64/wasm record no level key at all.
+// Dockerfile and Makefile builds pin the shipped levels explicitly
+// (GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=), so an ambient wider level
+// or experiment in the builder's env cannot widen the shipped
+// binary; a v2/v3, a softfloat GO386, a GOARM=5, a rva22u64/power9
+// build or an arm64 level above v8.0 is a different build measured
+// on different code. s390x/loong64/wasm record no level key at all.
 package buildinfo
 
 import (

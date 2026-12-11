@@ -61,8 +61,13 @@ _WIDE_LEVEL_RE = re.compile(
     # level than GOAMD64=v1/GOARM64=v8.0 -- a build carrying it must not
     # pass as the shipped level. The Makefile bench target already
     # refuses any GOEXPERIMENT; the release builds must refuse it too.
-    # An empty assignment (``GOEXPERIMENT=``) records none and must not fire.
-    r"|GOEXPERIMENT\s*[:=]=?\s*[\"']?[\w,]"
+    # An empty assignment (``GOEXPERIMENT=``) records none and must not fire
+    # -- including mid-command-line, where the next word is a separate
+    # assignment (``GOEXPERIMENT= GOFLAGS=... go build``): a shell ``=``
+    # form carries its value attached, so whitespace after ``=`` fires
+    # only in the spaced Makefile form (``GOEXPERIMENT = simd``) and the
+    # YAML ``:`` form (``GOEXPERIMENT: simd``).
+    r"|GOEXPERIMENT(?:[ \t]*:=[ \t]*|[ \t]*:[ \t]+|[ \t]+=[ \t]*|=(?=[\"']?[\w,]))[\"']?[\w,]"
     # ``-march=native`` / ``-march = native`` / ``target-cpu=native``:
     # ``\s*=\s*`` covers the spaced compiler-flag spellings a Makefile
     # variable or shell word can carry the native march in.
@@ -214,15 +219,17 @@ class CiImagePinTests(unittest.TestCase):
     def test_service_build_names_no_wide_instruction_level(self) -> None:
         """The shipped Go binary stays at the Go baseline ISA level.
 
-        Neither the Dockerfile nor the Makefile's service builds name a
-        ``GOAMD64`` level, so Go's default (v1, the x86-64 baseline every
-        amd64 host has) is the shipped level — deliberate, not an
-        oversight: a level is a promise about where the binary runs.
-        Naming ``v2``/``v3``/``v4`` (or a native march anywhere in the
-        workflows) would fault on older CPUs and must arrive as a
-        reviewed change that also says so, never as a drive-by flag.
-        Benchmarks and tests run on the same default level the binary
-        ships, so a measured gain is a gain at the shipped level.
+        The Dockerfile and the Makefile's service artifact builds pin
+        ``GOAMD64=v1`` / ``GOARM64=v8.0`` / ``GOEXPERIMENT=`` explicitly
+        (the Go defaults: v1, the x86-64 baseline every amd64 host has),
+        matching service.yml's env — deliberate, not an oversight: a
+        level is a promise about where the binary runs, and an ambient
+        builder env (``GOAMD64=v3``, ``GOEXPERIMENT=simd``) must not
+        silently widen it. Naming ``v2``/``v3``/``v4`` (or a native
+        march anywhere in the workflows) would fault on older CPUs and
+        must arrive as a reviewed change that also says so, never as a
+        drive-by flag. Benchmarks and tests run on the same level the
+        binary ships, so a measured gain is a gain at the shipped level.
         """
         texts = {
             "service/Dockerfile": _cached_text(_ROOT / "service/Dockerfile"),
@@ -259,6 +266,7 @@ class CiImagePinTests(unittest.TestCase):
             'GOEXPERIMENT="arenas,simd"\n',
             "GOEXPERIMENT=arenas\n",
             "GOEXPERIMENT:=simd\n",
+            "GOEXPERIMENT = simd\n",
             "-march=native\n",
             "-march = native\n",
             "target-cpu=native\n",
@@ -271,10 +279,21 @@ class CiImagePinTests(unittest.TestCase):
             "GOAMD64:=v1\n",
             "GOARM64=v8.0\n",
             "GOEXPERIMENT=\n",
+            "GOEXPERIMENT= GOFLAGS=-mod=readonly go build ./...\n",
             "GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build ./...\n",
         ):
             with self.subTest(shipped=shipped.strip()):
                 self.assertIsNone(wide_level.search(shipped), shipped.strip())
+        # The shipped pins must be present, not merely not-wide: a
+        # dropped pin reopens the ambient-env widening above while
+        # this check stays green. The Dockerfile ENV and both
+        # service-check artifact builds name the shipped level.
+        dockerfile = texts["service/Dockerfile"]
+        makefile = texts["Makefile"]
+        with self.subTest(file="service/Dockerfile shipped ISA pin"):
+            self.assertIn("GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=", dockerfile)
+        with self.subTest(file="Makefile shipped ISA pin"):
+            self.assertEqual(makefile.count("GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT="), 2)
 
     def test_service_dockerfile_is_digest_pinned(self) -> None:
         text = _cached_text(_ROOT / "service" / "Dockerfile")
