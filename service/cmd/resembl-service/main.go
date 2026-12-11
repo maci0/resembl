@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -126,12 +127,19 @@ func newServer(args []string) (*http.Server, *service.PinnedSQLiteEngine, error)
 	if *tokenFile == "" && isLoopbackListen(*address) {
 		log.Print("warning: no -token-file configured; all queries will be denied")
 	}
+	// Saturate instead of wrapping: time.Duration is int64 nanoseconds,
+	// so a near-max -timeout (flag parse accepts it) + 5s would wrap
+	// negative and silently disable the write deadline.
+	writeTimeout := *timeout + 5*time.Second
+	if writeTimeout < *timeout {
+		writeTimeout = time.Duration(math.MaxInt64)
+	}
 	return &http.Server{
 		Addr:              *address,
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       *timeout,
-		WriteTimeout:      *timeout + 5*time.Second,
+		WriteTimeout:      writeTimeout,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}, engine, nil

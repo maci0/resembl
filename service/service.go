@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"math/rand"
 	"net/http"
 	"os"
@@ -153,10 +154,30 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	class := statusClassOf(status)
 	key := [2]string{label, class}
 	m.requests[[2]string{label, strconv.Itoa(status)}]++
-	m.sums[key] += seconds
+	// Guard the running sum against non-finite and negative samples:
+	// elapsed is a time.Time difference, so a backwards wall-clock step
+	// between started and capture makes it negative, and a NaN/+Inf
+	// sample would poison sums forever (rendered as a literal NaN/+Inf
+	// line, invalid Prometheus exposition) even after valid samples.
+	// Requests above every finite bound, including non-finite ones,
+	// already count only in +Inf via the SearchFloat64s miss below.
+	aboveAll := math.IsNaN(seconds) || seconds > latencyBuckets[len(latencyBuckets)-1]
+	if seconds < 0 || math.IsNaN(seconds) {
+		seconds = 0
+	}
+	if aboveAll {
+		// +Inf / above-top samples contribute nothing finite to the sum
+		// (adding +Inf or MaxFloat64*2 would render an infinite sum) and
+		// count only in the +Inf bucket; a saturating add would fabricate
+		// a huge finite latency. Finite samples accumulate exactly.
+	} else {
+		m.sums[key] += seconds
+	}
 	m.counts[key]++
-	if idx := sort.SearchFloat64s(latencyBuckets, seconds); idx < len(latencyBuckets) {
-		m.buckets[[3]interface{}{label, class, latencyBuckets[idx]}]++
+	if !aboveAll {
+		if idx := sort.SearchFloat64s(latencyBuckets, seconds); idx < len(latencyBuckets) {
+			m.buckets[[3]interface{}{label, class, latencyBuckets[idx]}]++
+		}
 	}
 }
 
