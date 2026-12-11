@@ -1087,6 +1087,43 @@ class TestCLIImport(BaseCLITest):
             self.assertEqual(par_names, [f"s{i}" for i in range(file_count)])
             self.assertEqual(par_names, _ordered_names(seq_db))
 
+            # One allowed CPU: the banded output must still equal the
+            # one-thread bytes when the process may run on a single
+            # core (``taskset``/cgroup affinity), where ``--jobs 2``
+            # bands oversubscribe the one core.  ``available_cpu_count``
+            # caps the default, but an explicit ``--jobs 2`` still runs
+            # the pooled path there; the proof above only ran unpinned,
+            # so a banding fault that appears only when the workers are
+            # time-sliced onto one core (or an affinity fallback to
+            # ``os.cpu_count()``) would pass it.  Re-run pinned to one
+            # CPU when the platform allows narrowing the mask; where
+            # it does not, the unpinned proof above is the contract.
+            sched = getattr(os, "sched_getaffinity", None)
+            sched_set = getattr(os, "sched_setaffinity", None)
+            if callable(sched) and callable(sched_set):
+                try:
+                    allowed = sched(0)
+                except OSError:
+                    allowed = set()
+                if len(allowed) > 1:
+                    pinned_db = os.path.join(work_dir, "pinned.db")
+                    saved = set(allowed)
+                    try:
+                        sched_set(0, {min(allowed)})
+                        pinned_result, pinned_submitted, _pinned_threads = _import_into(
+                            pinned_db, jobs=2
+                        )
+                    finally:
+                        sched_set(0, saved)
+                    self.assertEqual(pinned_result.exit_code, 0, pinned_result.output)
+                    self.assertEqual(
+                        len(pinned_submitted), file_count, "every job must run exactly once"
+                    )
+                    self.assertEqual(
+                        _snapshot(pinned_db), seq_rows, "pinned one-CPU banded bytes differ"
+                    )
+                    self.assertEqual(_ordered_names(pinned_db), par_names)
+
     def test_import_directory_without_snippets_fails_loudly(self):
         """A directory holding no .asm/.txt files is a wrong path, not a 0-snippet import."""
         with tempfile.TemporaryDirectory() as import_dir:

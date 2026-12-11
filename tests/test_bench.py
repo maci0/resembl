@@ -9,6 +9,7 @@ import math
 import os
 import platform
 import sys
+import types
 from contextlib import contextmanager
 
 import pytest
@@ -113,21 +114,32 @@ _FIXED_NORMALIZED = "MOV EAX , 1\nRET"
 
 
 def _numpy_simd_extensions() -> str:
-    """Name numpy runtime SIMD extensions this figure ran on.
+    """Name the numpy SIMD targets this figure ran on.
 
     Vector work here is numpy's; the wheel dispatches at runtime, so
-    the extension list names the lanes timed. Import failure names itself.
+    the dispatched targets name the lanes timed: the baseline plus
+    every ``__cpu_dispatch__`` entry whose ``__cpu_features__`` entry
+    is set. Raw host features would name AVX512F even under
+    ``NPY_DISABLE_CPU_FEATURES``, where ``__cpu_features__`` keeps
+    reporting the host but dispatched loops ran at the baseline, so a
+    figure saved there would read as wide-lane timing it never took.
+    Import failure names itself.
     """
     try:
-        # Private numpy runtime dict (no public stub); the fallback
-        # below is the contract when numpy is absent or reshapes it.
-        from numpy._core._multiarray_umath import __cpu_features__  # ty: ignore[import-not-found]
+        # Private numpy runtime dicts (no public stub); the fallback
+        # below is the contract when numpy is absent or reshapes them.
+        from numpy._core._multiarray_umath import (  # ty: ignore[import-not-found]
+            __cpu_baseline__,
+            __cpu_dispatch__,
+            __cpu_features__,
+        )
     except (
         Exception
     ):  # pylint: disable=broad-exception-caught  # numpy may be absent or reshaped; name it, never crash
         return "unavailable (numpy import failed)"
-    enabled = sorted(k for k, v in __cpu_features__.items() if v)
-    return ",".join(enabled) if enabled else "none"
+    dispatched = [f for f in __cpu_dispatch__ if __cpu_features__.get(f)]
+    named = [*__cpu_baseline__, *dispatched]
+    return "+".join(named) if named else "none"
 
 
 def _benchmark_mode(benchmark) -> str:
@@ -484,6 +496,55 @@ def _check_harness_pins() -> None:
     has no spread, no median, and no way to distinguish a regression
     from noise.
     """
+    # Pin the SIMD naming a recorded figure carries: it must name the
+    # dispatched targets numpy actually ran (baseline plus every
+    # ``__cpu_dispatch__`` entry whose ``__cpu_features__`` entry is
+    # set), never raw host features and never a hardcoded level. A
+    # host-feature dump names AVX512F even under
+    # ``NPY_DISABLE_CPU_FEATURES`` (where dispatched loops ran at the
+    # baseline), so a figure saved there reads as wide-lane timing it
+    # never took; a hardcoded string is indistinguishable from either
+    # until the machine or the disable list changes. Fake the private
+    # numpy dicts through ``sys.modules`` so the pin holds on any host:
+    # ``AVX512_SPR`` is in dispatch but not dispatched (False),
+    # ``X86_V4`` dispatched, ``AVX2`` a host feature in no dispatch
+    # target. An empty dispatch names only the baseline.
+    import unittest.mock as _mock
+
+    _fake_umath = types.ModuleType("numpy._core._multiarray_umath")
+    _fake_umath.__cpu_baseline__ = ["X86_V2"]  # ty: ignore[missing-attribute]
+    _fake_umath.__cpu_dispatch__ = [  # ty: ignore[missing-attribute]
+        "X86_V3",
+        "X86_V4",
+        "AVX512_SPR",
+    ]
+    _fake_umath.__cpu_features__ = {  # ty: ignore[missing-attribute]
+        "X86_V3": True,
+        "X86_V4": True,
+        "AVX512_SPR": False,
+        "AVX2": True,
+        "AVX512F": True,
+    }
+    with _mock.patch.dict(
+        sys.modules,
+        {"numpy._core._multiarray_umath": _fake_umath},
+        clear=False,
+    ):
+        assert (
+            _numpy_simd_extensions() == "X86_V2+X86_V3+X86_V4"
+        ), f"figure must name the dispatched SIMD targets, got {_numpy_simd_extensions()!r}"
+    _baseline_umath = types.ModuleType("numpy._core._multiarray_umath")
+    _baseline_umath.__cpu_baseline__ = ["X86_V2"]  # ty: ignore[missing-attribute]
+    _baseline_umath.__cpu_dispatch__ = []  # ty: ignore[missing-attribute]
+    _baseline_umath.__cpu_features__ = {}  # ty: ignore[missing-attribute]
+    with _mock.patch.dict(
+        sys.modules,
+        {"numpy._core._multiarray_umath": _baseline_umath},
+        clear=False,
+    ):
+        assert (
+            _numpy_simd_extensions() == "X86_V2"
+        ), f"baseline-only run must name only the baseline, got {_numpy_simd_extensions()!r}"
     fake = _FakeBenchmark(1)
     with pytest.raises(AssertionError, match="want at least"):
         _check_enabled(fake)
