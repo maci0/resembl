@@ -208,6 +208,34 @@ class TestBenchmarkModeLine(unittest.TestCase):
             self.assertEqual(_numpy_simd_extensions(), "X86_V2+X86_V3+X86_V4 (disabled: AVX512F)")
             self.assertIn("(disabled: AVX512F)", benchmark_mode_line())
 
+    def test_tuple_shapes_and_missing_feature_key_name_their_level(self) -> None:
+        """Tuple baseline/dispatch and a missing feature key name a level.
+
+        Mirrors ``tests/test_bench.py``: only a list/tuple of strings
+        over a dict names a level, so tuple shapes name theirs (the
+        dispatch entry with no ``__cpu_features__`` key is
+        baseline-only) instead of degrading to unavailable, while a
+        ``None`` baseline or features names unavailable, never a
+        crash out of ``_numpy_simd_extensions``. A tuple-hostile
+        reshape of the private numpy dicts must not silently lose
+        (or garble) the shipped-level naming a saved figure carries.
+        """
+        unavailable = "unavailable (numpy import failed; decides nothing)"
+        cases = (
+            (("X86_V2",), ("X86_V3",), {"X86_V3": True}, "X86_V2+X86_V3"),
+            (["X86_V2"], ["X86_V3"], {}, "X86_V2"),
+            (None, [], {}, unavailable),
+            (["X86_V2"], [], None, unavailable),
+        )
+        for baseline, dispatch, features, want in cases:
+            with self.subTest(baseline=baseline, dispatch=dispatch, want=want):
+                fake_umath = types.ModuleType("numpy._core._multiarray_umath")
+                fake_umath.__cpu_baseline__ = baseline  # ty: ignore[missing-attribute]
+                fake_umath.__cpu_dispatch__ = dispatch  # ty: ignore[missing-attribute]
+                fake_umath.__cpu_features__ = features  # ty: ignore[missing-attribute]
+                with patch.dict(sys.modules, {"numpy._core._multiarray_umath": fake_umath}):
+                    self.assertEqual(_numpy_simd_extensions(), want)
+
 
 if __name__ == "__main__":
     unittest.main()
