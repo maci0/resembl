@@ -156,16 +156,15 @@ func (f *FileCustody) Claim() (func() error, error) {
 	// subtraction -- the same indices as (start+k)%n, without paying
 	// a division on every occupied-slot probe under load. A slot
 	// already taken by another replica is just an exist failure, so
-	// the lap still proves every slot before ErrCapacity.
+	// the lap still proves every slot before ErrCapacity. The
+	// post-increment wrap keeps i < nInt at every loop top (start%n
+	// starts there), so no top-of-loop wrap check is needed.
 	i := int(start % n)
 	nInt := int(n)
 	for k := uint64(0); k < n; k++ {
-		if i == nInt {
-			i = 0
-		}
 		slot := slots[i]
 		i++
-		if i >= int(n) {
+		if i >= nInt {
 			i = 0
 		}
 		if err := os.Mkdir(slot, 0700); err != nil {
