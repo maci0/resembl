@@ -370,7 +370,13 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         also requires the full digest to differ from every single-pass
         digest in the largest file.  A first-pass-only or
         last-pass-only fault then fails here instead of passing over
-        repeated padding.
+        repeated padding.  Differing from every single pass does not
+        alone pin a middle pass: a pass whose every new lane is
+        repeated by a later pass folds away without trace, so a
+        skipped middle pass would still match the full digest.  The
+        full digest must also differ from the fold with each pass
+        dropped in turn, which refuses exactly that corpus: every
+        pass must contribute a lane no other pass carries.
         """
         files = _corpus_files()
         self.assertGreater(len(files), 0, "test corpus is missing")
@@ -395,6 +401,13 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     # equal no single pass's fold.  Prefix-only folding
                     # (dropping later passes) reproduces the first
                     # pass; reset-between-passes reproduces the last.
+                    # A middle pass can still hide among them: a pass
+                    # whose new lanes a later pass repeats drops away
+                    # leaving the full digest unchanged, so skipping
+                    # it passes both the single-pass guards and the
+                    # production comparison.  Folding with each pass
+                    # dropped in turn must therefore differ too --
+                    # every pass uniquely contributes a lane.
                     for start in range(0, len(tokens), _BATCH_PASS):
                         single_pass = MinHash(num_perm=128)
                         for token in tokens[start : start + _BATCH_PASS]:
@@ -404,6 +417,16 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                             single_pass.digest().tolist(),
                             f"{name} full fold equals its pass at token {start} alone; "
                             "multi-pass accumulation is vacuous over this token stream",
+                        )
+                        without_pass = MinHash(num_perm=128)
+                        for token in tokens[:start] + tokens[start + _BATCH_PASS :]:
+                            without_pass.update(token.encode("utf-8"))
+                        self.assertNotEqual(
+                            full_digest,
+                            without_pass.digest().tolist(),
+                            f"{name} full fold equals the fold without its pass at "
+                            f"token {start}; that pass contributes no unique lane, "
+                            "so a skipped middle pass would pass vacuously",
                         )
                 batched = MinHash(num_perm=128)
                 batched.update_batch(token.encode("utf-8") for token in tokens)
@@ -507,7 +530,11 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                         # still match the reference over such a stream.
                         # Require the full fold to differ from every
                         # single pass of this expansion, exactly as the
-                        # raw-token guard does.
+                        # raw-token guard does -- and from the fold
+                        # with each pass dropped, whose middle-pass
+                        # hole that guard names: a pass repeated by a
+                        # later one drops away leaving the reference
+                        # unchanged, so skipping it would pass here.
                         for start in range(0, len(forms["reference"]), _BATCH_PASS):
                             self.assertNotEqual(
                                 reference,
@@ -515,6 +542,17 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                                 f"{name} at ngram {ngram_size}: reference equals its "
                                 f"pass at input {start} alone; multi-pass shingle "
                                 "accumulation is vacuous over this token stream",
+                            )
+                            self.assertNotEqual(
+                                reference,
+                                folded(
+                                    forms["reference"][:start]
+                                    + forms["reference"][start + _BATCH_PASS :]
+                                ),
+                                f"{name} at ngram {ngram_size}: reference equals the "
+                                f"fold without its pass at input {start}; that pass "
+                                "contributes no unique lane, so a skipped middle "
+                                "pass would pass vacuously",
                             )
                     for fault in ("unweighted", "k_plus_one", "repeated"):
                         self.assertNotEqual(
