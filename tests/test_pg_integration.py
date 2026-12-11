@@ -444,6 +444,41 @@ class TestPostgresIntegration(unittest.TestCase):
         # so an unwritten row shows at every shape.
         self.assertEqual(sequential, expected)
         judged_shapes = 0
+
+        # Hoisted out of the shape loop: redefining the class per subTest
+        # paid class creation per shape for a loop-invariant shape.
+        class _ShapeCountingExecutor:
+            """Runs each submitted batch in-process, deterministically."""
+
+            def __init__(self) -> None:
+                self.submitted: list[tuple[str, ...]] = []
+
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(self, fn, arg):
+                self.submitted.append(tuple(arg[0]))
+                future: Future = Future()
+                future.set_result(fn(arg))
+                return future
+
+        def make_shape_pool_factory(
+            shape_pools: list[_ShapeCountingExecutor],
+        ) -> object:
+            """Return a pool factory recording into ``shape_pools``."""
+
+            def make_shape_pool_recording(
+                *_args: object, **_kwargs: object
+            ) -> _ShapeCountingExecutor:
+                pool = _ShapeCountingExecutor()
+                shape_pools.append(pool)
+                return pool
+
+            return make_shape_pool_recording
+
         for num_rows, batch_size, jobs, expected_submits in (
             (5, 10, 4, 0),
             (3, 2, 8, 2),
@@ -480,40 +515,12 @@ class TestPostgresIntegration(unittest.TestCase):
                 )
                 self.session.commit()
 
-                # pylint: disable=cell-var-from-loop
-                class _ShapeCountingExecutor:
-                    """Runs each submitted batch in-process, deterministically."""
-
-                    def __init__(self) -> None:
-                        self.submitted: list[tuple[str, ...]] = []
-
-                    def __enter__(self) -> Self:
-                        return self
-
-                    def __exit__(self, *exc: object) -> None:
-                        return None
-
-                    def submit(self, fn, arg):
-                        self.submitted.append(tuple(arg[0]))
-                        future: Future = Future()
-                        future.set_result(fn(arg))
-                        return future
-
                 shape_pools: list[_ShapeCountingExecutor] = []
 
-                def make_shape_pool_recording(
-                    *_args: object, **_kwargs: object
-                ) -> _ShapeCountingExecutor:
-                    # ``shape_pools`` is rebound per shape but read here
-                    # only while this shape runs (synchronously, before
-                    # the next rebinding), so the late binding is safe.
-                    pool = _ShapeCountingExecutor()
-                    shape_pools.append(pool)  # noqa: B023
-                    return pool
-
-                # pylint: enable=cell-var-from-loop
-
-                with patch("concurrent.futures.ProcessPoolExecutor", make_shape_pool_recording):
+                with patch(
+                    "concurrent.futures.ProcessPoolExecutor",
+                    make_shape_pool_factory(shape_pools),
+                ):
                     shape_result = db_reindex(
                         self.session, ngram_size=3, batch_size=batch_size, jobs=jobs
                     )

@@ -565,17 +565,24 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// string, Encode filled it completely, and nothing mutates buf
 		// afterwards (immutable for the string's whole lifetime, up to
 		// EncodedLen(maxResponse)). Empty body keeps the "" literal so
-		// no zero-length unsafe.String is formed.
-		if n := w.body.Len(); n == 0 {
+		// no zero-length unsafe.String is formed. n is the sealed
+		// snapshot bodyLen already taken under this lock above, not a
+		// second read of the buffer: sealed state cannot change.
+		if bodyLen == 0 {
 			out.Body = ""
 		} else {
-			buf := make([]byte, base64.StdEncoding.EncodedLen(n))
+			buf := make([]byte, base64.StdEncoding.EncodedLen(bodyLen))
 			base64.StdEncoding.Encode(buf, w.body.Bytes())
 			out.Body = unsafe.String(&buf[0], len(buf))
 		}
 		w.mu.Unlock()
 		out.IsBase64Encoded = true
 	}
+	// HEAD needs to know whether Content-Length already rode in,
+	// captured in this loop instead of a second Header.Get map
+	// lookup (which canonicalizes) after it. Exact key first, like
+	// Set-Cookie below: the canonical spelling is what Set stores.
+	hasContentLength := false
 	for key, values := range w.header {
 		// Exact match first: Header.Set stores "Set-Cookie" canonically,
 		// so the common key needs no fold; EqualFold still catches a
@@ -584,6 +591,9 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// w.header's slices, which a caller mutating a returned cookie
 		// slice would otherwise corrupt for a concurrent reader of the
 		// same response.
+		if key == "Content-Length" || strings.EqualFold(key, "Content-Length") {
+			hasContentLength = true
+		}
 		if key == "Set-Cookie" || strings.EqualFold(key, "Set-Cookie") {
 			// append copies the values into out.Cookies' own backing;
 			// the throwaway clone it used to append from copied every
@@ -599,7 +609,7 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 			out.Headers[key] = strings.Join(values, ", ")
 		}
 	}
-	if isHead && w.header.Get("Content-Length") == "" {
+	if isHead && !hasContentLength {
 		out.Headers["Content-Length"] = strconv.Itoa(bodyLen)
 	}
 	return out, nil
