@@ -695,6 +695,47 @@ def _snippet_or_none(session: Session, checksum: str, quiet: bool = False) -> Sn
     return snippet
 
 
+def _snippet_list_mutate(
+    session: Session,
+    checksum: str,
+    quiet: bool,
+    *,
+    column: str,
+    present: Callable[[Snippet], bool],
+    edit: Callable[[Snippet, list[str]], None],
+    refuse_last: bool,
+) -> Snippet | None:
+    """Apply one name/tag list edit under the CAS retry loop.
+
+    *present* reports the edit already done (idempotent no-op, snippet
+    returned unchanged); *edit* mutates the decoded list in place.
+    *refuse_last* refuses removing a snippet's only name. A CAS loss
+    retries from a fresh read in a loop, never by recursion: a thread
+    that loses repeatedly under sustained contention would otherwise
+    grow one stack frame per loss until RecursionError.
+    """
+    while True:
+        snippet = _snippet_or_none(session, checksum, quiet)
+        if not snippet:
+            return None
+        values = snippet.name_list if column == "names" else snippet.tag_list
+        if present(snippet):
+            return snippet
+        if refuse_last and len(values) == 1:
+            if not quiet:
+                logger.error("Cannot remove the last name from a snippet.")
+            return None
+        edit(snippet, values)
+        if not _snippet_list_cas_update(
+            session, checksum, column, getattr(snippet, column), json.dumps(values)
+        ):
+            session.rollback()
+            continue
+        session.commit()
+        session.refresh(snippet)
+        return snippet
+
+
 def snippet_name_add(
     session: Session, checksum: str, new_name: str, quiet: bool = False
 ) -> Snippet | None:
@@ -711,34 +752,26 @@ def snippet_name_add(
             logger.error("Name cannot be empty.")
         return None
 
-    # A CAS loss retries from a fresh read in a loop, never by recursion:
-    # a thread that loses repeatedly under sustained contention would
-    # otherwise grow one stack frame per loss until RecursionError.
-    while True:
-        snippet = _snippet_or_none(session, checksum, quiet)
-        if not snippet:
-            return None
+    # Compare in NFC: a name typed here and the same name imported from a
+    # macOS filesystem (NFD) are one alias, not two.  The query is already
+    # NFC.  ASCII is NFC as well, so composing an ASCII alias again cannot
+    # change equality.  A non-ASCII alias may still be the decomposed
+    # spelling (a row from before names were composed, or from macOS).
+    def present(snippet: Snippet) -> bool:
+        return any(
+            new_name == (name if name.isascii() else name_normalize(name))
+            for name in snippet.name_list
+        )
 
-        name_list = snippet.name_list
-        # Compare in NFC: a name typed here and the same name imported from a
-        # macOS filesystem (NFD) are one alias, not two.  The query is already
-        # NFC.  ASCII is NFC as well, so composing an ASCII alias again cannot
-        # change equality.  A non-ASCII alias may still be the decomposed
-        # spelling (a row from before names were composed, or from macOS).
-        if any(
-            new_name == (name if name.isascii() else name_normalize(name)) for name in name_list
-        ):
-            return snippet  # Idempotent: already named
-
-        name_list.append(new_name)
-        if not _snippet_list_cas_update(
-            session, checksum, "names", snippet.names, json.dumps(name_list)
-        ):
-            session.rollback()
-            continue
-        session.commit()
-        session.refresh(snippet)
-        return snippet
+    return _snippet_list_mutate(
+        session,
+        checksum,
+        quiet,
+        column="names",
+        present=present,
+        edit=lambda _snippet, values: values.append(new_name),
+        refuse_last=False,
+    )
 
 
 def snippet_name_remove(
@@ -752,38 +785,31 @@ def snippet_name_remove(
     response instead of exiting 1.  The one-name guard below is different:
     that state was never produced, so it stays a failure.
     """
-    # CAS-loss retry loop (see snippet_name_add): no recursion, so
-    # sustained contention cannot exhaust the call stack.
-    while True:
-        snippet = _snippet_or_none(session, checksum, quiet)
-        if not snippet:
-            return None
+    # Names are stored in NFC, so the argument is normalized too: passing the
+    # NFD spelling macOS hands back for a file whose name has an accent must
+    # still find the row.
+    target = name_normalize(name_to_remove)
+    # A name may have been stored before normalization, or arrived from a
+    # filesystem that spells it decomposed; remove the stored spelling.
+    match: list[str] = []
 
-        # Names are stored in NFC, so the argument is normalized too: passing the
-        # NFD spelling macOS hands back for a file whose name has an accent must
-        # still find the row.
-        name_list = snippet.name_list
-        # A name may have been stored before normalization, or arrived from a
-        # filesystem that spells it decomposed; remove the stored spelling.
-        target = name_normalize(name_to_remove)
-        match = next((n for n in name_list if name_normalize(n) == target), None)
-        if match is None:
-            return snippet  # Idempotent: name not present
+    def present(snippet: Snippet) -> bool:
+        found = next((n for n in snippet.name_list if name_normalize(n) == target), None)
+        match[:] = [] if found is None else [found]
+        return found is not None
 
-        if len(name_list) == 1:
-            if not quiet:
-                logger.error("Cannot remove the last name from a snippet.")
-            return None
+    def edit(_snippet: Snippet, values: list[str]) -> None:
+        values.remove(match[0])
 
-        name_list.remove(match)
-        if not _snippet_list_cas_update(
-            session, checksum, "names", snippet.names, json.dumps(name_list)
-        ):
-            session.rollback()
-            continue
-        session.commit()
-        session.refresh(snippet)
-        return snippet
+    return _snippet_list_mutate(
+        session,
+        checksum,
+        quiet,
+        column="names",
+        present=lambda snippet: not present(snippet),
+        edit=edit,
+        refuse_last=True,
+    )
 
 
 def snippet_tag_add(
@@ -801,32 +827,24 @@ def snippet_tag_add(
             logger.error("Tag cannot be empty.")
         return None
 
-    # CAS-loss retry loop (see snippet_name_add): no recursion, so
-    # sustained contention cannot exhaust the call stack.
-    while True:
-        snippet = _snippet_or_none(session, checksum, quiet)
-        if not snippet:
-            return None
+    # Compare in NFC, as names do: a tag stored before normalization (or
+    # merged in from a macOS-written database, which hands out NFD)
+    # spelled the other way is the same tag, not a second one.  The
+    # stored side is normalized unconditionally, unlike the name paths:
+    # an ASCII stored tag can still carry a BOM/space residue from before
+    # tags shared the name normalization, and that residue must match.
+    def present(snippet: Snippet) -> bool:
+        return any(tag == name_normalize(stored) for stored in snippet.tag_list)
 
-        tag_list = snippet.tag_list
-        # Compare in NFC, as names do: a tag stored before normalization (or
-        # merged in from a macOS-written database, which hands out NFD)
-        # spelled the other way is the same tag, not a second one.  The
-        # stored side is normalized unconditionally, unlike the name paths:
-        # an ASCII stored tag can still carry a BOM/space residue from before
-        # tags shared the name normalization, and that residue must match.
-        if any(tag == name_normalize(stored) for stored in tag_list):
-            return snippet  # Idempotent: already tagged
-
-        tag_list.append(tag)
-        if not _snippet_list_cas_update(
-            session, checksum, "tags", snippet.tags, json.dumps(tag_list)
-        ):
-            session.rollback()
-            continue
-        session.commit()
-        session.refresh(snippet)
-        return snippet
+    return _snippet_list_mutate(
+        session,
+        checksum,
+        quiet,
+        column="tags",
+        present=present,
+        edit=lambda _snippet, values: values.append(tag),
+        refuse_last=False,
+    )
 
 
 def snippet_tag_remove(
@@ -834,32 +852,30 @@ def snippet_tag_remove(
 ) -> Snippet | None:
     """Remove a tag from a snippet (idempotent — removing a missing tag is a no-op)."""
     tag = name_normalize(tag)
-    # CAS-loss retry loop (see snippet_name_add): no recursion, so
-    # sustained contention cannot exhaust the call stack.
-    while True:
-        snippet = _snippet_or_none(session, checksum, quiet)
-        if not snippet:
-            return None
+    # Match in NFC, as snippet_tag_add does: removing the composed
+    # spelling of a tag stored decomposed (or vice versa) must find it.
+    match: list[str] = []
 
-        tag_list = snippet.tag_list
-        # Match in NFC, as snippet_tag_add does: removing the composed
-        # spelling of a tag stored decomposed (or vice versa) must find it.
-        match = next(
-            (stored for stored in tag_list if tag == name_normalize(stored)),
+    def present(snippet: Snippet) -> bool:
+        found = next(
+            (stored for stored in snippet.tag_list if tag == name_normalize(stored)),
             None,
         )
-        if match is None:
-            return snippet  # Idempotent: tag not present
+        match[:] = [] if found is None else [found]
+        return found is not None
 
-        tag_list.remove(match)
-        if not _snippet_list_cas_update(
-            session, checksum, "tags", snippet.tags, json.dumps(tag_list)
-        ):
-            session.rollback()
-            continue
-        session.commit()
-        session.refresh(snippet)
-        return snippet
+    def edit(_snippet: Snippet, values: list[str]) -> None:
+        values.remove(match[0])
+
+    return _snippet_list_mutate(
+        session,
+        checksum,
+        quiet,
+        column="tags",
+        present=lambda snippet: not present(snippet),
+        edit=edit,
+        refuse_last=False,
+    )
 
 
 def _snippet_lex_tokens(code: str) -> tuple[str, list[str], list, str] | None:

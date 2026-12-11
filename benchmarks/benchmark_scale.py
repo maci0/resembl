@@ -48,7 +48,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from benchmarks.benchmark import (
     _CLI_ARGV_PREFIX,
     _named_number,
-    _require_measurable_elapsed,
     benchmark_mode_line,
     corpus_digest,
     interpreter_mode_args,
@@ -56,6 +55,7 @@ from benchmarks.benchmark import (
     require_imported_count,
     require_no_built_index,
     require_reindexed_count,
+    run_command,
     run_json_command,
     run_timed_json_command,
 )
@@ -169,37 +169,6 @@ def _lex_kth_generated_index(rank: int, num_files: int) -> int:
             rank -= count
         else:  # pragma: no cover - rank is drawn in range by the caller
             raise IndexError(rank)
-
-
-def run_command(command: list[str], extra_env: dict | None = None) -> float:
-    """Run a CLI command and return the elapsed wall time in seconds.
-
-    A non-zero exit raises, as in ``benchmark.py``: a timing of a failed
-    command is a timing of its error path.
-    """
-    env = {**os.environ, "PYTHONPATH": REPO_ROOT}
-    if extra_env:
-        env.update(extra_env)
-    start = time.monotonic()
-    result = subprocess.run(
-        [*_CLI_ARGV_PREFIX, *command],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=False,
-    )
-    elapsed = time.monotonic() - start
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"'resembl {' '.join(command)}' exited with {result.returncode}\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        )
-    # Guard here, not only at the import call site: cold/warm/reindex
-    # figures print this too, and ``%.3f`` rounds a sub-0.5ms elapsed
-    # to 0.000s -- the dead figure _timing_seconds refuses. The floor
-    # itself lives in benchmark.py so both helpers refuse alike.
-    _require_measurable_elapsed(command, elapsed)
-    return elapsed
 
 
 # One no-proxy opener for every health poll: ``build_opener`` installs the

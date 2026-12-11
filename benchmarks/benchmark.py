@@ -213,21 +213,19 @@ def benchmark_mode_line() -> str:
     return "resembl bench: " + "; ".join(parts)
 
 
-def run_command(command, extra_env=None):
-    """Run one `resembl` command and return the elapsed time.
+def _run_command(command, extra_env=None, *, timed=False):
+    """Run one ``resembl`` command; return ``(elapsed, result)``.
 
-    A non-zero exit raises: a benchmark of a failing command is a timing for
-    an error path, and printing it as a result hides the failure from whoever
-    reads the output and from the test that runs this script.
+    ``elapsed`` is ``None`` unless *timed*, so an untimed work check
+    never reads the clock it must not charge. A non-zero exit raises:
+    a benchmark of a failing command is a timing for an error path,
+    and printing it as a result hides the failure from whoever reads
+    the output and from the test that runs this script.
     """
-    env = {
-        **os.environ,
-        "PYTHONPATH": REPO_ROOT,
-    }
+    env = {**os.environ, "PYTHONPATH": REPO_ROOT}
     if extra_env:
         env.update(extra_env)
-
-    start_time = time.monotonic()
+    start_time = time.monotonic() if timed else 0.0
     result = subprocess.run(
         [*_CLI_ARGV_PREFIX, *command],
         shell=False,
@@ -236,17 +234,36 @@ def run_command(command, extra_env=None):
         check=False,
         env=env,
     )
-    end_time = time.monotonic()
+    elapsed = (time.monotonic() - start_time) if timed else None
     if result.returncode != 0:
         raise RuntimeError(
             f"'resembl {' '.join(command)}' exited with {result.returncode}\n"
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
-    elapsed = end_time - start_time
-    # A subprocess that ran cannot take no time, and an elapsed below
-    # the print floor (``%.4f`` there, ``%.3f`` in benchmark_scale)
-    # prints as a dead 0.0000/0.000 figure: refuse both by name.
-    _require_measurable_elapsed(command, elapsed)
+    if timed:
+        # A subprocess that ran cannot take no time, and an elapsed below
+        # the print floor (``%.4f`` there, ``%.3f`` in benchmark_scale)
+        # prints as a dead 0.0000/0.000 figure: refuse both by name.
+        _require_measurable_elapsed(command, elapsed)
+    return elapsed, result
+
+
+def _json_payload(command, result):
+    """Return *result*'s stdout as a JSON object, refusing non-JSON shapes."""
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"'resembl {' '.join(command)}' printed no JSON:\n{result.stdout}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"'resembl {' '.join(command)}' JSON is not an object: {payload!r}")
+    return payload
+
+
+def run_command(command, extra_env=None):
+    """Run one `resembl` command and return the elapsed time."""
+    elapsed, _result = _run_command(command, extra_env, timed=True)
     return elapsed
 
 
@@ -259,34 +276,8 @@ def run_json_command(command, extra_env=None):
     figure it verifies. A non-zero exit or non-JSON stdout raises, as
     a timed failure does.
     """
-    env = {
-        **os.environ,
-        "PYTHONPATH": REPO_ROOT,
-    }
-    if extra_env:
-        env.update(extra_env)
-    result = subprocess.run(
-        [*_CLI_ARGV_PREFIX, *command],
-        shell=False,
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"'resembl {' '.join(command)}' exited with {result.returncode}\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        )
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"'resembl {' '.join(command)}' printed no JSON:\n{result.stdout}"
-        ) from exc
-    if not isinstance(payload, dict):
-        raise RuntimeError(f"'resembl {' '.join(command)}' JSON is not an object: {payload!r}")
-    return payload
+    _elapsed, result = _run_command(command, extra_env)
+    return _json_payload(command, result)
 
 
 def run_timed_json_command(command, extra_env=None):
@@ -302,37 +293,8 @@ def run_timed_json_command(command, extra_env=None):
     raises as in :func:`run_command`/:func:`run_json_command`, and a
     non-positive or non-finite elapsed refuses as a dead clock.
     """
-    env = {
-        **os.environ,
-        "PYTHONPATH": REPO_ROOT,
-    }
-    if extra_env:
-        env.update(extra_env)
-    start_time = time.monotonic()
-    result = subprocess.run(
-        [*_CLI_ARGV_PREFIX, *command],
-        shell=False,
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-    )
-    elapsed = time.monotonic() - start_time
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"'resembl {' '.join(command)}' exited with {result.returncode}\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        )
-    _require_measurable_elapsed(command, elapsed)
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"'resembl {' '.join(command)}' printed no JSON:\n{result.stdout}"
-        ) from exc
-    if not isinstance(payload, dict):
-        raise RuntimeError(f"'resembl {' '.join(command)}' JSON is not an object: {payload!r}")
-    return elapsed, payload
+    elapsed, result = _run_command(command, extra_env, timed=True)
+    return elapsed, _json_payload(command, result)
 
 
 def _is_exact_count(value, expected: int) -> bool:

@@ -793,48 +793,28 @@ class MakefileShellTests(unittest.TestCase):
             self.assertIn("ran on Python 3.14", out, out)
             self.assertIn("CI also runs 3.15.2", out, out)
 
-    def test_install_names_missing_uv(self) -> None:
-        """Without uv on PATH, install names uv and its install docs."""
+    def test_targets_name_missing_uv(self) -> None:
+        """Without uv on PATH, targets name uv instead of `uv: command not found`."""
         make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = _ROOT
-        with tempfile.TemporaryDirectory() as directory:
-            env = dict(os.environ)
-            env["PATH"] = directory
-            result = subprocess.run(
-                [make, "install", f"SHELL={_which('sh')}"],
-                cwd=root,
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("needs uv 0.12.13", result.stdout + result.stderr)
-        self.assertIn("https://docs.astral.sh/uv/", result.stdout + result.stderr)
-
-    def test_test_names_missing_uv(self) -> None:
-        """Without uv on PATH, `make test` names uv instead of `uv: command not found`."""
-        make = _which("make")
-        if make is None:
-            self.skipTest("make is required")
-        root = _ROOT
-        with tempfile.TemporaryDirectory() as directory:
-            env = dict(os.environ)
-            env["PATH"] = directory
-            result = subprocess.run(
-                [make, "test", f"SHELL={_which('sh')}"],
-                cwd=root,
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("needs uv 0.12.13", result.stdout + result.stderr)
-        self.assertIn("https://docs.astral.sh/uv/", result.stdout + result.stderr)
-        self.assertNotIn("command not found", result.stdout + result.stderr)
+        for target in ("install", "test"):
+            with self.subTest(target=target):
+                with tempfile.TemporaryDirectory() as directory:
+                    env = dict(os.environ)
+                    env["PATH"] = directory
+                    result = subprocess.run(
+                        [make, target, f"SHELL={_which('sh')}"],
+                        cwd=_ROOT,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("needs uv 0.12.13", result.stdout + result.stderr)
+                self.assertIn("https://docs.astral.sh/uv/", result.stdout + result.stderr)
+                self.assertNotIn("command not found", result.stdout + result.stderr)
 
     def test_dist_uses_uv_python_not_bare_python3(self) -> None:
         """The wheel rewrite in `dist` runs on the locked interpreter."""
@@ -1401,53 +1381,27 @@ class MakefileShellTests(unittest.TestCase):
             self.assertIn(f"{good.name}\trestore ok", log)
             self.assertNotIn(older.name, log)
 
-    def test_backup_drill_names_missing_backup_dir(self) -> None:
-        """Without BACKUP_DIR, backup-drill fails loud for the same reason."""
+    def test_missing_variable_targets_name_it(self) -> None:
+        """A target needing a variable names it instead of doing default work."""
         make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = _ROOT
-        result = subprocess.run(
-            [make, "backup-drill"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("make backup-drill needs BACKUP_DIR", result.stdout + result.stderr)
-
-    def test_test_one_names_missing_test(self) -> None:
-        """Without TEST, test-one names the missing variable instead of running the suite."""
-        make = _which("make")
-        if make is None:
-            self.skipTest("make is required")
-        root = _ROOT
-        result = subprocess.run(
-            [make, "test-one"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("make test-one needs TEST=", result.stdout + result.stderr)
-
-    def test_service_test_one_names_missing_test(self) -> None:
-        """Without TEST, service-test-one names it instead of running every Go test."""
-        make = _which("make")
-        if make is None:
-            self.skipTest("make is required")
-        root = _ROOT
-        result = subprocess.run(
-            [make, "service-test-one"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("make service-test-one needs TEST=", result.stdout + result.stderr)
+        for target, message in (
+            ("backup-drill", "make backup-drill needs BACKUP_DIR"),
+            ("test-one", "make test-one needs TEST="),
+            ("service-test-one", "make service-test-one needs TEST="),
+            ("service-bench", "make service-bench needs BENCH="),
+        ):
+            with self.subTest(target=target):
+                result = subprocess.run(
+                    [make, target],
+                    cwd=_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(message, result.stdout + result.stderr)
 
     def test_service_test_one_dry_run_is_plain_not_race(self) -> None:
         """The edit loop runs one Go test without -race; the gate keeps -race."""
@@ -1635,22 +1589,6 @@ class MakefileShellTests(unittest.TestCase):
             )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("matched a test that skipped", result.stdout + result.stderr)
-
-    def test_service_bench_names_missing_bench(self) -> None:
-        """Without BENCH, service-bench names it instead of timing every bench."""
-        make = _which("make")
-        if make is None:
-            self.skipTest("make is required")
-        root = _ROOT
-        result = subprocess.run(
-            [make, "service-bench"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("make service-bench needs BENCH=", result.stdout + result.stderr)
 
     def test_service_bench_dry_run_is_shipped_mode(self) -> None:
         """The bench step times one named benchmark, plain, never -race."""
