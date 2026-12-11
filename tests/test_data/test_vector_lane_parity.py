@@ -119,16 +119,21 @@ _BLOBS: dict[tuple[str, tuple[int, int], bool, int, int], bytes] = {}
 #: module fingerprints (code lists it already holds in full).
 _TEXT_BLOBS: dict[tuple[str, bool, int, int], bytes] = {}
 
-# Serializes the listing cache and the text/fingerprint caches above.
-# This module runs single-threaded under pytest/unittest today, but
-# ``_corpus_files`` and the helpers below are plain functions a caller
-# could run from threads (or a future parallel runner could): without
-# the lock two threads could interleave the listing replace and
+# Serializes the listing cache, the text/fingerprint caches above,
+# the weight-suffix cache below, and every ``_TEST_DATA`` snapshot or
+# reassignment.  This module runs single-threaded under pytest/unittest
+# today, but ``_corpus_files`` and the helpers below are plain functions
+# a caller could run from threads (or a future parallel runner could):
+# without the lock two threads could interleave the listing replace and
 # copy-out or the stat/read/store sequences below and pair one file
-# version's stamp with another version's text or fingerprint, and a
-# caller mutating the returned canonical list corrupts every other
-# caller's listing.  The lock is held only around the replace, cache
-# check/store and the copy-out, never around file I/O or tokenization.
+# version's stamp with another version's text or fingerprint, a caller
+# mutating the returned canonical list corrupts every other caller's
+# listing, and a thread stalled between its ``listdir`` and the replace
+# overwrites a fresher canonical listing with its stale one (the read of
+# ``_TEST_DATA`` and the listing therefore happen inside the lock, so a
+# swap cannot land between them either).  The lock is held only around
+# the listing, the snapshot, and cache check/store -- never around tokenizing
+# or fingerprinting a file's contents.
 _CORPUS_LOCK = threading.Lock()
 
 # Serializes the save/set/restore of ``core._FIND_RAW_CANDIDATE_CHUNK``
@@ -152,7 +157,23 @@ _CHUNK_LOCK = threading.Lock()
 #: Weights are small non-negative ints from ``_shingle_weight_tokens``,
 #: so the cache stays tiny; keying by weight (never by shingle) keeps
 #: each entry the exact bytes ``str(index).encode("ascii")`` produces.
+#: Guarded by ``_CORPUS_LOCK`` like the caches above: the check-then-act
+#: build/store is one critical section, so concurrent expansions cannot
+#: interleave a split get/build/set.
 _WEIGHT_SUFFIXES_CACHE: dict[int, tuple[bytes, ...]] = {}
+
+
+def _test_data() -> str:
+    """One consistent snapshot of the corpus directory.
+
+    ``_TEST_DATA`` is reassigned only under ``_CORPUS_LOCK`` (the
+    rewrite test below), so every helper snapshots it through here
+    once per operation and joins paths against the snapshot: a swap
+    landing between a stamp and its read otherwise pairs one
+    directory's stamp with another directory's bytes.
+    """
+    with _CORPUS_LOCK:
+        return _TEST_DATA
 
 
 def _corpus_files() -> list[str]:
@@ -161,36 +182,42 @@ def _corpus_files() -> list[str]:
     The listing is re-read on every call and the cached list object is
     replaced only when it changed, so identity checks against the
     canonical listing stay valid while a file added or removed mid-run
-    is picked up instead of judged from the stale listing.  Callers
-    get a copy: the returned list is theirs to slice or mutate without
-    corrupting the canonical listing other callers (and the digest
-    snapshot) read.  ``_corpus_sha256`` recognizes the canonical
-    listing by comparing against this cached object directly, never
-    by identity with a returned copy.
+    is picked up instead of judged from the stale listing.  The
+    ``listdir`` runs inside ``_CORPUS_LOCK`` together with the
+    ``_TEST_DATA`` read and the replace: listing outside the lock let
+    a thread stalled between listing and replace overwrite a fresher
+    canonical listing with its own stale one.  Callers get a copy: the
+    returned list is theirs to slice or mutate without corrupting the
+    canonical listing other callers (and the digest snapshot) read.
+    ``_corpus_sha256`` recognizes the canonical listing by comparing
+    against this cached object directly, never by identity with a
+    returned copy.
     """
     global _CORPUS_FILES
-    names = sorted(name for name in os.listdir(_TEST_DATA) if name.endswith(".asm"))
     with _CORPUS_LOCK:
+        names = sorted(name for name in os.listdir(_TEST_DATA) if name.endswith(".asm"))
         if names != _CORPUS_FILES:
             _CORPUS_FILES = names
         return list(_CORPUS_FILES)
 
 
-def _stat_key(name: str) -> tuple[int, int]:
+def _stat_key(name: str, base: str | None = None) -> tuple[int, int]:
     """``(size, mtime_ns)`` stamp identifying one version of *name*.
 
     Keys the ``_TEXTS`` and ``_BLOBS`` caches: callers take the stamp
     before a read/build, re-take it afterwards, and store (or answer)
     only when it still matches, so a rewrite landing mid-read cannot
     pair one version's stamp with another version's text/fingerprint.
-    A stamp match is necessary, not sufficient (an in-place rewrite
-    can restore the stamp, and coarse timestamps can fail to move):
-    ``_read``/``_corpus_blob`` confirm the bytes before answering.
-    The stamp never keys the corpus pin digest (``_corpus_sha256``
-    always hashes the bytes on disk fresh) or a token count
-    (``_token_count`` re-tokenizes on every call).
+    *base* is the caller's ``_TEST_DATA`` snapshot (see
+    ``_test_data``); without one the stamp snapshots the directory
+    itself.  A stamp match is necessary, not sufficient (an in-place
+    rewrite can restore the stamp, and coarse timestamps can fail to
+    move): ``_read``/``_corpus_blob`` confirm the bytes before
+    answering.  The stamp never keys the corpus pin digest
+    (``_corpus_sha256`` always hashes the bytes on disk fresh) or a
+    token count (``_token_count`` re-tokenizes on every call).
     """
-    stamp = os.stat(os.path.join(_TEST_DATA, name))
+    stamp = os.stat(os.path.join(_test_data() if base is None else base, name))
     return (stamp.st_size, stamp.st_mtime_ns)
 
 
@@ -223,13 +250,18 @@ def _read(name: str) -> str:
     the read).
     """
     for _attempt in range(3):
-        stamp = _stat_key(name)
+        # One directory snapshot per attempt: the stamp, both reads and
+        # every re-stat join paths against it, so a concurrent
+        # ``_TEST_DATA`` swap cannot pair one directory's stamp with
+        # another's bytes mid-attempt.
+        base = _test_data()
+        stamp = _stat_key(name, base)
         with _CORPUS_LOCK:
             cached = _TEXTS.get(name)
             candidate = cached[1] if cached is not None and cached[0] == stamp else None
-        with open(os.path.join(_TEST_DATA, name), encoding="utf-8") as handle:
+        with open(os.path.join(base, name), encoding="utf-8") as handle:
             live = handle.read()
-        if candidate is not None and live == candidate and _stat_key(name) == stamp:
+        if candidate is not None and live == candidate and _stat_key(name, base) == stamp:
             return candidate
         if candidate is not None:
             with _CORPUS_LOCK:
@@ -237,11 +269,11 @@ def _read(name: str) -> str:
                 if current is not None and current[0] == stamp and current[1] != live:
                     del _TEXTS[name]
             continue
-        if _stat_key(name) != stamp:
+        if _stat_key(name, base) != stamp:
             continue
-        with open(os.path.join(_TEST_DATA, name), encoding="utf-8") as handle:
+        with open(os.path.join(base, name), encoding="utf-8") as handle:
             confirmed = handle.read()
-        if confirmed != live or _stat_key(name) != stamp:
+        if confirmed != live or _stat_key(name, base) != stamp:
             continue
         with _CORPUS_LOCK:
             _TEXTS[name] = (stamp, live)
@@ -270,7 +302,8 @@ def _corpus_blob(
     fresh stamp instead of answering under a mismatched stamp.
     """
     for _attempt in range(3):
-        stamp = _stat_key(name)
+        base = _test_data()
+        stamp = _stat_key(name, base)
         key = (name, stamp, normalize, ngram_size, num_perm)
         with _CORPUS_LOCK:
             cached = _BLOBS.get(key)
@@ -278,7 +311,7 @@ def _corpus_blob(
             live_blob = _blob_for_text(
                 _read(name), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
             )
-            if live_blob == cached and _stat_key(name) == stamp:
+            if live_blob == cached and _stat_key(name, base) == stamp and _test_data() == base:
                 return cached
             with _CORPUS_LOCK:
                 if _BLOBS.get(key) == cached:
@@ -295,7 +328,7 @@ def _corpus_blob(
         blob = _blob_for_text(
             _read(name), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
         )
-        if _stat_key(name) == stamp:
+        if _stat_key(name, base) == stamp and _test_data() == base:
             with _CORPUS_LOCK:
                 _BLOBS[key] = blob
             return blob
@@ -472,10 +505,11 @@ def _corpus_sha256(files: list[str]) -> str:
     the predecessor corpus it labels.  The pin therefore judges the
     bytes actually read on every call, never a digest of a predecessor.
     """
+    base = _test_data()
     digest = hashlib.sha256()
     for name in files:
         digest.update(name.encode("utf-8"))
-        with open(os.path.join(_TEST_DATA, name), "rb") as handle:
+        with open(os.path.join(base, name), "rb") as handle:
             digest.update(handle.read())
     return digest.hexdigest()
 
@@ -498,10 +532,11 @@ def _unpinned_importable_files(files: list[str]) -> list[str]:
     """
     pinned = set(files)
     unpinned: list[str] = []
-    for root, _dirs, names in os.walk(_TEST_DATA):
+    base = _test_data()
+    for root, _dirs, names in os.walk(base):
         for name in names:
             if name.translate(_ASCII_LOWER_TABLE).endswith((".asm", ".txt")):
-                relative = os.path.relpath(os.path.join(root, name), _TEST_DATA)
+                relative = os.path.relpath(os.path.join(root, name), base)
                 if relative not in pinned:
                     unpinned.append(relative)
     return sorted(unpinned)
@@ -598,11 +633,11 @@ class TestCorpusCacheUnderRewrite(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(text_a)
             stamp = os.stat(path)
-            saved_data = _TEST_DATA
             with _CORPUS_LOCK:
+                saved_data = _TEST_DATA
                 saved_texts = dict(_TEXTS)
                 saved_blobs = dict(_BLOBS)
-            _TEST_DATA = scratch
+                _TEST_DATA = scratch
             try:
                 with _CORPUS_LOCK:
                     _TEXTS.clear()
@@ -633,7 +668,154 @@ class TestCorpusCacheUnderRewrite(unittest.TestCase):
                     _TEXTS.update(saved_texts)
                     _BLOBS.clear()
                     _BLOBS.update(saved_blobs)
-                _TEST_DATA = saved_data
+                    _TEST_DATA = saved_data
+
+
+class TestCorpusHelpersUnderConcurrency(unittest.TestCase):
+    """Listing and reads stay consistent under concurrent callers/swaps."""
+
+    def test_stale_listing_cannot_overwrite_fresher_canonical(self):
+        """A thread stalled in ``listdir`` never replaces a newer listing.
+
+        Thread A lists directory v1 and stalls inside the listing.
+        The main thread then probes ``_CORPUS_LOCK``: if it can take
+        the lock (the listing ran outside it), it swaps ``_TEST_DATA``
+        to v2, lets thread B complete, and only then releases A -- so
+        a stale A overwrites B's canonical listing deterministically.
+        If the probe times out (A holds the lock across its listing),
+        A is released first, then the swap and B run, leaving v2's
+        listing canonical.  Either way the final canonical listing
+        must match the current ``_TEST_DATA``.  Events and one lock
+        probe, no sleep-based ordering.
+        """
+        global _CORPUS_FILES, _TEST_DATA
+        with tempfile.TemporaryDirectory() as dir_v1, tempfile.TemporaryDirectory() as dir_v2:
+            for directory, name in ((dir_v1, "a.asm"), (dir_v2, "b.asm")):
+                with open(os.path.join(directory, name), "w", encoding="utf-8") as handle:
+                    handle.write("x\n")
+            with _CORPUS_LOCK:
+                saved_data = _TEST_DATA
+                saved_files = _CORPUS_FILES
+                _TEST_DATA = dir_v1
+            entered = threading.Event()
+            release = threading.Event()
+            real_listdir = os.listdir
+            calls = 0
+            calls_lock = threading.Lock()
+
+            def fake_listdir(path="."):
+                nonlocal calls
+                with calls_lock:
+                    calls += 1
+                    first = calls == 1
+                if first:
+                    entered.set()
+                    release.wait(timeout=10)
+                return real_listdir(path)
+
+            results: dict[str, list[str]] = {}
+
+            def lister(tag: str) -> None:
+                results[tag] = _corpus_files()
+
+            def run_b() -> None:
+                thread_b = threading.Thread(target=lister, args=("b",))
+                thread_b.start()
+                thread_b.join(timeout=10)
+                self.assertFalse(thread_b.is_alive(), "thread B hung")
+
+            thread_a = threading.Thread(target=lister, args=("a",))
+            try:
+                with patch.object(os, "listdir", fake_listdir):
+                    thread_a.start()
+                    # pylint: disable-next=consider-using-with
+                    probed = _CORPUS_LOCK.acquire(timeout=1)  # timed probe must not block
+                    if probed:
+                        try:
+                            _TEST_DATA = dir_v2
+                        finally:
+                            _CORPUS_LOCK.release()
+                        run_b()
+                        release.set()
+                    else:
+                        release.set()
+                        thread_a.join(timeout=10)
+                        self.assertFalse(thread_a.is_alive(), "thread A hung")
+                        with _CORPUS_LOCK:
+                            _TEST_DATA = dir_v2
+                        run_b()
+                    thread_a.join(timeout=10)
+                    self.assertFalse(thread_a.is_alive(), "thread A hung")
+                self.assertEqual(results.get("a"), ["a.asm"])
+                self.assertEqual(results.get("b"), ["b.asm"])
+                with _CORPUS_LOCK:
+                    canonical = list(_CORPUS_FILES) if _CORPUS_FILES is not None else None
+                    current_data = _TEST_DATA
+                self.assertEqual(current_data, dir_v2)
+                self.assertEqual(
+                    canonical,
+                    ["b.asm"],
+                    "stale v1 listing overwrote the fresher canonical listing",
+                )
+            finally:
+                release.set()
+                thread_a.join(timeout=10)
+                with _CORPUS_LOCK:
+                    _TEST_DATA = saved_data
+                    _CORPUS_FILES = saved_files
+
+    def test_reads_pair_one_directory_snapshot_under_swaps(self):
+        """Concurrent ``_TEST_DATA`` swaps never tear a read or blob.
+
+        A flipper thread swaps the corpus directory under
+        ``_CORPUS_LOCK`` while this thread repeatedly reads and
+        fingerprints the same name present in both directories with
+        different bytes.  Every answer must be one directory's intact
+        text/fingerprint (either version), never an exception from a
+        stamp taken in one directory and bytes read from the other.
+        """
+        global _TEST_DATA
+        text_a = "A" * 100 + "\n"
+        text_b = "B" * 170 + "\n"
+        with tempfile.TemporaryDirectory() as dir_a, tempfile.TemporaryDirectory() as dir_b:
+            for directory, text in ((dir_a, text_a), (dir_b, text_b)):
+                with open(os.path.join(directory, "1000XXXX.asm"), "w", encoding="utf-8") as handle:
+                    handle.write(text)
+            blob_a = _blob_for_text(text_a)
+            blob_b = _blob_for_text(text_b)
+            with _CORPUS_LOCK:
+                saved_data = _TEST_DATA
+                saved_texts = dict(_TEXTS)
+                saved_blobs = dict(_BLOBS)
+                _TEST_DATA = dir_a
+                _TEXTS.clear()
+                _BLOBS.clear()
+            stop = threading.Event()
+
+            def flipper() -> None:
+                global _TEST_DATA
+                current = dir_a
+                while not stop.wait(0.002):
+                    current = dir_b if current == dir_a else dir_a
+                    with _CORPUS_LOCK:
+                        _TEST_DATA = current
+
+            thread = threading.Thread(target=flipper)
+            try:
+                thread.start()
+                for _iteration in range(100):
+                    self.assertIn(_read("1000XXXX.asm"), (text_a, text_b))
+                    self.assertIn(_corpus_blob("1000XXXX.asm"), (blob_a, blob_b))
+            finally:
+                stop.set()
+                thread.join(timeout=10)
+                self.assertFalse(thread.is_alive(), "flipper thread hung")
+                with _CORPUS_LOCK:
+                    _TEXTS.clear()
+                    _TEXTS.update(saved_texts)
+                    _BLOBS.clear()
+                    _BLOBS.update(saved_blobs)
+                    _TEST_DATA = saved_data
 
 
 class TestVectorLaneParityOnCorpus(unittest.TestCase):
@@ -902,12 +1084,13 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     # them out of the per-shingle loop avoids re-encoding
                     # the same ``|0``/``|1``/``|2`` bytes for every
                     # weighted shingle (thousands per picked file).
-                    suffixes = _WEIGHT_SUFFIXES_CACHE.get(weight)
-                    if suffixes is None:
-                        suffixes = tuple(
-                            b"|" + str(index).encode("ascii") for index in range(weight)
-                        )
-                        _WEIGHT_SUFFIXES_CACHE[weight] = suffixes
+                    with _CORPUS_LOCK:
+                        suffixes = _WEIGHT_SUFFIXES_CACHE.get(weight)
+                        if suffixes is None:
+                            suffixes = tuple(
+                                b"|" + str(index).encode("ascii") for index in range(weight)
+                            )
+                            _WEIGHT_SUFFIXES_CACHE[weight] = suffixes
                     forms["reference"].extend(base + suffix for suffix in suffixes)
                     forms["k_plus_one"].extend(
                         base + b"|" + str(k).encode("ascii") for k in range(1, weight + 1)
