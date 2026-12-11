@@ -235,11 +235,19 @@ class MinHash:
         folds on one instance compose instead of discarding each other's
         lanes; the hashing/vector work itself stays outside the lock.
         """
+        # ``a``/``b`` are fixed for this instance once materialized, so they
+        # are read once above the pass loop rather than per 4096-element
+        # chunk.  The fold below mutates ``phv`` in place: uint64 wraparound
+        # and the modulus are elementwise, so each lane's bits are exactly
+        # ``((hv * a + b) % p) & max_hash`` as before, with one (elements,
+        # num_perm) temporary instead of three per pass.
+        a, b = self.permutations
         for chunk in itertools.batched(values, _BATCH_PASS, strict=False):
-            a, b = self.permutations
             hv = np.array([sha1_hash32(value) for value in chunk], dtype=np.uint64, ndmin=2).T
-            phv = (hv * a + b) % _MERSENNE_PRIME
-            phv = np.bitwise_and(phv, _MAX_HASH)
+            phv = hv * a
+            phv += b
+            phv %= _MERSENNE_PRIME
+            np.bitwise_and(phv, _MAX_HASH, out=phv)
             chunk_min = phv.min(axis=0)
             with self._lock:
                 self.hashvalues = np.minimum(self.hashvalues, chunk_min)

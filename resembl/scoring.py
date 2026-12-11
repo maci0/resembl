@@ -600,6 +600,11 @@ def _pre4_checksum_lexed(tokens: Iterable[tuple[object, str]]) -> str:
         flags = cache.get(ttype)
         if flags is None:
             flags = _token_type_flags(ttype)
+            # Publication rebinds the global to a new dict; refresh the
+            # local snapshot so later tokens of this (or a concurrently
+            # published) type hit locally instead of re-entering the
+            # miss path for the rest of this pass.
+            cache = _type_flags
         if not flags & (_TT_COMMENT | _TT_TEXT):
             parts.append(value)
     normalized = " ".join(parts).strip()
@@ -642,6 +647,11 @@ def _lexed_pass(
         flags = cache.get(ttype)
         if flags is None:
             flags = _token_type_flags(ttype)
+            # Publication rebinds the global to a new dict; refresh the
+            # local snapshot so later tokens of this (or a concurrently
+            # published) type hit locally instead of re-entering the
+            # miss path for the rest of this pass.
+            cache = _type_flags
         if flags & _TT_COMMENT:
             continue
         # One whitespace probe per token: both the checksum-string branch
@@ -1271,10 +1281,13 @@ def minhash_jaccard_batch(
         return []
     # Either side not being in the compact format rules out the vectorized
     # pass: hand every pair to the scalar path, which handles those blobs
-    # (or reports the precise error) per pair.
-    if not query_packed.startswith(MINHASH_MAGIC) or any(
-        not p.startswith(MINHASH_MAGIC) for p in packed_list
-    ):
+    # (or reports the precise error) per pair.  This scan is fused with the
+    # per-chunk validation below: every chunk is checked before it is
+    # joined, so a non-packed blob anywhere still falls back to the scalar
+    # path for the whole list (no result is returned from a partial scan),
+    # but a well-formed list no longer pays a second full pass over every
+    # candidate just to re-ask the magic question.
+    if not query_packed.startswith(MINHASH_MAGIC):
         return [minhash_jaccard(query_packed, p) for p in packed_list]
     num_perm = minhash_num_perm(query_packed)
 
@@ -1294,7 +1307,13 @@ def minhash_jaccard_batch(
         # count but a wrong length used to slip past validation and break
         # the reshape below; rejecting it here also closes that path.)
         for p in chunk:
-            if len(p) != expected_len or p[4:8] != query_header:
+            if not p.startswith(MINHASH_MAGIC):
+                # Not packed: the whole list goes through the scalar path,
+                # which reports the precise per-pair error (or handles a
+                # legacy blob).  Results already computed for earlier
+                # chunks are discarded, exactly as the up-front scan did.
+                return [minhash_jaccard(query_packed, q) for q in packed_list]
+            if len(p) != expected_len or not p.startswith(query_header, 4):
                 require_same_num_perm(num_perm, minhash_num_perm(p))
         # Join the whole blobs and drop the 8-byte header per row with one
         # strided view: ``b"".join`` still takes its pre-sized fast path

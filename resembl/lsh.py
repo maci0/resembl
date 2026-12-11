@@ -760,7 +760,7 @@ def band_buckets(packed: bytes, num_perm: int, b: int, r: int) -> list[str]:
         type(num_perm) is int  # pylint: disable=unidiomatic-typecheck
         and 2 <= num_perm <= MAX_NUM_PERM
         and len(packed) == 8 + 4 * num_perm
-        and packed[:4] == MINHASH_MAGIC
+        and packed.startswith(MINHASH_MAGIC)
         and struct.unpack_from(">I", packed, 4)[0] == num_perm
     ):
         if len(packed) < 8 or not packed.startswith(MINHASH_MAGIC):

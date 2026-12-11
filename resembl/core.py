@@ -1582,7 +1582,11 @@ def snippet_find_matches(
     # divided by ``num_perm`` (see ``minhash_jaccard_batch``), so they are
     # always finite and in [0, 1] and need no per-candidate re-validation.
     score_hybrid(0.0, 100.0, jaccard_weight)
-    order = sorted(range(len(keys)), key=lambda i: jaccards[i], reverse=True)
+    # ``jaccards.__getitem__`` is the lambda ``lambda i: jaccards[i]`` without
+    # a Python call per candidate: same key values, same stable order under
+    # ``reverse=True``, so the descending walk (and its tie-breaks) is
+    # bit-identical.
+    order = sorted(range(len(keys)), key=jaccards.__getitem__, reverse=True)
     scored: list[tuple[float, int, Snippet]] = []
     for start in range(0, len(order), 64):
         batch = order[start : start + 64]
@@ -1774,7 +1778,7 @@ def _candidate_blobs_scorable(
             expected_header is not None
             and blob_or_none.startswith(MINHASH_MAGIC)
             and len(blob_or_none) == expected_len
-            and blob_or_none[4:8] == expected_header
+            and blob_or_none.startswith(expected_header, 4)
         ):
             blobs.append(blob_or_none)
             valid_keys.append(key)
