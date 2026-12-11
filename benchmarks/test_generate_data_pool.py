@@ -1151,6 +1151,64 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                     self.assertIn("process pool unavailable", err.getvalue())
                     self.assertEqual(_read_all(pooled_dir), expected_bytes)
 
+    def test_mid_map_worker_death_fallback_bytes_match_serial(self) -> None:
+        """A worker dying mid-map still redoes every job serially.
+
+        The construction-failure pin above never writes a file, so a
+        fallback that resumed after the last landed job (or stopped
+        at the first) would pass it.  A real ``executor.map`` yields
+        lazily: earlier jobs are already written when a worker dies,
+        and the exception surfaces on iteration inside the ``try``.
+        The serial redo must still land every job's bytes -- the
+        already-written first file is overwritten with identical
+        deterministic content, the rest are written for the first
+        time over the noise pre-fill.
+        """
+        import io
+
+        num_files, jobs = 7, 3
+        with tempfile.TemporaryDirectory() as work:
+            serial_dir = os.path.join(work, "serial")
+            pooled_dir = os.path.join(work, "pooled")
+            generate_files(data_dir=serial_dir, num_files=num_files, jobs=1, seed=13)
+            expected_bytes = _read_all(serial_dir)
+            self.assertEqual(len(expected_bytes), num_files)
+
+            os.makedirs(pooled_dir)
+            for name in expected_bytes:
+                with open(os.path.join(pooled_dir, name), "wb") as handle:
+                    handle.write(b"; noise\n")
+
+            class _MidMapDeathExecutor:
+                """Lands one real job, then dies on the next iteration."""
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_exc) -> None:
+                    _ = _exc
+
+                def map(self, fn, iterable, *iterables, timeout=None, chunksize=1):
+                    _ = (iterables, timeout, chunksize)
+                    # A generator, as the real lazy map is: the death
+                    # surfaces on iteration, after the first job landed.
+                    for arg in iterable:
+                        fn(arg)
+                        yield None
+                        raise RuntimeError("planted: worker died mid-map")
+
+            err = io.StringIO()
+            with (
+                patch(
+                    "concurrent.futures.ProcessPoolExecutor",
+                    lambda *a, **k: _MidMapDeathExecutor(),
+                ),
+                patch("sys.stderr", err),
+            ):
+                generate_files(data_dir=pooled_dir, num_files=num_files, jobs=jobs, seed=13)
+            self.assertIn("process pool unavailable", err.getvalue())
+            self.assertEqual(_read_all(pooled_dir), expected_bytes)
+
     def test_pooled_worker_count_is_clamped_to_file_count(self) -> None:
         """``jobs`` above the file count spawns no idle workers.
 
