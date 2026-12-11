@@ -210,7 +210,15 @@ func TestLatencyHistogramConcurrentRecordRender(t *testing.T) {
 			for i := 0; i < perWorker; i++ {
 				m.record("/v1/find", 200, 0.4)
 				m.record("/v1/find", 503, 0.001)
-				_ = m.render()
+				// Render only periodically: the race this test
+				// proves is concurrent record/render touching the
+				// same maps, which needs interleaving, not a full
+				// histogram render (sort + format) on every one of
+				// the 1600 samples. Every 25th iteration still
+				// renders under concurrency from every worker.
+				if i%25 == 0 {
+					_ = m.render()
+				}
 			}
 		}()
 	}

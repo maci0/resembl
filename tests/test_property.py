@@ -285,9 +285,15 @@ class TestPropertyMinHashTemplate(unittest.TestCase):
             with self.subTest(num_perm=num_perm):
                 template_clone = minhash_new(num_perm)
                 fresh = MinHash(num_perm=num_perm, seed=MINHASH_SEED)
+                # ``permutations`` is drawn at construction and never
+                # mutated by ``update``, so these lists serve both the
+                # non-vacuity check here and the parity compares below
+                # instead of converting the same lanes twice.
+                clone_perm_a = template_clone.permutations[0].tolist()
+                clone_perm_b = template_clone.permutations[1].tolist()
                 self.assertNotEqual(
-                    template_clone.permutations[0].tolist(),
-                    template_clone.permutations[1].tolist(),
+                    clone_perm_a,
+                    clone_perm_b,
                     f"num_perm={num_perm}: permutation lanes collapsed; check vacuous",
                 )
                 batched = minhash_new(num_perm)
@@ -312,12 +318,12 @@ class TestPropertyMinHashTemplate(unittest.TestCase):
                     f"num_perm={num_perm}: minhash_new batch fold diverged from fresh",
                 )
                 self.assertEqual(
-                    template_clone.permutations[0].tolist(),
+                    clone_perm_a,
                     fresh_perm_a,
                     f"num_perm={num_perm}: permutation-a lanes diverged",
                 )
                 self.assertEqual(
-                    template_clone.permutations[1].tolist(),
+                    clone_perm_b,
                     fresh_perm_b,
                     f"num_perm={num_perm}: permutation-b lanes diverged",
                 )
