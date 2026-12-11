@@ -3678,12 +3678,17 @@ class TestStatelessServe(unittest.TestCase):
             interim += held.recv(4096)
         process_stop(server)
         # The draining flag is set before the listening socket closes.
+        # A refused connect returns at once on loopback, so without a
+        # sleep this poll busy-spins (measured ~37k connects/s) for the
+        # whole drain window; 10ms pacing matches the port-file poll in
+        # test_find_uses_running_server and still notices the close fast.
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             try:
                 socket.create_connection(("127.0.0.1", port), timeout=1).close()
             except OSError:
                 break
+            time.sleep(0.01)
         else:
             self.fail("the server kept accepting after SIGTERM")
         pooled.request("POST", "/score", body=small, headers=headers)
