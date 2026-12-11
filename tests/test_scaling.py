@@ -2927,9 +2927,9 @@ class TestLSHMetaThresholdTolerance(BaseScalingTest):
         """
         from resembl.lsh import lsh_meta_matches
 
-        self.assertFalse(lsh_meta_matches((0.5, 128), 10**400, 128))  # type: ignore[arg-type]
-        self.assertFalse(lsh_meta_matches((10**400, 128), 0.5, 128))  # type: ignore[arg-type]
-        self.assertFalse(lsh_meta_matches((1.0, 128), True, 128))  # type: ignore[arg-type]
+        self.assertFalse(lsh_meta_matches((0.5, 128), 10**400, 128))
+        self.assertFalse(lsh_meta_matches((10**400, 128), 0.5, 128))
+        self.assertFalse(lsh_meta_matches((1.0, 128), True, 128))
 
     def test_meta_get_tolerates_corrupt_threshold_row(self):
         """A non-numeric stored threshold reads as no index, not a crash.

@@ -119,7 +119,7 @@ class BaseDBTest(unittest.TestCase):
             if collection_rows:
                 known = {
                     name_normalize(row)
-                    for row in src_session.exec(select(col(Collection.name))).all()  # type: ignore[attr-defined]
+                    for row in src_session.exec(select(col(Collection.name))).all()
                 }
                 # One UPDATE per distinct collection, not one per snippet,
                 # chunked so no IN list exceeds SQLite's variable bound.
@@ -131,7 +131,7 @@ class BaseDBTest(unittest.TestCase):
                     for start in range(0, len(checksums), 500):
                         src_session.exec(
                             update(Snippet)
-                            .where(col(Snippet.checksum).in_(checksums[start : start + 500]))  # type: ignore[attr-defined]
+                            .where(col(Snippet.checksum).in_(checksums[start : start + 500]))
                             .values(collection=col_name)
                         )
                 src_session.commit()

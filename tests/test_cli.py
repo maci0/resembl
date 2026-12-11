@@ -1031,7 +1031,7 @@ class TestCLIImport(BaseCLITest):
                 def submit(fn, *args, **kwargs):  # pylint: disable=unused-argument
                     return real_submit(_record_thread((fn, args[0] if args else None)), *args[1:])
 
-                executor.submit = submit  # type: ignore[method-assign]
+                executor.submit = submit
                 return executor
 
             pool_patch = (

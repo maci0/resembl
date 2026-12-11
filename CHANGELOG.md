@@ -30,6 +30,16 @@ project follows [Semantic Versioning](https://semver.org/).
   `make dist`. The `make check` help and CONTRIBUTING's checklist now
   scope the claim to the Python pipeline, with the Go and artifact
   gates named as the separate targets they are.
+- The static-analysis gate is stricter where the tree was already
+  clean: ruff enables the `FA100`/`FA102` future-annotations rules,
+  `ARG003`/`ARG004` and the tree-wide-clean pytest-style rules,
+  and holds `resembl/` alone to annotation, subprocess, `SIM115`/
+  `SIM117` and `PLR0402`. `ty` promotes nine default-off rules to
+  error (bare `ty: ignore`, literal zero, name mismatches, legacy
+  positional parameters, dynamic bases, version-gated imports).
+  The dead `# type: ignore[<mypy-code>]` comments are gone, and
+  `make service-check` now runs `gofmt -s`. `make hygiene` also
+  parses every workflow YAML. Nothing shipped changes behavior.
 - `make test` and `make coverage` now name the suites they skip (the
   PostgreSQL/MySQL and DuckDB integration tests, the Go half of the runtime
   attestation and the microbenchmarks) the way `make check` already did,

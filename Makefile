@@ -250,7 +250,7 @@ HYGIENE_FILES = $(shell git ls-files --cached --others --exclude-standard '*.py'
 # the workflows it would validate are parsed by every CI run anyway.
 # The whitespace scan uses POSIX grep -E rather than ripgrep: `make check` is
 # the documented entry point on macOS, where ripgrep is not a system tool.
-hygiene:  ## Check the file hygiene the pre-commit hooks enforce (trailing whitespace, final newline)
+hygiene:  ## Check the file hygiene the pre-commit hooks enforce (trailing whitespace, final newline, YAML parses)
 	@if ! command -v git >/dev/null 2>&1; then \
 		echo "make hygiene needs git on PATH: the file list comes from"; \
 		echo "'git ls-files'. Install git and re-run 'make hygiene'."; exit 1; \
@@ -270,7 +270,10 @@ hygiene:  ## Check the file hygiene the pre-commit hooks enforce (trailing white
 	if [ -n "$$unterminated" ]; then \
 		echo "no newline at end of file, which the pre-commit end-of-file-fixer hook refuses to commit:"; \
 		echo "$$unterminated"; exit 1; \
-	fi
+	fi ; \
+	$(UV_RUN) python -c "import glob, yaml; [yaml.safe_load(open(f)) for f in sorted(glob.glob('.github/**/*.yml', recursive=True) + glob.glob('.github/**/*.yaml', recursive=True) + ['.pre-commit-config.yaml'])]" || { \
+		echo "a workflow/config YAML file does not parse:"; exit 1; \
+	}
 
 test:  ## Run the test suite (pass args through: make test PYTEST_ARGS="-k cache")
 	@$(UV_CHECK)
@@ -470,7 +473,7 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 		exit 1; \
 	fi
 	@$(GO_CHECK)
-	@unformatted=$$(gofmt -l service); \
+	@unformatted=$$(gofmt -s -l service); \
 	if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi
 	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go vet ./...
 	@# -v names every test and its verdict in the CI log: without it an

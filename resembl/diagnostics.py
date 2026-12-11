@@ -183,7 +183,7 @@ def _similarity_estimate(session: Session, sample_size: int = 100) -> tuple[floa
     """
     if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 1:
         raise ValueError(f"sample_size must be at least 1, got {sample_size!r}")
-    count = session.exec(select(func.count(col(Snippet.checksum)))).one()  # type: ignore[arg-type]
+    count = session.exec(select(func.count(col(Snippet.checksum)))).one()
     if count < 2:
         return None, count
 
@@ -304,9 +304,7 @@ def db_stats(session: Session) -> dict:
     ``avg_jaccard_similarity`` is ``None`` deciding nothing, where 0.0
     read as a measured zero similarity.
     """
-    num_snippets = session.exec(
-        select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
-    ).one()
+    num_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()
     if num_snippets == 0:
         return {
             "num_snippets": 0,

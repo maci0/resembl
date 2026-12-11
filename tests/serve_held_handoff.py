@@ -34,7 +34,7 @@ def _shutdown_held(self: socketserver.BaseServer) -> None:
     _original_shutdown(self)
 
 
-socketserver.BaseServer.shutdown = _shutdown_held  # type: ignore[method-assign]
+socketserver.BaseServer.shutdown = _shutdown_held
 
 
 def _process_request_held(
@@ -90,7 +90,7 @@ def _process_request_held(
     raise TimeoutError("held handoff expired before shutdown was requested")
 
 
-socketserver.ThreadingMixIn.process_request = _process_request_held  # type: ignore[method-assign]
+socketserver.ThreadingMixIn.process_request = _process_request_held
 
 if __name__ == "__main__":
     cli.main()

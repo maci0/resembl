@@ -466,7 +466,7 @@ def _data_dir_lock(data_dir: str):
                 deadline = time.monotonic() + 30.0
                 while True:
                     try:
-                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                         locked = True
                         break
                     except OSError:

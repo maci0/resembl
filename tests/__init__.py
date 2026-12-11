@@ -37,7 +37,7 @@ class _SelectCounts(dict):
 
     def get(self, key: object, default: int | None = None) -> int | None:
         with self._lock:
-            return super().get(key, default)  # type: ignore[arg-type]
+            return super().get(key, default)
 
     def __contains__(self, key: object) -> bool:
         with self._lock:
@@ -132,7 +132,7 @@ def serve_stop_flags() -> dict:
     if os.name != "nt":
         return {}
     # Windows-only names; typeshed gates both on the platform.
-    return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}  # type: ignore[attr-defined]
+    return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
 
 
 def process_stop(process: subprocess.Popen) -> None:
@@ -148,7 +148,7 @@ def process_stop(process: subprocess.Popen) -> None:
         return
     try:
         if os.name == "nt":
-            process.send_signal(signal.CTRL_BREAK_EVENT)  # type: ignore[attr-defined]
+            process.send_signal(signal.CTRL_BREAK_EVENT)
         else:
             process.terminate()
     except OSError:

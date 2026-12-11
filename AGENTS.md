@@ -47,7 +47,9 @@ The same config also runs three mirror hooks: `check-yaml`,
 `end-of-file-fixer` and `trailing-whitespace`. No CI workflow runs them, so
 `make hygiene` reproduces the two that touch repository files and `make check`
 runs it first. `check-yaml` stays hook-only: workflows are validated by CI
-running them.
+running them. `make hygiene` also parses every `.github/**/*.yml` and
+`.pre-commit-config.yaml` (via the dev extra's PyYAML), so a workflow that
+does not parse fails locally instead of only on the runner.
 
 The hooks run **no tests**. Before handing work over, run the full gate
 yourself:
@@ -58,7 +60,8 @@ make coverage                      # the same pytest-cov invocation the codecov 
 ```
 
 `service/` is a separate Go module (the experimental query service) and is not
-part of `make check`; `make service-check` runs gofmt, `go vet`
+part of `make check`; `make service-check` runs gofmt (with `-s`),
+`go vet`
 (including a vet cross-compile for windows/darwin/js/wasip1),
 `go test -race` and both binary builds there, and the `Go service` workflow
 runs the same target. `make service-test-one TEST=<name>` runs one Go test

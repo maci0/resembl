@@ -204,9 +204,7 @@ def _build_once(
     # (measured ~4x slower by the tail of a 12.5M-row build).
     band_rows: list[list[tuple[str, str]]] = [[] for _ in range(lsh.b)]
 
-    total_snippets = session.exec(
-        select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
-    ).one()
+    total_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()
     processed = 0
     skipped_corrupt = 0
     for batch in Snippet.iter_minhash_batches(session, _BATCH_SIZE):

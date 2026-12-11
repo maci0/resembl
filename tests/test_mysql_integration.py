@@ -126,7 +126,7 @@ class TestMySQLIntegration(unittest.TestCase):
         stale_by_checksum = {
             row.checksum: row
             for row in self.session.exec(
-                _select(Snippet).where(col(Snippet.checksum).in_(checksums))  # type: ignore[attr-defined]
+                _select(Snippet).where(col(Snippet.checksum).in_(checksums))
             )
             if row.checksum in wanted
         }

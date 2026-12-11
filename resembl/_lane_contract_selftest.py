@@ -147,6 +147,7 @@ from __future__ import annotations
 import random
 import struct
 import sys
+from collections.abc import Callable
 from fractions import Fraction
 from unittest.mock import patch
 
@@ -425,7 +426,12 @@ def test_banded_reindex_matches_one_thread_bytes_every_job_once() -> None:
         def __init__(self, *args: object, **kwargs: object) -> None:
             self.submitted: list[object] = []
 
-        def submit(self, fn, *args, **kwargs):
+        def submit(
+            self,
+            fn: Callable[..., object],
+            *args: object,
+            **kwargs: object,
+        ) -> concurrent.futures.Future:
             self.submitted.append(args[0] if args else None)
             fut: concurrent.futures.Future = concurrent.futures.Future()
             try:
@@ -797,7 +803,7 @@ def test_jaccard_batch_refuses_malformed_candidates_like_scalar() -> None:
     short_blob = genuine[:-4]
     wrong_perm = _packed_lanes([10, 20, 30])
 
-    def refusal(run) -> tuple[str, str]:
+    def refusal(run: Callable[[], object]) -> tuple[str, str]:
         try:
             run()
         except ValueError as exc:
@@ -1223,7 +1229,7 @@ def test_verdictless_figures_null_every_poisoned_shape() -> None:
     """
     from resembl.cli import _verdictless_averages
 
-    def _field(payload, field):
+    def _field(payload: dict[str, object], field: str) -> object:
         out = _verdictless_averages(dict(payload))
         assert isinstance(out, dict)
         return out[field]

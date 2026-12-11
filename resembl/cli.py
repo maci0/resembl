@@ -198,7 +198,7 @@ def _bind_err_console(target: Console) -> Console:
             return
         original(*args, **kwargs)
 
-    target.print = _print  # type: ignore[method-assign]
+    target.print = _print
     return target
 
 
@@ -218,7 +218,7 @@ def _install_exit_hook() -> None:
             _pending_error.set(None)
             _write_error(kind, message, "")
 
-    typer.Exit.__init__ = _init  # type: ignore[method-assign]
+    typer.Exit.__init__ = _init
 
 
 def _install_click_error_hook() -> None:
@@ -244,7 +244,7 @@ def _install_click_error_hook() -> None:
             return
         original_rich(self)
 
-    ClickException.show = _show  # type: ignore[method-assign]
+    ClickException.show = _show
     # Typer's main() calls rich_utils.rich_format_error directly when rich
     # markup is enabled (the default here), bypassing ClickException.show.
     # Patch the function in its module so that path also emits the envelope.
@@ -1402,7 +1402,7 @@ def _backup_before_delete(backup_dir: str, no_backup: bool, *, label: str = "Pre
         raise typer.Exit(code=1) from e
 
 
-def _backup_dir_option(kind: str):
+def _backup_dir_option(kind: str) -> str:
     """Return the ``--backup-dir`` option for a *kind* pre-delete backup."""
     return typer.Option(
         ".resembl-pre-delete-backups",
@@ -1411,7 +1411,7 @@ def _backup_dir_option(kind: str):
     )
 
 
-def _no_backup_option():
+def _no_backup_option() -> bool:
     """Return the ``--no-backup`` option that skips the verified backup."""
     return typer.Option(
         False,

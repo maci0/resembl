@@ -375,6 +375,26 @@ select = [
     # PT029 are preview-only.
     "PT011",
     "PT012",
+    # Future-annotations hygiene the tree already passes (FA100, FA102):
+    # annotations that need `from __future__ import annotations` to parse,
+    # and `typing`-only names used outside a type-checking block.
+    "FA100",
+    "FA102",
+    # Unused-argument tail the tree already passes in every signature
+    # shape (ARG003 overrides, ARG004 yield overrides): a new dead
+    # parameter is visible instead of silently joining the tail.
+    "ARG003",
+    "ARG004",
+    # Pytest-style rules verified clean tree-wide (fixture, mark,
+    # parens and raises shape): PT009/PT010/PT018/PT027 stay off
+    # (unittest assertion and composite-assert shapes are deliberate
+    # here), as does PT006 (one parametrize-names shape), and
+    # PT013-PT017 stay off (preview-only, as above).
+    "PT001",
+    "PT002",
+    "PT003",
+    "PT007",
+    "PT008",
     "PT019",
     "PT020",
     "PT021",
@@ -386,6 +406,25 @@ select = [
     "PT028",
     "PT030",
     "PT031",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# The shipped package lane is annotated and subprocess-clean (ANN001/
+# ANN002/ANN003/ANN202/ANN204, PLR0402, SIM115/SIM117, S603/S607 all
+# verified zero under resembl/): hold new package code to it.
+# Tests, fuzzers and benchmarks stay on the global set (their
+# subprocess, random and unannotated shapes are deliberate).
+"resembl/**" = [
+    "ANN001",
+    "ANN002",
+    "ANN003",
+    "ANN202",
+    "ANN204",
+    "PLR0402",
+    "SIM115",
+    "SIM117",
+    "S603",
+    "S607",
 ]
 
 [tool.ruff.lint.flake8-bugbear]
@@ -407,6 +446,24 @@ include = ["resembl", "tests", "fuzzers", "benchmarks"]
 [tool.ty.analysis]
 # The fuzzing runtime is optional on the regular test and lint lanes.
 allowed-unresolved-imports = ["atheris"]
+
+[tool.ty.rules]
+# Default-off rules the tree already passes at error severity (each
+# verified by a standalone `ty check --error <rule>` run): a bare
+# `ty: ignore` must name its rule, and literal zero, name-shape
+# mismatches, legacy positional parameters, dynamic bases and
+# version-gated imports must not enter silently. The unsound/
+# possibly-missing family stays off (verified non-zero: they need
+# annotation work this gate does not own).
+blanket-ignore-comment = "error"
+division-by-zero = "error"
+dynamic-function-decorator-return = "error"
+invalid-legacy-positional-parameter = "error"
+mismatched-enum-name = "error"
+mismatched-namedtuple-name = "error"
+mismatched-sentinel-name = "error"
+possibly-missing-import = "error"
+unsupported-dynamic-base = "error"
 
 [tool.pytest.ini_options]
 # --benchmark-disable keeps the microbenchmarks out of the plain gate

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 import threading
+from collections.abc import Callable
 
-from sqlalchemy import Engine, event
+from sqlalchemy import CheckConstraint, Connection, Engine, ForeignKeyConstraint, Table, event
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.pool import ConnectionPoolEntry
+from sqlalchemy.sql.expression import TextClause
 from sqlmodel import SQLModel, create_engine
 
 # Imported for its side effect: defining the SQLModel classes registers the
@@ -332,7 +334,7 @@ def _ensure_indexes_mysql(eng: Engine) -> None:
         _ensure_constraints_mysql(conn)
 
 
-def _mysql_check_names(conn, table_name: str = "lsh_meta") -> set[str]:
+def _mysql_check_names(conn: Connection, table_name: str = "lsh_meta") -> set[str]:
     """CHECK constraint names on *table_name*, per information_schema.
 
     A settled-code failure (1061/1091, the recorder's stand-in for
@@ -360,7 +362,7 @@ def _mysql_check_names(conn, table_name: str = "lsh_meta") -> set[str]:
     return {str(row[0]) for row in rows}
 
 
-def _mysql_fk_names(conn, table_name: str) -> set[tuple]:
+def _mysql_fk_names(conn: Connection, table_name: str) -> set[tuple]:
     """Existing FK signatures on *table_name*: (name, columns, ref_table, ref_columns, ondelete).
 
     ``REFERENTIAL_CONSTRAINTS`` carries name/table/referred table and
@@ -412,7 +414,7 @@ def _mysql_fk_names(conn, table_name: str) -> set[tuple]:
     }
 
 
-def _ensure_constraints_mysql(conn) -> None:
+def _ensure_constraints_mysql(conn: Connection) -> None:
     """Add the CHECKs and FKs an older MySQL database never got.
 
     Runs inside :func:`_ensure_indexes_mysql`'s transaction.  MySQL has
@@ -493,7 +495,7 @@ _CONSTRAINT_TABLES = (
 )
 
 
-def _named_constraints(table_name: str):
+def _named_constraints(table_name: str) -> list[CheckConstraint | ForeignKeyConstraint]:
     """The model's named CHECK/FK constraints for *table_name*, sorted by name."""
     from sqlalchemy import CheckConstraint, ForeignKeyConstraint
 
@@ -507,7 +509,7 @@ def _named_constraints(table_name: str):
     )
 
 
-def _fk_signature(constraint) -> tuple:
+def _fk_signature(constraint: ForeignKeyConstraint) -> tuple:
     """(columns, ref_table, ref_columns, ondelete) identifying an FK's semantics."""
     return (
         tuple(c.name for c in constraint.columns),
@@ -517,7 +519,12 @@ def _fk_signature(constraint) -> tuple:
     )
 
 
-def _add_constraint_sql(table_name: str, constraint, *, text):
+def _add_constraint_sql(
+    table_name: str,
+    constraint: CheckConstraint | ForeignKeyConstraint,
+    *,
+    text: Callable[..., TextClause],
+) -> TextClause:
     """Return the ``ADD CONSTRAINT`` text for *constraint* on *table_name*.
 
     Text ALTER over the model's own identifiers, not the live constraint
@@ -607,7 +614,7 @@ def _ensure_constraints_postgresql(eng: Engine) -> None:
             conn.execute(_add_constraint_sql(table_name, constraint, text=_text))
 
 
-def _live_constraint_names_sqlite(conn, table: str) -> set[str]:
+def _live_constraint_names_sqlite(conn: Connection, table: str) -> set[str]:
     """Constraint names declared in *table*'s stored CREATE statement.
 
     SQLite's catalog SQL is the only record of CHECK/FK names
@@ -713,11 +720,11 @@ def _ensure_constraints_sqlite(eng: Engine) -> None:
             if base in tables:
                 inspector.execute(_text(f"DROP TABLE {name}"))
         inspector.commit()
-    for table_name, model in pending:
-        _rebuild_sqlite_table(eng, table_name, model)
+    for table_name, _model in pending:
+        _rebuild_sqlite_table(eng, table_name, SQLModel.metadata.tables[table_name])
 
 
-def _sqlite_rebuild_copy_sql(table_name: str, model, present: set[str]) -> str:
+def _sqlite_rebuild_copy_sql(table_name: str, model_table: Table, present: set[str]) -> str:
     """The ``INSERT ... SELECT`` that heals derived legacy shapes during a rebuild.
 
     Only derived data is healed: ``snippetversion`` rows written before
@@ -732,7 +739,7 @@ def _sqlite_rebuild_copy_sql(table_name: str, model, present: set[str]) -> str:
     refuses the migration instead of being silently dropped or
     rewritten.  *present* is the old table's column set.
     """
-    columns = [c.name for c in model.__table__.columns]
+    columns = [c.name for c in model_table.columns]
     if table_name == "snippetversion":
         if "minhash" in present:
             fingerprint = "v.minhash"
@@ -759,7 +766,7 @@ def _sqlite_rebuild_copy_sql(table_name: str, model, present: set[str]) -> str:
     return f"INSERT INTO {table_name} ({collist}) SELECT {collist} FROM {table_name}__old"
 
 
-def _rebuild_sqlite_table(eng: Engine, table_name: str, model) -> None:
+def _rebuild_sqlite_table(eng: Engine, table_name: str, model_table: Table) -> None:
     """Rebuild one legacy SQLite *table_name* to its model's current shape.
 
     Runs SQLite's documented rebuild procedure in a single transaction
@@ -795,12 +802,12 @@ def _rebuild_sqlite_table(eng: Engine, table_name: str, model) -> None:
                 {"t": f"{table_name}__old"},
             ).all():
                 conn.execute(_text(f'DROP INDEX "{index_name}"'))
-            model.__table__.create(conn, checkfirst=False)
+            model_table.create(conn, checkfirst=False)
             present = {
                 str(row[1])
                 for row in conn.execute(_text(f"PRAGMA table_info({table_name}__old)")).all()
             }
-            conn.execute(_text(_sqlite_rebuild_copy_sql(table_name, model, present)))
+            conn.execute(_text(_sqlite_rebuild_copy_sql(table_name, model_table, present)))
             # `foreign_key_check` names the renamed `__old` parent while
             # children still point at it, so per-table it would report
             # the rebuild itself; check only this table's own rows,

@@ -2927,7 +2927,7 @@ def _advertisement_lock_acquire(port_file: str, existing_port: int | None) -> in
                 import msvcrt
 
                 sidecar_lock_byte_ensure(fd)
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             except ImportError:
                 # A platform with neither locking API (some non-CPython
                 # builds) runs unlocked rather than refusing every serve:
@@ -3168,9 +3168,7 @@ def serve(
 
                 from .models import Snippet
 
-                num_snippets = session.exec(
-                    select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
-                ).one()
+                num_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()
                 reindex_result = db_reindex(
                     session,
                     jobs=adaptive_worker_count(num_snippets, available_cpu_count()),

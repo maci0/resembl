@@ -772,15 +772,11 @@ class TestIndexSyncAtomicity(unittest.TestCase):
         """Record (snippets, buckets) as an outside connection sees them."""
         with Session(self._probe_engine) as probe:
             try:
-                buckets = probe.exec(
-                    select(func.count(col(LSHBucket.checksum)))  # type: ignore[arg-type]
-                ).one()
+                buckets = probe.exec(select(func.count(col(LSHBucket.checksum)))).one()
             except OperationalError:
                 # No index has been built yet, so there is nothing to lag.
                 return
-            snippets = probe.exec(
-                select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
-            ).one()
+            snippets = probe.exec(select(func.count(col(Snippet.checksum)))).one()
             self.snapshots.append((snippets, buckets))
 
     def _assert_index_never_lags(self) -> None:

@@ -856,9 +856,7 @@ def _snippets_by_checksums(session: Session, checksums: list[str]) -> dict[str, 
     """Fetch snippets by checksum using chunked ``IN`` queries (no N+1)."""
     result: dict[str, Snippet] = {}
     for chunk in _checksum_chunks(list(checksums)):
-        for snippet in session.exec(
-            select(Snippet).where(col(Snippet.checksum).in_(chunk))  # type: ignore[attr-defined]
-        ).all():
+        for snippet in session.exec(select(Snippet).where(col(Snippet.checksum).in_(chunk))).all():
             result[snippet.checksum] = snippet
     return result
 
@@ -924,9 +922,7 @@ def _snippet_minhashes_by_checksums(session: Session, checksums: list[str]) -> d
     result: dict[str, bytes] = {}
     for chunk in _checksum_chunks(list(checksums)):
         for row in session.exec(
-            select(Snippet.checksum, Snippet.minhash).where(
-                col(Snippet.checksum).in_(chunk)  # type: ignore[attr-defined]
-            )
+            select(Snippet.checksum, Snippet.minhash).where(col(Snippet.checksum).in_(chunk))
         ).all():
             result[row[0]] = row[1]
     return result
@@ -937,9 +933,7 @@ def _snippet_codes_by_checksums(session: Session, checksums: list[str]) -> dict[
     result: dict[str, str] = {}
     for chunk in _checksum_chunks(list(checksums)):
         for row in session.exec(
-            select(Snippet.checksum, Snippet.code).where(
-                col(Snippet.checksum).in_(chunk)  # type: ignore[attr-defined]
-            )
+            select(Snippet.checksum, Snippet.code).where(col(Snippet.checksum).in_(chunk))
         ).all():
             result[row[0]] = row[1]
     return result
@@ -1491,9 +1485,7 @@ def snippet_find_matches(
     if fingerprints_need_reindex(session, ngram_size, num_permutations):
         if not build_missing:
             raise IndexMissingError("the stored fingerprints need a reindex")
-        num_snippets = session.exec(
-            select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
-        ).one()
+        num_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()
         reindex_result = db_reindex(
             session,
             ngram_size=ngram_size,
@@ -1835,7 +1827,7 @@ def _snippet_delete_locked(session: Session, checksum: str, quiet: bool = False)
     # here — same transaction either way, belt and braces off DuckDB.
     OrmSession.execute(
         session,
-        delete(SnippetVersion).where(col(SnippetVersion.snippet_checksum) == checksum),  # type: ignore[arg-type]
+        delete(SnippetVersion).where(col(SnippetVersion.snippet_checksum) == checksum),
     )
     session.delete(snippet)
     session.commit()
@@ -2044,9 +2036,7 @@ def _db_reindex(
     from concurrent.futures import Future, ProcessPoolExecutor
 
     start_time = monotonic_now()
-    num_snippets = session.exec(
-        select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
-    ).one()
+    num_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()
 
     if num_snippets == 0:
         fingerprint_version_set(session, FINGERPRINT_VERSION)
@@ -2901,9 +2891,7 @@ def db_verify(session: Session) -> dict:
     ``reindex --force`` should resolve).  Callers typically exit non-zero
     only when ``issues`` is non-empty.
     """
-    num_snippets = session.exec(
-        select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
-    ).one()
+    num_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()
     warnings: list[str] = []
     issues: list[str] = []
 
@@ -2941,9 +2929,7 @@ def db_verify(session: Session) -> dict:
                 # consistent index, and the scan is 1/b of the full count
                 # (~100ms -> ~4ms at 500k, minutes -> seconds at billions).
                 band0 = session.exec(
-                    select(func.count(col(LSHBucket.checksum))).where(  # type: ignore[arg-type]
-                        LSHBucket.band == 0
-                    )
+                    select(func.count(col(LSHBucket.checksum))).where(LSHBucket.band == 0)
                 ).one()
                 num_buckets = band0 * b
             except OperationalError:
@@ -3280,7 +3266,7 @@ def db_backup(session: Session, backup_dir: str, *, keep: int = 7) -> dict:
         check = db_verify_backup(session, reused)
         if check["ok"]:
             try:
-                num_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()  # type: ignore[arg-type]
+                num_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()
             except Exception as e:
                 # As in the fresh-backup path below: never fabricate a 0 count,
                 # which db_verify_backup reads as an empty database.
@@ -3443,7 +3429,7 @@ def db_backup(session: Session, backup_dir: str, *, keep: int = 7) -> dict:
 
     count_known = True
     try:
-        num_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()  # type: ignore[arg-type]
+        num_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()
     except Exception as e:
         # The backup file itself is complete; only the count is unknown.  A
         # 0 would be read as "empty database" by db_verify_backup and fail a
@@ -3992,9 +3978,7 @@ def collection_delete(session: Session, name: str, quiet: bool = False) -> bool:
     # quadratic round-trip pressure for a large collection.
     OrmSession.execute(
         session,
-        update(Snippet)
-        .where(col(Snippet.collection) == name)  # type: ignore[arg-type]
-        .values(collection=None),
+        update(Snippet).where(col(Snippet.collection) == name).values(collection=None),
     )
 
     session.delete(collection)
@@ -4015,9 +3999,9 @@ def collection_list(session: Session) -> list[dict]:
         session.exec(
             select(
                 Snippet.collection,
-                func.count(col(Snippet.checksum)),  # type: ignore[arg-type]
+                func.count(col(Snippet.checksum)),
             )
-            .where(col(Snippet.collection).is_not(None))  # type: ignore[union-attr]
+            .where(col(Snippet.collection).is_not(None))
             .group_by(Snippet.collection)
         ).all()
     )
@@ -4099,7 +4083,7 @@ def snippet_version_list(
             SnippetVersion.created_at,
         )
         .where(SnippetVersion.snippet_checksum == checksum)
-        .order_by(col(SnippetVersion.created_at).desc(), col(SnippetVersion.id).desc())  # type: ignore[attr-defined, union-attr]
+        .order_by(col(SnippetVersion.created_at).desc(), col(SnippetVersion.id).desc())
     )
     if limit is not None:
         if limit <= 0:

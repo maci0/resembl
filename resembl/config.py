@@ -312,7 +312,7 @@ def _config_file_lock() -> Generator[None]:
                 while True:
                     try:
                         # typeshed provides these attributes for Windows only.
-                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                         break
                     except OSError:
                         if monotonic_now() >= deadline:

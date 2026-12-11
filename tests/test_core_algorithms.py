@@ -1050,7 +1050,7 @@ class TestFindCandidateJaccardsChunkAlignment(unittest.TestCase):
             corrupt = list(
                 session.exec(
                     select(Snippet).where(
-                        col(Snippet.checksum).in_([checksums[key] for key in corrupt_at])  # type: ignore[attr-defined]
+                        col(Snippet.checksum).in_([checksums[key] for key in corrupt_at])
                     )
                 ).all()
             )
