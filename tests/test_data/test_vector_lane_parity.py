@@ -1808,12 +1808,22 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
     def test_short_corpus_files_match_fallback_oracle_below_shingle_width(self):
         """Files shorter than the shingle width fingerprint by the joined fallback.
 
-        Every other corpus pick carries at least eight tokens, so the
-        ``len(tokens) < ngram_size`` branch -- fingerprint the joined
-        token string in one ``update`` instead of shingle windows --
-        never ran in this suite: a fault there (an empty sentinel, a
+        No other corpus pick falls below the default width 3 -- the
+        ``[::61]`` and ``[::20]`` picks and the head/middle/tail
+        positionals carry at least eight tokens, and the ``[::9]``
+        batch picks carry at least four (windowed at width 3, never
+        fallback) -- so the ``len(tokens) < ngram_size`` branch at the
+        default width, fingerprint the joined token string in one
+        ``update`` instead of shingle windows, never ran in this
+        suite until this test: a fault there (an empty sentinel, a
         windowed fold over too-short tokens) passed every parity test
-        over the pinned corpus.  The corpus does carry the shape: a
+        over the pinned corpus.  The minima are asserted below from
+        the pinned bytes, not assumed from this docstring: an earlier
+        wording claimed at least eight tokens for every other pick,
+        which the ``[::9]`` picks at four to six tokens already
+        falsified -- a reader trusting it could raise a width and
+        silently move those picks into the fallback branch.  The
+        corpus does carry the shape: a
         2-token file below the default width 3, and 4-token files
         that fall back only at width 5.  Derive both sets from the
         pinned listing by token count, require each shape present,
@@ -1878,6 +1888,30 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
         below_five = [name for name in files if 3 <= token_count_by_file.get(name, 5) < 5]
         self.assertTrue(below_default, "no corpus file below width 3; fallback untested")
         self.assertTrue(below_five, "no corpus file below width 5 at width 3; fallback untested")
+
+        # The docstring's pick minima, machine-checked so the coverage
+        # shape cannot move silently: the ``[::61]``/``[::20]`` picks and
+        # the head/middle/tail positionals carry at least eight tokens,
+        # and every ``[::9]`` batch pick carries at least the default
+        # width (windowed, never fallback at width 3).  A ``.get(name,
+        # 5)`` default above already places bound-filtered files at five
+        # tokens, so a pick the bound placed at five or more passes the
+        # eight-token bar only when a real count confirms it -- count
+        # those picks exactly instead of trusting the bound.
+        def _pick_floor(picked: list[str], floor: int, label: str) -> None:
+            for name in picked:
+                self.assertGreaterEqual(
+                    _token_count(name),
+                    floor,
+                    f"{label} pick {name} fell below {floor} tokens; the "
+                    "fallback-branch coverage shape moved -- update the "
+                    "docstring minima in the same commit",
+                )
+
+        _pick_floor(files[::61], 8, "[::61]")
+        _pick_floor(files[::20], 8, "[::20]")
+        _pick_floor([files[0], files[len(files) // 2], files[-1]], 8, "positional")
+        _pick_floor(files[::9], 3, "[::9]")
         empty_blob = _blob_for_text("")
 
         def fallback_blob(name: str) -> bytes:
