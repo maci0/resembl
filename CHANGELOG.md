@@ -8,6 +8,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Documentation now matches the code on three points: the defaults
+  comment in `resembl/find_client.py` sits on `_CFG_DEFAULTS` again
+  instead of the unrelated `_MAX_RESPONSE_BYTES` ceiling below it, and
+  the package-root `string_normalize`, `string_checksum`, and
+  `code_tokenize` docstrings state their normalization behavior
+  (comments stripped, whitespace collapsed, registers folded to `REG`)
+  instead of one bare line.
 - `make dist` ships the same sdist bytes from any shell: the tar
   normalization pinned mtime, owner, mode, order and gzip header but
   not the archive format, which GNU tar derives from the builder's

@@ -37,9 +37,6 @@ from .paths import (
     terminal_text_clean,
 )
 
-#: The find defaults this client falls back to, mirroring
-#: ``ResemblConfig`` (resembl.config cannot be imported here: it pulls in
-#: ``tomli_w`` and the scoring module, which this client must not pay for).
 #: Hard ceiling on a find response the client will hold in memory.  The
 #: server's own result payloads are bounded by its body cap (8 MiB for the
 #: request, and the response is the matches list); 16 MiB is the documented
@@ -119,6 +116,9 @@ def _read_bounded_response(response: _Readable, limit: int = _MAX_RESPONSE_BYTES
     return b"".join(chunks)
 
 
+#: The find defaults this client falls back to, mirroring
+#: ``ResemblConfig`` (resembl.config cannot be imported here: it pulls in
+#: ``tomli_w`` and the scoring module, which this client must not pay for).
 _CFG_DEFAULTS: dict[str, float] = {
     "top_n": 5,
     "lsh_threshold": 0.5,

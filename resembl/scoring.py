@@ -582,12 +582,23 @@ def string_normalize_lexed(tokens: Iterable[tuple[object, str]]) -> str:
 
 
 def string_normalize(code_snippet: str) -> str:
-    """Normalize an assembly snippet and return a canonical string."""
+    """Return the canonical string for *code_snippet*.
+
+    Comments are stripped, and each whitespace run collapses to one space,
+    or to one newline when the run held a newline.  The result is the
+    string :func:`string_checksum` hashes, so two snippets that differ
+    only in comments or in blank runs share a checksum.
+    """
     return string_normalize_lexed(get_lexer().get_tokens(normalize_unicode(code_snippet)))
 
 
 def string_checksum(code_snippet: str) -> str:
-    """Calculate the SHA256 checksum of a normalized code snippet."""
+    """Return the SHA256 hex digest of the normalized snippet.
+
+    Normalization is :func:`string_normalize` (comments stripped,
+    whitespace runs collapsed), applied to NFC text, so the digest is a
+    function of the canonical string alone.
+    """
     normalized_string = string_normalize(code_snippet)
     return hashlib.sha256(normalized_string.encode("utf-8", errors="surrogatepass")).hexdigest()
 
@@ -768,7 +779,16 @@ def code_tokenize_normalize_lexed(
 
 
 def code_tokenize(code_snippet: str, normalize: bool = True) -> list[str]:
-    """Return a list of tokens from a code snippet."""
+    """Return the tokens of *code_snippet*, lexed with the NASM lexer.
+
+    With *normalize* (the default), registers become ``REG``, immediates
+    become ``IMM``, labels become ``LABEL``, and memory sizes become
+    ``MEM_SIZE``; the register table (:data:`ALL_REGISTERS`) spans x86,
+    ARM/ARM64, MIPS, and RISC-V names.  With ``normalize=False`` the raw
+    upper-cased token text is returned instead.  Register normalization is
+    what lets two builds that differ only in register allocation share a
+    fingerprint; it does not bridge different mnemonics or operands.
+    """
     return code_tokenize_lexed(get_lexer().get_tokens(normalize_unicode(code_snippet)), normalize)
 
 
