@@ -1,6 +1,31 @@
 package buildinfo
 
-import "testing"
+import (
+	"runtime/debug"
+	"testing"
+)
+
+func TestShippedVerdictFailsClosedOnEmptySettings(t *testing.T) {
+	clean := []debug.BuildSetting{{Key: "-trimpath", Value: "true"}}
+	cases := []struct {
+		name     string
+		race     bool
+		readable bool
+		settings []debug.BuildSetting
+		want     bool
+	}{
+		{"clean recorded build", false, true, clean, true},
+		{"ok but no settings recorded", false, true, nil, false},
+		{"unreadable build info", false, false, clean, false},
+		{"race build", true, true, clean, false},
+		{"recorded unoptimized setting", false, true, []debug.BuildSetting{{Key: "-gcflags", Value: "all=-N"}}, false},
+	}
+	for _, tc := range cases {
+		if got := shippedVerdict(tc.race, tc.readable, tc.settings); got != tc.want {
+			t.Errorf("%s: shippedVerdict race=%v readable=%v settings=%v = %v, want %v", tc.name, tc.race, tc.readable, tc.settings, got, tc.want)
+		}
+	}
+}
 
 // TestNonShippedReasonPinsFailClosedModeNaming pins the verdict the
 // -version/startup line gives a timing: every recorded setting that

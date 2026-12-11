@@ -12,9 +12,12 @@
 // slower than the shipped build (race, address sanitizer, coverage
 // instrumentation, -gcflags -N/-l/-B/…) or on a different
 // instruction-set level (GOAMD64/GOARM64 above the shipped default)
-// is named "not the shipped mode … timings are not comparable"; no
-// build settings at all is "unknown mode", also not comparable. Only
-// a recorded clean build may claim "optimized (shipped mode …)".
+// is named "not the shipped mode … timings are not comparable"; an
+// empty settings list is "unknown mode", also not comparable. Only a
+// recorded clean build may claim "optimized (shipped mode …)".
+// debug.ReadBuildInfo reports ok=true with an empty Settings slice
+// for a binary built without recorded build settings, so ok alone
+// never proves the shipped mode.
 // The shipped instruction-set levels are the Go defaults (GOAMD64=v1,
 // GOARM64=v8.0): the Dockerfile and Makefile builds set neither, so
 // they record the default, and a v2/v3 or arm64 level above v8.0 is a
@@ -44,14 +47,20 @@ func RaceEnabled() bool {
 // with the mode its samples were timed in, beside the figures a gate
 // or record reads, instead of only in the startup log.
 func Shipped() bool {
-	if raceEnabled {
-		return false
-	}
 	info, ok := debug.ReadBuildInfo()
-	if !ok {
+	return shippedVerdict(raceEnabled, ok, info.Settings)
+}
+
+// shippedVerdict is the single shipped-mode rule: race, unreadable
+// build info, or no recorded settings all deny it; only a clean
+// recorded settings list of a non-race build claims it. String's
+// mode text branches on the same predicate, so the line and the
+// metrics label can never disagree.
+func shippedVerdict(race, readable bool, settings []debug.BuildSetting) bool {
+	if race || !readable || len(settings) == 0 {
 		return false
 	}
-	for _, setting := range info.Settings {
+	for _, setting := range settings {
 		if _, bad := nonShippedReason(setting.Key, setting.Value); bad {
 			return false
 		}
@@ -66,8 +75,10 @@ func Shipped() bool {
 // race mode, coverage instrumentation, the recorded -gcflags and the
 // module version. A -cover build records -cover=true, so it is named
 // instrumented rather than shipped even though optimization is on.
-// The line is computed once: build settings do not change after
-// process start, so re-reading them on every call was pure repeat work.
+// A binary with no recorded build settings (ReadBuildInfo ok but an
+// empty Settings slice) takes the unknown-mode branch, never the
+// shipped claim. The line is computed once: build settings do not
+// change after process start, so re-reading them was pure repeat work.
 func String() string {
 	stringOnce.Do(func() { stringValue = buildString() })
 	return stringValue
@@ -88,7 +99,7 @@ func buildString() string {
 	switch {
 	case raceEnabled:
 		mode = "race-instrumented (not the shipped mode; timings are not comparable)"
-	case !ok:
+	case !ok || len(info.Settings) == 0:
 		mode = "unknown mode (no build settings recorded; not known to be the shipped mode)"
 	default:
 		mode = "optimized (shipped mode: no race detector)"

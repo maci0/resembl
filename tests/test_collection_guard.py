@@ -1,13 +1,18 @@
-"""Every declared test file is collected by the shipped pytest run.
+"""Every declared test is collected by the shipped pytest run.
 
 A file named ``tests/test_*.py`` that pytest never collects runs nowhere:
 it can rot green while asserting nothing. This guard runs the real
 collection (``pytest --collect-only``) and requires each such file with a
-declared test to contribute at least one nodeid. Files pytest cannot see
-because of a rename or a ``python_files``/ignore drift fail here naming
-the file, instead of the next person's edit loop discovering it.
+declared test to contribute at least one nodeid, and the file's nodeid
+count to be at least its declared ``def test_`` count. The count check
+refuses a run that reaches only some of a file's cases (a test class
+renamed out of collection, a ``python_classes`` drift) instead of
+passing on the survivors. Files pytest cannot see because of a rename
+or a ``python_files``/ignore drift fail here naming the file, instead
+of the next person's edit loop discovering it.
 """
 
+import re
 import subprocess
 import sys
 import unittest
@@ -18,13 +23,23 @@ class CollectionGuardTests(unittest.TestCase):
     """The collected-test list covers every declared test file."""
 
     def test_every_test_file_is_collected(self) -> None:
-        """Each tests/test_*.py with a declared test appears in --collect-only."""
+        """Each tests/test_*.py with a declared test appears in --collect-only.
+
+        Declared counts ``def test_`` definitions by AST-free line scan;
+        collected counts nodeids naming the file. Parametrized cases
+        expand counts above definitions, never below, so fewer nodeids
+        than definitions means declared cases never reached collection.
+        """
         root = Path(__file__).resolve().parent.parent
-        declared = {
-            f"tests/{p.name}"
-            for p in (root / "tests").glob("test_*.py")
-            if "def test_" in p.read_text(encoding="utf-8")
-        }
+        declared: dict[str, int] = {}
+        for p in (root / "tests").glob("test_*.py"):
+            count = len(
+                re.findall(
+                    r"^\s*(?:async\s+)?def\s+test_", p.read_text(encoding="utf-8"), re.MULTILINE
+                )
+            )
+            if count:
+                declared[f"tests/{p.name}"] = count
         self.assertTrue(declared, "no declared tests under tests/; guard would pass vacuously")
         result = subprocess.run(
             [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
@@ -40,13 +55,24 @@ class CollectionGuardTests(unittest.TestCase):
             0,
             f"pytest --collect-only failed:\n{result.stdout}\n{result.stderr}",
         )
-        collected_files = {
-            line.split("::")[0].strip()
-            for line in result.stdout.splitlines()
-            if "::" in line and line.strip().startswith("tests/")
-        }
-        missing = sorted(declared - collected_files)
+        collected_files: dict[str, int] = {}
+        for line in result.stdout.splitlines():
+            stripped = line.strip()
+            if "::" in stripped and stripped.startswith("tests/"):
+                node_file = stripped.split("::")[0].strip()
+                collected_files[node_file] = collected_files.get(node_file, 0) + 1
+        missing = sorted(set(declared) - set(collected_files))
         self.assertEqual(missing, [], f"declared test files collected nowhere: {missing}")
+        short = {
+            name: (count, collected_files[name])
+            for name, count in declared.items()
+            if collected_files[name] < count
+        }
+        self.assertEqual(
+            short,
+            {},
+            f"declared tests exceeding collected nodeids (declared, collected): {short}",
+        )
 
 
 if __name__ == "__main__":
