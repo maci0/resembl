@@ -925,7 +925,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// the same authority/engine pair this request was admitted under
 	// rather than re-reading the fields at each hop.
 	authority, engine, resource := s.authority, s.engine, s.resource
-	reqID := newRequestID()
 	// Adopt the caller's correlation id the same way the Python engine
 	// does (_correlation_id in resembl/server.py): one id then names the
 	// request in the Go service's logs, in the engine's logs, and on the
@@ -933,9 +932,18 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// report can search every hop for it. The header is request-controlled,
 	// so only a bounded, printable id is adopted; anything else (too long,
 	// or carrying a control char that could forge a log line) falls back
-	// to the server-minted id.
+	// to the server-minted id. Mint only on that fallback: an adopted id
+	// discarded the minted one unread, so minting unconditionally paid a
+	// crypto/rand draw (and, when seeded, stole one value from the
+	// replayable stream) on every proxy-forwarded request for nothing.
+	// The fallback still mints after the adoption check, before any use
+	// below, so the seeded stream's per-request draw order is unchanged
+	// for requests without a usable supplied id.
+	reqID := ""
 	if supplied := strings.TrimSpace(r.Header.Get("X-Request-Id")); supplied != "" && len(supplied) <= 64 && safeLogPathClean(supplied) {
 		reqID = supplied
+	} else {
+		reqID = newRequestID()
 	}
 	started := s.now()
 	// Carry the id on the request context so the engine hop downstream
