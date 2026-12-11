@@ -471,7 +471,8 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 # pattern below carries its leading space.
 #
 # GO_TEST_ARGS carrying a timing flag (-bench/-benchtime/-benchmem/-cpuprofile/
-# -memprofile) is refused for the same reason: this target exists to run one
+# -memprofile, in go-test or -test.* spelling) is refused for the same
+# reason: this target exists to run one
 # test in the plain (unoptimized-instrumentation) edit-loop mode, and a
 # figure taken through it — with -race, -cover or -gcflags=-N smuggled in
 # GO_TEST_ARGS, or with a -bench= pattern matching nothing — exits 0 under
@@ -494,7 +495,7 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 		echo "Use 'make service-bench BENCH=<name>' for a shipped-mode figure."; exit 1 ;; \
 	esac
 	@case " $(GO_TEST_ARGS) " in \
-	*" -bench "*|*" -bench="*|*" --bench"*|*" -benchtime"*|*" --benchtime"*|*" -benchmem"*|*" --benchmem"*|*" -cpuprofile"*|*" --cpuprofile"*|*" -memprofile"*|*" --memprofile"*|*" -trace "*|*" -trace="*|*" -blockprofile "*|*" -blockprofile="*|*" -mutexprofile "*|*" -mutexprofile="*|*" --trace"*|*" --blockprofile"*|*" --mutexprofile"*) \
+	*" -bench "*|*" -bench="*|*" --bench"*|*" -test.bench"*|*" -benchtime"*|*" --benchtime"*|*" -test.benchtime"*|*" -benchmem"*|*" --benchmem"*|*" -test.benchmem"*|*" -cpuprofile"*|*" --cpuprofile"*|*" -test.cpuprofile"*|*" -memprofile"*|*" --memprofile"*|*" -test.memprofile"*|*" -blockprofile"*|*" -test.blockprofile"*|*" -mutexprofile"*|*" -test.mutexprofile"*|*" -trace "*|*" -trace="*|*" -test.trace="*|*" --trace"*|*" --blockprofile"*|*" --mutexprofile"*) \
 		echo "make service-test-one: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries a timing flag; this step times nothing by design."; \
 		echo "Use 'make service-bench BENCH=<name>' (shipped mode only) for a figure."; exit 1 ;; \
 	esac
@@ -522,8 +523,12 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 # buildinfo does), -gcflags carrying -N/-l/-B/-spectre or -d checkptr/
 # disablenil (the same fail-closed rule as buildinfo.optimizationDisabled,
 # applied to the flag text because a refused run produces no binary to
-# read build settings from), -tags, and a GOAMD64/GOARM64 above the shipped
-# v1/v8.0 or any GOEXPERIMENT. It then refuses the two vacuous shapes:
+# read build settings from), -tags, a -buildmode other than exe, and a
+# GOAMD64/GOARM64 above the shipped
+# v1/v8.0 or any GOEXPERIMENT. A second bench spelling in GO_TEST_ARGS
+# (go-test or -test.* form) is likewise refused: go test takes the last
+# bench pattern, so one there would time a different benchmark than
+# BENCH names under this target's own header. It then refuses the two vacuous shapes:
 # BENCH unset (a default -bench=. would time every benchmark in the
 # package, including ones nobody asked for) and a BENCH matching no
 # benchmark (go test exits 0 having timed nothing). GO_TEST_ARGS still
@@ -543,8 +548,8 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 	*) echo "make service-bench: BENCH='$(BENCH)' names no benchmark (want Benchmark*); refusing to time a test or nothing."; exit 1 ;; \
 	esac
 	@case " $(GO_TEST_ARGS) " in \
-	*" -bench "*|*" -bench="*|*" -race"*|*" -asan"*|*" -msan"*|*" -cover"*|*" -tags "*|*" -tags="*|*" -cpuprofile"*|*" -memprofile"*|*" -mutexprofile"*|*" -blockprofile"*|*" -trace"*|*" -coverprofile"*|*" --bench"*|*" --race"*|*" --asan"*|*" --msan"*|*" --cover"*|*" --tags"*|*" --cpuprofile"*|*" --memprofile"*|*" --mutexprofile"*|*" --blockprofile"*|*" --trace"*) \
-		echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries -bench/-race/-asan/-msan/-cover/-tags/-cpuprofile/-memprofile/-mutexprofile/-blockprofile/-trace/-coverprofile; only the shipped mode is timed here."; \
+	*" -bench "*|*" -bench="*|*" -test.bench"*|*" -benchtime"*|*" -test.benchtime"*|*" -benchmem"*|*" -test.benchmem"*|*" -race"*|*" -test.race"*|*" -asan"*|*" -test.asan"*|*" -msan"*|*" -test.msan"*|*" -cover"*|*" -test.cover"*|*" -tags "*|*" -tags="*|*" -test.tags"*|*" -buildmode="*|*" -buildmode "*|*" -cpuprofile"*|*" -test.cpuprofile"*|*" -memprofile"*|*" -test.memprofile"*|*" -mutexprofile"*|*" -test.mutexprofile"*|*" -blockprofile"*|*" -test.blockprofile"*|*" -trace"*|*" -test.trace"*|*" -coverprofile"*|*" -test.coverprofile"*|*" --bench"*|*" --race"*|*" --asan"*|*" --msan"*|*" --cover"*|*" --tags"*|*" --cpuprofile"*|*" --memprofile"*|*" --mutexprofile"*|*" --blockprofile"*|*" --trace"*|*" --buildmode"*) \
+		echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries -bench/-race/-asan/-msan/-cover/-tags/-cpuprofile/-memprofile/-mutexprofile/-blockprofile/-trace/-coverprofile/-buildmode (or a -test.* spelling); only the shipped mode is timed here."; \
 		echo "Drop the flag (see 'make service-check' for the race gate); a figure from any other mode is not comparable."; exit 1 ;; \
 	esac
 	@case "$(BENCHTIME)" in \
@@ -573,13 +578,15 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 		echo "note: service-bench pins GOFLAGS=-mod=readonly for its own go test, so an inherited GOFLAGS (e.g. $$(printf '%s' "$${GOFLAGS}" | cut -c1-60)) does not reach the timed build"; \
 	fi
 	@$(GO_CHECK)
-	@out=$$(cd service && CGO_ENABLED=0 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -count=1 -run '^$$' -bench '$(BENCH)' -benchtime=$(if $(BENCHTIME),$(BENCHTIME),1s) $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
+	@out=$$(cd service && CGO_ENABLED=0 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -count=1 -v -run '^$$' -bench '$(BENCH)' -benchtime=$(if $(BENCHTIME),$(BENCHTIME),1s) $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
 	echo "$$out"; \
 	case "$$out" in \
-	*"no tests to run"*) echo "service-bench: BENCH='$(BENCH)' matched no benchmark in PKG='$(PKG)' (nothing timed)"; exit 1 ;; \
 	*"not the shipped mode"*) echo "service-bench: figure timed in a non-shipped build (see bench log above); refusing to report it as shipped"; exit 1 ;; \
 	*"unknown mode"*) echo "service-bench: figure timed in a build with no recorded settings (see bench log above); refusing to report it as shipped"; exit 1 ;; \
 	esac; \
+	if ! printf '%s' "$$out" | grep -q 'optimized (shipped mode'; then \
+		echo "service-bench: BENCH='$(BENCH)' matched no benchmark in PKG='$(PKG)', or the bench log does not name the shipped mode (nothing timed as shipped); refusing to report the figure"; exit 1; \
+	fi; \
 	case "$$out" in \
 	*"Benchmark"*"ns/op"*) ;; \
 	*) echo "service-bench: BENCH='$(BENCH)' produced no ns/op figure in PKG='$(PKG)' (nothing timed)"; exit 1 ;; \

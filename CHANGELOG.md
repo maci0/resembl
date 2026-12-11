@@ -21,6 +21,11 @@ project follows [Semantic Versioning](https://semver.org/).
   of passing on an env-gated skip. `service-bench` likewise refuses
   profile/trace flags in `GO_TEST_ARGS` and notes that an inherited
   `GOFLAGS` does not reach its timed build (it pins `-mod=readonly`).
+  Both steps also refuse the `-test.*` spellings (`go test` forwards
+  them, so `-test.bench=` timed a benchmark through the edit-loop step
+  and overrode `BENCH` in the bench step) and a `-buildmode`, and the
+  bench step runs verbose and refuses any figure whose bench log does
+  not name the shipped mode.
 
 ### Fixed
 

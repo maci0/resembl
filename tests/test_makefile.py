@@ -807,26 +807,37 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("service-bench", result.stdout + result.stderr)
 
     def test_service_test_one_refuses_timing_flags(self) -> None:
-        """GO_TEST_ARGS timing flags fail here; service-bench owns figures."""
+        """GO_TEST_ARGS timing flags fail here; service-bench owns figures.
+
+        The -test.* spellings are the test binary's own bench flags:
+        ``go test`` forwards them, so ``-test.bench=`` timed a real
+        benchmark through the edit-loop step under a passing test.
+        """
         make = _which("make")
         if make is None:
             self.skipTest("make is required")
         root = _ROOT
-        result = subprocess.run(
-            [
-                make,
-                "service-test-one",
-                "TEST=TestBoundaryAndLocalAdapter",
-                "GO_TEST_ARGS=--bench=BenchmarkServeFind -benchtime=10x",
-            ],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("carries a timing flag", result.stdout + result.stderr)
-        self.assertIn("service-bench", result.stdout + result.stderr)
+        for args in (
+            "--bench=BenchmarkServeFind -benchtime=10x",
+            "-test.bench=BenchmarkServeFind -test.benchtime=10x",
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [
+                        make,
+                        "service-test-one",
+                        "TEST=TestBoundaryAndLocalAdapter",
+                        f"GO_TEST_ARGS={args}",
+                    ],
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("carries a timing flag", result.stdout + result.stderr)
+                self.assertIn("service-bench", result.stdout + result.stderr)
+                self.assertNotIn("ns/op", result.stdout + result.stderr)
         for args in ("-trace=t.out", "-blockprofile=b.out", "-mutexprofile=m.out"):
             result = subprocess.run(
                 [
@@ -923,7 +934,10 @@ class MakefileShellTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("-bench 'BenchmarkServeFind'", result.stdout)
-        self.assertIn("-run '^$'", result.stdout)
+        # -v surfaces the bench log lines naming the shipped mode;
+        # without it a non-shipped figure's log is dropped entirely.
+        self.assertIn("-v -run '^$'", result.stdout)
+        self.assertIn("optimized (shipped mode", result.stdout)
         # The go test invocation itself carries no instrumented mode;
         # the refusal branches above name those spellings to reject them.
         invocation = result.stdout.split("go test", 1)[-1]
@@ -932,7 +946,13 @@ class MakefileShellTests(unittest.TestCase):
         self.assertNotIn("-bench=. ", invocation)
 
     def test_service_bench_refuses_nonshipped_modes(self) -> None:
-        """-race/-cover/-gcflags spellings refuse before any figure prints."""
+        """-race/-cover/-gcflags/-buildmode/-test.* spellings refuse early.
+
+        A second bench pattern (-test.bench) overrode BENCH here and
+        timed a different benchmark under this target's header; a
+        -buildmode=pie link is a non-shipped build buildinfo names
+        not-shipped, so both refuse like -race does.
+        """
         make = _which("make")
         if make is None:
             self.skipTest("make is required")
@@ -944,6 +964,8 @@ class MakefileShellTests(unittest.TestCase):
             "--cover",
             "-gcflags=all=-N",
             "-gcflags=all=-l",
+            "-buildmode=pie",
+            "-test.bench=BenchmarkServeHealthz",
         ):
             with self.subTest(args=args):
                 result = subprocess.run(
@@ -1027,6 +1049,9 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("BenchmarkServeFind", result.stdout)
         self.assertIn("ns/op", result.stdout)
         self.assertNotIn("not the shipped mode", result.stdout + result.stderr)
+        # The bench log naming the shipped mode is in the output a
+        # record reads beside the figure, not dropped by -test.v=0.
+        self.assertIn("optimized (shipped mode", result.stdout)
 
     def test_service_fuzz_dry_run_returns_to_module_root(self) -> None:
         """Each fuzz iteration cds in a subshell, so the second target still resolves."""
