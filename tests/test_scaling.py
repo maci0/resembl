@@ -1436,6 +1436,43 @@ class TestExactMeanOracle(unittest.TestCase):
                 )
 
 
+class TestHybridUpperBoundHoistedTerm(unittest.TestCase):
+    """The hoisted-lev-term bound equals the scalar hybrid at lev=100.
+
+    ``snippet_find_matches`` hoists ``100.0 * (1 - jaccard_weight)`` out of
+    its scoring loop and passes it as ``_lev_term`` to
+    ``_hybrid_upper_bound``. Regrouping its product as
+    ``jaccard * (100.0 * weight)`` instead of the scalar
+    ``jaccard * 100 * weight`` order would move bits.
+    The bound only prunes, so a one-ulp regroup that raised it could admit
+    an extra candidate and one that lowered it could drop a true match at
+    the threshold. Pin every lane (grid plus deterministic random draws,
+    signed zero included) bit-for-bit against the scalar reference.
+    """
+
+    def test_hoisted_term_matches_scalar_hybrid_bits(self) -> None:
+        """Hoisted-term bound is bit-identical to ``score_hybrid(., 100, .)``."""
+        from resembl.core import _hybrid_upper_bound
+        from resembl.scoring import score_hybrid
+
+        weights = (0.0, -0.0, 0.00011, 0.1, 0.4, 1 / 3, 0.9, 1.0, 5e-324)
+        jaccards = (0.0, -0.0, 0.1, 1 / 3, 0.5, 0.9, 0.999999, 1.0)
+        lanes: list[tuple[float, float]] = [
+            (jaccard, weight) for weight in weights for jaccard in jaccards
+        ]
+        rng = random.Random(1)
+        lanes.extend((rng.random(), rng.random()) for _ in range(2000))
+        for jaccard, weight in lanes:
+            with self.subTest(jaccard=jaccard, weight=weight):
+                hoisted = _hybrid_upper_bound(jaccard, weight, 100.0 * (1 - weight))
+                scalar = score_hybrid(jaccard, 100.0, weight)
+                self.assertEqual(
+                    struct.pack(">d", hoisted),
+                    struct.pack(">d", scalar),
+                    f"hoisted bound bits differ at jaccard={jaccard!r} weight={weight!r}",
+                )
+
+
 class TestSnippetAddBatch(BaseScalingTest):
     """Bulk import semantics."""
 
