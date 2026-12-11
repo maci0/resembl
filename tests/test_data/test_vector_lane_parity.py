@@ -237,11 +237,12 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             "no zero expected lane (incl. the empty-code sentinel candidate)",
         )
         self.assertEqual(expected[-2], 0.0, "query vs empty-code sentinel must score 0.0")
+        expected_bits = _float_bits(expected)
         for chunk_size in (1, 2, 3, 50_000):
             with self.subTest(chunk_size=chunk_size):
                 batch = minhash_jaccard_batch(query, candidates, chunk_size=chunk_size)
                 self.assertEqual(len(batch), len(candidates))
-                self.assertEqual(_float_bits(batch), _float_bits(expected))
+                self.assertEqual(_float_bits(batch), expected_bits)
 
     def test_object_jaccard_matches_scalar_bits_on_corpus(self):
         """``MinHash.jaccard`` (count_nonzero lane) equals the scalar ratio.
@@ -252,9 +253,12 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         same float64 bits for every corpus pair checked, including a
         zero-match pair.
 
-        Non-vacuity: scalar self-pairs are collected first and must
+        Non-vacuity: scalar pairs are collected once first and must
         include an interior value and a zero, so a corpus collapsed
         to one fingerprint (every pair 1.0) fails instead of passing.
+        The collected matrix is then reused as the expected lane of
+        each object comparison instead of re-scoring every pair a
+        second time through ``minhash_jaccard``.
         """
         files = _corpus_files()
         self.assertGreater(len(files), 0, "test corpus is missing")
@@ -267,11 +271,11 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             len(blobs),
             "picked corpus blobs are not distinct; object parity would be vacuous",
         )
-        scalar_values = [
-            minhash_jaccard(blobs[i], blobs[j])
+        scalar_matrix = [
+            [minhash_jaccard(blobs[i], blobs[j]) for j in range(len(blobs))]
             for i in range(len(blobs))
-            for j in range(len(blobs))
         ]
+        scalar_values = [value for row in scalar_matrix for value in row]
         self.assertTrue(
             any(0.0 < value < 1.0 for value in scalar_values),
             "no interior scalar lane; object parity would be vacuous",
@@ -285,7 +289,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 with self.subTest(pair=(i, j)):
                     self.assertEqual(
                         struct.pack(">d", first.jaccard(second)),
-                        struct.pack(">d", minhash_jaccard(blobs[i], blobs[j])),
+                        struct.pack(">d", scalar_matrix[i][j]),
                     )
 
     def test_update_batch_matches_scalar_update_on_corpus_tokens(self):
@@ -420,20 +424,18 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     self.assertGreaterEqual(
                         len(tokens), ngram_size, f"{name} too short for {ngram_size}-grams"
                     )
+                    # One shingle set serves both the weighted-non-vacuity
+                    # pick and the expansion below; building it twice
+                    # re-zips the token stream for the same answer.
+                    shingle_set = set(zip(*[tokens[i:] for i in range(ngram_size)], strict=False))
                     weighted = [
-                        shingle
-                        for shingle in set(
-                            zip(*[tokens[i:] for i in range(ngram_size)], strict=False)
-                        )
-                        if _shingle_weight_tokens(shingle) > 1
+                        shingle for shingle in shingle_set if _shingle_weight_tokens(shingle) > 1
                     ]
                     self.assertTrue(
                         weighted,
                         f"{name} at ngram {ngram_size} has no weighted shingle; check vacuous",
                     )
-                    shingles = list(
-                        set(zip(*[tokens[i:] for i in range(ngram_size)], strict=False))
-                    )
+                    shingles = list(shingle_set)
                     forms = expansions(shingles)
                     reference = folded(forms["reference"])
                     if name == largest and ngram_size == 5:
@@ -506,11 +508,15 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         largest = _largest_by_tokens(files)
         picked = list(dict.fromkeys((files[0], files[len(files) // 2], files[-1], largest)))
         codes = [_read(name) for name in picked] + [""]
+        # ``codes[:1]`` and ``codes[:3]`` are prefixes of the full batch,
+        # and the largest file's code is already ``codes[-2]``: reusing
+        # the one read list keeps a single read per picked file instead
+        # of re-reading the largest file a second time for its solo shape.
         shapes = (
             (codes, 3, 128),
             (codes[:1], 3, 128),
             (codes[:3], 3, 128),
-            ([_read(largest)], 5, 128),
+            ([codes[-2]], 5, 128),
             (codes, 5, 97),
         )
         for batch_codes, ngram_size, num_perm in shapes:
@@ -543,22 +549,30 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         Non-vacuity: picked blobs must pack distinct, and their full
         key lists must be distinct at every shape, so a worker replaying
         one lane's keys (or a stride fault collapsing bands) cannot pass.
+        Blob distinctness is asserted once per distinct ``num_perm``
+        (outside the shape loop): a blob depends only on ``num_perm``,
+        never on the banding threshold, so the ``(128, 0.5)`` and
+        ``(128, 0.8)`` shapes share one blob list instead of re-reading
+        and re-fingerprinting the same files a second time.
         """
         files = _corpus_files()
         _assert_corpus_pinned(self, files)
         shapes = ((128, 0.5), (97, 0.5), (128, 0.8))
+        picked = files[::61]
+        texts = [_read(name) for name in picked]
+        blobs_by_num_perm = {
+            num_perm: [minhash_pack(code_create_minhash(text, num_perm=num_perm)) for text in texts]
+            for num_perm in dict.fromkeys(num_perm for num_perm, _threshold in shapes)
+        }
+        for blobs in blobs_by_num_perm.values():
+            self.assertEqual(
+                len(set(blobs)),
+                len(blobs),
+                "picked corpus blobs are not distinct; band-key check would be vacuous",
+            )
         for num_perm, threshold in shapes:
             with self.subTest(num_perm=num_perm, threshold=threshold):
-                picked = files[::61]
-                blobs = [
-                    minhash_pack(code_create_minhash(_read(name), num_perm=num_perm))
-                    for name in picked
-                ]
-                self.assertEqual(
-                    len(set(blobs)),
-                    len(blobs),
-                    "picked corpus blobs are not distinct; band-key check would be vacuous",
-                )
+                blobs = blobs_by_num_perm[num_perm]
                 bands, rows = banding_params(threshold, num_perm)
                 lanes = [
                     struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm]) for blob in blobs
@@ -606,17 +620,26 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         files = _corpus_files()
         _assert_corpus_pinned(self, files)
         picked = files[::20]
-        blobs = [minhash_pack(code_create_minhash(_read(name), num_perm=100)) for name in picked]
+        texts = [_read(name) for name in picked]
+        blobs = [minhash_pack(code_create_minhash(text, num_perm=100)) for text in texts]
         self.assertEqual(
             len(set(blobs)),
             len(blobs),
             "picked corpus blobs are not distinct; average-similarity check would be vacuous",
         )
-        pair_values = [
-            minhash_jaccard(blobs[i], blobs[j])
+        lanes = [struct.unpack(">100I", blob[8:]) for blob in blobs]
+        # One pairwise pass yields both the integer lane counts (the
+        # exact-mean numerator) and the per-pair values (the naive-mean
+        # input and the interior/zero non-vacuity picks): ``count / 100``
+        # is the same correctly rounded int/int division
+        # ``minhash_jaccard`` performs, so the pair lanes are bit-identical
+        # without a second O(pairs x lanes) rescore.
+        pair_counts = [
+            sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
             for i in range(len(blobs))
             for j in range(i + 1, len(blobs))
         ]
+        pair_values = [count / 100 for count in pair_counts]
         self.assertTrue(
             any(0.0 < value < 1.0 for value in pair_values),
             "no interior pair; average-similarity check would be vacuous",
@@ -625,12 +648,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             any(value == 0.0 for value in pair_values),
             "no zero pair; the zero lane of the mean is untested",
         )
-        lanes = [struct.unpack(">100I", blob[8:]) for blob in blobs]
-        total = sum(
-            sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
-            for i in range(len(blobs))
-            for j in range(i + 1, len(blobs))
-        )
+        total = sum(pair_counts)
         expected = float(Fraction(total, 100 * (len(blobs) * (len(blobs) - 1) // 2)))
         self.assertTrue(0.0 < expected < 1.0, "exact mean is not interior; check would be vacuous")
         # The reassociated float mean must not already equal the exact
@@ -647,12 +665,12 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         engine = create_engine("sqlite:///:memory:")
         SQLModel.metadata.create_all(engine)
         with Session(engine) as session:
-            for index, (name, blob) in enumerate(zip(picked, blobs, strict=True)):
+            for index, (name, blob, text) in enumerate(zip(picked, blobs, texts, strict=True)):
                 session.add(
                     Snippet(
                         checksum=f"{index:064d}",
                         names=json.dumps([name]),
-                        code=_read(name),
+                        code=text,
                         minhash=blob,
                         tags="[]",
                         collection=None,
