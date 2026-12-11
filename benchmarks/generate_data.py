@@ -531,8 +531,14 @@ def _generate_files_body(
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
         raise ValueError(f"seed must be an int or None, got {seed!r}")
 
-    if not os.path.exists(data_dir):
-        os.makedirs(data_dir)
+    # ``exist_ok`` not exists-then-makedirs: on the unlocked fallback
+    # (neither ``fcntl`` nor ``msvcrt``) two generations into one fresh
+    # directory both pass the exists check and the loser's ``makedirs``
+    # dies with ``FileExistsError`` -- a spurious failure for a directory
+    # the winner is creating anyway. A path that exists as a file still
+    # raises from ``makedirs``, as the old check-then-act let ``listdir``
+    # refuse it below.
+    os.makedirs(data_dir, exist_ok=True)
 
     # One listing, one pass: at 50k+ files a second ``listdir`` (or a
     # second comprehension re-testing every name) re-walks the whole

@@ -48,6 +48,7 @@ from benchmarks.generate_data import (
     REGISTERS_8,
     REGISTERS_32,
     _data_dir_lock,
+    _generate_files_body,
     _generate_one,
     _held_dirs,
     _held_lock,
@@ -580,6 +581,82 @@ class TestGenerateFilesCountValidation(unittest.TestCase):
                         )
         with tempfile.TemporaryDirectory() as work:
             generate_files(data_dir=os.path.join(work, "data"), num_files=2, jobs=1, seed=-1)
+
+    def test_data_dir_creation_tolerates_a_concurrent_creator(self) -> None:
+        """A directory created under us is not a generation failure.
+
+        ``_generate_files_body`` used to check ``os.path.exists`` then
+        ``os.makedirs``: on the unlocked fallback (neither ``fcntl``
+        nor ``msvcrt`` -- the path ``generate_files`` warns about and
+        then runs the body in) two generations into one fresh
+        directory both pass the check and the loser's ``makedirs``
+        dies with ``FileExistsError`` for a directory being created
+        anyway. ``exist_ok=True`` removes that check-then-act: a path
+        that exists as a regular file must still refuse, never
+        proceed into ``listdir`` as if it were a directory.
+        """
+        import threading
+
+        with tempfile.TemporaryDirectory() as work:
+            fresh = os.path.join(work, "fresh")
+            errors: list[BaseException] = []
+            created_errors: list[BaseException] = []
+
+            def generate() -> None:
+                try:
+                    _generate_files_body(data_dir=fresh, num_files=2, jobs=1, seed=1)
+                except BaseException as exc:  # collected for the assertions below
+                    errors.append(exc)
+
+            def create_only() -> None:
+                try:
+                    os.makedirs(fresh, exist_ok=True)
+                except BaseException as exc:  # collected for the assertions below
+                    created_errors.append(exc)
+
+            # Force the old check-then-act window open: every generator
+            # must pass its ``exists`` check before any of them may
+            # proceed to create, so the pre-fix body deterministically
+            # handed the losers ``FileExistsError`` instead of passing
+            # when scheduling happened to serialize the threads. The
+            # fixed body never calls ``exists`` on the data dir, so the
+            # gate simply never trips there.
+            gate = threading.Barrier(4)
+            real_exists = os.path.exists
+
+            def gated_exists(path):
+                if path == fresh:
+                    try:
+                        gate.wait(timeout=10)
+                    except threading.BrokenBarrierError:
+                        pass
+                return real_exists(path)
+
+            threads = [threading.Thread(target=generate) for _ in range(4)] + [
+                threading.Thread(target=create_only) for _ in range(4)
+            ]
+            with patch.object(os.path, "exists", gated_exists):
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=30)
+            self.assertFalse(any(thread.is_alive() for thread in threads))
+            self.assertEqual(created_errors, [])
+            # The body-vs-body sweep/count interleaving on the unlocked
+            # fallback may still refuse a short count; the creation race
+            # must not surface as its old ``FileExistsError``.
+            self.assertFalse(
+                any(isinstance(exc, FileExistsError) for exc in errors),
+                f"concurrent creation refused generation: {errors!r}",
+            )
+            self.assertTrue(os.path.isdir(fresh))
+
+        with tempfile.TemporaryDirectory() as work:
+            blocker = os.path.join(work, "data")
+            with open(blocker, "w", encoding="utf-8") as handle:
+                handle.write("x")
+            with self.assertRaises(OSError):
+                _generate_files_body(data_dir=blocker, num_files=1, jobs=1, seed=1)
 
     def test_operand_size_must_be_a_register_width(self):
         """Only 8/32 are register widths; anything else is refused by name.
