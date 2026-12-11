@@ -1369,6 +1369,24 @@ def _backup_before_delete(backup_dir: str, no_backup: bool, *, label: str = "Pre
         raise typer.Exit(code=1) from e
 
 
+def _backup_dir_option(kind: str):
+    """Return the ``--backup-dir`` option for a *kind* pre-delete backup."""
+    return typer.Option(
+        ".resembl-pre-delete-backups",
+        "--backup-dir",
+        help=f"Directory for the verified pre-{kind} backup.",
+    )
+
+
+def _no_backup_option():
+    """Return the ``--no-backup`` option that skips the verified backup."""
+    return typer.Option(
+        False,
+        "--no-backup",
+        help="Skip the verified pre-delete backup (not recommended).",
+    )
+
+
 def _validate_find_params(
     threshold: float, num_perm: int, ngram_size: int, top_n: int | None = None
 ) -> None:
@@ -2236,16 +2254,8 @@ def show(
 def rm(
     checksum: str = typer.Argument(help="The checksum of the snippet to remove."),
     force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
-    backup_dir: str = typer.Option(
-        ".resembl-pre-delete-backups",
-        "--backup-dir",
-        help="Directory for the verified pre-delete backup.",
-    ),
-    no_backup: bool = typer.Option(
-        False,
-        "--no-backup",
-        help="Skip the verified pre-delete backup (not recommended).",
-    ),
+    backup_dir: str = _backup_dir_option("delete"),
+    no_backup: bool = _no_backup_option(),
 ) -> None:
     """Remove a snippet by its checksum (or prefix)."""
     resolved = _resolve_checksum(checksum)
@@ -2733,16 +2743,8 @@ def compare(
 @app.command()
 def clean(
     force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
-    backup_dir: str = typer.Option(
-        ".resembl-pre-delete-backups",
-        "--backup-dir",
-        help="Directory for the verified pre-delete backup.",
-    ),
-    no_backup: bool = typer.Option(
-        False,
-        "--no-backup",
-        help="Skip the verified pre-delete backup (not recommended).",
-    ),
+    backup_dir: str = _backup_dir_option("delete"),
+    no_backup: bool = _no_backup_option(),
 ) -> None:
     """Drop the LSH index and vacuum the database."""
     _confirm("Drop the LSH index and vacuum the database?", force)
@@ -2889,16 +2891,8 @@ def merge(
         "(e.g. duckdb:///file.db, postgresql+pg8000://...)."
     ),
     force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
-    backup_dir: str = typer.Option(
-        ".resembl-pre-delete-backups",
-        "--backup-dir",
-        help="Directory for the verified pre-merge backup.",
-    ),
-    no_backup: bool = typer.Option(
-        False,
-        "--no-backup",
-        help="Skip the verified pre-merge backup (not recommended).",
-    ),
+    backup_dir: str = _backup_dir_option("merge"),
+    no_backup: bool = _no_backup_option(),
 ) -> None:
     """Merge snippets from another resembl database into this one."""
     source_path = source
@@ -3044,16 +3038,8 @@ def collection_create_cmd(
 def collection_delete_cmd(
     name: str = typer.Argument(help="Name of the collection to delete."),
     force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
-    backup_dir: str = typer.Option(
-        ".resembl-pre-delete-backups",
-        "--backup-dir",
-        help="Directory for the verified pre-delete backup.",
-    ),
-    no_backup: bool = typer.Option(
-        False,
-        "--no-backup",
-        help="Skip the verified pre-delete backup (not recommended).",
-    ),
+    backup_dir: str = _backup_dir_option("delete"),
+    no_backup: bool = _no_backup_option(),
 ) -> None:
     """Delete a collection (snippets are kept but unassigned)."""
     _confirm(f"Delete collection '{name}'?", force)

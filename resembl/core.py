@@ -4391,7 +4391,6 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
                 else:
                     skipped += 1
 
-                # Assign collection if the existing snippet doesn't have one
                 if not existing.collection and source_snippet.collection:
                     # Same missing-collection guard as record_new: the
                     # destination foreign key rejects a dangling name.
@@ -4433,11 +4432,7 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
         if rekeyed:
             logger.info("Merged %d source snippets under their post-4.0.0 checksums.", rekeyed)
 
-        # Persist any remaining new rows.  ``record_new`` flushes in chunks
-        # (see below) so a mostly-new merge never accumulates the whole new
-        # content in memory — same bounded-memory design as import.
         flush_new_rows()
-        # Persist the session.add'ed merge updates (aliases, tags, collections).
         session.commit()
         # The source blobs were copied verbatim and may be from an older
         # fingerprint format or permutation count — drop the stamps so the

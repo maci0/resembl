@@ -424,7 +424,6 @@ def _ensure_constraints_mysql(conn) -> None:
     8.0.16+/MariaDB 10.2+; older servers parse and ignore them, which
     is the pre-constraint behavior, not a regression.
     """
-    from sqlalchemy import CheckConstraint as _Check
     from sqlalchemy import ForeignKeyConstraint
     from sqlalchemy import text as _text
     from sqlalchemy.exc import DBAPIError as _DBAPIError
@@ -451,27 +450,7 @@ def _ensure_constraints_mysql(conn) -> None:
                 ):
                     continue
             try:
-                if isinstance(constraint, _Check):
-                    conn.execute(
-                        _text(
-                            f"ALTER TABLE {table_name} ADD CONSTRAINT {constraint.name} "
-                            f"CHECK ({constraint.sqltext})"
-                        )
-                    )
-                else:
-                    # Text ALTER over the model's own identifiers, not
-                    # the live constraint object (see the PostgreSQL
-                    # helper): compiling/executing AddConstraint over
-                    # it suppresses the FK in later `create_all` DDL.
-                    cols, ref_table, ref_cols, ondelete = _fk_signature(constraint)
-                    action = f" ON DELETE {ondelete}" if ondelete else ""
-                    conn.execute(
-                        _text(
-                            f"ALTER TABLE {table_name} ADD CONSTRAINT {constraint.name} "
-                            f"FOREIGN KEY ({', '.join(cols)}) REFERENCES {ref_table} "
-                            f"({', '.join(ref_cols)}){action}"
-                        )
-                    )
+                conn.execute(_add_constraint_sql(table_name, constraint, text=_text))
             except _DBAPIError as exc:
                 code = exc.orig.args[0] if exc.orig is not None and exc.orig.args else None
                 if code not in _MYSQL_INDEX_SETTLED:
@@ -538,6 +517,32 @@ def _fk_signature(constraint) -> tuple:
     )
 
 
+def _add_constraint_sql(table_name: str, constraint, *, text):
+    """Return the ``ADD CONSTRAINT`` text for *constraint* on *table_name*.
+
+    Text ALTER over the model's own identifiers, not the live constraint
+    object: compiling/executing ``AddConstraint`` over it marks the
+    constraint used, and later ``create_all`` calls then emit tables
+    without it.  *text* is ``sqlalchemy.text``, passed in so callers keep
+    their local imports.
+    """
+    from sqlalchemy import CheckConstraint, ForeignKeyConstraint
+
+    if isinstance(constraint, ForeignKeyConstraint):
+        cols, ref_table, ref_cols, ondelete = _fk_signature(constraint)
+        action = f" ON DELETE {ondelete}" if ondelete else ""
+        return text(
+            f"ALTER TABLE {table_name} ADD CONSTRAINT {constraint.name} "
+            f"FOREIGN KEY ({', '.join(cols)}) REFERENCES {ref_table} "
+            f"({', '.join(ref_cols)}){action}"
+        )
+    assert isinstance(constraint, CheckConstraint)
+    return text(
+        f"ALTER TABLE {table_name} ADD CONSTRAINT {constraint.name} "
+        f"CHECK ({constraint.sqltext})"
+    )
+
+
 def _ensure_constraints_postgresql(eng: Engine) -> None:
     """Add the CHECKs and FKs an older PostgreSQL database never got.
 
@@ -597,28 +602,9 @@ def _ensure_constraints_postgresql(eng: Engine) -> None:
         return
     with eng.begin() as conn:
         for table_name, constraint in missing:
-            # Text ALTER, not the model's constraint object: executing an
-            # AddConstraint over the live model constraint marks it used,
-            # and later `create_all` calls then emit tables without the
-            # FK.  The column/action names here are the model's own
-            # identifiers, never user input.
-            if isinstance(constraint, ForeignKeyConstraint):
-                cols, ref_table, ref_cols, ondelete = _fk_signature(constraint)
-                action = f" ON DELETE {ondelete}" if ondelete else ""
-                conn.execute(
-                    _text(
-                        f"ALTER TABLE {table_name} ADD CONSTRAINT {constraint.name} "
-                        f"FOREIGN KEY ({', '.join(cols)}) REFERENCES {ref_table} "
-                        f"({', '.join(ref_cols)}){action}"
-                    )
-                )
-            else:
-                conn.execute(
-                    _text(
-                        f"ALTER TABLE {table_name} ADD CONSTRAINT {constraint.name} "
-                        f"CHECK ({constraint.sqltext})"
-                    )
-                )
+            # The column/action names are the model's own identifiers,
+            # never user input.
+            conn.execute(_add_constraint_sql(table_name, constraint, text=_text))
 
 
 def _live_constraint_names_sqlite(conn, table: str) -> set[str]:

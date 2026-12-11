@@ -62,6 +62,7 @@ from .paths import (
     port_file_cleanup,
     runtime_manifest_path_get,
     server_port_path,
+    sidecar_lock_byte_ensure,
 )
 from .scoring import (
     MINHASH_SEED,
@@ -2914,14 +2915,7 @@ def _advertisement_lock_acquire(port_file: str, existing_port: int | None) -> in
             try:
                 import msvcrt
 
-                # msvcrt.locking locks nbytes at the current file position,
-                # so seek to the start to pin the region every holder locks.
-                # A fresh sidecar is 0 bytes and Windows refuses to lock a
-                # byte that does not exist, so ensure one byte is present.
-                os.lseek(fd, 0, os.SEEK_SET)
-                if os.fstat(fd).st_size == 0:
-                    os.write(fd, b"\0")
-                    os.lseek(fd, 0, os.SEEK_SET)
+                sidecar_lock_byte_ensure(fd)
                 msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
             except ImportError:
                 # A platform with neither locking API (some non-CPython

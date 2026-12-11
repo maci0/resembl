@@ -15,7 +15,12 @@ from typing import NamedTuple
 import tomli_w
 
 from .clock import CLOCK_ENV_VAR, _retry_sleep, monotonic_now
-from .paths import ascii_fold_lower, config_dir_get, config_path_get
+from .paths import (
+    ascii_fold_lower,
+    config_dir_get,
+    config_path_get,
+    sidecar_lock_byte_ensure,
+)
 from .scoring import MAX_NUM_PERM
 
 #: Output formats every renderer switches on (``--format`` / config ``format``).
@@ -294,14 +299,7 @@ def _config_file_lock() -> Generator[None]:
             try:
                 import msvcrt
 
-                # msvcrt.locking locks nbytes at the current file position,
-                # so seek to the start to pin the region every holder locks.
-                # A fresh sidecar is 0 bytes and Windows refuses to lock a
-                # byte that does not exist, so ensure one byte is present.
-                os.lseek(fd, 0, os.SEEK_SET)
-                if os.fstat(fd).st_size == 0:
-                    os.write(fd, b"\0")
-                    os.lseek(fd, 0, os.SEEK_SET)
+                sidecar_lock_byte_ensure(fd)
                 # LK_LOCK retries ~10 times then raises OSError, while
                 # flock waits indefinitely; a config update that loses to a
                 # slow holder must wait a bounded time, not crash or hang,

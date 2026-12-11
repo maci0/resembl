@@ -426,3 +426,19 @@ def terminal_text_clean(text: str) -> str:
     return, DEL and the C1 range go.
     """
     return text.translate(_DISPLAY_STRIP)
+
+
+def sidecar_lock_byte_ensure(fd: int) -> None:
+    """Point *fd* at a lockable byte, creating one in a fresh sidecar.
+
+    ``msvcrt.locking`` locks ``nbytes`` at the current file position,
+    so seek to the start to pin the region every holder locks.  A fresh
+    sidecar is 0 bytes and Windows refuses to lock a byte that does not
+    exist, so ensure one byte is present and seek back to the start.
+    POSIX ``flock`` ignores the position and size, so both callers run
+    this only on the Windows branch.
+    """
+    os.lseek(fd, 0, os.SEEK_SET)
+    if os.fstat(fd).st_size == 0:
+        os.write(fd, b"\0")
+        os.lseek(fd, 0, os.SEEK_SET)
