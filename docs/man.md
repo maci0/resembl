@@ -445,9 +445,9 @@ Settings are stored in `config.toml` in the config directory
 prints it.  Manage it with the `config` commands or edit it by hand:
 
 ```toml
-lsh_threshold = 0.8
+lsh_threshold = 0.5
 top_n = 5
-jaccard_weight = 0.5
+jaccard_weight = 0.4
 ```
 
 | Key              | Type  | Default | Range             | Description                     |
@@ -463,7 +463,7 @@ jaccard_weight = 0.5
 `config.toml` holding one is reported on stderr and ignored, and the default
 is used instead, so a bad value cannot silently produce a degenerate index
 or an empty result set. `serve` exits 1 at startup when `lsh_threshold`
-leaves fewer than 2 LSH bands at `num_permutations` (0.981 at 128), since it
+leaves fewer than 2 LSH bands at `num_permutations` (about 0.981 at 128), since it
 would refuse every find with that default. `config.toml` holds tuning only; database
 credentials belong in `RESEMBL_DATABASE_URL`, never in this file.
 `config.toml.example` in the repository root carries every key with its

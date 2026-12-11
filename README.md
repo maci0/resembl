@@ -179,7 +179,7 @@ To avoid the slow process of comparing a query against every single entry in the
 
 - **Locality Sensitive Hashing (LSH):** We use a banded LSH index stored in the database (the `lsh_bucket` table) to group the MinHashes. This data structure acts like a "bucketing" system. Similar MinHashes are likely to be placed into the same buckets. When you search, we hash your query's MinHash and only retrieve candidates from the buckets it lands in. That narrows a large database to a handful of candidates without comparing the query to every entry.
 
-1.  **Divide the Signature:** The MinHash signature (a list of 128 hash values) is divided into several smaller "bands." For example, if we have 128 hashes and we create 32 bands, each band would contain 4 hashes.
+1.  **Divide the Signature:** The MinHash signature (a list of 128 hash values at the default permutation count) is divided into bands of equal size. The band count depends on the LSH threshold: at the default threshold of 0.5 and 128 permutations, `banding_params` chooses 25 bands of 5 hash values each.
 
 2.  **Hash Each Band:** Each band is then hashed separately. If two snippets have a band that is identical (meaning all hash values within that band are the same), they will produce the same hash for that band and be considered candidates for a match.
 

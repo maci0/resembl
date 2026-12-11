@@ -99,6 +99,13 @@ project follows [Semantic Versioning](https://semver.org/).
   an instruction, as in `mov $a0, $t9`. Candidate Jaccards are fetched and
   scored one bounded chunk at a time, not in a single pass over every
   candidate fingerprint. `docs/user_stories.md` is re-dated to this review.
+- The man page configuration example and the README LSH banding example now
+  match the code. The example `config.toml` in `docs/man.md` showed
+  `lsh_threshold = 0.8` and `jaccard_weight = 0.5`; both now show the defaults
+  (`0.5` and `0.4`), and the band-minimum note says "about 0.981" because
+  0.981 is the first three-decimal threshold that leaves one band at 128
+  permutations, not the exact cutoff. The README example said 32 bands of 4
+  at the defaults; `banding_params(0.5, 128)` chooses 25 bands of 5.
 
 - `make backup`, `make backup-drill`, `make backup-restore-drill` and
   `make fuzz` now name a missing `uv` (version and install link) instead of
