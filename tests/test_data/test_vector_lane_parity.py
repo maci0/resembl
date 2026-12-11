@@ -146,6 +146,14 @@ _CORPUS_LOCK = threading.Lock()
 # save/restore pairing.
 _CHUNK_LOCK = threading.Lock()
 
+#: ``b"|0"``, ``b"|1"``, ... suffix tuples keyed by shingle weight, built
+#: once per weight by the weighted-expansion reference in
+#: ``test_weighted_shingle_lanes_match_scalar_expansion_on_corpus``.
+#: Weights are small non-negative ints from ``_shingle_weight_tokens``,
+#: so the cache stays tiny; keying by weight (never by shingle) keeps
+#: each entry the exact bytes ``str(index).encode("ascii")`` produces.
+_WEIGHT_SUFFIXES_CACHE: dict[int, tuple[bytes, ...]] = {}
+
 
 def _corpus_files() -> list[str]:
     """The committed ``.asm`` corpus in this directory, sorted.
@@ -276,10 +284,16 @@ def _corpus_blob(
                 if _BLOBS.get(key) == cached:
                     del _BLOBS[key]
             continue
-        blob = minhash_pack(
-            code_create_minhash(
-                _read(name), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
-            )
+        # Built through ``_blob_for_text`` (not a bare
+        # ``code_create_minhash``) so the same text is fingerprinted
+        # once across both caches: a corpus cold build also answers
+        # later ``_blob_for_text``/reindex callers for that text, and
+        # the hit-confirmation below finds its entry instead of
+        # re-lexing and re-folding the bytes it just read.  The
+        # content key is a function of the text read here, so the
+        # ``_BLOBS`` stamp check after the build is unchanged.
+        blob = _blob_for_text(
+            _read(name), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
         )
         if _stat_key(name) == stamp:
             with _CORPUS_LOCK:
@@ -884,7 +898,16 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     # the production ``else`` branch performs -- so the
                     # reference and production lanes would agree on the
                     # wrong fold and this check would pass over it.
-                    suffixes = tuple(b"|" + str(index).encode("ascii") for index in range(weight))
+                    # Suffix bytes depend only on ``weight``; hoisting
+                    # them out of the per-shingle loop avoids re-encoding
+                    # the same ``|0``/``|1``/``|2`` bytes for every
+                    # weighted shingle (thousands per picked file).
+                    suffixes = _WEIGHT_SUFFIXES_CACHE.get(weight)
+                    if suffixes is None:
+                        suffixes = tuple(
+                            b"|" + str(index).encode("ascii") for index in range(weight)
+                        )
+                        _WEIGHT_SUFFIXES_CACHE[weight] = suffixes
                     forms["reference"].extend(base + suffix for suffix in suffixes)
                     forms["k_plus_one"].extend(
                         base + b"|" + str(k).encode("ascii") for k in range(1, weight + 1)
