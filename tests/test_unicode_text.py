@@ -618,18 +618,19 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             + b"".join(struct.pack(">I", 9 if i < 40 else 8) for i in range(num_perm))
         )
         blobs += [tail_a, tail_b]
+        num_blobs = len(blobs)
         engine = create_engine("sqlite:///:memory:")
         SQLModel.metadata.create_all(engine)
         session = Session(engine)
         try:
             prepared = [
                 require_value(snippet_prepare(f"sim_{i}", f"MOV EAX, {i}\nRET", 3, num_perm))
-                for i in range(len(blobs))
+                for i in range(num_blobs)
             ]
             snippet_add_batch(session, prepared)
             session.commit()
             rows = list(session.exec(select(Snippet)).all())
-            self.assertEqual(len(rows), len(blobs))
+            self.assertEqual(len(rows), num_blobs)
             for row, blob in zip(rows, blobs, strict=True):
                 row.minhash = blob
             session.commit()
@@ -638,16 +639,20 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             for row in rows:
                 values = struct.unpack(f">{num_perm}I", row.minhash[8:])
                 payloads.append(values)
+            # One length for the pair oracle: fixed once payloads are
+            # built, it replaces len() in both loop bounds and the
+            # pair count.  Same pairs, same order, same total.
+            num_payloads = len(payloads)
             total = 0
             tied = False
-            for left in range(len(payloads)):
-                for right in range(left + 1, len(payloads)):
+            for left in range(num_payloads):
+                for right in range(left + 1, num_payloads):
                     pair_equal = sum(
                         1 for a, b in zip(payloads[left], payloads[right], strict=True) if a == b
                     )
                     total += pair_equal
                     tied = tied or pair_equal == num_perm - 1
-            pairs = len(payloads) * (len(payloads) - 1) // 2
+            pairs = num_payloads * (num_payloads - 1) // 2
             expected = float(Fraction(total, num_perm * pairs))
             # Non-vacuity: tied lanes really occur and the mean is
             # interior on the non-dyadic perm, so a float lane sum
@@ -657,7 +662,7 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             self.assertTrue(0.0 < expected < 1.0)
             self.assertTrue(tied)
             got, compared = _similarity_estimate(session, 100)
-            self.assertEqual(compared, len(payloads))
+            self.assertEqual(compared, num_payloads)
             self.assertIsNotNone(got)
             self.assertEqual(struct.pack(">d", require_value(got)), struct.pack(">d", expected))
             self.assertEqual(

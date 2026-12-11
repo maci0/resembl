@@ -752,7 +752,7 @@ class TestCLIFormatFlag(BaseCLITest):
                 self.assertGreaterEqual(len(rows), 1)
                 # Every record carries exactly the header's fields: a stray
                 # terminator would show up here as an extra empty field.
-                self.assertTrue(all(len(row) == len(rows[0]) for row in rows))
+                self.assertTrue(all(len(row) == len(rows[0]) for row in rows[1:]))
 
     def test_collection_show_csv_terminates_with_lf_only(self):
         """``collection show --format csv`` ends records with a bare LF too.

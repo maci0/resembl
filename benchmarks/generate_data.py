@@ -66,6 +66,15 @@ _SHIFT_AMOUNTS = ("1", "2", "3", "4", "5", "6", "7")
 #: and off the tuple's linear scan on the common (binary) miss.
 _UNARY_OPS = frozenset(("inc", "dec", "neg"))
 
+#: ``(registers, count, memory-prefix)`` per strict width, keyed by the
+#: width itself: ``get_random_operand`` runs per operand and re-selected
+#: the register list and prefix from ``size`` on every call.  Same lists,
+#: same prefix strings, same ``_randbelow`` draws -- byte-identical output.
+_OPERAND_SHAPE = {
+    32: (REGISTERS_32, _LEN_REGISTERS_32, "dword"),
+    8: (REGISTERS_8, _LEN_REGISTERS_8, "byte"),
+}
+
 #: Block generators ``_generate_one`` chooses from per block; assigned after
 #: the generator definitions below so the list is built once, not per file.
 _block_generators: list = []
@@ -123,16 +132,15 @@ def get_random_operand(size: int = 32, rng: random.Random | None = None) -> str:
     # byte-identical without the method-call layers per operand.  The
     # operand is the hottest per-instruction call in generation.
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
+    # The width check above already refused every size but 8/32, so the
+    # shape lookup cannot miss; it replaces the per-call selection of
+    # the same tuples and prefix.  Draw order is unchanged verbatim.
+    registers, n_registers, prefix = _OPERAND_SHAPE[size]
     rand = rng.random()
     if rand < 0.6:  # 60% chance of a register
-        if size == 32:
-            registers, n_registers = REGISTERS_32, _LEN_REGISTERS_32
-        else:
-            registers, n_registers = REGISTERS_8, _LEN_REGISTERS_8
         return registers[randbelow(n_registers)]
     if rand < 0.9:  # 30% chance of a memory operand
         base_reg = REGISTERS_32[randbelow(_LEN_REGISTERS_32)]
-        prefix = "dword" if size == 32 else "byte"
         return f"{prefix} [{base_reg}+{4 + randbelow(253):#x}]"
     # 10% chance of an immediate value
     return f"{randbelow(0x10000):#x}"
@@ -348,8 +356,10 @@ def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, dat
     # ``isspace()`` call per line -- ~40 per file -- was dead work:
     # only the emptiness test decides.  (``"".isspace()`` is False, so
     # emptiness is tested separately, as ``indent`` does.)
-    indented = ["    " + line if line else line for line in content]
-    payload = "\n".join(indented)
+    # The join reads the indented lines once, in order, so building
+    # each indent inside the join avoids the intermediate indented
+    # list.  Same strings, same separator, byte-identical payload.
+    payload = "\n".join("    " + line if line else line for line in content)
     # Unique temp (mkstemp is O_EXCL) in the target directory: two workers
     # writing the same name (a pool fallback redoing a file a failed pool
     # already wrote) publish complete content either way, instead of

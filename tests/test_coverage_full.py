@@ -366,15 +366,16 @@ class TestBatchMinhashEdgeCases(BaseDBTest):
             }
             best_pair: tuple[int, int] | None = None
             best_err: float | None = None
+            # Node count is fixed for the nested (b, r) scan; taking it
+            # once replaces a len() per node per candidate.  Same
+            # indices, same terms, same fsum order.
+            n_nodes = len(node_list)
             for b in range(1, num_perm + 1):
                 for r in range(1, num_perm // b + 1):
                     fp_inner, fn_inner = inners[r]
-                    fp_terms = [
-                        fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(len(node_list))
-                    ]
+                    fp_terms = [fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(n_nodes)]
                     fn_terms = [
-                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b))
-                        for i in range(len(node_list))
+                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b)) for i in range(n_nodes)
                     ]
                     err = _math.fsum(fp_terms) * w_fp + _math.fsum(fn_terms) * w_fn
                     if best_err is None or err < best_err:
