@@ -583,7 +583,11 @@ def _largest_by_tokens(files: list[str]) -> str:
     re-statted every file on each later one.  A deliberate corpus
     change updates the pin and this constant in the same commit; a
     pin update that forgets it is caught by the multi-pass guards,
-    which require the picked file's own token count past one pass.
+    which require the picked file's own token count past one pass
+    *and* -- via ``_RUNNER_UP_BY_TOKENS`` -- that the picked file
+    strictly out-tokens the runner-up, so a stale constant naming the
+    old argmax (or the runner-up) cannot pass on a still-multi-pass
+    wrong file.
     """
     if _LARGEST_BY_TOKENS not in files:
         # Unpinned or changed listing: fall back to the exact scan so
@@ -593,15 +597,21 @@ def _largest_by_tokens(files: list[str]) -> str:
     return _LARGEST_BY_TOKENS
 
 
-#: Corpus pin: sha256 over ``name + bytes`` for every ``.asm`` file, sorted
-#: (the same construction as ``tests/test_bench.py``'s corpus fingerprint).
+#: Corpus pin: sha256 over ``name + NUL + bytes + NUL`` for every
+#: ``.asm`` file, sorted.  The framing matters: an unframed ``name +
+#: bytes`` stream for two different corpora can coincide (shift bytes
+#: from one file's content into the next file's name, both still
+#: ending in ``.asm`` at the same file count), so the pin would pass
+#: over different files under the pinned corpus's name; the NUL
+#: separators the generated-corpus digest in ``benchmarks/benchmark.py``
+#: already uses keep each file's name and bytes in their own field.
 #: Every pick below is positional (stride, first/middle/last, largest by
 #: token count), so adding, removing or rewriting one file silently
 #: re-picks every sample and moves the bench slices with it.  Pinning the
 #: digest makes that a loud failure naming the corpus change instead of a
 #: verdict over different files under the same name; update it in the same
 #: commit as any deliberate corpus change.
-_CORPUS_SHA256 = "eb5ded8f1faab75f48e436ec564cc065231f28099a801844547c529b1a897271"
+_CORPUS_SHA256 = "bc16ffe602890a406dc715abde3f3e7fcc02ae146de7f015261f6513b9e8cfd8"
 _CORPUS_COUNT = 689
 
 #: Argmax of ``_token_count`` over the pinned corpus (5125 tokens; the
@@ -610,9 +620,23 @@ _CORPUS_COUNT = 689
 #: above in the same commit as any deliberate corpus change.
 _LARGEST_BY_TOKENS = "1001BB4C.asm"
 
+#: Runner-up of ``_token_count`` over the pinned corpus (4458 tokens).
+#: The multi-pass guards require the picked largest file to span more
+#: than one ``_BATCH_PASS`` (4096) -- a bar the runner-up also clears
+#: (4458 > 4096), so that bar alone cannot refuse a stale
+#: ``_LARGEST_BY_TOKENS`` naming the runner-up, or naming the old
+#: argmax after a corpus swap that demotes it.  Naming the runner-up
+#: lets the guards instead assert the *picked* file is strictly the
+#: argmax by requiring the runner-up's count to be below the picked
+#: file's count -- a stale constant equal to the runner-up makes the
+#: comparison equality and fails, and a corpus whose new argmax
+#: exceeds the named one fails the same way.  Update with the digest
+#: above in the same commit.
+_RUNNER_UP_BY_TOKENS = "10003E40.asm"
+
 
 def _corpus_sha256(files: list[str]) -> str:
-    """Digest of ``name + bytes`` over *files*, in the given (sorted) order.
+    """Digest of ``name + NUL + bytes + NUL`` over *files*, in order.
 
     Always hashed fresh from the bytes on disk: a cached digest keyed
     on ``(name, size, mtime_ns)`` stamps passes the pin below over
@@ -620,13 +644,17 @@ def _corpus_sha256(files: list[str]) -> str:
     coarse-resolution-unmoved) mtime, because the stamp still matches
     the predecessor corpus it labels.  The pin therefore judges the
     bytes actually read on every call, never a digest of a predecessor.
+    The NUL framing keeps one file's bytes from sliding into the next
+    file's name field in the hashed stream (see ``_CORPUS_SHA256``).
     """
     base = _test_data()
     digest = hashlib.sha256()
     for name in files:
         digest.update(name.encode("utf-8"))
+        digest.update(b"\0")
         with open(os.path.join(base, name), "rb") as handle:
             digest.update(handle.read())
+        digest.update(b"\0")
     return digest.hexdigest()
 
 
@@ -1545,6 +1573,22 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                         _BATCH_PASS,
                         f"{name} has {len(tokens)} tokens, inside one "
                         f"_BATCH_PASS ({_BATCH_PASS}); the multi-pass fold is untested",
+                    )
+                    # The runner-up also clears one pass (4458 > 4096),
+                    # so the bar above cannot refuse a stale largest
+                    # constant naming it: require the picked file to
+                    # strictly out-token the named runner-up, which a
+                    # constant naming the runner-up (equality) or any
+                    # demoted former argmax fails.
+                    self.assertGreater(
+                        len(tokens),
+                        (
+                            len(_tokens_for_file(_RUNNER_UP_BY_TOKENS))
+                            if _RUNNER_UP_BY_TOKENS in files
+                            else 0
+                        ),
+                        f"{name} does not out-token runner-up "
+                        f"{_RUNNER_UP_BY_TOKENS}; largest pick is stale",
                     )
                     # Every pass must move the digest: the full fold may
                     # equal no single pass's fold.  Prefix-only folding
