@@ -314,7 +314,13 @@ def _check_enabled(benchmark, expected_rounds: int | None = None) -> None:
         )
         return
     stats = benchmark.stats
-    data = stats.stats.data if stats is not None else []
+    # ``stats`` is None until a timed run records (the fixture's
+    # initial shape), and a reshaped stats object must refuse by
+    # name here rather than raise a bare AttributeError that reads
+    # as a harness crash instead of a refused figure: a missing
+    # ``.stats``/``.data`` chain has no rounds behind it either way.
+    inner = getattr(stats, "stats", None) if stats is not None else None
+    data = getattr(inner, "data", None) or []
     rounds = len(data)
     benchmark.extra_info["rounds_timed"] = str(rounds)
     assert rounds >= 1, (
@@ -901,6 +907,21 @@ def _check_harness_pins() -> None:
     floor = _FakeBenchmark(_MIN_ROUNDS)
     _check_enabled(floor)
     assert floor.extra_info["rounds_timed"] == str(_MIN_ROUNDS)
+    # A reshaped stats chain (no ``.stats``/``.data``) has zero
+    # rounds behind it and must refuse by name, not raise a bare
+    # AttributeError that reads as a harness crash beside a figure
+    # claim: ``stats is None`` already refused that way; a present
+    # but shapeless stats object now refuses the same way.
+    _bad = _FakeBenchmark(_MIN_ROUNDS)
+    _bad.stats = object()
+    with pytest.raises(AssertionError, match="no rounds recorded"):
+        _check_enabled(_bad)
+    assert _bad.extra_info["rounds_timed"] == "0"
+    _bad2 = _FakeBenchmark(_MIN_ROUNDS)
+    _bad2.stats.stats = None
+    with pytest.raises(AssertionError, match="no rounds recorded"):
+        _check_enabled(_bad2)
+    assert _bad2.extra_info["rounds_timed"] == "0"
     # Direct GC writes go through _gc_set_enabled, not gc.enable()/
     # disable() bare: the process GC switch is the same shared state
     # _gc_paused guards, and a bare write re-enabled GC inside an

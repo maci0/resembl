@@ -63,7 +63,17 @@ def _benchmark_refusal(config: pytest.Config) -> str | None:
     """
     invoked_args = list(config.invocation_params.args)
     invoked = " ".join(invoked_args)
-    if "test_bench.py" not in invoked:
+    # ``-k``/``--deselect``/``--ignore`` selections name no file yet
+    # run bench tests: ``pytest tests/ -k test_bench_tokenize
+    # --benchmark-skip`` exits 0 with every bench test skipped, and
+    # the enable-then-disable spellings time nothing the same way.
+    # A bench-fixture test name in the invocation is the selection's
+    # own evidence -- a non-bench ``test_bench_`` name under another
+    # file (``tests/test_scaling.py``) also matches that substring,
+    # so the refusal still requires a timed mode to have been asked
+    # (skip active, or enable asked) before it can fire: an untimed
+    # ``-k test_bench_run_...`` run carries neither and passes.
+    if "test_bench.py" not in invoked and "test_bench_" not in invoked:
         return None
     if config.getoption("benchmark_skip", False):
         return (
