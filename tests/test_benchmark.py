@@ -7,6 +7,9 @@ figure below is parsed and checked to be a positive number over real
 work, and a missing figure fails instead of passing silently.
 """
 
+# pylint: disable=protected-access  # tests exercise the benchmark health probe
+# pylint: disable=consider-using-with  # a foreign serve is kept open for the test body
+
 import math
 import os
 import re
@@ -404,6 +407,92 @@ class TestBenchmarkScaleScript(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("Thin-client warm find via serve", result.stdout)
         self.assertNotIn("Reindex took", result.stdout)
+
+    def test_a_foreign_healthy_serve_is_not_timed_as_ours(self):
+        """Planted fault: a survivor ``serve`` for this database answers
+        ``status: ok`` on the recycled port in a stale port file while
+        the benchmark's own child dies on its double-serve refusal.
+        Old code accepted any health-ok answer and timed the foreign
+        server's finds as this run's thin-client figure. The probe must
+        refuse a foreign publisher (pre-spawn port-file identity, no
+        advertisement lock held by our child) and accept only our own
+        freshly published serve."""
+        import benchmarks.benchmark_scale as scale_mod
+
+        # A foreign serve for this database: a real ``resembl serve``
+        # process over a scratch database, healthy on its recycled port.
+        with tempfile.TemporaryDirectory() as work:
+            cache_dir = os.path.join(work, "cache")
+            os.mkdir(cache_dir)
+            db_url = f"sqlite:///{os.path.join(work, 'foreign.db')}"
+            env = {
+                **os.environ,
+                "PYTHONPATH": REPO_ROOT,
+                "RESEMBL_CACHE_DIR": cache_dir,
+                "RESEMBL_DATABASE_URL": db_url,
+                "DATABASE_URL": db_url,
+            }
+            foreign = subprocess.Popen(
+                [sys.executable, "-m", "resembl.cli", "--quiet", "serve"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                import time as _time
+
+                from resembl.paths import server_port_path
+
+                port_file = server_port_path(db_url, cache_dir)
+                deadline = _time.monotonic() + 60
+                advertised = None
+                while _time.monotonic() < deadline:
+                    try:
+                        with open(port_file, encoding="utf-8") as handle:
+                            advertised = int(handle.read().strip())
+                    except OSError, ValueError:
+                        advertised = None
+                    if advertised and scale_mod._serve_health_ok(advertised):
+                        break
+                    _time.sleep(0.2)
+                self.assertIsNotNone(advertised, "foreign serve never became healthy")
+                assert advertised is not None
+                stale = os.stat(port_file)
+                stale_identity = (stale.st_dev, stale.st_ino)
+                # A just-spawned-but-dead child (double-serve refusal):
+                # health-ok is a foreign answer, never ours.
+                self.assertFalse(
+                    scale_mod._serve_health_ok(
+                        advertised,
+                        child_pid=os.getpid(),
+                        port_file=port_file,
+                        pre_spawn_port_file=stale_identity,
+                    ),
+                    "a foreign publisher's port file (pre-spawn identity) "
+                    "must not pass as this run's serve",
+                )
+                # Our own publisher replaces the port file by rename:
+                # a new inode with the lock held accepts.
+                _tmp = port_file + ".tmp"
+                with open(_tmp, "w", encoding="utf-8") as handle:
+                    handle.write(str(advertised))
+                os.replace(_tmp, port_file)
+                self.assertTrue(
+                    scale_mod._serve_health_ok(
+                        advertised,
+                        child_pid=os.getpid(),
+                        port_file=port_file,
+                        pre_spawn_port_file=stale_identity,
+                    ),
+                    "our own freshly published serve must pass",
+                )
+            finally:
+                foreign.terminate()
+                try:
+                    foreign.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    foreign.kill()
+                    foreign.wait(timeout=5)
 
 
 class TestLockProbeTimeoutNaming(unittest.TestCase):

@@ -118,31 +118,54 @@ class GoCollectionGuardTests(unittest.TestCase):
         # Every tagged absence must be accounted for by a GOOS the
         # cross-compile loop still vets: the loop is the only gate
         # that compiles those files, so dropping its GOOS would leave
-        # them compiling nowhere.
+        # them compiling nowhere. Tags are tokenized, never substring
+        # matched: ``"js" in "json"`` read a nonsense ``//go:build
+        # json`` tag (compiles on no platform, listed nowhere) as
+        # admitting the ``js`` GOOS, so its tests passed this guard
+        # while running nowhere -- the exact silent-collection loss
+        # this guard exists to refuse. A token admits its GOOS (``unix``
+        # admits every Unix GOOS here, darwin included via the loop);
+        # a negated token (``!windows``) admits the complement, which
+        # the host listing above already covers where it applies.
         makefile = (root / "Makefile").read_text(encoding="utf-8")
+        cross_targets = re.findall(r'"(\w+) (\w+)"', makefile)
+        vetted_goos = {goos for goos, _arch in cross_targets if goos in _CROSS_GOOS}
         for name, tag in sorted(tagged.items()):
-            admitted = [
-                goos for goos in _CROSS_GOOS if goos in tag or (goos == "darwin" and "unix" in tag)
-            ]
-            # `unix` in a tag admits the host Unix GOOSes (linux/darwin);
-            # darwin is in the cross loop, a linux host lists the test
-            # above. A tag admitting windows/js/wasip1 needs that GOOS
-            # named in the loop; one admitting only `!windows` style
-            # exclusions is listed on every Unix host.
-            needs_loop = [goos for goos in ("windows", "js", "wasip1") if goos in tag]
+            tokens = set(re.findall(r"[A-Za-z0-9_]+", tag))
+            admitted = {goos for goos in _CROSS_GOOS if goos in tokens}
+            if "unix" in tokens:
+                admitted.add("darwin")
+            needs_loop = sorted(admitted & {"windows", "js", "wasip1"})
             for goos in needs_loop:
                 self.assertIn(
                     goos,
-                    makefile,
+                    vetted_goos,
                     f"{name} ({declared[name]}, tag {tag!r}) needs GOOS={goos} "
                     "in the service-check cross-compile loop, which is the "
                     "only gate compiling it",
                 )
             self.assertTrue(
-                admitted or needs_loop or "!" in tag or "unix" in tag,
+                admitted or "!" in tag,
                 f"{name} ({declared[name]}) has build tag {tag!r} naming no "
                 "covered GOOS; its tests compile nowhere",
             )
+
+    def test_nonsense_build_tag_admits_no_goos(self) -> None:
+        """Planted fault: ``//go:build json`` compiles nowhere.
+
+        Substring matching read ``"js"`` inside ``"json"`` as the
+        ``js`` GOOS, so a test under that tag was collected nowhere
+        yet passed the guard. Tokenized admission names no covered
+        GOOS for it, so the verdict above refuses it.
+        """
+        tokens = set(re.findall(r"[A-Za-z0-9_]+", "json"))
+        admitted = {goos for goos in _CROSS_GOOS if goos in tokens}
+        self.assertEqual(admitted, set(), "json must not tokenize as the js GOOS")
+        # Real tags still tokenize to their GOOS.
+        win_tokens = set(re.findall(r"[A-Za-z0-9_]+", "windows"))
+        self.assertEqual({g for g in _CROSS_GOOS if g in win_tokens}, {"windows"})
+        multi = set(re.findall(r"[A-Za-z0-9_]+", "unix || windows || js || wasip1"))
+        self.assertIn("unix", multi)
 
 
 if __name__ == "__main__":

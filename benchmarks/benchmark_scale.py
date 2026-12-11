@@ -51,6 +51,7 @@ from benchmarks.benchmark import (
     benchmark_mode_line,
     corpus_digest,
     interpreter_mode_args,
+    require_corpus_unchanged,
     require_find_work,
     require_imported_count,
     require_no_built_index,
@@ -185,8 +186,10 @@ def _lex_kth_generated_index(rank: int, num_files: int) -> int:
 _health_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def _serve_health_ok(port: int) -> bool:
-    """Return whether *port* answers as a resembl ``serve`` health endpoint.
+def _serve_health_ok(
+    port: int, *, child_pid=None, port_file=None, pre_spawn_port_file=None
+) -> bool:
+    """Return whether *port* answers as this run's own ``serve`` health endpoint.
 
     A bare TCP connect proves only that *something* listens -- a recycled
     port left by a dead serve, or a foreign service -- so the scale
@@ -195,6 +198,27 @@ def _serve_health_ok(port: int) -> bool:
     and only that answer counts as ours. Any failure (refused, timed out,
     non-JSON, non-ok) is ``False``: the caller keeps waiting. Loopback
     must not go through a proxy, as in ``resembl.find_client``.
+
+    ``status: ok`` alone does not prove the answer came from the child
+    this benchmark just spawned: a *previous* run's ``serve`` for the
+    same database -- still bound to the recycled port named by a stale
+    port file, or a foreign ``resembl serve`` -- also answers ``ok``,
+    while this run's child may already have exited (its own
+    double-serve refusal). Accepting that answer times the foreign
+    server's warm finds as this child's. When *child_pid* and
+    *port_file* are given (the poll loop's call), additionally require
+    the child alive, its ``<port file>.lock`` advertisement sidecar
+    held by the one live publisher generation for this database (see
+    ``resembl.server._advertisement_lock_acquire``), and -- when
+    *pre_spawn_port_file* names the port file's identity before the
+    spawn -- the port file replaced since (``serve`` publishes by
+    rename, a new inode): a still-importing child beside a live
+    foreign publisher passes the first two checks, so only the
+    replacement separates our publisher from the survivor. A sidecar
+    that cannot be probed (missing, unopenable, a platform with no
+    locking API) proves nothing either way, so health alone decides
+    there, as before -- that fallback is named, never a silent pass
+    on POSIX, where the probe always answers.
     """
     # ``json``/``urllib.request`` are module imports: this probe runs per
     # poll (doubling interval, up to 120 polls), so per-call imports would
@@ -208,7 +232,100 @@ def _serve_health_ok(port: int) -> bool:
             payload = json.loads(response.read(4096).decode("utf-8"))
     except Exception:  # any probe failure means not ours (yet)
         return False
-    return isinstance(payload, dict) and payload.get("status") == "ok"
+    if not (isinstance(payload, dict) and payload.get("status") == "ok"):
+        return False
+    if child_pid is None or port_file is None:
+        return True
+    # The answering server must be the child just spawned, not a
+    # survivor of an earlier run on the same recycled port: a dead
+    # child (double-serve refusal, startup crash after a stale
+    # directory was cleaned) left its health-ok foreign predecessor
+    # answering, and timing that server's finds as this run's would
+    # pass a run whose own serve never started. ``os.kill(pid, 0)``
+    # on a zombie still succeeds, so liveness here is only a cheap
+    # pre-filter; the advertisement-lock probe below is the proof --
+    # it is held for the publisher's lifetime and released on exit,
+    # zombie or reaped alike (the descriptor closes with the process).
+    try:
+        os.kill(child_pid, 0)
+    except OSError:
+        return False
+    if not _advertisement_held(port_file + ".lock"):
+        # The advertisement lock is free: our child has not published
+        # (still importing/building), and the health answer came from
+        # a survivor on the recycled port. Keep polling: accepting
+        # now would time the foreign server. Either our child takes
+        # the lock and publishes (its own port file then answers), or
+        # it exits on its double-serve refusal and the poll loop's
+        # dead-child check refuses the run by name.
+        return False
+    if pre_spawn_port_file is not None:
+        # A live foreign publisher for *this* database holds the lock
+        # our still-importing child has not taken yet, and its health
+        # answer is indistinguishable from ours. ``serve`` publishes
+        # by write-temp-then-rename, a new inode every time, so require
+        # the port file to have been replaced since before the spawn:
+        # a survivor's advertisement predates our child and keeps its
+        # inode until our child (which will die on the double-serve
+        # probe) replaces it. A missing file reads as changed -- the
+        # poll loop only reaches here after reading a port from it.
+        try:
+            current = os.stat(port_file)
+            identity = (current.st_dev, current.st_ino)
+        except OSError:
+            identity = None
+        if identity is not None and identity == pre_spawn_port_file:
+            return False
+    return True
+
+
+def _advertisement_held(lock_path: str) -> bool:
+    """Return whether *lock_path*'s flock is held by a live publisher.
+
+    Probes without taking the lock: a non-blocking exclusive flock is
+    refused (``EWOULDBLOCK``) exactly when another process holds it,
+    and acquired when nobody does. The probe descriptor is closed
+    immediately, releasing a lock it managed to take, so it never
+    blocks or refuses a later ``serve``. A missing/unopenable sidecar
+    or a ``msvcrt`` refusal spelling (``PermissionError``) cannot be
+    distinguished from "nobody holds it" by the probe alone, so those
+    fall back to ``True`` (health decides, as before this proof): a
+    platform with neither locking API runs ``serve`` unlocked by
+    design, and refusing every accept there would fail every
+    benchmark run on it. On POSIX/fcntl platforms the probe always
+    answers, so the fallback never fires where a proof exists.
+    """
+    try:
+        fd = os.open(lock_path, os.O_RDWR)
+    except OSError:
+        return True
+    try:
+        try:
+            import fcntl
+
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                # EWOULDBLOCK (== EAGAIN): a live publisher holds it.
+                # Any other refusal is unprobeable, so health decides.
+                import errno
+
+                return exc.errno in (errno.EWOULDBLOCK, errno.EACCES)
+            return False  # we took it: nobody held it
+        except ImportError:
+            pass
+        try:
+            import msvcrt
+
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True  # msvcrt refusals conflate held/unprobeable
+            return False
+        except ImportError:
+            return True  # no locking API: serve runs unlocked, health decides
+    finally:
+        os.close(fd)
 
 
 def db_size_mib(db_path: str) -> float:
@@ -494,7 +611,8 @@ def main() -> None:
     )
     print(f"Generating {num_files} assembly files...")
     generate_files(data_dir=args.data_dir, num_files=num_files, seed=args.seed)
-    print(f"Corpus SHA-256 (first 16): {corpus_digest(args.data_dir, num_files)}")
+    corpus_sha = corpus_digest(args.data_dir, num_files)
+    print(f"Corpus SHA-256 (first 16): {corpus_sha}")
 
     import_args = ["--quiet", "import", "--force"]
     if args.jobs:
@@ -512,6 +630,7 @@ def main() -> None:
     # Untimed work-count check: stored rows must equal files timed,
     # or files/s names a corpus the import never stored.
     require_imported_count(env, num_files)
+    require_corpus_unchanged(args.data_dir, num_files, corpus_sha)
     print(
         f"Import took: {t:.3f}s  ({_import_rate_files_per_second(num_files, t):,.0f} files/s) "
         "(single sample; decides nothing alone)"
@@ -621,6 +740,17 @@ def main() -> None:
         from resembl.paths import cache_dir_get, server_port_allowed, server_port_path
 
         port_file = server_port_path(db_url, cache_dir_get())
+        # Identity (dev, ino) of any stale advertisement before our
+        # child publishes: ``serve`` replaces it by rename (new inode),
+        # so a survivor still answering on the recycled port keeps the
+        # pre-spawn identity and is refused in ``_serve_health_ok``
+        # even while our child is alive but still importing. Capture
+        # here, before the poll loop, never per poll.
+        try:
+            _stale = os.stat(port_file)
+            pre_spawn_port_file = (_stale.st_dev, _stale.st_ino)
+        except OSError:
+            pre_spawn_port_file = None
         deadline = time.monotonic() + 120
         poll_interval = 0.1
         while time.monotonic() < deadline:
@@ -648,7 +778,12 @@ def main() -> None:
                 if len(digits) > 5:
                     raise ValueError(port_text)
                 advertised = int(digits)
-                if server_port_allowed(advertised) and _serve_health_ok(advertised):
+                if server_port_allowed(advertised) and _serve_health_ok(
+                    advertised,
+                    child_pid=serve_proc.pid,
+                    port_file=port_file,
+                    pre_spawn_port_file=pre_spawn_port_file,
+                ):
                     # Accept only once our own serve answers on the
                     # advertised port (see _serve_health_ok): a previous
                     # run's serve may have died leaving its (allowed)

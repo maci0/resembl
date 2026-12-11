@@ -477,6 +477,27 @@ def require_imported_count(extra_env, expected: int) -> None:
         )
 
 
+def require_corpus_unchanged(data_dir: str, num_files: int, expected_digest: str) -> None:
+    """Refuse a timed figure over a corpus changed since its digest.
+
+    The printed ``Corpus SHA-256`` names the workload the figures time,
+    but it is taken right after generation: a corpus file replaced
+    between that digest and the timed import (a concurrent writer, a
+    restored snapshot) times different bytes under the printed name,
+    and the stored-row count still passes -- the same number of files,
+    different work. Re-digesting after the timed run and comparing
+    makes the fingerprint span the run it names; a mismatch refuses
+    before any figure over the changed corpus prints.
+    """
+    current = corpus_digest(data_dir, num_files)
+    if current != expected_digest:
+        raise RuntimeError(
+            "benchmark corpus changed since its digest was taken "
+            f"(digest {expected_digest!r}, now {current!r}): "
+            "the timed figure would time different bytes under that name"
+        )
+
+
 def require_reindexed_count(payload, expected: int) -> None:
     """Refuse a reindex figure whose count skips rows it names.
 
@@ -655,7 +676,8 @@ def main():
         # different bytes (and a different LSH-candidate count) on
         # every run, so two runs never time the same workload.
         generate_files(data_dir=data_dir, num_files=NUM_FILES, seed=0)
-        print(f"Corpus SHA-256 (first 16): {corpus_digest(data_dir, NUM_FILES)}")
+        corpus_sha = corpus_digest(data_dir, NUM_FILES)
+        print(f"Corpus SHA-256 (first 16): {corpus_sha}")
         print("Generation complete.")
 
         print(f"\n--- Benchmarking 'import' on {NUM_FILES} files ---")
@@ -665,6 +687,7 @@ def main():
         # than it names. Checked before printing so a refused run
         # prints no import figure at all.
         require_imported_count(extra_env, NUM_FILES)
+        require_corpus_unchanged(data_dir, NUM_FILES, corpus_sha)
         # Single sample, named as such: one wall-time sample has no
         # spread and cannot separate a regression from load noise on a
         # shared machine (the gated microbenchmarks in

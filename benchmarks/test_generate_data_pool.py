@@ -600,6 +600,30 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
                         with self.assertRaisesRegex(RuntimeError, "not measurable"):
                             helper(["stats"], {})
 
+    def test_corpus_unchanged_refuses_a_swapped_workload(self):
+        """Planted fault: a corpus file replaced after the printed digest.
+
+        Same row count, different bytes: the stored-count check still
+        passes, so only the re-digest spanning the timed import refuses
+        a figure timing changed work under the printed workload name.
+        """
+        from benchmarks.benchmark import corpus_digest, require_corpus_unchanged
+
+        with tempfile.TemporaryDirectory() as data_dir:
+            for i in range(3):
+                with open(
+                    os.path.join(data_dir, f"generated_func_{i:04d}.asm"), "w", encoding="utf-8"
+                ) as handle:
+                    handle.write(f"ret {i}\n")
+            digest = corpus_digest(data_dir, 3)
+            require_corpus_unchanged(data_dir, 3, digest)
+            with open(
+                os.path.join(data_dir, "generated_func_0001.asm"), "w", encoding="utf-8"
+            ) as handle:
+                handle.write("nop\n")
+            with self.assertRaisesRegex(RuntimeError, "corpus changed"):
+                require_corpus_unchanged(data_dir, 3, digest)
+
     def test_measurable_elapsed_refuses_bool_huge_and_nonnumeric(self):
         """Bool/huge-int/non-numeric elapsed refuse by name.
 
