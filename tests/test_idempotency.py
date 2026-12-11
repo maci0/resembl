@@ -397,12 +397,19 @@ class TestIndexSyncAtomicity(unittest.TestCase):
         self.engine = create_engine(self.url)
         SQLModel.metadata.create_all(self.engine)
         self.session = Session(self.engine)
+        # One long-lived probe engine for every commit boundary: a fresh
+        # engine (and connection) per snapshot re-paid engine construction
+        # on each commit.  Each snapshot still runs in its own Session on
+        # its own transaction, so it sees exactly what a separate
+        # connection would at that boundary.
+        self._probe_engine = create_engine(self.url)
         self.snapshots: list[tuple[int, int]] = []
         event.listen(self.session, "after_commit", self._snapshot)
 
     def tearDown(self):
         event.remove(self.session, "after_commit", self._snapshot)
         self.session.close()
+        self._probe_engine.dispose()
         # drop_all first, dispose after: a disposed engine still opens a
         # connection for the next statement, and the handle it leaves would
         # make the unlink below fail on Windows.
@@ -412,22 +419,18 @@ class TestIndexSyncAtomicity(unittest.TestCase):
 
     def _snapshot(self, _session: Session) -> None:
         """Record (snippets, buckets) as an outside connection sees them."""
-        probe_engine = create_engine(self.url)
-        try:
-            with Session(probe_engine) as probe:
-                try:
-                    buckets = probe.exec(
-                        select(func.count(col(LSHBucket.checksum)))  # type: ignore[arg-type]
-                    ).one()
-                except OperationalError:
-                    # No index has been built yet, so there is nothing to lag.
-                    return
-                snippets = probe.exec(
-                    select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
+        with Session(self._probe_engine) as probe:
+            try:
+                buckets = probe.exec(
+                    select(func.count(col(LSHBucket.checksum)))  # type: ignore[arg-type]
                 ).one()
-                self.snapshots.append((snippets, buckets))
-        finally:
-            probe_engine.dispose()
+            except OperationalError:
+                # No index has been built yet, so there is nothing to lag.
+                return
+            snippets = probe.exec(
+                select(func.count(col(Snippet.checksum)))  # type: ignore[arg-type]
+            ).one()
+            self.snapshots.append((snippets, buckets))
 
     def _assert_index_never_lags(self) -> None:
         self.assertTrue(self.snapshots, "the write never committed")

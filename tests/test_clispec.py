@@ -31,9 +31,17 @@ def _run(
 class TestSchema(unittest.TestCase):
     """schema is a JSON document and needs no config or database."""
 
-    def test_resembl_schema_needs_no_config(self) -> None:
+    @classmethod
+    def setUpClass(cls) -> None:
+        # One interpreter startup serves both schema-document tests: the
+        # document is the same under the minimal env and the inherited
+        # one (it needs no config either way), so re-running it per test
+        # only re-pays process startup.
         env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
-        result = _run("resembl.cli", ["schema"], env=env)
+        cls._schema_result = _run("resembl.cli", ["schema"], env=env)
+
+    def test_resembl_schema_needs_no_config(self) -> None:
+        result = self._schema_result
         self.assertEqual(result.returncode, 0, result.stderr)
         document = json.loads(result.stdout)
         self.assertEqual(document["clispec"], "0.3")
@@ -51,7 +59,7 @@ class TestSchema(unittest.TestCase):
             self.assertIn(command["effects"], {"read_only", "idempotent", "non_idempotent"})
 
     def test_confirmation_required_names_every_command_that_asks(self) -> None:
-        document = json.loads(_run("resembl.cli", ["schema"]).stdout)
+        document = json.loads(self._schema_result.stdout)
         (error,) = [e for e in document["errors"] if e["kind"] == "confirmation_required"]
         asking = [c["name"] for c in document["commands"] if "confirmation_bypass_arg" in c]
         self.assertIn("restore", asking)

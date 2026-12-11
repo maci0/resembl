@@ -45,7 +45,10 @@ class TestNoColorOutput(BaseCLITest):
 
     def test_no_color_list(self) -> None:
         """list command with --no-color should produce plain text."""
-        add = self.run_command("--no-color add mysnippet 'RET'")
+        # Setup only (the assertion is on `list` below): seed through the
+        # in-process runner so this test pays one interpreter startup, for
+        # the command under test, not one per setup step.
+        add = self.run_command("add mysnippet 'RET'")
         self.assertEqual(add.returncode, 0)
         result = self.run_command("--no-color list")
         self.assertEqual(result.returncode, 0)
