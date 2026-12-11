@@ -940,7 +940,16 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("optimized (shipped mode", result.stdout)
         # The go test invocation itself carries no instrumented mode;
         # the refusal branches above name those spellings to reject them.
-        invocation = result.stdout.split("go test", 1)[-1]
+        # Select the invocation line, not everything after the first
+        # "go test" substring: refusal-branch text preceding it names
+        # -race/-cover to reject them, so a bare split passed a
+        # -race carried on the invocation itself whenever that text
+        # also appeared.
+        invocation_lines = [
+            line for line in result.stdout.splitlines() if "go test -count=1" in line
+        ]
+        self.assertEqual(len(invocation_lines), 1, result.stdout)
+        invocation = invocation_lines[0]
         self.assertNotIn("-race", invocation)
         self.assertNotIn("-cover", invocation)
         self.assertNotIn("-bench=. ", invocation)
@@ -1562,13 +1571,20 @@ class MakefileShellTests(unittest.TestCase):
         # deselected.  A skipped bench test exits 0 having timed
         # nothing and printed no mode line; a dropped test would
         # shrink both counts together and pass a count-relative check.
-        self.assertNotIn("skipped", result.stdout, result.stdout)
-        self.assertNotIn("deselected", result.stdout, result.stdout)
-        ran = _PASSED_RE.search(result.stdout)
-        self.assertIsNotNone(ran, result.stdout)
-        assert ran is not None
+        # The terminal summary line is the verdict, not any "N passed"
+        # substring earlier in stdout (a warning summary or nested
+        # runner line naming a count must not stand in for it):
+        # require the last line to be exactly "6 passed in <time>".
+        summary_lines = [line for line in result.stdout.splitlines() if _PASSED_RE.search(line)]
+        self.assertEqual(len(summary_lines), 1, result.stdout)
+        self.assertRegex(summary_lines[0], rf"^{6} passed in [0-9.]+s$")
+        self.assertNotIn("skipped", summary_lines[0], result.stdout)
+        self.assertNotIn("deselected", summary_lines[0], result.stdout)
+        self.assertNotIn(" failed", summary_lines[0], result.stdout)
+        self.assertNotIn(" error", summary_lines[0], result.stdout)
+        self.assertNotIn("xfailed", summary_lines[0], result.stdout)
         modes = _BENCH_MODE_RE.findall(result.stderr)
-        expected_count = int(ran.group(1))
+        expected_count = 6
         # The count is the case list, not a relative check: a dropped
         # or deselected bench shrinks `passed` and `modes` together, so
         # only the written 6 refuses a run that timed fewer cases than
@@ -1614,16 +1630,18 @@ class MakefileShellTests(unittest.TestCase):
             timeout=600,
         )
         self.assertEqual(enabled.returncode, 0, enabled.stdout + enabled.stderr)
-        named = _PASSED_RE.search(enabled.stdout)
-        self.assertIsNotNone(named, enabled.stdout)
-        assert named is not None
+        # Terminal summary line only (see the disabled-run check):
+        # exactly one "N passed" line, reading exactly the case list.
+        bench_cases = 6
+        summary_lines = [line for line in enabled.stdout.splitlines() if _PASSED_RE.search(line)]
+        self.assertEqual(len(summary_lines), 1, enabled.stdout)
+        self.assertRegex(summary_lines[0], r"^6 passed in [0-9.]+s$")
+        self.assertNotIn(", ", summary_lines[0], enabled.stdout)
         # Same written case list as the disabled-run check above: a
         # bench dropped from test_bench.py shrinks both counts together
         # and would pass a relative check having timed nothing.
-        bench_cases = 6
-        self.assertEqual(int(named.group(1)), bench_cases, enabled.stdout + enabled.stderr)
-        self.assertNotIn("skipped", enabled.stdout, enabled.stdout)
-        self.assertNotIn("deselected", enabled.stdout, enabled.stdout)
+        self.assertNotIn("skipped", summary_lines[0], enabled.stdout)
+        self.assertNotIn("deselected", summary_lines[0], enabled.stdout)
         self.assertIn(f"benchmark: {bench_cases} tests", enabled.stdout, enabled.stdout)
         self.assertEqual(enabled.stderr.count("benchmark-enable"), bench_cases, enabled.stderr)
         self.assertNotIn("benchmark-disable", enabled.stderr)

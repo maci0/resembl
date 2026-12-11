@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // forwardedRequestID captures the header the httptest handler runs on
@@ -142,8 +143,15 @@ func TestOversizedOrControlCharRequestIDIsReminted(t *testing.T) {
 		if w.Code != 200 {
 			t.Fatalf("status %d, want 200", w.Code)
 		}
-		if got := w.Header().Get("X-Request-Id"); got == "" || got == bad || strings.Contains(got, "\n") {
-			t.Fatalf("response X-Request-Id %q for bad id %q", got, bad)
+		got := w.Header().Get("X-Request-Id")
+		// The verdict is the full safeLogPathClean contract, not only
+		// non-empty/different/no-newline: production adopts exactly
+		// when safeLogPathClean(supplied) holds, so the reminted id
+		// must be a clean, bounded id in its own right. A remint that
+		// echoed a control rune other than '\n' (0x7f, U+0085,
+		// U+2028/U+2029) or invalid UTF-8 passed the earlier checks.
+		if got == "" || got == bad || !utf8.ValidString(got) || !safeLogPathClean(got) || len(got) > 64 {
+			t.Fatalf("response X-Request-Id %q for bad id %q: got = %q (valid=%v clean=%v)", got, bad, got, utf8.ValidString(got), safeLogPathClean(got))
 		}
 	}
 }

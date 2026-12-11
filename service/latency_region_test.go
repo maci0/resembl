@@ -227,6 +227,21 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 	if got, n, _ := m.snapshot(key); got != 62.0 || n != 2 {
 		t.Fatalf("finite above-top sum/count = %v/%d, want 62/2 (31+31)", got, n)
 	}
+	// Above-top samples count only in +Inf, by exact count: cumulative
+	// finite buckets must all read 0 while +Inf reads 2. Scoping to the
+	// rendered label set pins the bucket indexes derived from
+	// latencyBuckets rather than a literal index that silently
+	// re-points when a bound is inserted above 30's predecessor.
+	aboveTopOut := m.render()
+	for _, label := range latencyBucketLabels {
+		wantLine := `resembl_service_request_duration_seconds_bucket{path="/v1/find",status_class="2xx",le="` + label + `"} 0`
+		if !strings.Contains(aboveTopOut, wantLine) {
+			t.Fatalf("above-top sample leaked into finite bucket le=%q: %s", label, aboveTopOut)
+		}
+	}
+	if wantLine := `resembl_service_request_duration_seconds_bucket{path="/v1/find",status_class="2xx",le="+Inf"} 2`; !strings.Contains(aboveTopOut, wantLine) {
+		t.Fatalf("above-top samples must count only in +Inf: %s", aboveTopOut)
+	}
 	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		m := newMetrics()
 		m.record("/v1/find", 200, bad)
