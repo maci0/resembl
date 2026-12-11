@@ -31,6 +31,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from unittest.mock import patch
 
 from benchmarks.benchmark import (
+    corpus_digest,
     require_find_work,
     require_imported_count,
     require_no_built_index,
@@ -47,6 +48,7 @@ from benchmarks.generate_data import (
     generate_files,
     get_random_operand,
 )
+from resembl.models import FINGERPRINT_VERSION
 
 _LABEL_SUFFIX_RE = re.compile(r"\.(label|end)_\d+_")
 
@@ -190,7 +192,91 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             "benchmarks.benchmark.run_json_command",
             return_value={"expected_buckets": None, "num_buckets": 0},
         ):
+            with self.assertRaisesRegex(RuntimeError, "cold.*refused"):
+                require_no_built_index({})
+        with patch(
+            "benchmarks.benchmark.run_json_command",
+            return_value={
+                "expected_buckets": None,
+                "num_buckets": 0,
+                "fingerprint_version": FINGERPRINT_VERSION,
+                "warnings": ["no LSH index — the next `find` builds it"],
+            },
+        ):
             require_no_built_index({})
+
+    def test_cold_guard_refuses_a_pending_fingerprint_migration(self):
+        # No index yet, but stored fingerprints predate the current
+        # format: the timed cold find would reindex every row before
+        # rebuilding, printing a migration under the rebuild heading.
+        # verify reports the stored version and warns; either refuses.
+        base = {
+            "expected_buckets": None,
+            "num_buckets": 0,
+            "fingerprint_version": FINGERPRINT_VERSION,
+            "warnings": ["no LSH index — the next `find` builds it"],
+        }
+        for payload in (
+            {**base, "fingerprint_version": FINGERPRINT_VERSION - 1},
+            {**base, "fingerprint_version": None},
+            {**base, "fingerprint_version": True},
+            {
+                **base,
+                "warnings": [
+                    "fingerprints are from an older format — the next `find` reindexes once",
+                    "no LSH index — the next `find` builds it",
+                ],
+            },
+            {**base, "warnings": None},
+        ):
+            with self.subTest(payload=payload):
+                with patch("benchmarks.benchmark.run_json_command", return_value=payload):
+                    with self.assertRaisesRegex(RuntimeError, "cold.*refused"):
+                        require_no_built_index({})
+
+    def test_named_self_match_must_be_the_query_snippet(self):
+        # A perfect score on another row does not prove the timed
+        # query reached scoring for its own snippet; the named row
+        # must carry the perfect score (bare) or be present (suffixed).
+        wrong = {
+            "lsh_candidates": 2,
+            "matches": [
+                {"names": ["generated_func_0007"], "score": 100.0},
+                {"names": ["generated_func_0042"], "score": 88.0},
+            ],
+        }
+        with self.assertRaisesRegex(RuntimeError, "generated_func_0042"):
+            require_find_work(wrong, "find", expected_name="generated_func_0042")
+        with self.assertRaises(RuntimeError):
+            require_find_work(wrong, "run", self_match=False, expected_name="generated_func_9999")
+        right = {
+            "lsh_candidates": 2,
+            "matches": [
+                {"names": ["generated_func_0007"], "score": 100.0},
+                {"names": ["other", "generated_func_0042"], "score": 99.4},
+            ],
+        }
+        require_find_work(right, "run", self_match=False, expected_name="generated_func_0042")
+        right["matches"][1]["score"] = 100.0
+        require_find_work(right, "find", expected_name="generated_func_0042")
+
+    def test_corpus_digest_names_the_timed_bytes(self):
+        # Same seed, same digest; one flipped byte changes it, so a
+        # saved figure over changed generator bytes cannot pass for
+        # the workload its line names.
+        with tempfile.TemporaryDirectory() as data_dir:
+            for i in range(3):
+                with open(
+                    os.path.join(data_dir, f"generated_func_{i:04d}.asm"), "w", encoding="utf-8"
+                ) as corpus_file:
+                    corpus_file.write(f"proc {i}\n")
+            first = corpus_digest(data_dir, 3)
+            self.assertEqual(first, corpus_digest(data_dir, 3))
+            self.assertEqual(len(first), 16)
+            path = os.path.join(data_dir, "generated_func_0001.asm")
+            with open(path, "a", encoding="utf-8") as corpus_file:
+                corpus_file.write("changed\n")
+            self.assertNotEqual(first, corpus_digest(data_dir, 3))
 
     def test_timed_json_command_returns_its_own_payload(self):
         """The timed run's payload is its proof, not a later warm repeat's.

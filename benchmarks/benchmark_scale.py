@@ -48,6 +48,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from benchmarks.benchmark import (
     _CLI_ARGV_PREFIX,
     benchmark_mode_line,
+    corpus_digest,
     interpreter_mode_args,
     require_find_work,
     require_imported_count,
@@ -351,6 +352,7 @@ def main() -> None:
     )
     print(f"Generating {num_files} assembly files...")
     generate_files(data_dir=args.data_dir, num_files=num_files, seed=args.seed)
+    print(f"Corpus SHA-256 (first 16): {corpus_digest(args.data_dir, num_files)}")
 
     import_args = ["--quiet", "import", "--force"]
     if args.jobs:
@@ -413,12 +415,12 @@ def main() -> None:
     # scoring. --quiet is dropped: with -o json it suppresses the
     # payload document entirely (see cli._echo_format).
     t_cold, cold_payload = run_timed_json_command(["-o", "json", "find", "--file", query_file], env)
-    require_find_work(cold_payload, "cold find")
+    require_find_work(cold_payload, "cold find", expected_name=os.path.splitext(query_name)[0])
     print(f"Cold find took: {t_cold:.3f}s")
 
     print("\n--- Find (warm cache) ---")
     t_warm, warm_payload = run_timed_json_command(["-o", "json", "find", "--file", query_file], env)
-    require_find_work(warm_payload, "warm find")
+    require_find_work(warm_payload, "warm find", expected_name=os.path.splitext(query_name)[0])
     print(f"Warm find took: {t_warm:.3f}s")
 
     # Warm find through a `serve` process, measured with the stdlib-only thin
@@ -571,7 +573,12 @@ def main() -> None:
             raise RuntimeError(f"thin client warm-up printed no JSON: {warmup.stdout!r}") from exc
         if not isinstance(warmup_payload, dict):
             raise RuntimeError(f"thin client warm-up JSON is not an object: {warmup_payload!r}")
-        require_find_work(warmup_payload, "thin-client warm-up", self_match=False)
+        require_find_work(
+            warmup_payload,
+            "thin-client warm-up",
+            self_match=False,
+            expected_name=os.path.splitext(query_name)[0],
+        )
         n_runs = 5
         # Per-run elapsed beside the mean: one aggregate over the
         # batch hides a cache-hit run (or a single outlier) inside
@@ -616,7 +623,12 @@ def main() -> None:
                 raise RuntimeError(
                     f"thin client run {run} JSON is not an object: {client_payload!r}"
                 )
-            require_find_work(client_payload, f"thin-client run {run}", self_match=False)
+            require_find_work(
+                client_payload,
+                f"thin-client run {run}",
+                self_match=False,
+                expected_name=os.path.splitext(query_name)[0],
+            )
             run_elapsed.append(elapsed)
         if len(run_elapsed) != n_runs:
             raise RuntimeError(
@@ -658,7 +670,9 @@ def main() -> None:
     # Both run before the figure prints, so a refused run prints none.
     require_reindexed_count(env, num_files)
     require_find_work(
-        run_json_command(["-o", "json", "find", "--file", query_file], env), "post-reindex find"
+        run_json_command(["-o", "json", "find", "--file", query_file], env),
+        "post-reindex find",
+        expected_name=os.path.splitext(query_name)[0],
     )
     print(f"Reindex took: {t_reindex:.3f}s")
 
