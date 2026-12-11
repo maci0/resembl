@@ -349,9 +349,21 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// slice, unlike the body bytes nothing else references.
 	// overflow never reaches the encode: bad() answers it above.
 	bodyLen := w.body.Len()
-	headerCopy := make(http.Header, len(w.header))
-	for k, vs := range w.header {
-		headerCopy[k] = append([]string(nil), vs...)
+	// Overflow answers with the pre-marshalled envelope and never
+	// reads the headers, so no snapshot copy is made for it (the
+	// copy below was dropped for every overflow reply -- one map
+	// plus one slice per header value, paid only to be discarded).
+	// The invalid-status refusal further down takes the same path:
+	// it also answers bad() without reading headerCopy, so the copy
+	// is deferred until both refusals are past. A headerless
+	// invocation also skips the map: a nil http.Header reads as
+	// empty for range and Get, the only uses below.
+	var headerCopy http.Header
+	if !overflow && status >= 200 && status <= 599 && len(w.header) > 0 {
+		headerCopy = make(http.Header, len(w.header))
+		for k, vs := range w.header {
+			headerCopy[k] = append([]string(nil), vs...)
+		}
 	}
 	w.mu.Unlock()
 	if overflow {
