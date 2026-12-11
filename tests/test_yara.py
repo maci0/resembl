@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 
 from sqlmodel import Session
@@ -7,6 +8,12 @@ from resembl.core import snippet_add
 from tests.test_cli import BaseCLITest
 
 # pylint: disable=protected-access  # tests exercise private internals
+
+#: Compiled once at module level: the identifier check below ran per rule,
+#: and ``re.findall``/``assertRegex`` with string patterns re-parse (via the
+#: re cache) on every rule. Same patterns, same verdicts, one compile.
+_RULE_NAME_RE = re.compile(r"^rule (\S+) \{", re.MULTILINE)
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class TestYaraExport(BaseCLITest):
@@ -41,10 +48,8 @@ class TestYaraExport(BaseCLITest):
         self.assertIn("rule resembl__ok_", content)
         # Every emitted rule name is a valid identifier (letter or
         # underscore first) -- pinned by shape, not by the cases above.
-        import re
-
-        for rule_name in re.findall(r"^rule (\S+) \{", content, re.MULTILINE):
-            self.assertRegex(rule_name, r"^[A-Za-z_][A-Za-z0-9_]*$")
+        for rule_name in _RULE_NAME_RE.findall(content):
+            self.assertRegex(rule_name, _IDENTIFIER_RE)
 
     def test_export_yara(self):
         with Session(self.engine) as session:

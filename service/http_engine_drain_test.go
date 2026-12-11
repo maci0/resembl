@@ -85,10 +85,14 @@ func TestEngineErrorBodyDrainedForReuse(t *testing.T) {
 	var calls atomic.Int64
 	var conns atomic.Int64
 	var drained atomic.Int64
+	// Build the oversize body once, outside the handler, instead of a
+	// fresh ~2 MiB ``strings.Repeat`` allocation per request: the handler
+	// writes the same bytes on every oversize reply it serves.
+	oversizeBody := strings.Repeat("e", bodySize)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
 			w.WriteHeader(http.StatusBadGateway)
-			fmt.Fprint(w, strings.Repeat("e", bodySize))
+			fmt.Fprint(w, oversizeBody)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -153,9 +157,11 @@ func TestEngineErrorDrainBoundIsExact(t *testing.T) {
 	const errorReadCap = drainBound + 1 // mirrors http_engine.go error-path LimitReader
 	const bodySize = errorReadCap + drainBound + 1
 	var drained atomic.Int64
+	// As above: one shared oversize body, not a per-request allocation.
+	oversizeBody := strings.Repeat("e", bodySize)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		fmt.Fprint(w, strings.Repeat("e", bodySize))
+		fmt.Fprint(w, oversizeBody)
 	}))
 	defer server.Close()
 	engine, err := NewLocalEngine(server.URL)

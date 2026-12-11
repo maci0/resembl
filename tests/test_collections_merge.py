@@ -149,8 +149,26 @@ class BaseDBTest(unittest.TestCase):
                 tags_by_checksum: dict[str, list[str]] = {}
                 for checksum, t in tag_rows:
                     tags_by_checksum.setdefault(checksum, []).append(t)
+                # One chunked IN fetch for every tagged row instead of one
+                # ``get`` SELECT per checksum (N+1): a missing checksum
+                # simply yields no row, exactly as the per-row ``get``
+                # miss was skipped below. Chunked at 500 like the
+                # collection UPDATE below so no IN list exceeds SQLite's
+                # variable bound.
+                rows_by_checksum: dict[str, Snippet] = {}
+                checksums = list(tags_by_checksum)
+                for start in range(0, len(checksums), 500):
+                    chunk = checksums[start : start + 500]
+                    rows_by_checksum.update(
+                        {
+                            row.checksum: row
+                            for row in src_session.exec(
+                                select(Snippet).where(col(Snippet.checksum).in_(chunk))
+                            ).all()
+                        }
+                    )
                 for checksum, tags in tags_by_checksum.items():
-                    row = src_session.get(Snippet, checksum)
+                    row = rows_by_checksum.get(checksum)
                     if row is None:
                         continue
                     existing = row.tag_list
