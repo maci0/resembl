@@ -82,7 +82,7 @@ func (a *TokenAuthority) Allow(ctx context.Context, credential, resource, verb s
 		return false, err
 	}
 	scheme, token, present := strings.Cut(credential, " ")
-	if resource != a.resource || verb != "query" || !present || !isASCII(scheme) || !strings.EqualFold(scheme, "Bearer") {
+	if resource != a.resource || verb != "query" || !present || !asciiEqualFold(scheme, "bearer") {
 		return false, nil
 	}
 	// Well-formed credential: decode the 64 hex characters to the raw

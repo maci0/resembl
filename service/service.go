@@ -75,19 +75,85 @@ type custodyHolder struct {
 func safeLogPath(p string) string {
 	// Fast path: most inputs (method, path, a valid supplied request id)
 	// contain no control character, and strings.Map would still allocate
-	// a fresh string to return an unchanged copy. Scan for the control
-	// ranges first and only pay the Map when one is actually present;
-	// the result is identical either way. Invalid UTF-8 takes the Map
-	// path so replacement behaviour is unchanged.
-	if safeLogPathClean(p) {
+	// a fresh string to return an unchanged copy. One fused scan
+	// classifies p: no control rune on valid UTF-8 returns p unchanged
+	// (the old safeLogPathClean predicate); a control rune on valid
+	// UTF-8 strips here without re-running strings.Map's decode over
+	// the same bytes; invalid UTF-8 alone still takes the Map path so
+	// replacement behaviour is unchanged. The valid-UTF-8 strip is
+	// byte-identical to the Map arm: the Map drops exactly the runes
+	// hasControlRune names and keeps every other rune's encoding, and
+	// on valid UTF-8 those runes are the byte patterns below (C1 =
+	// C2 80..9F, U+2028/9 = E2 80 A8/A9, a continuation byte never
+	// matches a lead-byte pattern), bytes < 0x80 other than the named
+	// controls copied verbatim, other bytes copied verbatim. This
+	// saves the second and third scans the clean+Map pair paid on
+	// every dirty input (request ids, 404 echoes, logged errors).
+	clean, valid := classifyLogPath(p)
+	if clean {
 		return p
 	}
-	return strings.Map(func(ch rune) rune {
-		if ch < 0x20 || (ch >= 0x7f && ch <= 0x9f) || ch == '\u2028' || ch == '\u2029' {
-			return -1
+	if !valid {
+		return strings.Map(func(ch rune) rune {
+			if ch < 0x20 || (ch >= 0x7f && ch <= 0x9f) || ch == '\u2028' || ch == '\u2029' {
+				return -1
+			}
+			return ch
+		}, p)
+	}
+	var b strings.Builder
+	b.Grow(len(p))
+	for i := 0; i < len(p); {
+		c := p[i]
+		switch {
+		case c < 0x20 || c == 0x7f:
+			i++
+		case c == 0xc2 && i+1 < len(p) && p[i+1] >= 0x80 && p[i+1] <= 0x9f:
+			i += 2
+		case c == 0xe2 && i+2 < len(p) && p[i+1] == 0x80 && (p[i+2] == 0xa8 || p[i+2] == 0xa9):
+			i += 3
+		default:
+			b.WriteByte(c)
+			i++
 		}
-		return ch
-	}, p)
+	}
+	return b.String()
+}
+
+// classifyLogPath reports, in one scan, whether p is valid UTF-8 with
+// no control rune safeLogPath strips (clean), and whether p is valid
+// UTF-8 at all (valid). clean implies valid. It folds the utf8.ValidString
+// pass and the hasControlRune pass safeLogPathClean ran separately:
+// decoding with utf8.DecodeRuneInString names validity and the rune
+// at once, and the control test is the same rune predicate the Map
+// arm applies. safeLogPathClean stays on the old two-pass form: it is
+// the adoption predicate for a <=64-byte supplied id, where the extra
+// pass is bounded by the length check its caller already made.
+func classifyLogPath(p string) (clean, valid bool) {
+	valid = true
+	for i := 0; i < len(p); {
+		r, size := utf8.DecodeRuneInString(p[i:])
+		if r == utf8.RuneError && size <= 1 {
+			return false, false
+		}
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == '\u2028' || r == '\u2029' {
+			clean = false
+			// Keep scanning for validity only: the strip arm above
+			// needs no second decode, but a later invalid byte must
+			// still route to the Map arm, whose replacement sizes
+			// differ. Validity is the only remaining question.
+			for i += size; i < len(p); {
+				r2, sz := utf8.DecodeRuneInString(p[i:])
+				if r2 == utf8.RuneError && sz <= 1 {
+					return false, false
+				}
+				i += sz
+			}
+			return false, true
+		}
+		i += size
+	}
+	return true, true
 }
 
 // safeLogPathClean reports whether p needs no stripping: valid UTF-8
@@ -203,6 +269,55 @@ var latencyBucketLabels = func() []string {
 	}
 	return labels
 }()
+
+// latencyBucketQuoted is latencyBucketLabels with the surrounding
+// double quotes appendQuoted adds already present: the bounds are
+// finite FormatFloat spellings (digits and '.'), so AppendQuote's
+// %q spelling is exactly the quote-wrapped form, hoisted once
+// instead of re-scanned and re-quoted per bucket per scrape.
+var latencyBucketQuoted = func() []string {
+	quoted := make([]string, len(latencyBucketLabels))
+	for i, label := range latencyBucketLabels {
+		quoted[i] = strconv.Quote(label)
+	}
+	return quoted
+}()
+
+// latencyLabelQuoted / latencyClassQuoted are latencyLabels and
+// latencyClasses quote-wrapped once, for render's per-series lines:
+// the same label/class pair was re-scanned by appendQuoted on every
+// one of its 9 bucket lines plus the +Inf, sum and count lines
+// (12 scans per series per scrape). The tables hold only printable
+// ASCII with no quote or backslash, so strconv.Quote is exactly the
+// appendQuoted fast path, baked once.
+var latencyLabelQuoted = func() [5]string {
+	var quoted [5]string
+	for i, label := range latencyLabels {
+		quoted[i] = strconv.Quote(label)
+	}
+	return quoted
+}()
+
+var latencyClassQuoted = func() [4]string {
+	var quoted [4]string
+	for i, class := range latencyClasses {
+		quoted[i] = strconv.Quote(class)
+	}
+	return quoted
+}()
+
+// quotedLabelsOf resolves a rendered label/class pair to its
+// pre-quoted spellings, falling back to appendQuoted's own spelling
+// for a pair record never produced (render only iterates keys
+// record wrote, so the fallback is unreachable today; it keeps the
+// fast path from changing output if a future label joins the maps).
+func quotedLabelsOf(label, class string) (string, string) {
+	li, ci := latencyLabelIndex(label), statusClassIndexOfLabel(class)
+	if latencyLabels[li] == label && latencyClasses[ci] == class {
+		return latencyLabelQuoted[li], latencyClassQuoted[ci]
+	}
+	return strconv.Quote(label), strconv.Quote(class)
+}
 
 // statusLabels pre-spells every HTTP status in 100..599 (the only
 // range ServeHTTP records) so record does not allocate a strconv.Itoa
@@ -419,25 +534,30 @@ func (m *serviceMetrics) render() string {
 		// with no finite-bucket observation (e.g. every latency above
 		// the top bound, or NaN) renders zeros here, as before.
 		labelIdx, classIdx := latencyLabelIndex(label), statusClassIndexOfLabel(class)
+		// Pre-quoted label/class (see latencyLabelQuoted): this series
+		// previously re-scanned both spellings with appendQuoted on
+		// each of its 12 lines. Resolved once here and reused verbatim
+		// on every line -- same bytes, same order.
+		qLabel, qClass := quotedLabelsOf(label, class)
 		var cumulative int64
-		for idx, boundLabel := range latencyBucketLabels {
+		for idx, boundQuoted := range latencyBucketQuoted {
 			cumulative += m.buckets[bucketKeys[labelIdx][classIdx][idx]]
 			buf = append(buf, "resembl_service_request_duration_seconds_bucket{path="...)
-			buf = appendQuoted(buf, label)
+			buf = append(buf, qLabel...)
 			buf = append(buf, ",status_class="...)
-			buf = appendQuoted(buf, class)
+			buf = append(buf, qClass...)
 			buf = append(buf, ",le="...)
-			buf = appendQuoted(buf, boundLabel)
+			buf = append(buf, boundQuoted...)
 			buf = append(buf, "} "...)
 			buf = strconv.AppendInt(buf, cumulative, 10)
 			buf = append(buf, '\n')
 		}
 		buf = append(buf, "resembl_service_request_duration_seconds_bucket{path="...)
-		buf = appendQuoted(buf, label)
+		buf = append(buf, qLabel...)
 		buf = append(buf, ",status_class="...)
-		buf = appendQuoted(buf, class)
+		buf = append(buf, qClass...)
 		buf = append(buf, ",le="...)
-		buf = appendQuoted(buf, "+Inf")
+		buf = append(buf, `"+Inf"`...)
 		buf = append(buf, "} "...)
 		// One counts lookup per series: the +Inf bucket and the count
 		// line below name the same value, and hashing the key twice
@@ -446,16 +566,16 @@ func (m *serviceMetrics) render() string {
 		buf = strconv.AppendInt(buf, count, 10)
 		buf = append(buf, '\n')
 		buf = append(buf, "resembl_service_request_duration_seconds_sum{path="...)
-		buf = appendQuoted(buf, label)
+		buf = append(buf, qLabel...)
 		buf = append(buf, ",status_class="...)
-		buf = appendQuoted(buf, class)
+		buf = append(buf, qClass...)
 		buf = append(buf, "} "...)
 		buf = strconv.AppendFloat(buf, m.sums[key], 'f', 6, 64)
 		buf = append(buf, '\n')
 		buf = append(buf, "resembl_service_request_duration_seconds_count{path="...)
-		buf = appendQuoted(buf, label)
+		buf = append(buf, qLabel...)
 		buf = append(buf, ",status_class="...)
-		buf = appendQuoted(buf, class)
+		buf = append(buf, qClass...)
 		buf = append(buf, "} "...)
 		buf = strconv.AppendInt(buf, count, 10)
 		buf = append(buf, '\n')
@@ -575,7 +695,7 @@ var drainBufPool = sync.Pool{
 // acceptable: Go's RNG entry point is int64-seeded, and the contract
 // is that a legal Python seed does not fail fast in Go.
 func parseSeed(s string) (int64, error) {
-	if s == "" || !isASCII(s) {
+	if s == "" {
 		return 0, strconv.ErrSyntax
 	}
 	body := s
@@ -587,8 +707,17 @@ func parseSeed(s string) (int64, error) {
 	if body == "" {
 		return 0, strconv.ErrSyntax
 	}
-	// Python: underscores only single and between digits.
-	if body[0] == '_' || body[len(body)-1] == '_' || strings.Contains(body, "__") {
+	// Python: underscores only single and between digits. The digit
+	// loop below discharges that, the ASCII gate, and the fold in one
+	// scan: it previously paid a separate isASCII pass plus a
+	// strings.Contains(body, "__") pass before the fold pass.
+	// A leading underscore rejects above; a doubled one rejects when
+	// prevUnderscore is still set; a trailing one leaves it set at
+	// loop end and rejects there. Non-ASCII bytes reject in the digit
+	// test exactly as the isASCII gate rejected them (every byte
+	// >= 0x80 is outside '0'..'9' and '_'), and "_" between digits
+	// still folds identically.
+	if body[0] == '_' {
 		return 0, strconv.ErrSyntax
 	}
 	// Fold modulo 2**64 digit by digit: u=(u*10+d) mod 2**64 is exact
@@ -598,18 +727,24 @@ func parseSeed(s string) (int64, error) {
 	// the big.Int version computed.
 	var u uint64
 	digits := 0
+	prevUnderscore := false
 	for i := 0; i < len(body); i++ {
 		c := body[i]
 		if c == '_' {
+			if prevUnderscore {
+				return 0, strconv.ErrSyntax
+			}
+			prevUnderscore = true
 			continue
 		}
 		if c < '0' || c > '9' {
 			return 0, strconv.ErrSyntax
 		}
+		prevUnderscore = false
 		u = u*10 + uint64(c-'0')
 		digits++
 	}
-	if digits == 0 {
+	if digits == 0 || prevUnderscore {
 		return 0, strconv.ErrSyntax
 	}
 	if neg {
@@ -722,6 +857,37 @@ func normalizeOffset(candidate string) (string, bool) {
 func isASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// asciiEqualFold reports whether s and want are equal folding ASCII
+// A-Z onto a-z only: one fused scan replacing the isASCII gate plus
+// strings.EqualFold it previously paired with at each call site. A
+// byte >=0x80, a length mismatch, or a byte differing outside the
+// A-Z fold rejects at the same position the gate+fold pair rejected
+// it, and with the lower-case ASCII literals every caller passes
+// ("bearer", "application/json") it equals
+// isASCII(s) && strings.EqualFold(s, want) for every s: the gate
+// refused every byte >=0x80, EqualFold's Unicode fold could only
+// then match ASCII letters case-insensitively, and non-ASCII
+// spellings that fold into ASCII (long s, Kelvin sign) fail the
+// >=0x80 arm here exactly as they failed the gate there.
+func asciiEqualFold(s, want string) bool {
+	if len(s) != len(want) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c, w := s[i], want[i]
+		if c >= 0x80 {
+			return false
+		}
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != w {
 			return false
 		}
 	}
@@ -1093,8 +1259,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Kelvin sign U+212A -> k) would pass as "application/json" here
 		// while the Python engine's casefold comparison admits the same
 		// spellings for a different reason — both must fold protocol
-		// tokens ASCII a-z only, like log_level_get does.
-		if !isASCII(media) || !strings.EqualFold(media, "application/json") {
+		// tokens ASCII a-z only, like log_level_get does. asciiEqualFold
+		// discharges the isASCII gate and the fold in one scan.
+		if !asciiEqualFold(media, "application/json") {
 			writeError(w, http.StatusUnsupportedMediaType, "content type must be application/json", reqID)
 			return
 		}
