@@ -354,8 +354,12 @@ def _is_perfect_score(value) -> bool:
     # (gap 1e-9, ~70,000 ulps below) is a real shortfall that a bare
     # ``abs_tol=1e-9`` boundary admitted at exactly the edge. A few ulps
     # of headroom covers the weighted-sum rounding ``score_hybrid``
-    # accumulates without admitting a measurably imperfect score.
-    return abs(value - 100.0) <= _PERFECT_SCORE_TOLERANCE
+    # accumulates without admitting a measurably imperfect score. The
+    # comparison is one-sided below 100: ``score_hybrid`` clamps to
+    # ``[0, 100]`` (and snaps perfect matches to exactly ``100.0``), so
+    # a score above 100 is not a rounding artifact -- it is outside
+    # the documented score range and must not pass as perfect.
+    return value <= 100.0 and abs(value - 100.0) <= _PERFECT_SCORE_TOLERANCE
 
 
 def corpus_digest(data_dir: str, num_files: int) -> str:
@@ -369,7 +373,17 @@ def corpus_digest(data_dir: str, num_files: int) -> str:
     generator's own naming order -- no directory scan, so the count
     is exact) beside the figures makes the workload they timed
     checkable. Untimed harness work, computed after generation.
+
+    *num_files* is a strict count of the files the workload names:
+    ``range`` alone silently hashes nothing for 0/negative (both
+    return the empty-SHA-256 prefix ``e3b0c44298fc1c14``, naming a
+    zero-file corpus as a timed workload), iterates once for
+    ``True``, and dies with a bare ``TypeError`` for floats. Refuse
+    every non-positive-int by name, like ``require_imported_count``'s
+    exact-count verdicts.
     """
+    if isinstance(num_files, bool) or not isinstance(num_files, int) or num_files < 1:
+        raise ValueError(f"num_files must be a positive int, got {num_files!r}")
     digest = hashlib.sha256()
     # Stream each file in bounded chunks instead of ``read()`` + ``join``:
     # a whole-corpus run at 50k files held each file's full bytes plus a

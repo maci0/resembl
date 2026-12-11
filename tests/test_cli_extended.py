@@ -842,16 +842,13 @@ class TestCLIFormatFlag(BaseCLITest):
         # below 100 for some weights (w=0.0007: 99.99999999999999);
         # ``== 100.0`` would fail a genuine self-match. Mirrors
         # benchmarks.benchmark._is_perfect_score (ulp-scaled, not a
-        # bare 1e-9 which admits a real ~70,000-ulp shortfall).
-        import math
+        # bare 1e-9 which admits a real ~70,000-ulp shortfall): the
+        # tolerance is one-sided below 100 because score_hybrid clamps
+        # to [0, 100], and a huge int score is refused by range
+        # compare before isfinite can overflow on it.
+        from benchmarks.benchmark import _is_perfect_score
 
-        self.assertTrue(
-            isinstance(top["score"], (int, float))
-            and not isinstance(top["score"], bool)
-            and math.isfinite(top["score"])
-            and abs(top["score"] - 100.0) <= 4 * math.ulp(100.0),
-            top["score"],
-        )
+        self.assertTrue(_is_perfect_score(top["score"]), top["score"])
 
     def test_find_no_normalization_finds_the_exact_text(self):
         """--no-normalization still finds a stored snippet's exact text.
@@ -873,16 +870,11 @@ class TestCLIFormatFlag(BaseCLITest):
         # Same ulp-scaled tolerance as above: score_hybrid perfect-match
         # can round to 99.99999999999999, never assume == 100.0. NaN
         # fails the ``<=`` comparison by accident only; ``isfinite``
-        # refuses it (and inf) by name.
-        import math
+        # refuses it (and inf) by name. Delegates to the one helper so
+        # the range/overflow verdicts cannot drift between the copies.
+        from benchmarks.benchmark import _is_perfect_score
 
-        self.assertTrue(
-            isinstance(matches[0]["score"], (int, float))
-            and not isinstance(matches[0]["score"], bool)
-            and math.isfinite(matches[0]["score"])
-            and abs(matches[0]["score"] - 100.0) <= 4 * math.ulp(100.0),
-            matches[0]["score"],
-        )
+        self.assertTrue(_is_perfect_score(matches[0]["score"]), matches[0]["score"])
 
     def test_find_reports_lazy_index_build(self):
         """Table-mode find announces the one-time LSH index build."""

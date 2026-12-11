@@ -22,6 +22,7 @@ concurrently (no counting stand-in), forcing real interleaving of the
 module-RNG path the per-file stream exists to avoid.
 """
 
+import math
 import os
 import re
 import tempfile
@@ -138,6 +139,14 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             # rounding: the old ``abs_tol=1e-9`` admitted it at the edge.
             {"lsh_candidates": 1, "matches": [{"score": 100.0 - 1e-9}]},
             {"lsh_candidates": 1, "matches": [{"score": 100.0 + 1e-9}]},
+            # One step above 100 inside the old symmetric tolerance
+            # (100 + 4 ulps = 100.00000000000006) is not rounding:
+            # score_hybrid clamps to [0, 100] and snaps perfect
+            # matches to exactly 100.0, so the tolerance is one-sided.
+            {"lsh_candidates": 1, "matches": [{"score": 100.0 + 4 * math.ulp(100.0)}]},
+            # A huge-int score (JSON 10**400) overflows float
+            # conversion; refused by name, not an escaping OverflowError.
+            {"lsh_candidates": 1, "matches": [{"score": 10**400}]},
             {"lsh_candidates": 1, "matches": [{"score": "100.0"}]},
             {"lsh_candidates": 1, "matches": [{"score": float("nan")}]},
             {"lsh_candidates": 1, "matches": [{"score": float("inf")}]},
@@ -294,6 +303,16 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             with open(path, "a", encoding="utf-8") as corpus_file:
                 corpus_file.write("changed\n")
             self.assertNotEqual(first, corpus_digest(data_dir, 3))
+
+    def test_corpus_digest_refuses_non_positive_counts(self):
+        # range() alone hashed nothing for 0/negative (the empty-SHA
+        # prefix e3b0c44298fc1c14 named a zero-file corpus as timed
+        # work) and hashed one file for True. Refused by name.
+        with tempfile.TemporaryDirectory() as data_dir:
+            for bad in (0, -5, True, 2.0, "3", None):
+                with self.subTest(num_files=bad):
+                    with self.assertRaises(ValueError):
+                        corpus_digest(data_dir, bad)
 
     def test_timed_json_command_returns_its_own_payload(self):
         """The timed run's payload is its proof, not a later warm repeat's.
