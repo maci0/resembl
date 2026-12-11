@@ -138,7 +138,13 @@ class TestDeclaredEffects(BaseCLITest):
         list_result = self.run_command("-o json list")
         self.assertEqual(list_result.returncode, 0, list_result.stderr)
         checksum = json.loads(list_result.stdout)["items"][0]["checksum"]
-        backup = os.path.join(backups, min(os.listdir(backups)))
+        # Filter to the database copies: bare ``min`` over the directory
+        # would pick the ``.config.toml`` sidecar whenever a live config
+        # file exists (``.c`` sorts before ``.d``), sending verify-backup
+        # at a TOML file instead of the retained ``.db``.
+        backup_candidates = [name for name in os.listdir(backups) if name.endswith(".db")]
+        self.assertEqual(len(backup_candidates), 1, backup_candidates)
+        backup = os.path.join(backups, backup_candidates[0])
         arguments = {
             "list": "",
             "show": checksum,

@@ -76,6 +76,29 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 			t.Errorf("RESEMBL_NOW=%q accepted; Python accepts unknown offset in this spelling -- update the parity note", v)
 		}
 	}
+	// Fractional hour/minute offsets, a bare trailing dot, and junk
+	// after a fractional offset second: Python's parse_instant rejects
+	// all of these, while Go's normalizeOffset truncates at the dot and
+	// accepts. Asserted separately, like -000000 above, so the known
+	// divergence names itself instead of hiding in a list; when the Go
+	// validator is tightened to refuse them, this block fails and the
+	// spellings move to the invalid list above.
+	for _, v := range []string{
+		"2024-06-01T12:00:00+00.5",
+		"2024-06-01T12:00:00+00.",
+		"2024-06-01T12:00:00+0000.5",
+		"2024-06-01T12:00:00+0000.",
+		"2024-06-01T12:00:00+000000.",
+		"2024-06-01T12:00:00+00:00:00.",
+		"2024-06-01T12:00:00+00:00:00.5junk",
+		"2024-06-01T12:00:00+0000.5junk",
+		"2024-06-01T12:00:00+000000.5junk",
+	} {
+		t.Setenv("RESEMBL_NOW", v)
+		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err != nil {
+			t.Errorf("RESEMBL_NOW=%q rejected; Python rejects it too -- move it to the invalid list (known Go divergence fixed)", v)
+		}
+	}
 	for _, v := range valid {
 		t.Setenv("RESEMBL_NOW", v)
 		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err != nil {
