@@ -161,9 +161,13 @@ def _check_config(cfg: ResemblConfig) -> None:
         value = getattr(cfg, name)
         assert math.isfinite(value), f"{name} accepted as non-finite"
         bounds = VALUE_BOUNDS[name]
-        assert bounds.low <= value <= bounds.high or (
-            not bounds.high_inclusive and value < bounds.high
-        ), f"{name} out of range: {value!r}"
+        assert bounds.low <= value, f"{name} below range: {value!r}"
+        if bounds.high_inclusive:
+            assert value <= bounds.high, f"{name} above range: {value!r}"
+        else:
+            # Exclusive high: the bound itself (``lsh_threshold = 0.99``)
+            # is out of range, so ``<= high`` would accept it.
+            assert value < bounds.high, f"{name} above range: {value!r}"
 
 
 #: One scratch config file reused by every input: creating a

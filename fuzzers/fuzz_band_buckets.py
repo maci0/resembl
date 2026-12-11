@@ -81,7 +81,12 @@ def _build_blob(fdp: atheris.FuzzedDataProvider) -> bytes:
         num_perm = _INTERESTING_COUNTS[fdp.ConsumeIntInRange(0, len(_INTERESTING_COUNTS) - 1)]
         payload = fdp.ConsumeBytes(4 * num_perm)
         delta = fdp.ConsumeIntInRange(-8, 8)
-        return MINHASH_MAGIC + struct.pack(">I", num_perm) + payload[: max(0, len(payload) + delta)]
+        # Append on a positive delta: slicing past the end leaves a
+        # well-formed blob, so the too-long direction never builds.
+        sized = payload[: max(0, len(payload) + delta)]
+        if delta > 0:
+            sized += b"\x00" * (len(payload) + delta - len(sized))
+        return MINHASH_MAGIC + struct.pack(">I", num_perm) + sized
     if mode == 2:
         # No magic, or a near-miss magic: refused by the header check.
         return fdp.ConsumeBytes(fdp.ConsumeIntInRange(0, 600))

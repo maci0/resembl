@@ -103,8 +103,14 @@ def _build_candidate(fdp: atheris.FuzzedDataProvider) -> bytes:
         return MINHASH_MAGIC + struct.pack(">I", num_perm) + payload
     if mode == 3:
         # Length contradicts the encoded count, in both directions.
+        # A positive delta must append bytes: slicing past the end
+        # would leave a well-formed blob and never build the
+        # too-long shape this mode claims to cover.
         delta = fdp.ConsumeIntInRange(-8, 8)
-        return MINHASH_MAGIC + struct.pack(">I", num_perm) + payload[: max(0, len(payload) + delta)]
+        sized = payload[: max(0, len(payload) + delta)]
+        if delta > 0:
+            sized += b"\x00" * (len(payload) + delta - len(sized))
+        return MINHASH_MAGIC + struct.pack(">I", num_perm) + sized
     # Valid header, a real blob's hash values, near-miss magic or count.
     # Slice by the payload length the count names, not ``[-4 * n:]``:
     # at n == 0 that is ``[0:]`` — the whole payload under a zero
