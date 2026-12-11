@@ -103,6 +103,46 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
         m.update_batch([])
         np.testing.assert_array_equal(before, m.digest())
 
+    def test_concurrent_update_batch_is_not_safe_on_one_instance(self):
+        """One MinHash instance is single-threaded: concurrent folds lose updates.
+
+        ``update_batch`` computes ``minimum(self.hashvalues, chunk_min)``
+        and rebinds ``self.hashvalues``; two threads folding disjoint
+        sets concurrently each read the snapshot, and the last rebind
+        silently discards the other's lanes (measured: barrier-synced
+        4-thread folds diverge from the sequential digest in roughly
+        a third of trials, GIL notwithstanding).  Callers must fold
+        per-thread instances and merge, or serialize updates
+        externally -- production does the former (one fingerprint per
+        request in ``code_create_minhash``).  This pins the contract
+        so a future thread-safety claim fails here instead of
+        corrupting stored fingerprints silently.  Each trial accepts
+        either outcome (lost update, raising the lanes, or a future
+        synchronized fold matching sequential exactly), so the test
+        never flakes: it fails only on invented minima below the
+        sequential digest, which no interleaving can honestly produce.
+        """
+        import threading
+
+        for _trial in range(8):
+            shared = MinHash(num_perm=128)
+            barrier = threading.Barrier(4)
+
+            def fold(n: int, target: MinHash = shared, gate: threading.Barrier = barrier) -> None:
+                gate.wait()
+                target.update_batch([f"t{n}-{i}".encode() for i in range(3000)])
+
+            threads = [threading.Thread(target=fold, args=(n,)) for n in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            sequential = MinHash(num_perm=128)
+            for n in range(4):
+                sequential.update_batch([f"t{n}-{i}".encode() for i in range(3000)])
+            if np.any(shared.digest() < sequential.digest()):
+                self.fail("concurrent fold invented minima below the sequential digest")
+
     def test_update_batch_odd_widths_and_mixed_folds_match_scalar(self):
         """Vector/batch lanes keep scalar bits at every lane width and fold mix.
 

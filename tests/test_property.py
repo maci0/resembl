@@ -7,6 +7,7 @@ these properties does not depend on speed.  A genuinely hung example is
 bounded by the CI job timeout, not by an in-test deadline.
 """
 
+import threading
 import unittest
 
 from hypothesis import given, settings
@@ -30,6 +31,7 @@ asm_text = st.text(
 )
 
 _SHARED_MEMORY_ENGINE = None
+_SHARED_MEMORY_ENGINE_LOCK = threading.Lock()
 
 
 def _shared_memory_engine():
@@ -38,14 +40,28 @@ def _shared_memory_engine():
     Callers that need per-example isolation clear their tables; the
     engine itself (pool, dialect) is immutable setup worth building
     once instead of per hypothesis example.
+
+    Thread-safe lazy init: concurrent first callers (e.g. threaded
+    hypothesis/example runners) must not each build an engine and
+    publish over one another.  ``StaticPool`` + ``check_same_thread=False``
+    keep every thread on the one connection, hence the one in-memory
+    database: the default ``SingletonThreadPool`` would give each
+    thread its own empty database ("no such table: snippet").
     """
     global _SHARED_MEMORY_ENGINE
     if _SHARED_MEMORY_ENGINE is None:
-        from sqlmodel import SQLModel, create_engine
+        with _SHARED_MEMORY_ENGINE_LOCK:
+            if _SHARED_MEMORY_ENGINE is None:  # double-checked under lock
+                from sqlalchemy.pool import StaticPool
+                from sqlmodel import SQLModel, create_engine
 
-        engine = create_engine("sqlite:///:memory:")
-        SQLModel.metadata.create_all(engine)
-        _SHARED_MEMORY_ENGINE = engine
+                engine = create_engine(
+                    "sqlite:///:memory:",
+                    connect_args={"check_same_thread": False},
+                    poolclass=StaticPool,
+                )
+                SQLModel.metadata.create_all(engine)
+                _SHARED_MEMORY_ENGINE = engine
     return _SHARED_MEMORY_ENGINE
 
 
