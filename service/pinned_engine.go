@@ -15,6 +15,10 @@ import (
 type PinnedSQLiteEngine struct {
 	local                       *LocalEngine
 	index, artifact, generation string
+	// findPinnedURL is endpoint+"/find-pinned", computed once at
+	// construction: findPinned dispatched up to 1000 queries per batch
+	// (FindBatch), each concatenating the same two strings per query.
+	findPinnedURL string
 	// indexJSON, artifactJSON and generationJSON are the JSON encodings of
 	// the three pins, marshalled once at construction: Find used to
 	// re-marshal the same three constants on every query. They are
@@ -69,7 +73,8 @@ func NewPinnedSQLiteEngineWithTimeout(endpoint, index, artifact, generation stri
 	}
 	return &PinnedSQLiteEngine{
 		local: local, index: index, artifact: artifact, generation: generation,
-		indexJSON: indexJSON, artifactJSON: artifactJSON, generationJSON: generationJSON,
+		findPinnedURL: local.endpoint + "/find-pinned",
+		indexJSON:     indexJSON, artifactJSON: artifactJSON, generationJSON: generationJSON,
 	}, nil
 }
 
@@ -103,7 +108,8 @@ func (e *PinnedSQLiteEngine) findPinned(ctx context.Context, request map[string]
 	if err != nil {
 		return nil, err
 	}
-	raw, err := e.local.find(ctx, "/find-pinned", payload)
+	// local.post takes the precomputed URL: no per-query concatenation.
+	raw, err := e.local.post(ctx, e.findPinnedURL, payload)
 	if err != nil {
 		return nil, err
 	}
