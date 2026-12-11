@@ -455,6 +455,15 @@ def main() -> None:
                 env=serve_env,
                 check=False,
             )
+            # Capture elapsed at the subprocess boundary, before any
+            # proof-checking: stopping the clock after the JSON parse
+            # and ``require_find_work`` had charged harness work to the
+            # client figure (microseconds here, unbounded on a loaded
+            # machine), and a run refused after capture is never
+            # appended, so a refused run cannot inflate the mean.
+            elapsed = time.monotonic() - run_start
+            if elapsed <= 0 or not _math.isfinite(elapsed):
+                raise RuntimeError(f"thin client run {run} timing is not measurable: {elapsed!r}s")
             if result.returncode != 0:
                 raise RuntimeError(
                     "thin client exited with "
@@ -477,7 +486,7 @@ def main() -> None:
                     f"thin client run {run} JSON is not an object: {client_payload!r}"
                 )
             require_find_work(client_payload, f"thin-client run {run}", self_match=False)
-            run_elapsed.append(time.monotonic() - run_start)
+            run_elapsed.append(elapsed)
         if len(run_elapsed) != n_runs:
             raise RuntimeError(
                 f"thin client timed {len(run_elapsed)} of {n_runs} runs: "

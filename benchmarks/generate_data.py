@@ -600,8 +600,18 @@ def generate_files(
     See :func:`_data_dir_lock`: concurrent generations into one
     directory are serialized instead of interleaving sweep/write/count.
     Refusals (bad counts, foreign files, short writes) are unchanged.
+    A platform with neither ``fcntl`` nor ``msvcrt`` yields from the
+    lock unlocked (``False``): generation still runs, but the lock
+    decides nothing there, so name it rather than letting concurrent
+    generations interleave silently under a locked-run's verdict.
     """
-    with _data_dir_lock(data_dir):
+    with _data_dir_lock(data_dir) as locked:
+        if not locked:
+            print(
+                "warning: no file lock available on this platform; "
+                f"generating into {data_dir!r} unlocked",
+                file=sys.stderr,
+            )
         _generate_files_body(data_dir=data_dir, num_files=num_files, jobs=jobs, seed=seed)
 
 

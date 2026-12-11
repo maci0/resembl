@@ -155,12 +155,19 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
         def _restore_snapshot_and_interval() -> None:
             for thread in self._racers:
                 thread.join(timeout=60)
-            self.assertFalse(
-                any(thread.is_alive() for thread in self._racers),
-                "racer thread outlived its test; snapshot left unrestored",
-            )
+            # Restore before asserting: an assertion here raised before
+            # the restore lines, leaving the narrowed switch interval
+            # and the private snapshot live for every later test -- the
+            # exact cross-test corruption this cleanup exists to prevent.
+            # The verdict still names the hung racer; it just cannot
+            # skip the restore on its way out.
+            hung = [thread.name for thread in self._racers if thread.is_alive()]
             scoring._type_flags = saved_flags
             sys.setswitchinterval(previous_interval)
+            self.assertFalse(
+                hung,
+                f"racer thread(s) outlived their test: {hung}; snapshot restored anyway",
+            )
 
         saved_flags = scoring._type_flags
         # A thread switch per bytecode, so the racers genuinely interleave

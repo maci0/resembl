@@ -254,17 +254,28 @@ class TestBenchmarkScaleScript(unittest.TestCase):
             # to recompute the amortized figure and see any single
             # outlier / cache-hit run, not trust a stored aggregate.
             per_run = re.search(
-                r"Thin-client warm find via serve: [0-9.]+ ms amortized "
-                r"\(5 runs, client startup included; per-run ms: ([0-9.,]+)\)",
+                # Strict per-unit shape, mirroring the scale script's
+                # own ``%.1f`` list: the old ``[0-9.]+``/``[0-9.,]+``
+                # classes parsed ``1.2.3``-style garbage as a real
+                # figure (``float`` raised here, not a verdict), and
+                # ``nan``/``inf`` spellings were only refused by the
+                # finite check below, not by the pattern.
+                r"Thin-client warm find via serve: ([0-9]+(?:\.[0-9]+)?) ms amortized "
+                r"\(5 runs, client startup included; per-run ms: "
+                r"([0-9]+(?:\.[0-9]+)?(?:,[0-9]+(?:\.[0-9]+)?){4})\)",
                 result.stdout,
             )
             self.assertIsNotNone(per_run, result.stdout)
             assert per_run is not None
-            units = [float(part) for part in per_run.group(1).split(",")]
+            units = [float(part) for part in per_run.group(2).split(",")]
             self.assertEqual(len(units), 5, result.stdout)
             self.assertTrue(all(math.isfinite(u) and u > 0 for u in units), result.stdout)
             amortized = _timing_seconds(_THIN_CLIENT_RE, result.stdout, "thin-client")
-            self.assertAlmostEqual(sum(units) / len(units), amortized, delta=0.06)
+            # Both figures print at %.1f: the printed mean rounds
+            # within 0.05 and each printed unit within 0.05, so their
+            # recomputed mean differs by at most 0.10 -- 0.06 failed
+            # a genuine run at exactly 0.060000000000002274.
+            self.assertAlmostEqual(sum(units) / len(units), amortized, delta=0.11)
             self.assertIn("Successfully generated 5", result.stdout)
             self.assertFalse(os.path.exists(decoy), "The run wrote to RESEMBL_DATABASE_URL.")
 
