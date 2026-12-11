@@ -30,22 +30,25 @@ func (fuzzEngine) FindBatch(context.Context, json.RawMessage) (json.RawMessage, 
 // (the tchar set), the only method spelling the HTTP transport
 // accepts. http.NewRequest rejects anything else before a handler
 // could run, so only such a method may skip in the fuzz function.
+// tchar is ASCII-only, so a byte scan decides it: a byte >= 0x80
+// (part of a multi-byte rune here) fails exactly as the rune-level
+// check rejected the decoded non-ASCII rune.
 func isTransportMethod(s string) bool {
 	if s == "" {
 		return false
 	}
-	isTchar := func(r rune) bool {
-		switch {
-		case r >= '0' && r <= '9', r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z':
-			return true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+			continue
 		}
-		switch r {
+		switch c {
 		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
-			return true
+			continue
 		}
 		return false
 	}
-	return strings.IndexFunc(s, func(r rune) bool { return !isTchar(r) }) < 0
+	return true
 }
 
 // FuzzServeHTTP drives Service.ServeHTTP with caller-controlled method,
