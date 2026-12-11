@@ -71,11 +71,12 @@ func newLocalEngine(endpoint string, timeout time.Duration) (*LocalEngine, error
 	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return nil, errors.New("invalid engine endpoint")
 	}
-	ip := net.ParseIP(u.Hostname())
+	hostname := u.Hostname()
+	ip := net.ParseIP(hostname)
 	// ASCII-only fold: "LOCALHOST" is the same name, but a Unicode spelling
 	// that folds into ASCII (long s) must not pass as the loopback name
 	// — the same rule the Python side applies to its host comparisons.
-	if !isASCII(u.Hostname()) || (u.Hostname() != "localhost" && !strings.EqualFold(u.Hostname(), "localhost")) {
+	if !isASCII(hostname) || (hostname != "localhost" && !strings.EqualFold(hostname, "localhost")) {
 		if ip == nil || !ip.IsLoopback() {
 			return nil, errors.New("engine must be loopback")
 		}
@@ -112,15 +113,8 @@ func (e *LocalEngine) FindBatch(ctx context.Context, body json.RawMessage) (json
 	return e.post(ctx, e.findBatchURL, body)
 }
 
-// find posts body to endpoint+path. PinnedSQLiteEngine (outside this
-// file) dispatches /find-pinned through it; that path still pays the
-// one concatenation Find/FindBatch now skip via their precomputed URLs.
-func (e *LocalEngine) find(ctx context.Context, path string, body json.RawMessage) (json.RawMessage, error) {
-	return e.post(ctx, e.endpoint+path, body)
-}
-
 // post posts body to url, a precomputed endpoint+path string (see
-// LocalEngine) or one assembled by find.
+// LocalEngine).
 func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage) (json.RawMessage, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {

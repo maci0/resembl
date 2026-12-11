@@ -86,11 +86,20 @@ func (f *FileCustody) Claim() (func() error, error) {
 	// below still bounds the ErrCapacity verdict exactly as the old
 	// prefix scan did -- every slot is probed once before refusing.
 	start := f.hint.Add(1) - 1
+	// Walk the ring with a conditional subtract instead of a modulo
+	// per probe: start%n is computed once, then each step wraps by
+	// subtraction -- the same indices as (start+k)%n, without paying
+	// a division on every occupied-slot probe under load.
+	i := int(start % n)
+	nInt := int(n)
 	for k := uint64(0); k < n; k++ {
-		i := int((start + k) % n)
+		if i == nInt {
+			i = 0
+		}
 		slot := slots[i]
 		if err := os.Mkdir(slot, 0700); err != nil {
 			if os.IsExist(err) {
+				i++
 				continue
 			}
 			return nil, err

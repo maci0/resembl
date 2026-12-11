@@ -12,6 +12,11 @@ from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
 
+# Compiled once at import instead of re-parsed per call: these two
+# searches run per bench-mode assertion below.
+_PASSED_RE = re.compile(r"(\d+) passed")
+_BENCH_MODE_RE = re.compile(r"^resembl bench: python \S+; (\S+) ", re.MULTILINE)
+
 
 @cache
 def _which(name: str) -> str | None:
@@ -1260,7 +1265,6 @@ class MakefileShellTests(unittest.TestCase):
         Each test stores ``extra_info["build_mode"]`` and prints it to
         stderr; a test that drops the call prints nothing and fails here.
         """
-        import re
         import sys
 
         root = _ROOT
@@ -1290,10 +1294,10 @@ class MakefileShellTests(unittest.TestCase):
         # shrink both counts together and pass a count-relative check.
         self.assertNotIn("skipped", result.stdout, result.stdout)
         self.assertNotIn("deselected", result.stdout, result.stdout)
-        ran = re.search(r"(\d+) passed", result.stdout)
+        ran = _PASSED_RE.search(result.stdout)
         self.assertIsNotNone(ran, result.stdout)
         assert ran is not None
-        modes = re.findall(r"^resembl bench: python \S+; (\S+) ", result.stderr, re.MULTILINE)
+        modes = _BENCH_MODE_RE.findall(result.stderr)
         expected_count = int(ran.group(1))
         # The count is the case list, not a relative check: a dropped
         # or deselected bench shrinks `passed` and `modes` together, so
@@ -1340,7 +1344,7 @@ class MakefileShellTests(unittest.TestCase):
             timeout=600,
         )
         self.assertEqual(enabled.returncode, 0, enabled.stdout + enabled.stderr)
-        named = re.search(r"(\d+) passed", enabled.stdout)
+        named = _PASSED_RE.search(enabled.stdout)
         self.assertIsNotNone(named, enabled.stdout)
         assert named is not None
         # Same written case list as the disabled-run check above: a
