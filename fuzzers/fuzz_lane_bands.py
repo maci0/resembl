@@ -164,13 +164,29 @@ def _check_normalized_find(codes: list[str]) -> None:
         # exact-text row -- whose 1.0 lane the asserts below require --
         # whenever its checksum sorts there, including when two fuzzed
         # codes normalize to one fingerprint (dedup keeps one row).
-        # Exclude the query key, taken from its prepared checksum so
-        # a normalized stored code still matches, then take the same
-        # offsets, clamped to the list end at the minimum row count.
+        # Exclude the query key, taken from its prepared checksum so a
+        # normalized stored code still matches (``row.code == query``
+        # would miss a row whose stored code differs by BOM/NFD), then
+        # walk the candidate slots in preference order (2, 6, then the
+        # nearest remaining slots).  Pick one drop on each side of the
+        # chunk-5 boundary in ``ordered`` below (vanished inserted at
+        # 4): the first preferred slot before it for the corrupt drop
+        # and the first at/after it for the stale drop, so the drops
+        # always straddle that chunk (both in the earlier chunk would
+        # leave the boundary crossing unexamined, and the clamped
+        # droppable offsets alone can collapse at the minimum row
+        # count).  At every row count the callers use (>= 7) and every
+        # query position both sides exist and are distinct.
         query_key = prepared[0][0]
-        droppable = [key for key in candidates if key != query_key]
-        corrupt_key = droppable[min(2, len(droppable) - 1)]
-        stale_key = droppable[min(6, len(droppable) - 1)]
+        preferred_slots = [
+            slot
+            for slot in (2, 6, 3, 7, 4, 8, 5, 9, 1, 10, 0)
+            if slot < len(candidates) and candidates[slot] != query_key
+        ]
+        early_slots = [slot for slot in preferred_slots if slot < 4]
+        late_slots = [slot for slot in preferred_slots if slot >= 4]
+        corrupt_key = candidates[early_slots[0] if early_slots else preferred_slots[0]]
+        stale_key = candidates[late_slots[0] if late_slots else preferred_slots[1]]
         rows_by_key = {row.checksum: row for row in rows}
         rows_by_key[corrupt_key].minhash = b"not-a-packed-fingerprint"
         stale_obj = code_create_minhash(rows_by_key[stale_key].code, ngram_size=3, num_perm=64)
@@ -560,6 +576,14 @@ _CONTROL_PID = -1
 #: state where the body touches any).
 _CONTROL_LOCK = threading.Lock()
 
+#: Serializes one case's chunk-global swaps and ``ProcessPoolExecutor``
+#: patch: both are process-wide, so concurrent cases would restore a
+#: chunk size another case set (scoring at the wrong chunk and
+#: misattributing the failure) and displace each other's counting
+#: executor.  An ``RLock`` because ``_check_controls`` calls the same
+#: helpers while holding ``_CONTROL_LOCK``.
+_CASE_LOCK = threading.RLock()
+
 
 def _check_controls() -> None:
     """Assert the fixed find/banded shapes hold, every run.
@@ -574,7 +598,7 @@ def _check_controls() -> None:
     # per process (a forked child has a new pid and re-proves them),
     # not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    with _CONTROL_LOCK:
+    with _CONTROL_LOCK, _CASE_LOCK:
         if os.getpid() == _CONTROL_PID:
             return
         _check_normalized_find(_distinct_codes(23))
@@ -592,6 +616,12 @@ def _check_controls() -> None:
 def test_one_input(data):
     """The entry point for the fuzzer."""
     _check_controls()
+    with _CASE_LOCK:
+        _test_one_input_locked(data)
+
+
+def _test_one_input_locked(data) -> None:
+    """Body of ``test_one_input`` under ``_CASE_LOCK``."""
     fdp = atheris.FuzzedDataProvider(data)
     row_count = fdp.ConsumeIntInRange(7, 23)
     codes = _fuzzed_codes(fdp, row_count)
