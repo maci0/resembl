@@ -15,6 +15,12 @@ import (
 type PinnedSQLiteEngine struct {
 	local                       *LocalEngine
 	index, artifact, generation string
+	// indexJSON, artifactJSON and generationJSON are the JSON encodings of
+	// the three pins, marshalled once at construction: Find used to
+	// re-marshal the same three constants on every query. They are
+	// json.RawMessage aliases (marshalled strings), so a map entry built
+	// from them marshals byte-identically to a fresh json.Marshal.
+	indexJSON, artifactJSON, generationJSON json.RawMessage
 }
 
 func NewPinnedSQLiteEngine(endpoint, index, artifact, generation string) (*PinnedSQLiteEngine, error) {
@@ -36,7 +42,24 @@ func NewPinnedSQLiteEngineWithTimeout(endpoint, index, artifact, generation stri
 	if err != nil {
 		return nil, err
 	}
-	return &PinnedSQLiteEngine{local, index, artifact, generation}, nil
+	// Strings always marshal; the errors are checked anyway so a future
+	// change that accepts a non-string pin fails here, not per query.
+	indexJSON, err := json.Marshal(index)
+	if err != nil {
+		return nil, err
+	}
+	artifactJSON, err := json.Marshal(artifact)
+	if err != nil {
+		return nil, err
+	}
+	generationJSON, err := json.Marshal(generation)
+	if err != nil {
+		return nil, err
+	}
+	return &PinnedSQLiteEngine{
+		local: local, index: index, artifact: artifact, generation: generation,
+		indexJSON: indexJSON, artifactJSON: artifactJSON, generationJSON: generationJSON,
+	}, nil
 }
 
 // CloseIdleConnections retires pooled engine connections.  The local
@@ -49,16 +72,22 @@ func (e *PinnedSQLiteEngine) CloseIdleConnections() {
 }
 
 func (e *PinnedSQLiteEngine) Find(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
-	var request map[string]json.RawMessage
-	if json.Unmarshal(body, &request) != nil || request == nil {
-		return nil, errors.New("invalid request")
-	}
-	pin, _ := json.Marshal(e.index)
-	request["index_sha256"] = pin
-	artifact, _ := json.Marshal(e.artifact)
-	request["artifact_sha256"] = artifact
-	generation, _ := json.Marshal(e.generation)
-	request["generation"] = generation
+	return e.findPinnedBody(ctx, body)
+}
+
+// findPinned is Find against an already-decoded request map, so FindBatch
+// can reuse its param map across entries instead of decoding a
+// re-marshalled single per query. It writes the three proof fields into
+// request (overwriting any caller-supplied values, as Find always did),
+// marshals, dispatches and checks the snapshot proof. On success it also
+// returns the decoded inner result when resultOut is non-nil, so the
+// batch fan-out need not re-unmarshal the marshalled result just to append
+// the query field; see FindBatch. The raw result bytes are identical to
+// Find's either way.
+func (e *PinnedSQLiteEngine) findPinned(ctx context.Context, request map[string]json.RawMessage, resultOut *map[string]json.RawMessage) (json.RawMessage, error) {
+	request["index_sha256"] = e.indexJSON
+	request["artifact_sha256"] = e.artifactJSON
+	request["generation"] = e.generationJSON
 	payload, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
@@ -73,10 +102,34 @@ func (e *PinnedSQLiteEngine) Find(ctx context.Context, body json.RawMessage) (js
 		Generation string          `json:"generation"`
 		Result     json.RawMessage `json:"result"`
 	}
-	if json.Unmarshal(raw, &response) != nil || response.Index != e.index || response.Artifact != e.artifact || response.Generation != e.generation || !json.Valid(response.Result) {
+	// Unmarshalling into json.RawMessage only copies the result bytes; it
+	// already guarantees they are one valid JSON value (a truncated or
+	// malformed result fails the unmarshal), and the outer unmarshal
+	// guarantees the whole envelope is valid, so no second json.Valid
+	// pass over the result is needed.
+	if json.Unmarshal(raw, &response) != nil || response.Index != e.index || response.Artifact != e.artifact || response.Generation != e.generation {
 		return nil, errors.New("invalid snapshot proof")
 	}
+	if resultOut != nil {
+		var entry map[string]json.RawMessage
+		if json.Unmarshal(response.Result, &entry) != nil || entry == nil {
+			return nil, errors.New("invalid batch result")
+		}
+		*resultOut = entry
+	}
 	return response.Result, nil
+}
+
+// findPinnedBody is Find's decode-then-dispatch for a raw body. It exists
+// so the single-query path keeps decoding exactly the bytes it was given
+// (so malformed input still errors as "invalid request" there) while the
+// batch path decodes once and threads the map through findPinned.
+func (e *PinnedSQLiteEngine) findPinnedBody(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
+	var request map[string]json.RawMessage
+	if json.Unmarshal(body, &request) != nil || request == nil {
+		return nil, errors.New("invalid request")
+	}
+	return e.findPinned(ctx, request, nil)
 }
 
 // FindBatch implements BatchEngine by fanning each query through
@@ -97,7 +150,12 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 	}
 	// Carry the find parameters (top_n, threshold, normalize, ...) into
 	// every fanned-out single: a batch that names them must not silently
-	// search with the engine defaults instead.
+	// search with the engine defaults instead. Building one map and
+	// mutating its "query" (and findPinned's proof fields) per entry
+	// avoids the per-entry map copy plus a marshal/unmarshal round-trip
+	// through Find that the fan-out used to pay for every query; the
+	// marshalled bytes of each single are identical either way (a map's
+	// JSON encoding is key-sorted).
 	params := make(map[string]json.RawMessage, len(request))
 	for key, value := range request {
 		if key != "queries" {
@@ -107,18 +165,10 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 	results := make([]json.RawMessage, 0, len(queries))
 	responseBytes := len(`{"results":[]}`)
 	for _, q := range queries {
-		single := make(map[string]json.RawMessage, len(params)+4)
-		for key, value := range params {
-			single[key] = value
-		}
-		// Find overwrites every proof field before dispatch.
-		single["query"] = q
-		singleBytes, marshalErr := json.Marshal(single)
-		if marshalErr != nil {
-			return nil, marshalErr
-		}
-		res, err := e.Find(ctx, singleBytes)
-		entry := make(map[string]json.RawMessage)
+		// findPinned overwrites every proof field before dispatch.
+		params["query"] = q
+		var entry map[string]json.RawMessage
+		_, err := e.findPinned(ctx, params, &entry)
 		if err != nil {
 			var rejection *EngineError
 			if !errors.As(err, &rejection) || rejection.Status != http.StatusBadRequest {
@@ -127,12 +177,18 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 			reason := strings.TrimPrefix(rejection.Message, "bad request: ")
 			switch reason {
 			case "query must be a string", "query must not be empty", "query input is not valid UTF-8":
+				entry = map[string]json.RawMessage{}
 				entry["error"], _ = json.Marshal(reason)
 			default:
 				return nil, err
 			}
-		} else if json.Unmarshal(res, &entry) != nil || entry == nil {
-			return nil, errors.New("invalid batch result")
+		}
+		// entry is the decoded inner result (or the error entry above);
+		// append the caller's query exactly as the old round-trip did.
+		// The old code started from an empty entry map on errors and a
+		// freshly unmarshalled one on success, which is what entry is.
+		if entry == nil {
+			entry = map[string]json.RawMessage{}
 		}
 		entry["query"] = q
 		encoded, err := json.Marshal(entry)

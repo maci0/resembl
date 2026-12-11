@@ -58,6 +58,15 @@ type custodyHolder struct {
 // safeLogPath strips control characters from paths and error text so neither
 // can forge log entries when logged via log.Printf.
 func safeLogPath(p string) string {
+	// Fast path: most inputs (method, path, a valid supplied request id)
+	// contain no control character, and strings.Map would still allocate
+	// a fresh string to return an unchanged copy. Scan for the control
+	// ranges first and only pay the Map when one is actually present;
+	// the result is identical either way. Invalid UTF-8 takes the Map
+	// path so replacement behaviour is unchanged.
+	if utf8.ValidString(p) && !hasControlRune(p) {
+		return p
+	}
 	return strings.Map(func(ch rune) rune {
 		if ch < 0x20 || (ch >= 0x7f && ch <= 0x9f) || ch == '\u2028' || ch == '\u2029' {
 			return -1
@@ -66,22 +75,57 @@ func safeLogPath(p string) string {
 	}, p)
 }
 
+// hasControlRune reports whether p (valid UTF-8) contains a rune
+// safeLogPath strips: below 0x20, 0x7f..0x9f, or U+2028/U+2029. Byte
+// scan: the C1 range 0x80..0x9f is the two-byte sequence C2 80..C2 9F
+// and U+2028/U+2029 are E2 80 A8 / E2 80 A9; on valid UTF-8 those byte
+// checks name exactly the same runes the rune predicate in safeLogPath
+// names (a continuation byte can never match a lead-byte pattern).
+func hasControlRune(p string) bool {
+	for i := 0; i < len(p); i++ {
+		switch c := p[i]; {
+		case c < 0x20 || c == 0x7f:
+			return true
+		case c == 0xc2 && i+1 < len(p) && p[i+1] >= 0x80 && p[i+1] <= 0x9f:
+			return true
+		case c == 0xe2 && i+2 < len(p) && p[i+1] == 0x80 && (p[i+2] == 0xa8 || p[i+2] == 0xa9):
+			return true
+		}
+	}
+	return false
+}
+
 // latency buckets mirror the Python server's histogram bounds so both
 // exposures answer the same latency questions.
 var latencyBuckets = []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 30.0}
+
+// requestKey is the metrics request-counter key: the canonical path
+// label and the numeric status. Keeping the status numeric (formatting
+// to its decimal string only at render) avoids a strconv.Itoa
+// allocation and a string-keyed map entry on every answered request.
+type requestKey struct {
+	label  string
+	status int
+}
 
 // serviceMetrics holds in-process counters exposed at GET /metrics.
 // No user-controlled label values: cardinality is bounded by fixed paths
 // and status codes, mirroring the Python server.
 type serviceMetrics struct {
 	mu       sync.Mutex
-	requests map[[2]string]int64
-	buckets  map[[2]interface{}]int64
-	sums     map[string]float64
-	counts   map[string]int64
-	started  time.Time
-	now      func() time.Time
-	busy     int64
+	requests map[requestKey]int64
+	// buckets holds, per label, non-cumulative counts indexed like
+	// latencyBuckets: buckets[label][i] counts observations whose first
+	// bound (in ascending order) reaching them is latencyBuckets[i].
+	// render prefix-sums them into the cumulative histogram Prometheus
+	// expects, so record touches one array element instead of hashing
+	// an interface-keyed map entry per bound on every request.
+	buckets map[string][]int64
+	sums    map[string]float64
+	counts  map[string]int64
+	started time.Time
+	now     func() time.Time
+	busy    int64
 }
 
 func (m *serviceMetrics) recordBusy() {
@@ -97,13 +141,16 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.requests[[2]string{label, strconv.Itoa(status)}]++
+	m.requests[requestKey{label, status}]++
 	m.sums[label] += seconds
 	m.counts[label]++
-	for _, bound := range latencyBuckets {
-		if seconds <= bound {
-			m.buckets[[2]interface{}{label, bound}]++
+	if idx := sort.SearchFloat64s(latencyBuckets, seconds); idx < len(latencyBuckets) {
+		rows, ok := m.buckets[label]
+		if !ok {
+			rows = make([]int64, len(latencyBuckets))
+			m.buckets[label] = rows
 		}
+		rows[idx]++
 	}
 }
 
@@ -121,19 +168,21 @@ func (m *serviceMetrics) render() string {
 	b.WriteString("# HELP resembl_service_busy_total Requests refused because every concurrency slot was held.\n# TYPE resembl_service_busy_total counter\n")
 	fmt.Fprintf(&b, "resembl_service_busy_total %d\n", m.busy)
 	b.WriteString("# HELP resembl_service_requests_total Requests answered, by path and status.\n# TYPE resembl_service_requests_total counter\n")
-	requestKeys := make([][2]string, 0, len(m.requests))
+	requestKeys := make([]requestKey, 0, len(m.requests))
 	for key := range m.requests {
 		requestKeys = append(requestKeys, key)
 	}
 	sort.Slice(requestKeys, func(i, j int) bool {
-		if requestKeys[i][0] != requestKeys[j][0] {
-			return requestKeys[i][0] < requestKeys[j][0]
+		if requestKeys[i].label != requestKeys[j].label {
+			return requestKeys[i].label < requestKeys[j].label
 		}
-		return requestKeys[i][1] < requestKeys[j][1]
+		// Match the previous string-keyed order exactly: status compared
+		// as its decimal spelling, not numerically.
+		return strconv.Itoa(requestKeys[i].status) < strconv.Itoa(requestKeys[j].status)
 	})
 	for _, key := range requestKeys {
 		count := m.requests[key]
-		fmt.Fprintf(&b, "resembl_service_requests_total{path=%q,status=%q} %d\n", key[0], key[1], count)
+		fmt.Fprintf(&b, "resembl_service_requests_total{path=%q,status=%q} %d\n", key.label, strconv.Itoa(key.status), count)
 	}
 	b.WriteString("# HELP resembl_service_request_duration_seconds Answered-request latency, by path.\n# TYPE resembl_service_request_duration_seconds histogram\n")
 	labels := make([]string, 0, len(m.counts))
@@ -142,8 +191,16 @@ func (m *serviceMetrics) render() string {
 	}
 	sort.Strings(labels)
 	for _, label := range labels {
-		for _, bound := range latencyBuckets {
-			fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,le=%q} %d\n", label, strconv.FormatFloat(bound, 'f', -1, 64), m.buckets[[2]interface{}{label, bound}])
+		// buckets are stored non-cumulatively; prefix-sum into the
+		// cumulative counts the exposition format requires. A label
+		// with no finite-bucket observation (e.g. every latency above
+		// the top bound, or NaN) renders zeros here, as before.
+		var cumulative int64
+		for i, bound := range latencyBuckets {
+			if rows := m.buckets[label]; rows != nil {
+				cumulative += rows[i]
+			}
+			fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,le=%q} %d\n", label, strconv.FormatFloat(bound, 'f', -1, 64), cumulative)
 		}
 		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,le=%q} %d\n", label, "+Inf", m.counts[label])
 		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_sum{path=%q} %.6f\n", label, m.sums[label])
@@ -174,7 +231,7 @@ func New(authority Authorizer, engine Engine, resource string, concurrency int, 
 			return nil, fmt.Errorf("RESEMBL_SEED=%q is not an integer", seed)
 		}
 	}
-	return &Service{Authority: authority, Engine: engine, Resource: resource, slots: make(chan struct{}, concurrency), timeout: timeout, metrics: &serviceMetrics{requests: make(map[[2]string]int64), buckets: make(map[[2]interface{}]int64), sums: make(map[string]float64), counts: make(map[string]int64), started: now(), now: now}}, nil
+	return &Service{Authority: authority, Engine: engine, Resource: resource, slots: make(chan struct{}, concurrency), timeout: timeout, metrics: &serviceMetrics{requests: make(map[requestKey]int64), buckets: make(map[string][]int64), sums: make(map[string]float64), counts: make(map[string]int64), started: now(), now: now}}, nil
 }
 
 // SetCustody installs an owner-supplied durable capacity store before serving.
@@ -206,7 +263,11 @@ var (
 	seedRNGMu sync.Mutex
 	seedRNG   *rand.Rand
 	seedVal   int64
-	seedInit  bool
+	// seedRaw is the raw RESEMBL_SEED value seedRNG was built from, so
+	// newRequestID can skip re-parsing an unchanged value. seedVal is
+	// kept for the parse memo's bookkeeping.
+	seedRaw  string
+	seedInit bool
 )
 
 func m_started_fixed() time.Time { return time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC) }
@@ -396,25 +457,34 @@ func validateNow(v string) error {
 }
 
 func newRequestID() string {
+	// The environment value is re-read on every request so a seed set
+	// after New (or changed between tests) still takes effect, but the
+	// trim+parse is memoised by the raw string: an unchanged
+	// RESEMBL_SEED parses once instead of on every request. An invalid
+	// value still panics per request, exactly as a fresh parse would.
 	if seed := os.Getenv("RESEMBL_SEED"); strings.TrimSpace(seed) != "" {
-		v, err := strconv.ParseInt(strings.TrimSpace(seed), 10, 64)
-		if err != nil {
-			panic(fmt.Sprintf("RESEMBL_SEED=%q is not an integer: %v", seed, err))
-		}
 		seedRNGMu.Lock()
-		if !seedInit || seedVal != v || seedRNG == nil {
+		if !seedInit || seedRaw != seed {
+			trimmed := strings.TrimSpace(seed)
+			v, err := strconv.ParseInt(trimmed, 10, 64)
+			if err != nil {
+				seedRNGMu.Unlock()
+				panic(fmt.Sprintf("RESEMBL_SEED=%q is not an integer: %v", seed, err))
+			}
 			seedRNG = rand.New(rand.NewSource(v))
 			seedVal = v
+			seedRaw = seed
 			seedInit = true
 		}
 		r := seedRNG
-		seedRNGMu.Unlock()
-		seedRNGMu.Lock()
-		defer seedRNGMu.Unlock()
+		// Draw under the same lock acquisition: the source is not safe
+		// for concurrent use, and the previous double-lock here existed
+		// only to publish r.
 		b := make([]byte, 8)
 		for i := range b {
 			b[i] = byte(r.Intn(256))
 		}
+		seedRNGMu.Unlock()
 		return hex.EncodeToString(b)
 	}
 	b := make([]byte, 8)
