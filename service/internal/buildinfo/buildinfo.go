@@ -53,8 +53,12 @@ func RaceEnabled() bool {
 // every exposition.
 func Shipped() bool {
 	shippedOnce.Do(func() {
-		info, ok := debug.ReadBuildInfo()
-		shippedValue = shippedVerdict(raceEnabled, ok, info.Settings)
+		info, ok := readBuildInfo()
+		var settings []debug.BuildSetting
+		if info != nil {
+			settings = info.Settings
+		}
+		shippedValue = shippedVerdict(raceEnabled, ok, settings)
 	})
 	return shippedValue
 }
@@ -62,6 +66,26 @@ func Shipped() bool {
 var (
 	shippedOnce  sync.Once
 	shippedValue bool
+)
+
+// readBuildInfo shares the one ReadBuildInfo parse between Shipped
+// and String: each had its own sync.Once but both called
+// ReadBuildInfo, so the embedded build-info block was parsed twice
+// (once per entry point) on first use. Build settings are immutable
+// after process start, so a single shared read serves both.
+func readBuildInfo() (*debug.BuildInfo, bool) {
+	buildInfoOnce.Do(func() {
+		buildInfoValue, buildInfoOKValue = debug.ReadBuildInfo()
+	})
+	return buildInfoValue, buildInfoOKValue
+}
+
+var (
+	buildInfoOnce sync.Once
+	// info is nil exactly when ok is false, so callers guard on ok
+	// (or nil) before dereferencing Settings/Main.
+	buildInfoValue   *debug.BuildInfo
+	buildInfoOKValue bool
 )
 
 // shippedVerdict is the single shipped-mode rule: race, unreadable
@@ -104,8 +128,8 @@ var (
 
 func buildString() string {
 	version := "devel"
-	info, ok := debug.ReadBuildInfo()
-	if ok && info.Main.Version != "" {
+	info, ok := readBuildInfo()
+	if ok && info != nil && info.Main.Version != "" {
 		version = info.Main.Version
 	}
 	var mode string

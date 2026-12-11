@@ -28,6 +28,7 @@ import unittest
 from typing import ClassVar
 from unittest.mock import patch
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, SQLModel, create_engine, select, text
 
@@ -438,16 +439,16 @@ class TestBatchConsistency(BaseScalingTest):
         ]
         snippet_add_batch(self.session, [i for i in items if i])
 
-        checksums = sorted(s.checksum for s in self.session.exec(select(Snippet)).all())
+        checksums = sorted(self.session.exec(select(Snippet.checksum)).all())
         self.assertEqual(len(checksums), 30)
 
         db_reindex(self.session, jobs=2, batch_size=10)
         self.session.expire_all()
-        par_blobs = {s.checksum: s.minhash for s in self.session.exec(select(Snippet)).all()}
+        par_blobs = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
 
         db_reindex(self.session, jobs=1, batch_size=10)
         self.session.expire_all()
-        seq_blobs = {s.checksum: s.minhash for s in self.session.exec(select(Snippet)).all()}
+        seq_blobs = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
 
         self.assertEqual(set(par_blobs), set(seq_blobs))
         for checksum in checksums:
@@ -766,7 +767,8 @@ class TestSnippetAddBatch(BaseScalingTest):
         self.assertEqual(result["added"], 2)
         self.assertEqual(result["aliased"], 0)
         self.assertEqual(result["skipped"], 0)
-        self.assertEqual(len(self.session.exec(select(Snippet)).all()), 2)
+        # COUNT(*) in the database, not a full materialized scan.
+        self.assertEqual(self.session.exec(select(func.count()).select_from(Snippet)).one(), 2)
 
     def test_intra_batch_dedupe_merges_names(self):
         code = "PUSH EBP; MOV EBP, ESP; POP EBP; RET"
@@ -846,7 +848,7 @@ class TestSnippetAddBatch(BaseScalingTest):
             items.append(self._prepare(f"fn_{i}", code))
         result = snippet_add_batch(self.session, items)
         self.assertEqual(result["added"], 600)
-        self.assertEqual(len(self.session.exec(select(Snippet)).all()), 600)
+        self.assertEqual(self.session.exec(select(func.count()).select_from(Snippet)).one(), 600)
 
     def test_batch_invalidates_cache(self):
         from pathlib import Path
@@ -949,6 +951,10 @@ class TestFindScaling(BaseScalingTest):
         # still route it into the candidate set.  The last row keeps the
         # reindex-probe blob (first row) healthy, so no auto-reindex heals it
         # before scoring.
+        # Unordered full fetch, as before: the identity map has not yet
+        # loaded these rows, so the "last" row here is also last in the
+        # probe's unordered limit(1) read -- the corrupt blob must not be
+        # sampled by the fingerprint probe (it keeps the first row healthy).
         victim = list(self.session.exec(select(Snippet)).all())[-1]
         checksum = victim.checksum
         victim.minhash = b"garbage"
@@ -1173,13 +1179,19 @@ class TestIncrementalIndexSync(BaseScalingTest):
 
                 with Session(engine) as session:
                     self.assertIsNotNone(lsh_meta_get(session))
-                    rows = session.exec(select(Snippet)).all()
-                    late_rows = [row for row in rows if "late" in row.name_list]
-                    self.assertEqual(len(late_rows), 1)
+                    # Only checksum+names come back: a full-row scan would
+                    # pull every row's code column through the ORM to find
+                    # the one "late" row.
+                    late_checksums = [
+                        cs
+                        for cs, names in session.exec(select(Snippet.checksum, Snippet.names)).all()
+                        if "late" in json.loads(names)
+                    ]
+                    self.assertEqual(len(late_checksums), 1)
                     bucket_rows = OrmSession.execute(
                         session,
                         text("SELECT COUNT(*) FROM lsh_bucket WHERE checksum = :c"),
-                        {"c": late_rows[0].checksum},
+                        {"c": late_checksums[0]},
                     ).scalar()
                     self.assertGreater(require_value(bucket_rows), 0)
             finally:
@@ -1674,7 +1686,7 @@ class TestIndexBuild(BaseScalingTest):
         from resembl.models import Snippet as SnippetModel
 
         self._add(30, "ordered")
-        expected = sorted(s.checksum for s in self.session.exec(select(SnippetModel)).all())
+        expected = sorted(self.session.exec(select(SnippetModel.checksum)).all())
 
         self.assertEqual([s.checksum for s in SnippetModel.get_all(self.session)], expected)
         self.assertEqual(
@@ -1720,9 +1732,11 @@ class TestIndexBuild(BaseScalingTest):
         self.session.commit()
 
         blobs = [
-            minhash_ensure_packed(row.minhash)
-            for row in self.session.exec(select(SnippetModel)).all()
-            if row.checksum != corrupt.checksum
+            minhash_ensure_packed(mh)
+            for cs, mh in self.session.exec(
+                select(SnippetModel.checksum, SnippetModel.minhash)
+            ).all()
+            if cs != corrupt.checksum
         ]
         n = len(blobs)
         self.assertEqual(n, 29)
@@ -1745,7 +1759,7 @@ class TestIndexBuild(BaseScalingTest):
         """
         self._add(12, "avg")
         blobs = [
-            minhash_ensure_packed(row.minhash) for row in self.session.exec(select(Snippet)).all()
+            minhash_ensure_packed(mh) for mh in self.session.exec(select(Snippet.minhash)).all()
         ]
         self.assertEqual(len(blobs), 12)
         expected = _exact_mean_jaccard(blobs)
@@ -2440,8 +2454,9 @@ class TestFingerprintPermStamp(BaseScalingTest):
         """Rewrite one stored blob to a valid packed blob at 64 permutations."""
         from resembl.minhash import MinHash
 
-        rows = list(self.session.exec(select(Snippet)).all())
-        victim = rows[-1]
+        # Unordered full fetch, as before: the identity map has not yet
+        # loaded these rows, so "last" here matches the probe's read order.
+        victim = list(self.session.exec(select(Snippet)).all())[-1]
         victim.minhash = minhash_pack(MinHash(num_perm=64))
         self.session.add(victim)
         self.session.commit()

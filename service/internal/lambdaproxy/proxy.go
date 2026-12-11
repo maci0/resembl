@@ -6,10 +6,10 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/aws/aws-lambda-go/events"
@@ -75,7 +75,7 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		if isHead {
 			return events.APIGatewayV2HTTPResponse{
 				StatusCode:      code,
-				Headers:         map[string]string{"Content-Type": "application/json", "Content-Length": fmt.Sprint(len(body))},
+				Headers:         map[string]string{"Content-Type": "application/json", "Content-Length": strconv.Itoa(len(body))},
 				Body:            "",
 				IsBase64Encoded: false,
 			}, nil
@@ -178,7 +178,8 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		out.Body = ""
 		out.IsBase64Encoded = true
 	} else {
-		out.Body = base64.StdEncoding.EncodeToString(w.body.Bytes())
+		out.Body = string(base64.StdEncoding.AppendEncode(
+			make([]byte, 0, base64.StdEncoding.EncodedLen(w.body.Len())), w.body.Bytes()))
 		out.IsBase64Encoded = true
 	}
 	for key, values := range w.header {
@@ -195,7 +196,7 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		}
 	}
 	if isHead && w.header.Get("Content-Length") == "" {
-		out.Headers["Content-Length"] = fmt.Sprint(w.body.Len())
+		out.Headers["Content-Length"] = strconv.Itoa(w.body.Len())
 	}
 	return out, nil
 }
