@@ -826,8 +826,127 @@ func TestPinnedBatchEnvelopeCapCountsSeparatorBeforeTailEntry(t *testing.T) {
 	}
 }
 
+// TestPinnedBatchMultiEntryTailWaveMatchesScalarFindBytes pins the
+// banded fan-out when the short final wave itself holds several
+// entries (a full wave plus a four-entry tail, all valid and
+// distinct): the multi-wave pins beside this one ride a one-entry
+// tail (reversed completion, envelope cap) or a tail whose entries
+// are fatal/rejected, and the short-band pin below never crosses a
+// wave boundary, so a tail-wave fault that only shows with more than
+// one lane in the short wave -- a wave slice sized for one entry, a
+// tail index off by the wave width, entries assembled in completion
+// order within the tail -- passes every pin while corrupting exactly
+// this shape. Expected bytes derive from the scalar Find path per
+// query (its result plus the query field the batch adds), never from
+// the fixture's echo, and every job runs exactly once per distinct
+// query. Forcing more than one concurrent band is pinned by the
+// reversed-completion gate test; this test owns the multi-entry tail
+// byte contract against the one-thread references.
+func TestPinnedBatchMultiEntryTailWaveMatchesScalarFindBytes(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	var mu sync.Mutex
+	perQuery := make(map[string]int)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query json.RawMessage `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
+			t.Errorf("decode: %v", err)
+			mu.Unlock()
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var queryText string
+		if json.Unmarshal(body.Query, &queryText) != nil {
+			mu.Lock()
+			perQuery["<nonstring>"]++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"bad request: query must be a string"}`))
+			return
+		}
+		mu.Lock()
+		perQuery[queryText]++
+		mu.Unlock()
+		if queryText == "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"bad request: query must not be empty"}`))
+			return
+		}
+		quoted, _ := json.Marshal(queryText)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	const n = maxBatchFanOut + 4
+	queries := make([]string, n)
+	for i := range queries {
+		queries[i] = fmt.Sprintf("tailwave-%02d", i)
+	}
+	entries := make([]json.RawMessage, 0, n)
+	for _, q := range queries {
+		quoted, mErr := json.Marshal(q)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		single, mErr := engine.Find(context.Background(), json.RawMessage(`{"query":`+string(quoted)+`}`))
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		var result map[string]json.RawMessage
+		if mErr := json.Unmarshal(single, &result); mErr != nil {
+			t.Fatalf("scalar Find result for %q: %v", q, mErr)
+		}
+		if string(result["echo"]) != string(quoted) {
+			t.Fatalf("scalar reference for %q returned %s (fixture does not echo)", q, single)
+		}
+		result["query"] = quoted
+		entry, mErr := json.Marshal(result)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entries = append(entries, entry)
+	}
+	mu.Lock()
+	perQuery = make(map[string]int)
+	mu.Unlock()
+	want, mErr := json.Marshal(map[string]any{"results": entries})
+	if mErr != nil {
+		t.Fatal(mErr)
+	}
+	rawQueries, mErr := json.Marshal(queries)
+	if mErr != nil {
+		t.Fatal(mErr)
+	}
+	got, mErr := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	if mErr != nil {
+		t.Fatalf("%d-query multi-entry-tail batch: %v", n, mErr)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("%d-query multi-entry-tail batch bytes differ from scalar Find bytes:\n got %s\nwant %s", n, got, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(perQuery) != n {
+		t.Fatalf("distinct queries dispatched %d, want %d (every job exactly once): %v", len(perQuery), n, perQuery)
+	}
+	for _, q := range queries {
+		if perQuery[q] != 1 {
+			t.Fatalf("query %q dispatched %d times, want exactly once: %v", q, perQuery[q], perQuery)
+		}
+	}
+}
+
 // TestPinnedBatchShortBandsMatchScalarFindBytes pins the banded fan-out
-// when fewer rows than bands arrive (one to three queries, well under
+// when fewer rows than bands arrive (one to three queries -- well under
 // maxBatchFanOut): the multi-query pins above span a full wave plus a
 // short tail, and the one-entry tail of the reversed-completion pin
 // rides along a full first wave, so neither compares a batch whose
