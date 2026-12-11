@@ -3237,6 +3237,218 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
         assert result is not None, "mixed-sample similarity is None over the picked corpus"
         self.assertEqual(_float_bits([result]), _float_bits([expected]))
 
+    def test_average_similarity_width_tie_keeps_earliest_width_on_corpus(self):
+        """A width tie in the similarity sample keeps the earliest width.
+
+        ``_similarity_estimate`` keeps only blobs at the sample's
+        majority permutation count, and its docstring rule for a tie
+        is earliest-width-wins: ``max`` over the width counts in
+        insertion (checksum) order, so with two blobs at each width
+        the width seen first decides which pair is averaged.  The
+        mixed-sample pin above has a clear majority (every genuine
+        row at one width), so a tie-break fault -- widest-wins or
+        narrowest-wins (a ``max`` keyed on the length instead of
+        the count), or last-wins -- passes it while averaging the
+        wrong pair here.  Drive both orders: perm-100 pair
+        checksummed first must average at 100 lanes, perm-64 pair
+        first at 64, each as raw float64 bits against the exact
+        rational mean of that pair alone, with the sampled count
+        naming only the kept pair.  Non-vacuity: the two widths'
+        pair means must differ on this corpus pair (asserted), so
+        whichever width a fault keeps, its bits move.
+
+        The same entry point's ``sample_size`` guard rides along:
+        a bool, non-integer or sub-1 size must raise ``ValueError``
+        before any lane is read -- ``True`` would sample one row,
+        ``0``/negative would sample nothing (or, at the SQL
+        ``LIMIT``, everything), and a float/NaN would truncate or
+        compare false against every count.  Dropping the guard
+        passes every pin above, which all pass a valid size.
+
+        A clear-majority stale-first shape rides along beside the
+        tie: one perm-64 row checksummed ahead of the genuine
+        perm-100 rows, where a first-lane-width fault (keeping the
+        width of the first blob instead of the majority) would
+        keep the single stale row, answer ``(None, 1)``, and never
+        average the genuine pairs -- while the mixed pin above,
+        whose stale row checksums last, passes it verbatim.  The
+        genuine rows are the mixed pin's own stride pick, so the
+        expected mean is the exact rational mean over those rows
+        alone, and scoring the stale row is asserted to move it
+        (non-vacuity, as in the mixed pin).
+        """
+        from typing import Any, cast
+
+        from sqlmodel import Session, SQLModel, create_engine
+
+        from resembl.diagnostics import _similarity_estimate
+
+        files = _corpus_files()
+        _assert_corpus_pinned(self, files)
+        # First two picks of the mixed pin's stride family, kept
+        # positional (never keyed by name): the pair below is the
+        # first/middle corpus pair, so a corpus change that swaps
+        # which files these name is caught by the pin above, and
+        # the differing-means guard below refuses a pair whose two
+        # widths happen to agree.
+        picked = [files[0], files[37]]
+        self.assertEqual(len(picked), 2, "corpus pick shrank; width-tie shapes would change")
+        texts = [_read(name) for name in picked]
+        pair_blobs = {perm: _corpus_blobs(picked, num_perm=perm) for perm in (100, 64)}
+        all_blobs = pair_blobs[100] + pair_blobs[64]
+        self.assertEqual(
+            len(set(all_blobs)),
+            len(all_blobs),
+            "picked corpus blobs are not distinct; width-tie check would be vacuous",
+        )
+        expected_by_perm: dict[int, float] = {}
+        for perm, blobs in pair_blobs.items():
+            lane_struct = Struct(f">{perm}I")
+            lanes = [lane_struct.unpack_from(blob, 8) for blob in blobs]
+            count = sum(1 for a, b in zip(lanes[0], lanes[1], strict=True) if a == b)
+            expected_by_perm[perm] = float(Fraction(count, perm))
+        self.assertNotEqual(
+            _float_bits([expected_by_perm[100]]),
+            _float_bits([expected_by_perm[64]]),
+            "perm-100 and perm-64 pair means already agree on this corpus pair; "
+            "width-tie check would be vacuous",
+        )
+        # (earliest width, checksums in order, texts index per row):
+        # both orders, so widest-wins fails the 64-first shape and
+        # narrowest/last-wins fails the 100-first shape.
+        shapes = (
+            (100, ("0", "1", "2", "3")),
+            (64, ("0", "1", "2", "3")),
+        )
+        for earliest_perm, digits in shapes:
+            other_perm = 64 if earliest_perm == 100 else 100
+            ordered_blobs = [*pair_blobs[earliest_perm], *pair_blobs[other_perm]]
+            with self.subTest(earliest_perm=earliest_perm):
+                engine = create_engine("sqlite:///:memory:")
+                SQLModel.metadata.create_all(engine)
+                with Session(engine) as session:
+                    for index, (digit, blob) in enumerate(zip(digits, ordered_blobs, strict=True)):
+                        session.add(
+                            Snippet(
+                                checksum=digit * 64,
+                                names=json.dumps([picked[index % 2]]),
+                                code=texts[index % 2],
+                                minhash=blob,
+                                tags="[]",
+                                collection=None,
+                            )
+                        )
+                    session.commit()
+                    result, sampled = _similarity_estimate(session, sample_size=1000)
+                self.assertEqual(
+                    sampled,
+                    2,
+                    f"width tie at earliest perm {earliest_perm} kept {sampled} rows, "
+                    "not the earliest width's pair",
+                )
+                assert result is not None, "width-tie similarity is None over the picked corpus"
+                self.assertEqual(
+                    _float_bits([result]),
+                    _float_bits([expected_by_perm[earliest_perm]]),
+                    f"width tie kept the wrong width (earliest perm {earliest_perm}): "
+                    f"got {result!r}, want {expected_by_perm[earliest_perm]!r}",
+                )
+        # Clear-majority stale-first shape: the genuine perm-100
+        # stride pick (the mixed pin's own ``files[::20]``) behind
+        # one perm-64 row checksummed first.  Majority keeps the
+        # genuine width; a first-lane-width fault keeps the stale
+        # row alone and answers ``(None, 1)``.
+        genuine_picked = files[::20]
+        genuine_texts = [_read(name) for name in genuine_picked]
+        genuine_blobs = _corpus_blobs(genuine_picked, num_perm=100)
+        self.assertGreaterEqual(
+            len(genuine_blobs),
+            2,
+            "fewer than two genuine blobs; stale-first check would be vacuous",
+        )
+        genuine_lanes = [Struct(">100I").unpack_from(blob, 8) for blob in genuine_blobs]
+        genuine_counts = [
+            sum(1 for a, b in zip(genuine_lanes[i], genuine_lanes[j], strict=True) if a == b)
+            for i in range(len(genuine_lanes))
+            for j in range(i + 1, len(genuine_lanes))
+        ]
+        genuine_pairs = len(genuine_counts)
+        genuine_expected = float(Fraction(sum(genuine_counts), 100 * genuine_pairs))
+        self.assertTrue(
+            0.0 < genuine_expected < 1.0,
+            "genuine exact mean is not interior; stale-first check would be vacuous",
+        )
+        stale_first_blob = _corpus_blob(genuine_picked[0], num_perm=64)
+        stale_first_lanes = Struct(">64I").unpack_from(stale_first_blob, 8)
+        stale_first_counts = [
+            sum(1 for a, b in zip(row[:64], stale_first_lanes, strict=True) if a == b)
+            for row in genuine_lanes
+        ]
+        with_stale_first = float(
+            (
+                Fraction(sum(genuine_counts), 100)
+                + sum(Fraction(count, 64) for count in stale_first_counts)
+            )
+            / (genuine_pairs + len(genuine_lanes))
+        )
+        self.assertNotEqual(
+            _float_bits([with_stale_first]),
+            _float_bits([genuine_expected]),
+            "scoring the stale first lane would not move the mean; "
+            "stale-first check would be vacuous",
+        )
+        stale_engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(stale_engine)
+        with Session(stale_engine) as stale_session:
+            stale_session.add(
+                Snippet(
+                    checksum="0" * 64,
+                    names=json.dumps(["stale-first"]),
+                    code=genuine_texts[0],
+                    minhash=stale_first_blob,
+                    tags="[]",
+                    collection=None,
+                )
+            )
+            for index, (name, blob, text) in enumerate(
+                zip(genuine_picked, genuine_blobs, genuine_texts, strict=True)
+            ):
+                stale_session.add(
+                    Snippet(
+                        checksum=f"{index + 1:064d}",
+                        names=json.dumps([name]),
+                        code=text,
+                        minhash=blob,
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+            stale_session.commit()
+            stale_result, stale_sampled = _similarity_estimate(stale_session, sample_size=1000)
+        self.assertEqual(
+            stale_sampled,
+            len(genuine_blobs),
+            f"stale-first sample kept {stale_sampled} rows, not the genuine "
+            f"majority width ({len(genuine_blobs)} rows)",
+        )
+        assert stale_result is not None, "stale-first similarity is None over the picked corpus"
+        self.assertEqual(
+            _float_bits([stale_result]),
+            _float_bits([genuine_expected]),
+            "stale-first similarity diverged from the genuine-only exact mean",
+        )
+        # ``sample_size`` guard: each unusable size refuses verbatim
+        # on an empty session (no lane is read before the guard), so
+        # a dropped guard answers ``(None, 0)`` here instead of
+        # raising and fails.
+        empty_engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(empty_engine)
+        with Session(empty_engine) as session:
+            for bad_size in (True, False, 0, -1, 1.5, 2.0, float("nan"), float("inf"), "2", None):
+                with self.subTest(sample_size=bad_size):
+                    with self.assertRaisesRegex(ValueError, "sample_size must be at least 1"):
+                        _similarity_estimate(session, sample_size=cast("Any", bad_size))
+
     def test_raw_find_jaccards_match_scalar_bits_on_corpus(self):
         """Raw-token find lanes equal scalar bits on corpus fingerprints.
 
