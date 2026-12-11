@@ -164,10 +164,23 @@ func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 	// comparison against NaN is false, so the disjunction passed a
 	// NaN sum vacuously (a poisoned latency rendering as NaN would
 	// have passed this gate). `!(lo <= sum < hi)` is true for NaN.
-	lo := float64(clock.step) / float64(time.Second)
-	hi := 2 * lo
-	if !(sum >= lo && sum < hi) {
-		t.Fatalf("recorded latency %vs includes post-return drain cleanup, want handler-return capture (>=%s, <%s)", sum, clock.step, 2*clock.step)
+	// Bounds derived in integer nanoseconds, not float64(step)/
+	// float64(time.Second): that division rounds a sub-microsecond
+	// step (1ns -> 1e-9s, correctly rounded but lossy for larger
+	// steps above 2^53 ns) and, worse, disagrees with the shipped
+	// integer-ns render path (appendDurationSeconds truncates to
+	// microseconds). Comparing in ns keeps the gate exact at any
+	// step: lo/hi here are the same integer durations production
+	// sums, converted once via Duration.Seconds() only for the
+	// float snapshot lane, never as the bound itself.
+	loNs := int64(clock.step)
+	hiNs := 2 * loNs
+	sumNs := int64(sum * float64(time.Second))
+	// A NaN sum converts to MinInt64 in Go (implementation-defined
+	// float->int), which fails the containment below as intended;
+	// guard explicitly so the verdict reads as NaN, not a bound.
+	if math.IsNaN(sum) || sumNs < loNs || sumNs >= hiNs {
+		t.Fatalf("recorded latency %v (%dns) includes post-return drain cleanup, want handler-return capture (>=%s, <%s)", sum, sumNs, clock.step, 2*clock.step)
 	}
 	if n != 1 {
 		t.Fatalf("/healthz count %d, want 1", n)
@@ -264,12 +277,23 @@ func TestLatencyStillRecordsHandlerWork(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("/v1/find count %d, want 2 (recorded, not dropped)", n)
 	}
-	// Exact, in step units: two requests x one step each. Negated
-	// containment doubles as the NaN guard (every comparison against
-	// NaN is false, so a poisoned sum fails here too).
-	wantSum := 2 * float64(clock.step) / float64(time.Second)
-	if !(sum == wantSum) {
-		t.Fatalf("/v1/find sum %vs, want exactly %vs (2 requests x one step: work was recorded, not zeroed)", sum, 2*clock.step)
+	// Exact, in step units: two requests x one step each. Pin in
+	// integer nanoseconds, not a float equality: 2*float64(step)/
+	// float64(time.Second) rounds through binary float (a step
+	// whose ns exceeds 2^53, or any sub-microsecond step, loses
+	// the low ns bits the shipped integer-ns sum keeps), and float
+	// ``==`` then both misses a one-ns-short sum and passes a
+	// sum that is off by less than one float ulp at that magnitude.
+	// The snapshot lane is float seconds (elapsed.Seconds()); the
+	// shipped render lane is integer ns (sumsNs). Convert the
+	// float sum back to ns once and compare integers exactly:
+	// for the 5s step here both lanes are exact (5e9 < 2^53), so
+	// equality is a true integer equality, not an epsilon band.
+	// Negated form doubles as the NaN guard.
+	wantSumNs := int64(2 * clock.step)
+	sumNs := int64(sum * float64(time.Second))
+	if sumNs != wantSumNs {
+		t.Fatalf("/v1/find sum %vs (%dns), want exactly %vs (%dns) (2 requests x one step: work was recorded, not zeroed)", sum, sumNs, 2*clock.step, wantSumNs)
 	}
 	// One started read and one capture read per request, and no
 	// further reads in the record path: 4 ticks. An extra read here

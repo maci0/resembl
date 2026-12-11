@@ -549,6 +549,10 @@ class TestTimestampNow(unittest.TestCase):
         # and these two pin the division itself, not an epsilon band.
         self.assertEqual(avg_time_per_item(9.0, 3), 3.0)
         self.assertEqual(avg_time_per_item(1, 4), 0.25)
+        # The inexact case itself: 1/3 must not collapse to integer
+        # division (0) or a truncated decimal. Pin with a tight
+        # places=15 band around the exact double quotient.
+        self.assertAlmostEqual(avg_time_per_item(1, 3), 1.0 / 3, places=15)
         # -0.0 seconds is a real reading (a clock that has not moved):
         # ``-0.0 < 0`` is false, so it divides to -0.0. Pin the sign
         # bit: ``assertEqual`` alone cannot tell -0.0 from 0.0, and a
