@@ -274,8 +274,18 @@ def _stat_key(name: str, base: str | None = None) -> tuple[int, int]:
     return (stamp.st_size, stamp.st_mtime_ns)
 
 
-def _read(name: str) -> str:
+def _read(name: str, base: str | None = None) -> str:
     """Read one corpus file as the import path does, once per version.
+
+    *base* is the caller's ``_TEST_DATA`` snapshot (see
+    ``_test_data``); without one the read snapshots the directory
+    itself per attempt.  ``_corpus_blob`` passes its attempt's
+    snapshot so the text behind a stamp-keyed blob is read from the
+    directory the stamp was taken in: deriving it from a fresh
+    snapshot instead let a swap land between the stamp and the read,
+    storing (and, on a later hit whose live derivation sampled the
+    same swapped-in directory, confirming) the other directory's
+    fingerprint under this directory's stamp.
 
     The stamp is re-taken after the read and the entry stored only
     when it still matches, exactly as ``_token_count`` does: a rewrite
@@ -306,15 +316,16 @@ def _read(name: str) -> str:
         # One directory snapshot per attempt: the stamp, both reads and
         # every re-stat join paths against it, so a concurrent
         # ``_TEST_DATA`` swap cannot pair one directory's stamp with
-        # another's bytes mid-attempt.
-        base = _test_data()
-        stamp = _stat_key(name, base)
+        # another's bytes mid-attempt.  A caller-supplied *base* is
+        # that snapshot, kept verbatim across attempts.
+        attempt_base = _test_data() if base is None else base
+        stamp = _stat_key(name, attempt_base)
         with _CORPUS_LOCK:
             cached = _TEXTS.get(name)
             candidate = cached[1] if cached is not None and cached[0] == stamp else None
-        with open(os.path.join(base, name), encoding="utf-8") as handle:
+        with open(os.path.join(attempt_base, name), encoding="utf-8") as handle:
             live = handle.read()
-        if candidate is not None and live == candidate and _stat_key(name, base) == stamp:
+        if candidate is not None and live == candidate and _stat_key(name, attempt_base) == stamp:
             return candidate
         if candidate is not None:
             with _CORPUS_LOCK:
@@ -322,11 +333,11 @@ def _read(name: str) -> str:
                 if current is not None and current[0] == stamp and current[1] != live:
                     del _TEXTS[name]
             continue
-        if _stat_key(name, base) != stamp:
+        if _stat_key(name, attempt_base) != stamp:
             continue
-        with open(os.path.join(base, name), encoding="utf-8") as handle:
+        with open(os.path.join(attempt_base, name), encoding="utf-8") as handle:
             confirmed = handle.read()
-        if confirmed != live or _stat_key(name, base) != stamp:
+        if confirmed != live or _stat_key(name, attempt_base) != stamp:
             continue
         with _CORPUS_LOCK:
             _TEXTS[name] = (stamp, live)
@@ -354,23 +365,25 @@ def _corpus_blob(
     stable across the build; otherwise the build retries from a
     fresh stamp instead of answering under a mismatched stamp.
 
-    No ``_test_data() == base`` recheck guards either path: ``_read``
-    answers one directory snapshot's confirmed bytes per call, so a
-    blob built from its text is that snapshot's intact fingerprint
-    even when a concurrent swap has since moved ``_TEST_DATA`` --
-    and on a hit the live comparison against that same text is what
-    refuses a predecessor's blob.  Requiring the global to still
-    name ``base`` after the build instead made every attempt fail
-    under a churn of swaps (each retry re-snapshotted, checked,
-    and missed again), exhausting the bounded retries and raising
-    ``RuntimeError`` over bytes that never changed in either
-    directory, where the swap test's contract is an intact answer
-    from one directory or the loud failure of a file rewritten
-    throughout -- never a spurious failure of a stable file.  A
-    build whose ``_read`` snapshot lands in the other directory
-    than ``base`` stores under ``base``'s stamp key: the next hit
-    re-derives its live blob and evicts the mismatched entry, so
-    the transient key mismatch answers wrongly never.
+    Both derivations read through ``_read(name, base)``: the text
+    behind a stamp-keyed blob always comes from the directory the
+    stamp was taken in, whether the global has since swapped or
+    not.  Deriving it from a fresh ``_test_data()`` snapshot instead
+    let a swap land between the stamp and the read: the miss stored
+    the other directory's fingerprint under this directory's stamp,
+    and a hit whose live derivation sampled that same swapped-in
+    directory then confirmed and returned it to an attempt stamped
+    in the first directory -- evicting never, because the live
+    blob matched the poisoned entry.  No ``_test_data() == base``
+    recheck is needed on top: the stamp is re-taken in ``base``
+    after the build, and requiring the global to still name
+    ``base`` instead made every attempt fail under a churn of
+    swaps (each retry re-snapshotted, checked, and missed again),
+    exhausting the bounded retries and raising ``RuntimeError``
+    over bytes that never changed in either directory, where the
+    swap test's contract is an intact answer from the attempt's
+    own directory or the loud failure of a file rewritten
+    throughout -- never a spurious failure of a stable file.
     """
     for _attempt in range(3):
         base = _test_data()
@@ -380,7 +393,7 @@ def _corpus_blob(
             cached = _BLOBS.get(key)
         if cached is not None:
             live_blob = _blob_for_text(
-                _read(name), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
+                _read(name, base), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
             )
             if live_blob == cached and _stat_key(name, base) == stamp:
                 return cached
@@ -397,7 +410,7 @@ def _corpus_blob(
         # content key is a function of the text read here, so the
         # ``_BLOBS`` stamp check after the build is unchanged.
         blob = _blob_for_text(
-            _read(name), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
+            _read(name, base), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
         )
         if _stat_key(name, base) == stamp:
             with _CORPUS_LOCK:
@@ -1093,6 +1106,136 @@ class TestCorpusHelpersUnderConcurrency(unittest.TestCase):
                 stop.set()
                 thread.join(timeout=10)
                 self.assertFalse(thread.is_alive(), "flipper thread hung")
+                with _CORPUS_LOCK:
+                    _TEXTS.clear()
+                    _TEXTS.update(saved_texts)
+                    _BLOBS.clear()
+                    _BLOBS.update(saved_blobs)
+                    _TEST_DATA = saved_data
+
+    def test_blob_answers_its_own_snapshot_under_swap(self):
+        """A blob attempt stamped in A never answers (or stores) B's blob.
+
+        Thread A stamps the file in directory A and stalls before
+        deriving its blob; the main thread then swaps ``_TEST_DATA``
+        to B and releases it.  Deriving the blob from a fresh
+        directory snapshot (instead of the attempt's own) stored
+        B's fingerprint under A's stamp -- and a second A-stamped
+        attempt, stalled the same way over a B global, confirmed
+        that entry against a live blob derived from B and returned
+        it without evicting, pairing one directory's stamp with
+        the other's fingerprint for every later A caller.  Both
+        attempts must answer A's blob here, and A's stamp key must
+        hold A's blob afterwards.  Events order the interleaving;
+        no sleep-based timing.
+        """
+        global _TEST_DATA
+        text_a = "A" * 100 + "\n"
+        text_b = "B" * 170 + "\n"
+        with tempfile.TemporaryDirectory() as dir_a, tempfile.TemporaryDirectory() as dir_b:
+            for directory, text in ((dir_a, text_a), (dir_b, text_b)):
+                with open(os.path.join(directory, "1000XXXX.asm"), "w", encoding="utf-8") as handle:
+                    handle.write(text)
+            blob_a = _blob_for_text(text_a)
+            blob_b = _blob_for_text(text_b)
+            with _CORPUS_LOCK:
+                saved_data = _TEST_DATA
+                saved_texts = dict(_TEXTS)
+                saved_blobs = dict(_BLOBS)
+                _TEST_DATA = dir_a
+                _TEXTS.clear()
+                _BLOBS.clear()
+            real_stat_key = _stat_key
+            gates: dict[str, tuple[threading.Event, threading.Event]] = {
+                "miss": (threading.Event(), threading.Event()),
+                "hit": (threading.Event(), threading.Event()),
+            }
+            stalled: set[str] = set()
+            stalled_lock = threading.Lock()
+
+            def gated_stat_key(name: str, base: str | None = None) -> tuple[int, int]:
+                stamp = real_stat_key(name, base)
+                tag = threading.current_thread().name
+                if tag in gates and base == dir_a:
+                    with stalled_lock:
+                        first = tag not in stalled
+                        stalled.add(tag)
+                    if first:
+                        entered, release = gates[tag]
+                        entered.set()
+                        release.wait(timeout=10)
+                return stamp
+
+            results: dict[str, bytes] = {}
+
+            def run_blob(tag: str) -> None:
+                results[tag] = _corpus_blob("1000XXXX.asm")
+
+            threads = {
+                tag: threading.Thread(target=run_blob, args=(tag,), name=tag) for tag in gates
+            }
+            # The gated stat is installed by direct assignment below
+            # (restored in the finally): ``_corpus_blob`` resolves
+            # ``_stat_key`` through the module globals, so patching
+            # the module attribute is the seam.
+            module_globals = globals()
+            saved_stat_key = module_globals["_stat_key"]
+            module_globals["_stat_key"] = gated_stat_key
+            try:
+                # Miss attempt: stamps in A, derives after the swap.
+                threads["miss"].start()
+                self.assertTrue(
+                    gates["miss"][0].wait(timeout=10), "miss attempt never stamped in A"
+                )
+                with _CORPUS_LOCK:
+                    _TEST_DATA = dir_b
+                gates["miss"][1].set()
+                threads["miss"].join(timeout=10)
+                self.assertFalse(threads["miss"].is_alive(), "miss attempt hung")
+                self.assertEqual(
+                    results.get("miss"),
+                    blob_a,
+                    "A-stamped miss answered with the swapped-in directory's blob",
+                )
+                stamp_a = real_stat_key("1000XXXX.asm", dir_a)
+                key_a = ("1000XXXX.asm", stamp_a, True, 3, 128)
+                with _CORPUS_LOCK:
+                    self.assertEqual(
+                        _BLOBS.get(key_a),
+                        blob_a,
+                        "A's stamp key stored the swapped-in directory's blob",
+                    )
+                # Hit attempt: stamps in A again (global restored),
+                # confirms after the swap back to B.
+                with _CORPUS_LOCK:
+                    _TEST_DATA = dir_a
+                threads["hit"].start()
+                self.assertTrue(gates["hit"][0].wait(timeout=10), "hit attempt never stamped in A")
+                with _CORPUS_LOCK:
+                    _TEST_DATA = dir_b
+                gates["hit"][1].set()
+                threads["hit"].join(timeout=10)
+                self.assertFalse(threads["hit"].is_alive(), "hit attempt hung")
+                self.assertEqual(
+                    results.get("hit"),
+                    blob_a,
+                    "A-stamped hit confirmed and returned the swapped-in blob",
+                )
+                with _CORPUS_LOCK:
+                    _TEST_DATA = dir_a
+                self.assertEqual(
+                    _corpus_blob("1000XXXX.asm"),
+                    blob_a,
+                    "A caller after the swap window answered from B's entry",
+                )
+                self.assertNotEqual(results.get("hit"), blob_b)
+            finally:
+                for _entered, release in gates.values():
+                    release.set()
+                for thread in threads.values():
+                    if thread.ident is not None:
+                        thread.join(timeout=10)
+                module_globals["_stat_key"] = saved_stat_key
                 with _CORPUS_LOCK:
                     _TEXTS.clear()
                     _TEXTS.update(saved_texts)
