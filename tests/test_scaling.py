@@ -720,6 +720,76 @@ class TestBatchConsistency(BaseScalingTest):
                     f"chunk_size={chunk_size}: tied batch lanes diverged from scalar bits",
                 )
 
+    def test_jaccard_batch_refuses_malformed_lanes_like_scalar(self):
+        """Batch refusals match scalar ``(type, message)`` verbatim, any chunk.
+
+        The numpy lanes validate length/header before the strided
+        reshape and hand a non-packed (legacy/pickle) lane -- or a
+        non-packed query -- to the scalar path for the whole list.
+        A sole-lane malformed blob, one in a later chunk
+        (``chunk_size=2``), and a malformed query must all raise the
+        scalar ``ValueError`` verbatim: a bare reshape error, a
+        scored prefix from an earlier chunk, or a silently scored
+        spare lane would ship a wrong/cryptic verdict while the
+        well-formed bit pins above stay green.  Genuine lanes beside
+        each refusal stay bit-exact (0.25 needs no ``-0.0`` reading).
+        """
+        from resembl.scoring import minhash_jaccard_batch
+
+        def packed(values):
+            count = len(values)
+            return b"RMLH" + struct.pack(">I", count) + struct.Struct(f">{count}I").pack(*values)
+
+        def refusal_message(run):
+            try:
+                run()
+            except ValueError as exc:
+                return (type(exc).__name__, str(exc))
+            self.fail("malformed lane was scored instead of refused")
+            raise AssertionError("unreachable")  # pylint: disable=unreachable
+
+        query = packed([10, 20, 30, 40])
+        genuine = packed([10, 99, 99, 99])
+        malformed = (
+            genuine + b"XX",  # long: valid header, trailing bytes
+            genuine[:-4],  # short: truncated payload
+            packed([10, 20, 30]),  # wrong permutation count
+            b"not-packed",  # legacy/non-packed: scalar fallback
+        )
+        for bad in malformed:
+            with self.subTest(bad=bad[:12]):
+                want = refusal_message(lambda bad=bad: minhash_jaccard(query, bad))
+                self.assertEqual(
+                    refusal_message(lambda bad=bad: minhash_jaccard_batch(query, [bad])),
+                    want,
+                )
+                # Later chunk: chunk 1 scores genuine lanes, chunk 2
+                # holds the malformed lane; no partial prefix ships.
+                self.assertEqual(
+                    refusal_message(
+                        lambda bad=bad: minhash_jaccard_batch(
+                            query, [genuine, genuine, bad, genuine], chunk_size=2
+                        )
+                    ),
+                    want,
+                )
+                # Malformed query: swapped counts read as (bad vs query)
+                # in the scalar message, so compare against that call.
+                want_query = refusal_message(lambda bad=bad: minhash_jaccard(bad, genuine))
+                self.assertEqual(
+                    refusal_message(lambda bad=bad: minhash_jaccard_batch(bad, [genuine])),
+                    want_query,
+                )
+                self.assertEqual(minhash_jaccard_batch(query, [genuine]), [0.25])
+        self.assertEqual(minhash_jaccard_batch(query, []), [])
+        # Chunk-size refusal is part of the batch contract: a bool
+        # reads as 1 and a float would leak a bare TypeError from
+        # range unless refused with this ValueError before any lane runs.
+        for bad_size in (0, -1, True, 2.5):
+            with self.subTest(chunk_size=bad_size):
+                with self.assertRaisesRegex(ValueError, "chunk_size must be at least 1"):
+                    minhash_jaccard_batch(query, [genuine], chunk_size=bad_size)
+
     def test_batch_matches_single_consistency(self):
         codes = [
             "push ebx; mov eax, dword [esp+0x10]; pop ebx; ret",
