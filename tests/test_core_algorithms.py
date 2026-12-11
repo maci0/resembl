@@ -614,10 +614,13 @@ class TestSnippetLex(unittest.TestCase):
 
     def test_empty_code_has_no_lexed_form(self):
         """Blank and whitespace-only code has nothing to fingerprint."""
+        judged = 0
         for code in ("", "   ", "\n\t\n"):
+            judged += 1
             with self.subTest(code=code):
                 self.assertIsNone(snippet_lex(code))
                 self.assertIsNone(snippet_prepare("name", code, 3))
+        self.assertEqual(judged, 3, f"judged {judged} blank inputs, want 3 (table truncated?)")
 
     def test_bom_only_code_has_no_lexed_form(self):
         """A leading BOM is not part of the code, so BOM-only code is empty.
@@ -626,10 +629,13 @@ class TestSnippetLex(unittest.TestCase):
         only a BOM (and padding) is blank code and must have no lexed
         form, not a stored snippet with empty code.
         """
+        judged = 0
         for code in ("\ufeff", "\ufeff   ", "\ufeff\n"):
+            judged += 1
             with self.subTest(code=code):
                 self.assertIsNone(snippet_lex(code))
                 self.assertIsNone(snippet_prepare("name", code, 3))
+        self.assertEqual(judged, 3, f"judged {judged} BOM inputs, want 3 (table truncated?)")
 
     def test_prepare_agrees_with_standalone_fingerprint(self):
         """The batch-import path must fingerprint what ``code_create_minhash`` does."""
@@ -801,7 +807,9 @@ class TestBatchJaccardBitParity(unittest.TestCase):
             return [struct.pack(">d", value) for value in values]
 
         rng = random.Random(4096)
+        judged_widths = 0
         for num_perm in (2, 8, 16, 128, 4096):
+            judged_widths += 1
             with self.subTest(num_perm=num_perm):
                 query_values = [rng.randrange(1 << 32) for _ in range(num_perm)]
                 query = pack(query_values)
@@ -835,6 +843,10 @@ class TestBatchJaccardBitParity(unittest.TestCase):
                         want.digest().tolist(),
                         f"num_perm={num_perm} lane={lane}: batch digest diverged from scalar",
                     )
+        # An emptied width table would judge no width and pass.
+        self.assertEqual(
+            judged_widths, 5, f"judged {judged_widths} widths, want 5 (table truncated?)"
+        )
 
         # Scalar fallback: a non-packed candidate (legacy pickle bytes)
         # raises the scalar error, whether alone or after a packed lane.

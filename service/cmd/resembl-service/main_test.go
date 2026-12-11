@@ -515,7 +515,7 @@ func TestVersionFlagGrammarForms(t *testing.T) {
 	// The plain binary is the shared build: this test judged the
 	// same bytes the shipped-level and plain-mode sides already built.
 	bin := plainServiceBin(t)
-	// Probe both grammar tables concurrently (one process per case,
+	// Probe the grammar cases concurrently (one process per case,
 	// independent args over the shared read-only binary) as the two
 	// version tests above fan out their probes: ten sequential
 	// spawn+exec pairs paid serially for no added coverage. Failures
@@ -551,6 +551,13 @@ func TestVersionFlagGrammarForms(t *testing.T) {
 		{"-version -listen 127.0.0.1:9", []string{"-version", "-listen", "127.0.0.1:9"}, true, true, "optimized (shipped mode", "flag provided but not defined"},
 		{"-version=false -listen 127.0.0.1:9 (mixed)", []string{"-version=false", "-listen", "127.0.0.1:9"}, false, false, "-resource is required", "flag provided but not defined"},
 		{"-version=banana -listen 127.0.0.1:9", []string{"-version=banana", "-listen", "127.0.0.1:9"}, false, false, "", "optimized (shipped mode"},
+	}
+	// Vacuity guard: a truncated table would judge fewer cases and
+	// pass having judged no grammar form, letting a figure timed
+	// with an unprobed spelling carry no verdict. Pin the table
+	// against the cases named above, as the sibling tables do.
+	if len(cases) != 10 {
+		t.Fatalf("judged %d grammar-form cases, want 10 (table truncated?)", len(cases))
 	}
 	var probeMu sync.Mutex
 	probeErrs := make(map[string]error, len(cases))

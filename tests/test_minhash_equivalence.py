@@ -311,13 +311,16 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
         """
         from datasketch.lsh import _optimal_param
 
+        judged = 0
         for threshold in (0.0, 0.01, 0.99, 1.0):
             for num_perm in (1, 2, 3, 16, 127, 128, 256):
+                judged += 1
                 with self.subTest(threshold=threshold, num_perm=num_perm):
                     self.assertEqual(
                         optimal_param(threshold, num_perm, 0.5, 0.5),
                         _optimal_param(threshold, num_perm, 0.5, 0.5),
                     )
+        self.assertEqual(judged, 28, f"judged {judged} edge cases, want 28 (table truncated?)")
 
     def test_update_batch_multipass_matches_scalar_update(self):
         """Batched folds spanning _BATCH_PASS passes equal repeated update.
@@ -329,7 +332,9 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
         """
         from resembl.minhash import _BATCH_PASS
 
+        judged = 0
         for count in (_BATCH_PASS - 1, _BATCH_PASS, _BATCH_PASS + 1, 2 * _BATCH_PASS + 3):
+            judged += 1
             items = [f"tok{i}".encode() for i in range(count)]
             single = MinHash(num_perm=64)
             batched = MinHash(num_perm=64)
@@ -339,6 +344,7 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
             np.testing.assert_array_equal(
                 single.digest(), batched.digest(), err_msg=f"count={count}"
             )
+        self.assertEqual(judged, 4, f"judged {judged} pass counts, want 4 (table truncated?)")
 
 
 class TestJaccardMatchesDatasketch(unittest.TestCase):
@@ -560,9 +566,11 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
     def test_grid_parity(self):
         from datasketch.lsh import _optimal_param
 
+        judged = 0
         for threshold in (0.05, 0.25, 0.5, 0.65, 0.8, 0.95):
             for num_perm in (16, 64, 128):
                 for w_fp, w_fn in ((0.5, 0.5), (0.2, 0.8)):
+                    judged += 1
                     expected = _optimal_param(threshold, num_perm, w_fp, w_fn)
                     actual = optimal_param(threshold, num_perm, w_fp, w_fn)
                     self.assertEqual(
@@ -571,6 +579,7 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
                         f"(b, r) diverged at threshold={threshold} num_perm={num_perm} "
                         f"weights=({w_fp}, {w_fn}): {actual} != {expected}",
                     )
+        self.assertEqual(judged, 36, f"judged {judged} grid cases, want 36 (table truncated?)")
 
     def test_production_threshold_banding(self):
         """The default configuration keeps datasketch's (25, 5) banding."""
@@ -684,16 +693,21 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
 
     def test_rejects_non_finite_and_out_of_range_inputs(self):
         """NaN/inf thresholds or weights raise instead of returning (1, 1)."""
+        judged = 0
         for threshold in (float("nan"), float("inf"), -0.1, 1.1):
+            judged += 1
             with self.assertRaises(ValueError):
                 optimal_param(threshold, 128, 0.5, 0.5)
         for weight in (float("nan"), float("inf"), -0.5):
+            judged += 1
             with self.assertRaises(ValueError):
                 optimal_param(0.5, 128, weight, 0.5)
             with self.assertRaises(ValueError):
                 optimal_param(0.5, 128, 0.5, weight)
+        judged += 1
         with self.assertRaises(ValueError):
             optimal_param(0.5, 0, 0.5, 0.5)
+        self.assertEqual(judged, 8, f"judged {judged} invalid cases, want 8 (table truncated?)")
 
     def test_rejects_bool_non_number_and_huge_int_inputs(self):
         """Bool/non-number/huge-int inputs raise ValueError, not silent 1.0/1.
@@ -703,6 +717,7 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
         ``OverflowError`` from ``math.isfinite`` where callers probing with
         ``except ValueError`` expected the documented refusal.
         """
+        judged = 0
         for args in (
             (True, 128, 0.5, 0.5),
             (0.5, True, 0.5, 0.5),
@@ -714,8 +729,10 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
             (0.5, 128, 10**400, 0.5),
             (0.5, 128, 0.5, 10**400),
         ):
+            judged += 1
             with self.subTest(args=args), self.assertRaises(ValueError):
                 cast("Any", optimal_param)(*args)
+        self.assertEqual(judged, 9, f"judged {judged} invalid cases, want 9 (table truncated?)")
 
     def test_rejects_num_perm_above_product_cap(self):
         """A permutation count above ``scoring.MAX_NUM_PERM`` is refused.

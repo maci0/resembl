@@ -754,12 +754,15 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         # truncation/round-trip would silently accept 2.0 (and a float
         # ``range`` step would leak ``TypeError`` for NaN/Inf instead
         # of the documented ``ValueError``).
+        judged = 0
         for chunk_size in (0, -1, True, False, 1.5, 2.0, float("nan"), float("inf"), "2", None):
+            judged += 1
             with self.subTest(chunk_size=chunk_size):
                 with self.assertRaises(ValueError):
                     minhash_jaccard_batch(query, blobs, chunk_size=cast("Any", chunk_size))
                 with self.assertRaises(ValueError):
                     minhash_jaccard_batch(query, [], chunk_size=cast("Any", chunk_size))
+        self.assertEqual(judged, 10, f"judged {judged} chunk sizes, want 10 (table truncated?)")
 
     @given(seed=st.integers(min_value=0, max_value=2**32 - 1))
     @settings(max_examples=10, deadline=None)
@@ -838,7 +841,9 @@ class TestPropertyJaccardBatch(unittest.TestCase):
             b"RMLH" + _struct.pack(">I", 1) + _struct.pack(">I", 10),  # below floor
             b"RMLH" + _struct.pack(">I", 4097) + b"x" * 8,  # above cap
         )
+        judged = 0
         for blob in malformed:
+            judged += 1
             with self.subTest(blob=blob[:12]):
                 want = refusal(lambda blob=blob: minhash_jaccard(query, blob))
                 self.assertEqual(
@@ -861,6 +866,7 @@ class TestPropertyJaccardBatch(unittest.TestCase):
                     want,
                 )
                 self.assertEqual(minhash_jaccard_batch(query, [genuine]), [0.25])
+        self.assertEqual(judged, 7, f"judged {judged} malformed blobs, want 7 (table truncated?)")
 
     def test_non_packed_blob_raises_value_error_everywhere(self) -> None:
         """A blob in any non-packed format is rejected, never deserialized.

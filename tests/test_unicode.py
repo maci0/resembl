@@ -115,9 +115,12 @@ class TestNormalizeUnicode(unittest.TestCase):
         silently become its ASCII equivalent.  Spelled as escapes so the
         intent survives an editor that normalizes the literals.
         """
+        judged = 0
         for text in ("\uff12", "\u00b9\u00b2", "\u216b"):
+            judged += 1
             self.assertEqual(normalize_unicode(text), text)
             self.assertNotEqual(unicodedata.normalize("NFKC", text), text)
+        self.assertEqual(judged, 3, f"judged {judged} texts, want 3 (table truncated?)")
 
 
 class TestChecksumIdentity(unittest.TestCase):
