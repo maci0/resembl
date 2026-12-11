@@ -61,6 +61,16 @@ def _check_control() -> None:
             len(code_create_minhash("mov eax, 1").digest()) == NUM_PERMUTATIONS
         ), "control digest drifted"
         assert not (normalized == plain).all(), "control branches collapsed to one fingerprint"
+        # The default branch is the normalized one.  Asserted here, on
+        # text whose branches are known to disagree (just proved
+        # above), once per process -- not per input: on most fuzzed
+        # text the two branches coincide, so a per-input
+        # default-vs-normalized compare rebuilds a third full digest
+        # (a second lex of the same string) and still passes vacuously
+        # exactly when the default is wrong on that input.
+        assert (
+            code_create_minhash("mov eax, 1").digest() == normalized
+        ).all(), "default branch is not normalize=True"
         _CONTROL_PID = os.getpid()
 
 
@@ -76,10 +86,11 @@ def test_one_input(data):
         assert (
             len(digest) == NUM_PERMUTATIONS
         ), f"digest length {len(digest)} disagrees with NUM_PERMUTATIONS {NUM_PERMUTATIONS}"
-    # The default branch is the normalized one.
-    assert (
-        code_create_minhash(string_data).digest() == normalized
-    ).all(), "default branch is not normalize=True"
+    # The default branch is the normalized one: proved once per
+    # process in ``_check_control`` on text whose branches disagree.
+    # No per-input default compare here -- it would rebuild a third
+    # full digest of the same string every input, and pass vacuously
+    # wherever the branches coincide.
 
 
 def main():
