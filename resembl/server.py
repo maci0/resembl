@@ -1222,7 +1222,17 @@ def _score_payload(body: dict, params: ResemblConfig) -> dict:
             scores.append(None)
             continue
         levenshtein = float(fuzz.ratio(source, candidate))
-        scores.append(min(100.0, max(0.0, (jaccard * 100 * weight) + (levenshtein * (1 - weight)))))
+        # The endpoint snap mirrors ``score_hybrid`` (perfect match
+        # exactly 100, zero match exactly 0); without it a perfect
+        # match at a weight like 0.00011 ships 99.99999999999999.
+        if jaccard == 1 and levenshtein == 100:
+            scores.append(100.0)
+        elif jaccard == 0 and levenshtein == 0:
+            scores.append(0.0)
+        else:
+            scores.append(
+                min(100.0, max(0.0, (jaccard * 100 * weight) + (levenshtein * (1 - weight))))
+            )
     return {"scores": scores, "scheme": _scheme_payload(request)}
 
 

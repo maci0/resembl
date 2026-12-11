@@ -394,9 +394,25 @@ def optimal_param(
     # (threshold, num_perm) pair.
     fp_terms = match_prob * fp_weights[:, None]
     fn_terms = miss_prob * fn_weights[:, None]
+    # Normalize the weights by their maximum before scaling the sums:
+    # ``fsum * weight`` at a subnormal weight (5e-324) underflows every
+    # candidate's error to 0.0, so the argmin below returned the first
+    # candidate ``(1, 1)`` for what is really an equal-weight search
+    # (and for a single-sided subnormal search).  Dividing both weights
+    # by the larger one is scale-invariant -- the winner depends only on
+    # their ratio -- and keeps the scaled sums in normal float range.
+    # Both weights zero stays zero: every error ties at 0.0 and the
+    # first candidate wins, as documented.
+    weight_scale = max(float(false_positive_weight), float(false_negative_weight))
+    if weight_scale > 0.0:
+        fp_weight = float(false_positive_weight) / weight_scale
+        fn_weight = float(false_negative_weight) / weight_scale
+    else:
+        fp_weight = 0.0
+        fn_weight = 0.0
     errors = [
-        math.fsum(fp_terms[:, j].tolist()) * false_positive_weight
-        + math.fsum(fn_terms[:, j].tolist()) * false_negative_weight
+        math.fsum(fp_terms[:, j].tolist()) * fp_weight
+        + math.fsum(fn_terms[:, j].tolist()) * fn_weight
         for j in range(fp_terms.shape[1])
     ]
     best = 0

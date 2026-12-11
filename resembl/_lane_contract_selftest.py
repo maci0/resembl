@@ -923,6 +923,13 @@ def test_optimal_param_lanes_match_scalar_fsum_reference() -> None:
     assert optimal_param(0.1406009, 128, 0.5, 0.5) == (58, 2)
     # Exact tie (both weights zero): the first candidate wins.
     assert optimal_param(0.5, 128, 0.0, 0.0) == (1, 1)
+    # Scale invariance at the float extremes: equal subnormal weights
+    # are the equal-weight search (``fsum * 5e-324`` underflowed every
+    # error to 0.0 and returned ``(1, 1)``), and a single-sided
+    # subnormal weight is that side's one-sided search.
+    assert optimal_param(0.5, 128, 5e-324, 5e-324) == optimal_param(0.5, 128, 0.5, 0.5)
+    assert optimal_param(0.5, 128, 0.0, 5e-324) == optimal_param(0.5, 128, 0.0, 1.0)
+    assert optimal_param(0.5, 128, 5e-324, 0.0) == optimal_param(0.5, 128, 1.0, 0.0)
     # Non-vacuity: swapping FP/FN weights moves this winner, so a
     # weight swap in the lane form cannot hide behind this fixture.
     assert scalar_best(0.37, 32, 0.9, 0.1) != scalar_best(
@@ -1744,6 +1751,22 @@ def test_hybrid_score_endpoints_snap_exactly() -> None:
     ), "signed-zero inputs must not ship a -0.0 score"
     assert score_hybrid(0.9, 20.0) == 48.0, "genuine interior score must stay exact"
     assert score_hybrid(0.6, 80.0, 0.5) == 70.0, "genuine interior score must stay exact"
+    # The ``/score`` lane inlined the same weighted sum without the
+    # snap: an identical candidate at weight 0.00011 shipped
+    # 99.99999999999999 beside ``snippet_compare``'s exact 100.0 for
+    # the same pair.  Drive the real payload entry point so a lane
+    # that drops the snap again fails from a wheel.
+    from resembl.config import ResemblConfig
+    from resembl.server import _score_payload
+
+    text = "mov eax, ebx\nret\n"
+    payload = _score_payload(
+        {"source": text, "candidates": [text], "jaccard_weight": 0.00011},
+        ResemblConfig(),
+    )
+    assert payload["scores"] == [
+        100.0
+    ], f"/score perfect match must snap to exactly 100.0, got {payload['scores']!r}"
 
 
 def test_content_length_parse_refuses_only_unusable_lengths() -> None:
