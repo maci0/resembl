@@ -58,6 +58,9 @@ with atheris.instrument_imports():
 #: one, a short one, a non-hex one, and the empty string.
 _DIGEST_SPELLINGS = ("real", "wrong", "short", "nonhex", "empty")
 
+#: The interpreter digest, computed once per process (see ``_real_digests``).
+_INTERPRETER_DIGEST: str | None = None
+
 
 def _real_digests(tmp: str) -> dict[str, str]:
     """Return digests for the interpreter and a scratch module file."""
@@ -67,8 +70,16 @@ def _real_digests(tmp: str) -> dict[str, str]:
     module = os.path.join(tmp, "module.py")
     with open(module, "w", encoding="utf-8") as fh:
         fh.write("value = 1\n")
-    files = [str(Path(_sys.executable).resolve()), str(Path(module).resolve())]
-    return {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in files}
+    interpreter = str(Path(_sys.executable).resolve())
+    # Hashing the interpreter (~34 MB) per input dominated every run;
+    # its digest cannot change within a process, so compute it once.
+    global _INTERPRETER_DIGEST  # pylint: disable=global-statement
+    if _INTERPRETER_DIGEST is None:
+        _INTERPRETER_DIGEST = hashlib.sha256(Path(interpreter).read_bytes()).hexdigest()
+    files = {interpreter: _INTERPRETER_DIGEST}
+    module_path = str(Path(module).resolve())
+    files[module_path] = hashlib.sha256(Path(module_path).read_bytes()).hexdigest()
+    return files
 
 
 def _build_document(fdp: atheris.FuzzedDataProvider, digests: dict[str, str]) -> bytes:

@@ -54,8 +54,13 @@ _CONTROL = minhash_pack(code_create_minhash("mov eax, 1\nret"))
 #: values that make the length check disagree with the header, and the
 #: counts real configurations use.  Drawn from uniformly, a 4-byte count is
 #: accepted only in 4094 of 2**32 possibilities, so the accepted path would
-#: never be reached.
-_INTERESTING_COUNTS = (0, 1, 2, 3, 4, 8, 16, 64, 127, 128, 129, 1024, 4095, 4096, 4097, 1 << 20)
+#: never be reached.  The oversized count is kept off the payload path
+#: (see ``_build_candidate``): materializing its 4 MiB payload per input
+#: spent the run on bytes the header check rejects unread.
+_INTERESTING_COUNTS = (0, 1, 2, 3, 4, 8, 16, 64, 127, 128, 129, 1024, 4095, 4096, 4097)
+
+#: A count far past ``MAX_NUM_PERM``: only its header is ever built.
+_OVERSIZED_COUNT = 1 << 20
 
 
 def _payload(fdp: atheris.FuzzedDataProvider, length: int) -> bytes:
@@ -77,6 +82,15 @@ def _build_candidate(fdp: atheris.FuzzedDataProvider) -> bytes:
     if mode == 1:
         # No magic: a payload-only blob, which must be refused by header.
         return fdp.ConsumeBytes(fdp.remaining_bytes())
+    if fdp.ConsumeBool():
+        # An oversized count with a short payload: the header is
+        # refused before the length is compared, so no matching
+        # payload is ever materialized.
+        return (
+            MINHASH_MAGIC
+            + struct.pack(">I", _OVERSIZED_COUNT)
+            + fdp.ConsumeBytes(fdp.ConsumeIntInRange(0, 32))
+        )
     num_perm = _INTERESTING_COUNTS[fdp.ConsumeIntInRange(0, len(_INTERESTING_COUNTS) - 1)]
     payload = _payload(fdp, 4 * num_perm)
     if mode == 2:

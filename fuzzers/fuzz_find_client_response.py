@@ -261,19 +261,14 @@ def _test_config_file(fdp: atheris.FuzzedDataProvider) -> None:
             fh.write(data)
         with mock.patch.object(find_client_module, "config_path_get", return_value=path):
             config = _load_config()
+            # The same file read twice yields the same table, compared
+            # through JSON below so a NaN the TOML decoder produced
+            # (nan != nan) does not read as a changed file.
+            again = _load_config()
     assert isinstance(config, dict), f"config is not a dict: {config!r}"
     for key, value in config.items():
         assert isinstance(key, str), f"non-string key: {key!r}"
         assert not isinstance(value, (bytes, bytearray)), f"bytes value: {value!r}"
-    # The same file read twice yields the same table, compared through
-    # JSON so a NaN the TOML decoder produced (nan != nan) does not
-    # read as a changed file.
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "config.toml")
-        with open(path, "wb") as fh:
-            fh.write(data)
-        with mock.patch.object(find_client_module, "config_path_get", return_value=path):
-            again = _load_config()
     assert json.dumps(again, sort_keys=True) == json.dumps(
         config, sort_keys=True
     ), "config read is not deterministic"

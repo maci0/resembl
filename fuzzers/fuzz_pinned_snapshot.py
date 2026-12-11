@@ -44,16 +44,12 @@ the documented snapshot shape, not from captured traffic.
 import hashlib
 import json
 import math
-import os
 import random
 import sys
-import tempfile
 
 import atheris
 
 with atheris.instrument_imports():
-    from sqlmodel import SQLModel, create_engine
-
     import resembl.models  # noqa: F401
     from resembl.pinned_snapshot import _snapshot_value, index_digest
 
@@ -133,81 +129,61 @@ def _build_rows(fdp: atheris.FuzzedDataProvider) -> list[tuple]:
     return rows
 
 
-def _engine_for(tmp: str, rows: list[tuple]):
-    """Write *rows* into a real SQLite snippet table and return its engine."""
-    os.makedirs(tmp, exist_ok=True)
-    engine = create_engine(f"sqlite:///{tmp}/index.db")
-    SQLModel.metadata.create_all(engine)
-    with engine.begin() as connection:
+def _rows_digest(rows: list[tuple]) -> str:
+    """Return ``index_digest`` over a database holding exactly *rows*.
+
+    One shared in-memory connection (see ``_connection``) holds the
+    real schema; each call replaces the snippet rows, the only table
+    this harness varies, so a run spends its time hashing values
+    instead of creating file databases and DDL per input.
+    """
+    connection = _connection()
+    connection.exec_driver_sql("DELETE FROM snippet")
+    for row in rows:
         connection.exec_driver_sql(
-            "CREATE TABLE IF NOT EXISTS snippet (checksum TEXT, names TEXT, code TEXT, "
-            "minhash BLOB, tags TEXT, collection TEXT)"
+            "INSERT INTO snippet (checksum,names,code,minhash,tags,collection) "
+            "VALUES (?,?,?,?,?,?)",
+            tuple(row),
         )
-        for row in rows:
-            connection.exec_driver_sql(
-                "INSERT INTO snippet (checksum,names,code,minhash,tags,collection) "
-                "VALUES (?,?,?,?,?,?)",
-                tuple(row),
-            )
-    return engine
+    return index_digest(connection)
 
 
-def _digest_from(engine) -> str:
-    """Return ``index_digest`` over a fresh connection of *engine*."""
-    with engine.begin() as connection:
-        return index_digest(connection)
-
-
-def _check_rows(rows: list[tuple], tmp: str) -> None:
+def _check_rows(rows: list[tuple]) -> None:
     """Drive ``index_digest`` over *rows* and assert its contract."""
-    engine = _engine_for(tmp, rows)
     try:
+        digest = _rows_digest(rows)
+    except ValueError:
+        return
+    assert len(digest) == 64, f"digest is not 64 chars: {digest!r}"
+    int(digest, 16)  # hex, or ValueError escapes as a crash: a logic bug
+    assert all(c in "0123456789abcdef" for c in digest), f"digest not lowercase hex: {digest!r}"
+    # Fixed point: the same rows hashed again yield the same digest.
+    assert _rows_digest(rows) == digest, "snapshot digest is not a fixed point"
+    # Tamper: one byte changed in one row must change the digest, so a
+    # near-miss index cannot pass the handler's identity check.
+    if rows:
+        tampered = list(rows)
+        first = list(tampered[0])
+        column = random.Random(hash(digest) & 0xFFFFFFFF).randrange(len(first))
+        original = first[column]
+        first[column] = b"tampered" if isinstance(original, (bytes, bytearray)) else "tampered"
+        tampered[0] = tuple(first)
         try:
-            digest = _digest_from(engine)
+            tampered_digest = _rows_digest(tampered)
         except ValueError:
             return
-        assert len(digest) == 64, f"digest is not 64 chars: {digest!r}"
-        int(digest, 16)  # hex, or ValueError escapes as a crash: a logic bug
-        assert all(c in "0123456789abcdef" for c in digest), f"digest not lowercase hex: {digest!r}"
-        # Fixed point: the same rows hashed again yield the same digest.
-        assert _digest_from(engine) == digest, "snapshot digest is not a fixed point"
-        # Tamper: one byte changed in one row must change the digest, so a
-        # near-miss index cannot pass the handler's identity check.
-        if rows:
-            tampered = list(rows)
-            first = list(tampered[0])
-            column = random.Random(hash(digest) & 0xFFFFFFFF).randrange(len(first))
-            original = first[column]
-            first[column] = b"tampered" if isinstance(original, (bytes, bytearray)) else "tampered"
-            tampered[0] = tuple(first)
-            tampered_engine = _engine_for(f"{tmp}/tampered", tampered)
-            try:
-                try:
-                    tampered_digest = _digest_from(tampered_engine)
-                except ValueError:
-                    return
-                assert tampered_digest != digest, "tamper did not change the snapshot digest"
-            finally:
-                tampered_engine.dispose()
-    finally:
-        engine.dispose()
+        assert tampered_digest != digest, "tamper did not change the snapshot digest"
 
 
-def _check_blob_vs_text(tmp: str) -> None:
+def _check_blob_vs_text() -> None:
     """A blob and the text with the same bytes hash differently."""
-    blob_engine = _engine_for(f"{tmp}/blob", [("c", "[]", "ret", b"ab", "[]", None)])
-    text_engine = _engine_for(f"{tmp}/text", [("c", "[]", "ret", "ab", "[]", None)])
     try:
-        try:
-            blob_digest = _digest_from(blob_engine)
-            text_digest = _digest_from(text_engine)
-        except ValueError:
-            return
-        assert blob_digest != text_digest, "blob and text with same bytes share a digest"
-        assert hashlib.sha256(b"ab").hexdigest() not in (blob_digest, text_digest)
-    finally:
-        blob_engine.dispose()
-        text_engine.dispose()
+        blob_digest = _rows_digest([("c", "[]", "ret", b"ab", "[]", None)])
+        text_digest = _rows_digest([("c", "[]", "ret", "ab", "[]", None)])
+    except ValueError:
+        return
+    assert blob_digest != text_digest, "blob and text with same bytes share a digest"
+    assert hashlib.sha256(b"ab").hexdigest() not in (blob_digest, text_digest)
 
 
 #: A real SQLite connection built once per process: ``index_digest``
@@ -438,9 +414,8 @@ def test_one_input(data):
     # A huge row set is a length-check case, not a parser case; keep
     # the corpus on the interesting side of the snapshot limit.
     rows = _build_rows(fdp)
-    with tempfile.TemporaryDirectory() as tmp:
-        _check_rows(rows, tmp)
-        _check_blob_vs_text(tmp)
+    _check_rows(rows)
+    _check_blob_vs_text()
 
 
 def main():
