@@ -3,7 +3,8 @@
 ``benchmarks/generate_data.py`` splits generation across a process pool
 (one file per job) and threads run the same worker.  The output contract
 is byte-exact: a fixed seed makes each file a pure function of
-``seed + index`` (``_generate_one``), so pooled, threaded and serial
+``f"{seed}:{i}"`` (``_generate_one``; the older ``seed + i`` collided
+(-1, 1) with (0, 0)), so pooled, threaded and serial
 runs must land identical bytes in every file, in input order, with
 every job run exactly once.  A scheduling-dependent draw (the module
 RNG, a shared buffer, a dropped or duplicated job) would make a

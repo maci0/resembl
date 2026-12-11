@@ -487,7 +487,7 @@ def _generate_files_body(
     process pool is used by default.  Pass ``jobs=1`` to force a single
     process (e.g. inside a fork-sensitive environment).  A fixed *seed*
     makes the output deterministic (reproducible benchmarks): each file
-    derives its randomness from ``(seed, index)``, so the pool order never
+    derives its randomness from ``f"{seed}:{index}"``, so the pool order never
     matters.
     """
     # Refuse before touching the filesystem: 0 files would leave callers
@@ -599,9 +599,14 @@ def _generate_files_body(
             for a in args:
                 _generate_one(a)
 
-    # A generation that wrote fewer files than named (a worker died while
-    # its siblings succeeded) would time the import of a smaller corpus
-    # under this one's name; refuse it here, before any timing starts.
+    # A generation that wrote other than the named count (fewer: a worker
+    # died while its siblings succeeded; more: a stale
+    # ``generated_func_*.asm`` the sweep missed, or a concurrent writer
+    # the unlocked fallback let in) times a different corpus under this
+    # one's name; refuse it here, before any timing starts. The
+    # ``!=`` already refuses both directions; the sweep above removes
+    # only ``generated_func_``-prefixed names, so a stale file counting
+    # toward ``written`` above the named count is the over-count case.
     # Count only the workload's own ``generated_func_*.asm`` files: a
     # ``listdir`` total also counts a leftover ``.{name}-*.tmp`` from an
     # interrupted earlier generation in this directory, which can mask a

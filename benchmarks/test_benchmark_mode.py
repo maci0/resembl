@@ -54,9 +54,12 @@ class TestBenchmarkModeLine(unittest.TestCase):
                     "numpy._core._multiarray_umath": fake_umath,
                 }
                 with patch.dict(sys.modules, modules):
-                    self.assertEqual(_numpy_simd_extensions(), "unavailable (numpy import failed)")
+                    self.assertEqual(
+                        _numpy_simd_extensions(),
+                        "unavailable (numpy import failed; decides nothing)",
+                    )
                     self.assertIn(
-                        "numpy SIMD runtime unavailable (numpy import failed)",
+                        "numpy SIMD runtime unavailable (numpy import failed; decides nothing)",
                         benchmark_mode_line(),
                     )
 
@@ -94,9 +97,12 @@ class TestBenchmarkModeLine(unittest.TestCase):
                     "numpy._core._multiarray_umath": fake_umath,
                 }
                 with patch.dict(sys.modules, modules):
-                    self.assertEqual(_numpy_simd_extensions(), "unavailable (numpy import failed)")
+                    self.assertEqual(
+                        _numpy_simd_extensions(),
+                        "unavailable (numpy import failed; decides nothing)",
+                    )
                     self.assertIn(
-                        "numpy SIMD runtime unavailable (numpy import failed)",
+                        "numpy SIMD runtime unavailable (numpy import failed; decides nothing)",
                         benchmark_mode_line(),
                     )
 
@@ -148,7 +154,34 @@ class TestBenchmarkModeLine(unittest.TestCase):
         fake_umath = types.ModuleType("numpy._core._multiarray_umath")
         fake_umath.__cpu_features__ = {"AVX2": True}  # ty: ignore[missing-attribute]
         with patch.dict(sys.modules, {"numpy._core._multiarray_umath": fake_umath}):
-            self.assertEqual(_numpy_simd_extensions(), "unavailable (numpy import failed)")
+            self.assertEqual(
+                _numpy_simd_extensions(),
+                "unavailable (numpy import failed; decides nothing)",
+            )
+
+    def test_enabled_features_named_beside_dispatched(self) -> None:
+        """``NPY_ENABLE_CPU_FEATURES`` rides beside the dispatched targets.
+
+        Mirrors ``tests/test_bench.py``: the enable knob forces
+        baseline-only dispatch, so a figure saved under it must name
+        the knob, or a knob-limited run reads as a host-limited one
+        at the same dispatched level.
+        """
+        import os as _os
+
+        fake_umath = types.ModuleType("numpy._core._multiarray_umath")
+        fake_umath.__cpu_baseline__ = ["X86_V2"]  # ty: ignore[missing-attribute]
+        fake_umath.__cpu_dispatch__ = ["X86_V3", "X86_V4"]  # ty: ignore[missing-attribute]
+        fake_umath.__cpu_features__ = {
+            "X86_V3": True,
+            "X86_V4": True,
+        }  # ty: ignore[missing-attribute]
+        with (
+            patch.dict(sys.modules, {"numpy._core._multiarray_umath": fake_umath}),
+            patch.dict(_os.environ, {"NPY_ENABLE_CPU_FEATURES": "X86_V2"}),
+        ):
+            self.assertEqual(_numpy_simd_extensions(), "X86_V2+X86_V3+X86_V4 (enabled: X86_V2)")
+            self.assertIn("(enabled: X86_V2)", benchmark_mode_line())
 
     def test_disabled_features_named_beside_dispatched(self) -> None:
         """``NPY_DISABLE_CPU_FEATURES`` rides beside the dispatched targets.
