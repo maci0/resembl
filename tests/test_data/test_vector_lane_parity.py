@@ -3101,16 +3101,25 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
         self.assertTrue(0.0 < expected < 1.0, "exact mean is not interior; check would be vacuous")
         # Non-vacuity: scoring the stale row as a genuine lane would
         # move the mean, so a scored-stale fault cannot pass below.
-        stale_blob = _corpus_blob(picked[0], num_perm=64)
-        stale_lanes = Struct(">64I").unpack_from(stale_blob, 8)
+        # The fault model sums exact per-pair jaccards, so each unit
+        # converts at its own width: a stale count of 32 over its 64
+        # lanes is a 1/2 jaccard, not the 32/100 the genuine-width
+        # denominator would record -- dividing the stale counts by
+        # ``num_perm`` understates every stale pair (0.32 for 0.5)
+        # and models a scored-stale fault that never existed.
+        stale_num_perm = 64
+        stale_blob = _corpus_blob(picked[0], num_perm=stale_num_perm)
+        stale_lanes = Struct(f">{stale_num_perm}I").unpack_from(stale_blob, 8)
         stale_counts = [
-            sum(1 for a, b in zip(row[:64], stale_lanes, strict=True) if a == b) for row in lanes
+            sum(1 for a, b in zip(row[:stale_num_perm], stale_lanes, strict=True) if a == b)
+            for row in lanes
         ]
         with_stale = float(
-            Fraction(
-                total + sum(stale_counts),
-                num_perm * (len(pair_counts) + num_blobs),
+            (
+                Fraction(total, num_perm)
+                + sum(Fraction(count, stale_num_perm) for count in stale_counts)
             )
+            / (len(pair_counts) + num_blobs)
         )
         self.assertNotEqual(
             _float_bits([with_stale]),
