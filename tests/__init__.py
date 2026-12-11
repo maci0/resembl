@@ -129,13 +129,32 @@ class _SelectCounts(dict):
         with self._lock:
             return super().popitem()
 
+    def _snapshot_other(self, other: object) -> object:
+        """Return *other* as a plain dict when it is a ``_SelectCounts``.
+
+        ``dict.update``/``dict.__ior__`` merge a dict subclass through
+        its ``keys()``/``__getitem__`` (merge-by-keys), so forwarding a
+        counts peer -- or ``self`` -- into the ``super()`` call below
+        re-acquires that peer's (non-reentrant) lock while ``self``'s
+        lock is held: ``counts.update(counts)`` deadlocks outright,
+        and ``a.update(b)`` racing ``b.update(a)`` inverts acquisition
+        order. Snapshotting the peer first (under its own lock, via
+        ``copy()``, exactly as ``__eq__`` does) takes one lock at a
+        time and leaves the merge reading an owned plain dict.
+        """
+        if isinstance(other, _SelectCounts):
+            return other.copy()
+        return other
+
     def update(self, *args: object, **kwargs: int) -> None:  # type: ignore[override]
+        args = tuple(self._snapshot_other(arg) for arg in args)
         with self._lock:
             super().update(*args, **kwargs)  # type: ignore[arg-type]
 
     def __ior__(self, other: object) -> _SelectCounts:
         # ``dict.__ior__`` otherwise mutates unlocked; ``c |= other``
         # reaches this slot directly, bypassing ``update``.
+        other = self._snapshot_other(other)
         with self._lock:
             super().__ior__(other)  # ty: ignore[no-matching-overload]
         return self

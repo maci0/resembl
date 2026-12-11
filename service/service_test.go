@@ -372,6 +372,14 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	firstWaveEntered := make(chan struct{})
 	releaseFirstWave := make(chan struct{})
 	var enteredOnce sync.Once
+	// advancedEntered fires when a handler past the first wave
+	// enters while the first wave is still held. Signalled from the
+	// handler itself (after the peak update) so the test wakes on
+	// the event instead of polling the peak after a fixed sleep --
+	// a poll after 100ms could read the peak before a slow
+	// unbounded dispatcher scheduled its next dispatch and pass it.
+	advancedEntered := make(chan struct{})
+	var advancedOnce sync.Once
 	var maxEntered atomic.Int64
 	var perQueryMu sync.Mutex
 	perQuery := make(map[string]int)
@@ -391,6 +399,9 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 			if nth <= seen || maxEntered.CompareAndSwap(seen, nth) {
 				break
 			}
+		}
+		if nth > maxBatchFanOut {
+			advancedOnce.Do(func() { close(advancedEntered) })
 		}
 		if nth <= maxBatchFanOut {
 			if nth == maxBatchFanOut {
@@ -434,18 +445,32 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 		got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
 		outcome <- batchOutcome{got, err}
 	}()
-	// Wait for the first wave to be fully entered, then give an
-	// unbounded dispatcher a bounded window to enter later handlers
-	// before releasing. On a correct dispatcher nothing further
-	// enters in the window and maxEntered stays at the bound.
+	// Wait for the first wave to be fully entered, then wait to be
+	// told a later handler entered (the handler signals
+	// advancedEntered itself, after its peak CAS) or a bounded
+	// window elapses. Proving the negative ("no later handler
+	// enters while the wave is held") inherently needs the bounded
+	// window on the correct path; the entry signal makes a
+	// violation inside the window wake this goroutine at once with
+	// the peak already published, instead of leaving detection to
+	// a peak sampled after a fixed sleep that could read before
+	// an entrant's CAS loop completed.
+	waveEntered := true
 	select {
 	case <-firstWaveEntered:
 	case <-time.After(2 * time.Second):
-		// First wave never filled (e.g. GOMAXPROCS=1): release
-		// everything and let the byte/count checks judge.
+		// First wave never filled (e.g. GOMAXPROCS=1): skip the
+		// witness window and let the byte/count checks judge.
+		waveEntered = false
 	}
-	time.Sleep(100 * time.Millisecond)
-	overlapPeak := maxEntered.Load()
+	var overlapPeak int64
+	if waveEntered {
+		select {
+		case <-advancedEntered:
+		case <-time.After(100 * time.Millisecond):
+		}
+		overlapPeak = maxEntered.Load()
+	}
 	close(releaseFirstWave)
 	var got []byte
 	select {

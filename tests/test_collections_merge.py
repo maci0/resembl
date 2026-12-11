@@ -1404,6 +1404,93 @@ class TestCountingSelectsFreeze(unittest.TestCase):
         finally:
             engine.dispose()
 
+    def test_self_update_and_self_ior_do_not_deadlock(self):
+        """``counts.update(counts)`` / ``counts |= counts`` must terminate.
+
+        ``dict.update``/``dict.__ior__`` merge a dict-subclass peer
+        through its ``keys()``/``__getitem__``, which take the same
+        non-reentrant lock the wrapper already holds: forwarding
+        ``self`` into the ``super()`` call deadlocked outright (plain
+        ``dict`` self-update is a no-op, so the wrapper regressed it).
+        Run each shape in a joined worker so a deadlock fails on the
+        join timeout instead of hanging the suite.
+        """
+        import threading
+
+        from tests import counting_selects as _counting_selects
+
+        engine = create_engine("sqlite:///:memory:")
+        try:
+            SQLModel.metadata.create_all(engine)
+            with _counting_selects(engine) as counts:
+                counts["select"] = 7
+                for name, operation in [
+                    ("self-update", lambda: counts.update(counts)),
+                    ("self-ior", lambda: counts.__ior__(counts)),
+                ]:
+                    errors: list[BaseException] = []
+
+                    def run(  # pylint: disable=dangerous-default-value
+                        _operation=operation, _errors=errors
+                    ) -> None:
+                        try:
+                            _operation()
+                        except BaseException as exc:  # re-raised below
+                            _errors.append(exc)
+
+                    worker = threading.Thread(target=run, daemon=True)
+                    worker.start()
+                    worker.join(timeout=5)
+                    self.assertFalse(
+                        worker.is_alive(), f"{name} deadlocked re-acquiring counts_lock"
+                    )
+                    if errors:
+                        raise errors[0]
+                    self.assertEqual(counts["select"], 7, f"{name} changed the count")
+        finally:
+            engine.dispose()
+
+    def test_cross_update_between_counters_does_not_deadlock(self):
+        """Concurrent ``a.update(b)`` / ``b.update(a)`` must not invert locks.
+
+        Merging a peer under ``self``'s lock while the peer's merge
+        reads through the peer's lock inverts acquisition order when
+        both directions run at once. The peer is snapshotted under
+        its own lock first (one lock at a time); this test drives
+        both directions concurrently and requires both to finish.
+        """
+        import threading
+
+        from tests import _SelectCounts
+
+        first = _SelectCounts(threading.Lock())
+        second = _SelectCounts(threading.Lock())
+        dict.__setitem__(first, "select", 1)
+        dict.__setitem__(second, "select", 2)
+        errors: list[BaseException] = []
+
+        def cross(src: _SelectCounts, dst: _SelectCounts) -> None:
+            try:
+                for _ in range(200):
+                    src.update(dst)
+            except BaseException as exc:  # re-raised below
+                errors.append(exc)
+
+        workers = [
+            threading.Thread(target=cross, args=(first, second), daemon=True),
+            threading.Thread(target=cross, args=(second, first), daemon=True),
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=10)
+        self.assertFalse(
+            any(worker.is_alive() for worker in workers),
+            "cross-update deadlocked on inverted lock order",
+        )
+        if errors:
+            raise errors[0]
+
 
 if __name__ == "__main__":
     unittest.main()
