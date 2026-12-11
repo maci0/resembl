@@ -382,6 +382,13 @@ def _float_bits(values: list[float]) -> list[bytes]:
     for value in values:
         if not math.isfinite(value):
             raise ValueError(f"non-finite Jaccard lane: {value!r}")
+        # Out-of-range finite lanes (count above ``num_perm``, a negative
+        # count) pack cleanly too, so bit parity alone would pass two
+        # lanes both wrong the same way.  ``-0.0`` compares equal to
+        # ``0.0`` and is not ``< 0.0``, so the signed-zero lane the
+        # bit compare exists to forbid needs the sign check.
+        if value < 0.0 or value > 1.0 or (value == 0.0 and math.copysign(1.0, value) < 0.0):
+            raise ValueError(f"Jaccard lane outside [0.0, 1.0]: {value!r}")
         bits.append(struct.pack(">d", value))
     return bits
 
@@ -674,18 +681,18 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     forms["reference"].append(base)
                     forms["k_plus_one"].append(base)
                 else:
-                    # Constant suffixes (``_shingle_weight_tokens`` returns
-                    # only 1, 2 or 3): same bytes as
-                    # ``base + b"|" + str(k).encode(...)`` without a
-                    # ``str(k)``/encode/concat per weighted shingle, and
-                    # the ``k + 1`` lane stays a distinct byte string.
-                    forms["reference"].extend(
-                        base + suffix
-                        for suffix in ((b"|0", b"|1") if weight == 2 else (b"|0", b"|1", b"|2"))
-                    )
+                    # Suffixes derived from ``weight`` itself, never a
+                    # hardcoded ``{0, 1}`` / ``{0, 1, 2}`` split keyed on
+                    # today's weight domain being only 1, 2 or 3: a
+                    # hardcoded split truncates any future weight above
+                    # 3 to three pseudo-elements -- the same truncation
+                    # the production ``else`` branch performs -- so the
+                    # reference and production lanes would agree on the
+                    # wrong fold and this check would pass over it.
+                    suffixes = tuple(b"|" + str(index).encode("ascii") for index in range(weight))
+                    forms["reference"].extend(base + suffix for suffix in suffixes)
                     forms["k_plus_one"].extend(
-                        base + suffix
-                        for suffix in ((b"|1", b"|2") if weight == 2 else (b"|1", b"|2", b"|3"))
+                        base + b"|" + str(k).encode("ascii") for k in range(1, weight + 1)
                     )
             return forms
 
@@ -970,15 +977,25 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             "no zero pair; the zero lane of the mean is untested",
         )
         total = sum(pair_counts)
+        # ``len(blobs) < 2`` leaves zero pairs: both divisions below
+        # (the exact-mean ``Fraction`` and the naive float mean) divide
+        # by the pair count, so name the degenerate pick instead of
+        # leaking a bare ``ZeroDivisionError`` from either one.
+        self.assertGreaterEqual(
+            len(blobs), 2, "fewer than two blobs; no pair to average, check would be vacuous"
+        )
         expected = float(Fraction(total, 100 * (len(blobs) * (len(blobs) - 1) // 2)))
         self.assertTrue(0.0 < expected < 1.0, "exact mean is not interior; check would be vacuous")
         # The reassociated float mean must not already equal the exact
         # mean over this corpus, or the bit check below could not catch
-        # a float-lane regression.
+        # a float-lane regression.  Compared through ``_float_bits``,
+        # not a bare ``struct.pack``: a NaN naive lane packs canonically
+        # and would read as merely "not equal" (or, against a NaN
+        # production lane below, as equal) instead of failing loudly.
         naive = sum(pair_values) / len(pair_values)
         self.assertNotEqual(
-            struct.pack(">d", naive),
-            struct.pack(">d", expected),
+            _float_bits([naive]),
+            _float_bits([expected]),
             "naive float mean already equals the exact mean over this corpus; "
             "the bit check would not catch a reassociated float lane",
         )
@@ -999,7 +1016,11 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 )
             session.commit()
             result = db_calculate_average_similarity(session, sample_size=1000)
-        self.assertEqual(struct.pack(">d", result), struct.pack(">d", expected))
+        # Through ``_float_bits`` for the same reason as the naive lane
+        # above: a bare ``struct.pack`` compares a NaN production lane
+        # bit-equal to a NaN expected lane and an out-of-range lane
+        # (``2.0``) equal if both sides err alike.
+        self.assertEqual(_float_bits([result]), _float_bits([expected]))
 
     def test_raw_find_jaccards_match_scalar_bits_on_corpus(self):
         """Raw-token find lanes equal scalar bits on corpus fingerprints.
