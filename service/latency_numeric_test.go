@@ -40,14 +40,17 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 			m.record("/v1/find", 200, 0.001)
 			out := m.render()
 			key := [2]string{"/v1/find", "2xx"}
-			sum := m.sums[key]
+			// snapshot takes mu: record writes these maps under mu from
+			// handler goroutines, so a direct map read races with a
+			// concurrent record (and can tear the sum/count pair).
+			sum, n, _ := m.snapshot(key)
 			if math.IsNaN(sum) || math.IsInf(sum, 0) {
 				t.Fatalf("sum poisoned by %v sample: %v", tc.seconds, sum)
 			}
 			if sum < 0 {
 				t.Fatalf("sum negative after %v sample: %v", tc.seconds, sum)
 			}
-			if n := m.counts[key]; n != 2 {
+			if n != 2 {
 				t.Fatalf("count = %d, want 2 (requests still counted)", n)
 			}
 			if strings.Contains(out, "NaN") {

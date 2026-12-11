@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -51,16 +52,26 @@ _JOB_SPLIT_RE = re.compile(r"\n  (?=[a-z][a-z0-9_-]*:\n)")
 #: Many tests in this module read the same workflow/Makefile files; the
 #: files do not change during a run, so one read per path suffices.
 #: Bounded by the number of distinct paths read here (dozens of small
-#: text files), retained for the process lifetime.
+#: text files), retained for the process lifetime.  The lock makes the
+#: memoization single-publication: concurrent first readers (a threaded
+#: runner) must not each read-and-publish over one another -- on a
+#: free-threaded build the unsynchronized check-then-set can publish a
+#: torn interleaving of dict resize with the competing insert.  Holding
+#: the lock across the read also bounds it: the file is read at most
+#: once per path instead of once per racing thread.
 _TEXT_CACHE: dict[Path, str] = {}
+_TEXT_CACHE_LOCK = threading.Lock()
 
 
 def _cached_text(path: Path) -> str:
     """``path.read_text(encoding="utf-8")``, memoized per path for this run."""
     text = _TEXT_CACHE.get(path)
     if text is None:
-        text = Path(path).read_text(encoding="utf-8")
-        _TEXT_CACHE[path] = text
+        with _TEXT_CACHE_LOCK:
+            text = _TEXT_CACHE.get(path)
+            if text is None:
+                text = Path(path).read_text(encoding="utf-8")
+                _TEXT_CACHE[path] = text
     return text
 
 

@@ -32,6 +32,13 @@ asm_text = st.text(
 
 _SHARED_MEMORY_ENGINE = None
 _SHARED_MEMORY_ENGINE_LOCK = threading.Lock()
+# Serializes whole use of the shared engine: StaticPool puts every
+# session on one connection, so two threads' sessions share one
+# transaction -- one's commit publishes the other's uncommitted rows,
+# one's rollback discards them.  The lazy-init lock cannot say that
+# (it is released before any caller runs a query).  Held across a
+# caller's delete/add/read sequence in the one consumer below.
+_SHARED_MEMORY_USE_LOCK = threading.Lock()
 
 
 def _shared_memory_engine():
@@ -47,6 +54,15 @@ def _shared_memory_engine():
     keep every thread on the one connection, hence the one in-memory
     database: the default ``SingletonThreadPool`` would give each
     thread its own empty database ("no such table: snippet").
+
+    The shared ``StaticPool`` engine serializes every thread onto one
+    SQLite connection, so concurrent *use* of the returned engine is
+    not safe either: SQLAlchemy sessions on it interleave on that one
+    connection (a second thread's commit publishes the first thread's
+    uncommitted rows; its rollback discards them).  Callers must
+    serialize use of the shared engine, or build their own engine.
+    This helper is safe only for the lazy publication above; it does
+    not make the shared engine thread-safe.
     """
     global _SHARED_MEMORY_ENGINE
     if _SHARED_MEMORY_ENGINE is None:
@@ -559,7 +575,11 @@ class TestPropertyPackedStorage(unittest.TestCase):
         # row for ~5x less setup; engines are per-example isolated by
         # the clear, not by identity.
         engine = _shared_memory_engine()
-        with Session(engine) as session:
+        # Whole clear/add/read sequence under the use lock: every session
+        # on this StaticPool engine shares one connection/transaction,
+        # so a concurrent example's commit would publish (or rollback
+        # discard) this example's pending delete/add.
+        with _SHARED_MEMORY_USE_LOCK, Session(engine) as session:
             session.exec(delete(Snippet))
             session.commit()
             snippet_add(session, "prop", code)
