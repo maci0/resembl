@@ -42,11 +42,15 @@ _BAND_KEYS_PEAK_CEILING = 64 * 1024 * 1024
 #: Seconds a /score request at MAX_SCORE_WORK may take: measured 1.5 s of
 #: server CPU on the 2026-12-09 probe (a 1 MiB pair was 25 s). The test
 #: judges the median of three timed rounds on both clocks: wall time
-#: (``perf_counter``), which covers time parked off the client thread,
-#: and process CPU time (``process_time``, summed over this process, so
-#: the in-process server thread counts and preemption does not). A
-#: single wall sample charged a shared runner's preemption to the
-#: verdict, so it could fail an unchanged build.
+#: (``perf_counter``), which covers time parked off the client thread
+#: and work moved off this process, and process CPU time
+#: (``process_time``, summed over this process, so the in-process
+#: server thread counts and preemption does not). ``thread_time()``
+#: counts only the client thread that waits on the socket, so it
+#: would pass any server slowdown. A single wall sample charged a
+#: shared runner's preemption to the verdict, so it could fail an
+#: unchanged build; the median of three keeps one preempted round
+#: from doing so while a regression in every round still fails.
 _SCORE_CPU_BUDGET_SECONDS = 10.0
 
 
@@ -3018,9 +3022,13 @@ class TestScoreEndpoints(_ServeTestCase):
         verdict; process CPU time (``process_time``, the sum over
         this process's threads, the server's included) excludes
         preemption and sleep but would pass work moved to a child
-        process. Three rounds judged on their median keep one
-        preempted round from failing an unchanged build while a
-        regression in every round still fails.
+        process, and ``thread_time()`` would count only the client
+        thread waiting on the socket. Three rounds judged on their
+        median keep one preempted round from failing an unchanged
+        build while a regression in every round still fails. The
+        transport timeout is set from the budget, not equal to it, so
+        an over-budget request reports the budget verdict instead of
+        expiring inside the client first.
         """
         import time
 
@@ -3056,7 +3064,10 @@ class TestScoreEndpoints(_ServeTestCase):
         # Each timed round scores a fresh candidate of the same byte
         # length (three-letter registers alike), so a future memo in
         # the scorer cannot turn rounds two and three into empty
-        # lookups that pass the budget without doing the work.
+        # lookups that pass the budget without doing the work. The
+        # transport timeout is set from the budget, not equal to it, so
+        # an over-budget request reports the budget verdict instead of
+        # expiring inside the client first.
         round_candidates = [listing(register) for register in ("edx", "ebx", "esi")]
         for round_candidate in round_candidates:
             self.assertEqual(len(round_candidate), len(candidate))
@@ -3066,7 +3077,12 @@ class TestScoreEndpoints(_ServeTestCase):
             body = {"source": source, "candidates": [round_candidate]}
             wall_start = time.perf_counter()
             cpu_start = time.process_time()
-            at_bound = _post_json(port, "/score", body)
+            at_bound = _post_json(
+                port,
+                "/score",
+                body,
+                timeout=int(_SCORE_CPU_BUDGET_SECONDS) + 30,
+            )
             cpu_rounds.append(time.process_time() - cpu_start)
             wall_rounds.append(time.perf_counter() - wall_start)
             self.assertEqual(len(at_bound["scores"]), 1)
