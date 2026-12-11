@@ -349,6 +349,24 @@ def _corpus_blob(
     freshly built blob is returned (and cached) only under a stamp
     stable across the build; otherwise the build retries from a
     fresh stamp instead of answering under a mismatched stamp.
+
+    No ``_test_data() == base`` recheck guards either path: ``_read``
+    answers one directory snapshot's confirmed bytes per call, so a
+    blob built from its text is that snapshot's intact fingerprint
+    even when a concurrent swap has since moved ``_TEST_DATA`` --
+    and on a hit the live comparison against that same text is what
+    refuses a predecessor's blob.  Requiring the global to still
+    name ``base`` after the build instead made every attempt fail
+    under a churn of swaps (each retry re-snapshotted, checked,
+    and missed again), exhausting the bounded retries and raising
+    ``RuntimeError`` over bytes that never changed in either
+    directory, where the swap test's contract is an intact answer
+    from one directory or the loud failure of a file rewritten
+    throughout -- never a spurious failure of a stable file.  A
+    build whose ``_read`` snapshot lands in the other directory
+    than ``base`` stores under ``base``'s stamp key: the next hit
+    re-derives its live blob and evicts the mismatched entry, so
+    the transient key mismatch answers wrongly never.
     """
     for _attempt in range(3):
         base = _test_data()
@@ -360,7 +378,7 @@ def _corpus_blob(
             live_blob = _blob_for_text(
                 _read(name), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
             )
-            if live_blob == cached and _stat_key(name, base) == stamp and _test_data() == base:
+            if live_blob == cached and _stat_key(name, base) == stamp:
                 return cached
             with _CORPUS_LOCK:
                 if _BLOBS.get(key) == cached:
@@ -377,7 +395,7 @@ def _corpus_blob(
         blob = _blob_for_text(
             _read(name), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
         )
-        if _stat_key(name, base) == stamp and _test_data() == base:
+        if _stat_key(name, base) == stamp:
             with _CORPUS_LOCK:
                 _BLOBS[key] = blob
             return blob
