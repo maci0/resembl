@@ -316,6 +316,66 @@ def _check_template_lanes(
     ), f"num_perm={num_perm}: in-place write through a clone moved the template"
 
 
+def _check_multipass_control() -> None:
+    """Assert the multipass batch lanes equal scalar bits, every run.
+
+    ``update_batch`` folds ``_BATCH_PASS`` elements per pass and the
+    per-input lane check below reaches the second pass only on an
+    accepted draw, so a corpus that never accepts a draw would leave
+    a pass-boundary fault (a dropped or reset later pass, a short
+    final batch mangled) unexamined in every run, while production
+    folds far more than one pass on every large snippet.  This fixed
+    control runs once per process at a small width: one full pass
+    plus a short tail drawn until every lane is beaten, folded by
+    ``update_batch`` and by repeated scalar ``update`` and compared
+    lane-for-lane as integers.  The tail must move every lane past
+    the first pass alone, or dropping it would pass vacuously.
+    """
+    from resembl.minhash import _BATCH_PASS
+
+    width = 16
+    # One repeated token: its per-lane minima are those of a single
+    # draw, so a drawn tail beats every lane in a handful of probes.
+    # A pass of distinct items would set each lane near the minimum
+    # of thousands of draws, which no short tail can beat.
+    first_pass = [b"control-pass"] * _BATCH_PASS
+    # A short tail of arbitrary distinct items moves a lane only by
+    # luck (a 17-item tail against the minimum of a full pass rarely
+    # wins any lane), so draw tail items until every lane is beaten:
+    # dropping the short final pass then changes every lane.
+    baseline_probe = MinHash(num_perm=width, seed=MINHASH_SEED)
+    baseline_probe.update_batch(first_pass)
+    baseline = baseline_probe.digest().tolist()
+    tail: list[bytes] = []
+    beaten = [False] * width
+    candidate_index = 0
+    while not all(beaten):
+        item = b"control-tail-%d" % candidate_index
+        candidate_index += 1
+        probe = MinHash(num_perm=width, seed=MINHASH_SEED)
+        probe.update(item)
+        for lane, value in enumerate(probe.digest().tolist()):
+            if value < baseline[lane]:
+                beaten[lane] = True
+        tail.append(item)
+        assert candidate_index < 100_000, "tail search exhausted; fixture would be vacuous"
+    items = [*first_pass, *tail]
+    assert len(items) > _BATCH_PASS, "control fits one pass; multipass check would be vacuous"
+    scalar = MinHash(num_perm=width, seed=MINHASH_SEED)
+    for item in items:
+        scalar.update(item)
+    partial = MinHash(num_perm=width, seed=MINHASH_SEED)
+    partial.update_batch(first_pass)
+    assert (
+        partial.digest().tolist() != scalar.digest().tolist()
+    ), "short final pass moves no lane; dropping passes after the first would pass undetected"
+    batched = MinHash(num_perm=width, seed=MINHASH_SEED)
+    batched.update_batch(items)
+    assert (
+        batched.digest().tolist() == scalar.digest().tolist()
+    ), "multipass update_batch lanes diverged from scalar update"
+
+
 def _check_control() -> None:
     """Assert fixed buildable parameters construct, every run.
 
@@ -360,6 +420,10 @@ def _check_control() -> None:
         # once per process, not per accepted input.
         for control_case in _OPTIMAL_CONTROL_CASES:
             _check_optimal_param_lanes(*control_case)
+        # Fixed multipass batch-lane control: the per-input lane
+        # check reaches a second pass only on an accepted draw, so
+        # prove the pass boundary here, once per process.
+        _check_multipass_control()
         _CONTROL_PID = os.getpid()
 
 
