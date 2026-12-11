@@ -58,8 +58,10 @@ func TestLocalEngineTruncatedRejectionIsTransportFailure(t *testing.T) {
 // the caller's 0 through verbatim would unbound the engine call the
 // timeout exists to bound. A negative duration must land on the same
 // bound, never on an immediate timeout masking every query as failed.
+// The -1ns case pins the boundary: any negative, however small, maps
+// to the default rather than to an already-expired client timeout.
 func TestLocalEngineNonPositiveTimeoutDefaultsTo30s(t *testing.T) {
-	for _, timeout := range []time.Duration{0, -time.Second} {
+	for _, timeout := range []time.Duration{0, -time.Second, -time.Nanosecond} {
 		e, err := NewLocalEngineWithTimeout("http://127.0.0.1:8081", timeout)
 		if err != nil {
 			t.Fatal(err)
@@ -67,5 +69,26 @@ func TestLocalEngineNonPositiveTimeoutDefaultsTo30s(t *testing.T) {
 		if e.client.Timeout != 30*time.Second {
 			t.Fatalf("timeout %v -> client timeout = %v, want 30s", timeout, e.client.Timeout)
 		}
+	}
+}
+
+// A caller-chosen timeout must pass through verbatim even at the
+// extremes of time.Duration (int64 nanoseconds): 1ns is an immediate
+// deadline, not the 30s default, and the maximum duration must not be
+// clamped, truncated, or converted through float seconds (which
+// would round 9223372036854775807ns and lose the exact bound).
+// Production compares timeout <= 0 on the integer duration, so
+// these pins fail if anyone rewrites it via timeout.Seconds()
+// (float64, 53-bit mantissa) or a magnitude clamp.
+func TestLocalEngineExtremeTimeoutsPassThrough(t *testing.T) {
+	for _, timeout := range []time.Duration{time.Nanosecond, time.Hour, time.Duration(1) << 62, time.Duration(9223372036854775807)} {
+		e, err := NewLocalEngineWithTimeout("http://127.0.0.1:8081", timeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.client.Timeout != timeout {
+			t.Fatalf("timeout %v -> client timeout = %v, want verbatim", timeout, e.client.Timeout)
+		}
+		defer e.CloseIdleConnections()
 	}
 }

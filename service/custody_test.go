@@ -77,8 +77,32 @@ func TestCustodyDefiniteCompletionReleases(t *testing.T) {
 
 // 400 and 413 are fully received validation rejections; 409 is /find-pinned's
 // index identity mismatch, answered before any query runs.
+//
+// The expected wire status is named per case, never derived by a
+// “status >= 500“ fold: production relays a 4xx verbatim and masks
+// every non-4xx engine answer as 503 (service.go: “>= 400 && < 500“),
+// so a 3xx backend answer (redirect refused by the engine client)
+// also surfaces as 503 while retaining custody. A “>= 500“ oracle
+// would expect the 3xx verbatim, enshrining a wrong status, and would
+// pass a production change that masked 599 differently only if the
+// fold happened to match. 499/500 straddle the relay boundary.
 func TestCustodyValidationRejectionReleasesOnlyKnownStatuses(t *testing.T) {
-	for _, status := range []int{400, 413, 401, 409, 422, 500, 503} {
+	cases := []struct {
+		status int
+		want   int
+	}{
+		{400, 400},
+		{413, 413},
+		{401, 401},
+		{409, 409},
+		{422, 422},
+		{499, 499},
+		{500, http.StatusServiceUnavailable},
+		{503, http.StatusServiceUnavailable},
+		{302, http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		status, want := tc.status, tc.want
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(status)
@@ -107,10 +131,6 @@ func TestCustodyValidationRejectionReleasesOnlyKnownStatuses(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, httptest.NewRequest("POST", "/v1/find", strings.NewReader(`{"query":"ret"}`)))
-			want := status
-			if status >= 500 {
-				want = http.StatusServiceUnavailable
-			}
 			if w.Code != want {
 				t.Fatalf("status = %d, want %d", w.Code, want)
 			}

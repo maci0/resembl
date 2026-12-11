@@ -28,6 +28,25 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		"2024-06-01T12:00:00-05",
 		"2024-06-01T12:00:00+00:00:00.5",
 		"2024-06-01T12:00:00-00:00:00.5",
+		// Boundary seconds: 59 is the last valid offset second in both
+		// spellings (colon and compact); 60 is in invalid below. A
+		// non-zero offset second must not be folded into the unknown
+		// -00:00 rejection (Python accepts +00:00:01 as a 1s offset).
+		"2024-06-01T12:00:00+23:59:59",
+		"2024-06-01T12:00:00+235959",
+		"2024-06-01T12:00:00+00:00:01",
+		"2024-06-01T12:00:00+00:00:00.9999999",
+		// Shape forms Python's gate accepts: naive (read as UTC by
+		// callers), lowercase t/z, and space separator. All were
+		// verified valid in Go as well; pinning them stops a future
+		// normalizeOffset/layout tightening from silently diverging
+		// from parse_instant on these spellings.
+		"2024-06-01T12:00:00",
+		"2024-06-01t12:00:00Z",
+		"2024-06-01t12:00:00z",
+		"2024-06-01T12:00:00z",
+		"2024-06-01 12:00:00Z",
+		"2024-06-01 12:00:00+00:00",
 	}
 	invalid := []string{
 		"2024-06-01T12:00:00+24:00",
@@ -37,6 +56,16 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		"2024-06-01T12:00:00-2400",
 		"2024-06-01T12:00:00+23:59:60",
 		"2024-06-01T12:00:00-00:00:60",
+		"2024-06-01T12:00:00+235960",
+		"2024-06-01T12:00:00+000060",
+		"2024-06-01T12:00:00-235960",
+		"2024-06-01T12:00:00+24",
+		"2024-06-01T12:00:00+2400",
+		// Calendar-range rejects both parsers agree on (Feb 30, month
+		// 13): pinning them here stops a layout change that normalizes
+		// an out-of-range field instead of rejecting it.
+		"2024-02-30T12:00:00Z",
+		"2024-13-01T12:00:00Z",
 	}
 	for _, v := range valid {
 		t.Setenv("RESEMBL_NOW", v)

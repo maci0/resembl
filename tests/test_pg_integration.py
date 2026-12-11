@@ -73,7 +73,12 @@ class TestPostgresIntegration(unittest.TestCase):
         num_candidates, matches = snippet_find_matches(
             self.session, "push ebx\nmov eax, 5\npop ebx\nret", top_n=5
         )
-        self.assertGreater(num_candidates, 0)
+        # The exact-match query is one of the 50 stored rows, so the
+        # candidate count is at least 1 and at most 50 -- never a
+        # vacuous ``> 0`` that also passes if every candidate is a
+        # phantom row, and never above the stored population.
+        self.assertGreaterEqual(num_candidates, 1)
+        self.assertLessEqual(num_candidates, 50)
         self.assertEqual(len(matches), 5)
         self.assertEqual(matches[0][0].name_list, ["f5"])
         # Exact equality is sound only because score_hybrid clamps to

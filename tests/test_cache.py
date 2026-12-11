@@ -58,6 +58,16 @@ class TestCache(unittest.TestCase):
             (0.375, "lsh_0.38.pkl"),
             (0.625, "lsh_0.62.pkl"),
             (0.875, "lsh_0.88.pkl"),
+            # Non-dyadic decimal ties pin binary rounding, not decimal:
+            # 0.005 is stored slightly above 1/200 so it rounds up,
+            # 0.015 slightly below 3/200 so it rounds down to the even
+            # cent, and 2.675 (the classic binary-float case) rounds
+            # down. A Decimal(str(x)) half-up reformat would move all
+            # three. These are legacy filenames only; lsh_index_build
+            # rejects >1 thresholds below regardless of the name.
+            (0.005, "lsh_0.01.pkl"),
+            (0.015, "lsh_0.01.pkl"),
+            (2.675, "lsh_2.67.pkl"),
         ):
             with self.subTest(threshold=threshold):
                 path = lsh_cache_path_get(threshold)
@@ -67,15 +77,18 @@ class TestCache(unittest.TestCase):
         self.assertNotEqual(lsh_cache_path_get(0.75), lsh_cache_path_get(0.76))
         # -0.0 compares equal to 0.0 but formats distinctly; NaN (which
         # ``lsh_index_build`` rejects) still formats as a literal name.
-        self.assertTrue(lsh_cache_path_get(-0.0).endswith("lsh_-0.00.pkl"))
+        # Exact basenames, not endswith: ``lsh_-0.00.pkl`` is a suffix of
+        # a drifted ``xlsh_-0.00.pkl`` name too, and the docstring above
+        # already refuses endswith for exactly that reason.
+        self.assertEqual(os.path.basename(lsh_cache_path_get(-0.0)), "lsh_-0.00.pkl")
         self.assertNotEqual(lsh_cache_path_get(-0.0), lsh_cache_path_get(0.0))
-        self.assertTrue(lsh_cache_path_get(float("nan")).endswith("lsh_nan.pkl"))
+        self.assertEqual(os.path.basename(lsh_cache_path_get(float("nan"))), "lsh_nan.pkl")
         # -inf formats as a literal too, and a tiny negative that rounds
         # to zero aliases the -0.0 name, not the +0.0 one: the path is a
         # legacy filename, never a threshold identity (all are rejected
         # by lsh_index_build below).
-        self.assertTrue(lsh_cache_path_get(float("-inf")).endswith("lsh_-inf.pkl"))
-        self.assertTrue(lsh_cache_path_get(-0.004).endswith("lsh_-0.00.pkl"))
+        self.assertEqual(os.path.basename(lsh_cache_path_get(float("-inf"))), "lsh_-inf.pkl")
+        self.assertEqual(os.path.basename(lsh_cache_path_get(-0.004)), "lsh_-0.00.pkl")
         self.assertNotEqual(lsh_cache_path_get(-0.004), lsh_cache_path_get(0.0))
         checksum_path = db_checksum_path_get()
         self.assertEqual(os.path.basename(checksum_path), "db_checksum.txt")
@@ -225,8 +238,22 @@ class TestCache(unittest.TestCase):
         Non-finite thresholds are invalid too: ``0.0 <= nan <= 1.0`` is
         False (every NaN comparison is false), so NaN and Inf must be
         rejected here rather than reaching the banding integral.
+        ``True`` is rejected as a bool (it would otherwise read as the
+        valid threshold 1.0), ``1`` as a band-less threshold, and a
+        huge int as non-finite-overflow -- all must return None via
+        the ValueError path, never raise TypeError/OverflowError.
         """
-        for threshold in (2.0, -1.0, -0.004, float("nan"), float("inf"), float("-inf")):
+        for threshold in (
+            2.0,
+            -1.0,
+            -0.004,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            True,
+            1,
+            10**400,
+        ):
             with self.subTest(threshold=threshold):
                 with self.assertLogs("resembl", level="ERROR"):
                     self.assertIsNone(lsh_index_build(self.session, threshold, 128))

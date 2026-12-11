@@ -33,8 +33,13 @@ func TestNewAcceptsValidNowForms(t *testing.T) {
 		"2024-06-01T12:00:00+23:59",
 		"2024-06-01T12:00:00+00:00:00",
 		"2024-06-01T12:00:00+02:00:30",
+		"2024-06-01T12:00:00+23:59:59",
+		"2024-06-01T12:00:00+235959",
 		"2024-06-01T12:00:00Z",
 		"2024-06-01T12:00:00.123456789+00:00",
+		"2024-06-01T12:00:00",
+		"2024-06-01t12:00:00z",
+		"2024-06-01 12:00:00Z",
 	} {
 		t.Setenv("RESEMBL_NOW", v)
 		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err != nil {
@@ -51,6 +56,8 @@ func TestNewRejectsOutOfRangeOffsetNow(t *testing.T) {
 		"2024-06-01T12:00:00+23:60",
 		"2024-06-01T12:00:00+2360",
 		"2024-06-01T12:00:00+00:00:60",
+		"2024-06-01T12:00:00+235960",
+		"2024-06-01T12:00:00+000060",
 	} {
 		t.Setenv("RESEMBL_NOW", v)
 		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err == nil {
