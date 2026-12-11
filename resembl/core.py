@@ -1609,7 +1609,7 @@ def _find_candidate_jaccards(
 #: Candidates re-fingerprinted per round trip on a find with normalization
 #: off.  Each one loads its ``code`` column, so the chunk bounds the text held
 #: at once rather than the round-trip count.
-_FIND_RAW_CANDIDATE_CHUNK = 256
+_FIND_RAW_CANDIDATE_CHUNK: int = 256
 
 
 def _find_candidate_raw_jaccards(
