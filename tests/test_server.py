@@ -2252,23 +2252,30 @@ class TestServerMode(_ServeTestCase):
         with patch.object(server_mod, "snippet_find_matches", counting_find):
             for t in threads:
                 t.start()
-            first_entered.acquire(timeout=10)
-            # Every racer joins the key's compute lock (holding it or queued
-            # on it) before the first find may finish, so none can reach the
-            # result cache after it and pass without the lock.
-            deadline = time.monotonic() + 10
-            while True:
-                with server_mod._INFLIGHT_LOCK:
-                    joined = sum(entry.users for entry in _INFLIGHT.values())
-                if joined == workers:
-                    break
-                self.assertLess(
-                    time.monotonic(), deadline, f"{joined} of {workers} racers reached the key"
-                )
-                time.sleep(0.001)
-            release.set()
+            try:
+                first_entered.acquire(timeout=10)
+                # Every racer joins the key's compute lock (holding it or queued
+                # on it) before the first find may finish, so none can reach the
+                # result cache after it and pass without the lock.
+                deadline = time.monotonic() + 10
+                while True:
+                    with server_mod._INFLIGHT_LOCK:
+                        joined = sum(entry.users for entry in _INFLIGHT.values())
+                    if joined == workers:
+                        break
+                    self.assertLess(
+                        time.monotonic(), deadline, f"{joined} of {workers} racers reached the key"
+                    )
+                    time.sleep(0.001)
+            finally:
+                # Release the parked first find on every path: an assertion
+                # failure above must not orphan the workers on ``release``
+                # (10s wait, then writes against the torn-down fixture) or
+                # leave them queued behind the per-key compute lock.
+                release.set()
+                for t in threads:
+                    t.join(timeout=30)
             for t in threads:
-                t.join(timeout=30)
                 self.assertFalse(t.is_alive())
 
         self.assertEqual(errors, [])
