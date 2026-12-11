@@ -38,16 +38,39 @@ from resembl.scoring import _shingle_weight_tokens, minhash_from_tokens
 
 _TEST_DATA = os.path.dirname(__file__)
 
+#: Corpus contents never change during a run, so the directory scan and
+#: the pin digest run once; every later lookup reuses them.
+_CORPUS_FILES: list[str] | None = None
+_CORPUS_SHA256_OF: str | None = None
+
+#: Token counts keyed by file name, computed once per file.  The multi-pass
+#: picks and the token assertions below re-read the same corpus files; a
+#: fresh ``code_tokenize`` per call re-lexes all 689 files for work whose
+#: answer cannot change mid-run.
+_TOKEN_COUNTS: dict[str, int] = {}
+
 
 def _corpus_files() -> list[str]:
     """The committed ``.asm`` corpus in this directory, sorted."""
-    return sorted(name for name in os.listdir(_TEST_DATA) if name.endswith(".asm"))
+    global _CORPUS_FILES
+    if _CORPUS_FILES is None:
+        _CORPUS_FILES = sorted(name for name in os.listdir(_TEST_DATA) if name.endswith(".asm"))
+    return _CORPUS_FILES
 
 
 def _read(name: str) -> str:
     """Read one corpus file as the import path does."""
     with open(os.path.join(_TEST_DATA, name), encoding="utf-8") as handle:
         return handle.read()
+
+
+def _token_count(name: str) -> int:
+    """Exact token count for one corpus file, computed once and kept."""
+    count = _TOKEN_COUNTS.get(name)
+    if count is None:
+        count = len(code_tokenize(_read(name)))
+        _TOKEN_COUNTS[name] = count
+    return count
 
 
 def _largest_by_tokens(files: list[str]) -> str:
@@ -61,8 +84,13 @@ def _largest_by_tokens(files: list[str]) -> str:
     from bytes on any multibyte UTF-8 file; both silently re-point the
     guards at a single-pass file.  Ties keep the first name in sorted
     order (``max`` semantics), matching the former size pick.
+
+    The exact maximum is unchanged, but its scan is cheaper: token
+    counts are memoized per file, so the three callers tokenize the
+    corpus once instead of three times.  ``max`` still evaluates every
+    file's count -- the counts cache is what cuts the repeat work.
     """
-    return max(files, key=lambda name: len(code_tokenize(_read(name))))
+    return max(files, key=_token_count)
 
 
 #: Corpus pin: sha256 over ``name + bytes`` for every ``.asm`` file, sorted
@@ -78,13 +106,24 @@ _CORPUS_COUNT = 689
 
 
 def _corpus_sha256(files: list[str]) -> str:
-    """Digest of ``name + bytes`` over *files*, in the given (sorted) order."""
+    """Digest of ``name + bytes`` over *files*, in the given (sorted) order.
+
+    The corpus is pinned, so the digest is computed once over the
+    canonical listing and kept; a different *files* argument still
+    digests in the given order, byte for byte as before.
+    """
+    global _CORPUS_SHA256_OF
+    if files is _corpus_files() and _CORPUS_SHA256_OF is not None:
+        return _CORPUS_SHA256_OF
     digest = hashlib.sha256()
     for name in files:
         digest.update(name.encode("utf-8"))
         with open(os.path.join(_TEST_DATA, name), "rb") as handle:
             digest.update(handle.read())
-    return digest.hexdigest()
+    result = digest.hexdigest()
+    if files is _corpus_files():
+        _CORPUS_SHA256_OF = result
+    return result
 
 
 def _float_bits(values: list[float]) -> list[bytes]:
