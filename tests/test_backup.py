@@ -756,10 +756,12 @@ class TestDbVerifyBackup(FileDBTest):
         result = db_backup(self.session, backup_dir)
         with open(result["backup"], "r+b") as f:
             data = bytearray(f.read())
-        for i in range(len(data) // 2, len(data) // 2 + 16):
-            data[i] ^= 0xFF
-        with open(result["backup"], "wb") as f:
+            offset = len(data) // 2
+            for i in range(offset, offset + 16):
+                data[i] ^= 0xFF
+            f.seek(0)
             f.write(data)
+            f.truncate()
         check = db_verify_backup(self.session, result["backup"])
         self.assertFalse(check["ok"], check)
 

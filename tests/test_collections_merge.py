@@ -84,8 +84,24 @@ class BaseDBTest(unittest.TestCase):
                 for t in tags
             ]
             if tag_rows:
+                # Bulk-apply tags in one commit: snippet_tag_add commits
+                # (and refreshes) per tag, so a many-tag source paid one
+                # transaction per tag for fixture state only. Preserve
+                # per-snippet tag order and dedup as snippet_tag_add does.
+                tags_by_checksum: dict[str, list[str]] = {}
                 for checksum, t in tag_rows:
-                    snippet_tag_add(src_session, checksum, t)
+                    tags_by_checksum.setdefault(checksum, []).append(t)
+                for checksum, tags in tags_by_checksum.items():
+                    row = src_session.get(Snippet, checksum)
+                    if row is None:
+                        continue
+                    existing = row.tag_list
+                    for t in tags:
+                        if t not in existing:
+                            existing.append(t)
+                    row.tags = json.dumps(existing)
+                    src_session.add(row)
+                src_session.commit()
             for name, _code, _tags, col in snippets:
                 if col and name in by_name:
                     collection_add_snippet(src_session, col, by_name[name])

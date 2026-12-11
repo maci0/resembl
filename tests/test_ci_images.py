@@ -248,7 +248,7 @@ class CiImagePinTests(unittest.TestCase):
         environment for the commit gate, so the local gate and CI's
         `--extra dev` gate can disagree.
         """
-        text = (_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+        text = _cached_text(_ROOT / ".pre-commit-config.yaml")
         for tool in ("black", "ruff check", "pylint"):
             with self.subTest(tool=tool):
                 self.assertIn(f"entry: uv run --locked --extra dev {tool}", text)
@@ -263,7 +263,7 @@ class CiImagePinTests(unittest.TestCase):
         requirements file that hashes the artifact under test itself (a bare
         path arg has no hash to check in that mode).
         """
-        text = (_ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        text = _cached_text(_ROOT / ".github" / "workflows" / "build.yml")
         self.assertNotIn("--no-hashes", text, "build.yml strips the locked hashes")
         self.assertIn("--require-hashes", text)
         for line in text.splitlines():
@@ -278,12 +278,12 @@ class CiImagePinTests(unittest.TestCase):
         builds the release artifacts on a different interpreter than the
         tested matrix, with no test noticing.
         """
-        default = (_ROOT / ".python-version").read_text(encoding="utf-8").strip()
+        default = _cached_text(_ROOT / ".python-version").strip()
         self.assertRegex(default, r"^\d+\.\d+\.\d+$")
         for path in (_ROOT / ".github" / "workflows" / "build.yml",):
             with self.subTest(workflow=path.name):
-                self.assertIn(f"python-version: '{default}'", path.read_text(encoding="utf-8"))
-        makefile = (_ROOT / "Makefile").read_text(encoding="utf-8")
+                self.assertIn(f"python-version: '{default}'", _cached_text(path))
+        makefile = _cached_text(_ROOT / "Makefile")
         self.assertIn(f"--python {default}", makefile, "Makefile fuzz python")
 
     def test_documented_docker_build_pins_the_epoch(self) -> None:
@@ -296,7 +296,7 @@ class CiImagePinTests(unittest.TestCase):
         CI stamps the commit time and the two images differ.
         """
         for rel in ("service/README.md", "service/Dockerfile"):
-            text = (_ROOT / rel).read_text(encoding="utf-8")
+            text = _cached_text(_ROOT / rel)
             with self.subTest(file=rel):
                 self.assertIn(
                     '--build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"',
@@ -490,7 +490,7 @@ class CiImagePinTests(unittest.TestCase):
         `ty` already carried it; black/ruff/pylint must too, so the first
         commit works without `make install` having run.
         """
-        text = (_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+        text = _cached_text(_ROOT / ".pre-commit-config.yaml")
         for entry in (
             "uv run --locked --extra dev black",
             "uv run --locked --extra dev ruff check",
@@ -688,7 +688,7 @@ class CiImagePinTests(unittest.TestCase):
         the upload exists to keep, and the job still passes.
         """
         for rel in (".github/workflows/tests.yml", ".github/workflows/coverage.yml"):
-            text = (_ROOT / rel).read_text(encoding="utf-8")
+            text = _cached_text(_ROOT / rel)
             with self.subTest(workflow=rel):
                 self.assertNotIn("if-no-files-found: warn", text)
                 self.assertIn("if-no-files-found: error", text)
