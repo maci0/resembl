@@ -579,7 +579,13 @@ def _generate_files_body(
         ctx = _mp.get_context("spawn")
         try:
             with ProcessPoolExecutor(max_workers=jobs, mp_context=ctx) as executor:
-                list(executor.map(_generate_one, args))
+                # Consume the map in order without materializing every
+                # result: ``_generate_one`` returns ``None``, so
+                # ``list(...)`` held one dead entry per file (the pool
+                # path is the >50k-file path) only to surface worker
+                # exceptions, which iterating raises the same way.
+                for _ in executor.map(_generate_one, args):
+                    pass
         except Exception as pool_error:  # pool faults degrade to a serial run, below
             # The pool is unavailable (e.g. spawned from a stdin script):
             # regenerate in-process rather than fail. Print it — a silent

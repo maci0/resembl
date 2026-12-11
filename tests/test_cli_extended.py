@@ -429,6 +429,9 @@ class TestCLIMerge(BaseCLITest):
         tmp.close()
         src_engine = create_engine(f"sqlite:///{tmp.name}")
         SQLModel.metadata.create_all(src_engine)
+        # One compiled statement reused for every row: constructing the
+        # SQL text inside the loop re-parsed the same literal per row.
+        _rekey_row = text("UPDATE snippet SET checksum = :new WHERE checksum = :old")
         for name, code, checksum in rows:
             with Session(src_engine) as session:
                 added = snippet_add(session, name, code)
@@ -436,7 +439,7 @@ class TestCLIMerge(BaseCLITest):
                 current = added.checksum
             with src_engine.begin() as connection:
                 connection.execute(
-                    text("UPDATE snippet SET checksum = :new WHERE checksum = :old"),
+                    _rekey_row,
                     {"new": checksum, "old": current},
                 )
         src_engine.dispose()

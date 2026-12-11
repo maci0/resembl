@@ -786,6 +786,12 @@ class TestBatchConsistency(BaseScalingTest):
         from concurrent.futures import ProcessPoolExecutor as _RealExecutor
 
         expected_all = self._seed_stale_fingerprints()  # 30 stale rows
+        # One compiled statement reused for every row: constructing the
+        # SQL text inside the loop re-parsed the same literal per row.
+        _insert_row = text(
+            "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+            "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+        )
         for i in range(30, 35):
             extra = snippet_prepare(
                 f"fn_{i}", f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET", 3
@@ -794,10 +800,7 @@ class TestBatchConsistency(BaseScalingTest):
             cs, name, code, _mh = extra
             OrmSession.execute(
                 self.session,
-                text(
-                    "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
-                    "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
-                ),
+                _insert_row,
                 {
                     "checksum": cs,
                     "names": json.dumps([name]),
