@@ -2,11 +2,13 @@
 
 # pylint: disable=use-implicit-booleaness-not-comparison  # exact comparison with [] is tested
 
+import gc
 import hashlib
 import itertools
 import os
 import platform
 import sys
+from contextlib import contextmanager
 
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
@@ -67,6 +69,16 @@ _CORPUS_SIZE = len(_SAMPLE_FILES)
 _FIND_QUERIES = [_read_text(p) for p in _SAMPLE_FILES[:20]]
 assert _FIND_QUERIES and all(q.strip() for q in _FIND_QUERIES)
 _FIND_ROUNDS = 20
+
+# Floor for a plain ``benchmark(...)`` figure: pytest-benchmark's
+# default minimum is 5 rounds and its calibration targets ~1s, but a
+# caller can cap either (``--benchmark-max-time`` / ``--benchmark-min-rounds``)
+# down to a single round. One sample has no spread, no median, and no
+# way to tell a regression from collection noise -- it is the A/A
+# floor this suite otherwise lacks. A recorded figure below the floor
+# refused below as a capped run, exactly as the pedantic case refuses
+# fewer than its named rounds.
+_MIN_ROUNDS = 5
 
 # The fingerprint above hashes every corpus file, but the timed workloads
 # read named slices of it (the first file, the first five joined, the
@@ -165,8 +177,11 @@ def _check_enabled(benchmark, expected_rounds: int | None = None) -> None:
     benchmark that recorded fewer rounds than requested (an aborted
     calibration, a future flag capping rounds) must refuse the whole
     figure, not stand as a smaller sample under the same name.  The
-    plain ``benchmark(...)`` cases pass none: their round count is
-    wall-time-bounded by design, so only ``>= 1`` decides there.
+    plain ``benchmark(...)`` cases pass none for the exact count
+    (their round count is wall-time-bounded by design), but they are
+    held to ``_MIN_ROUNDS``: a one-round figure has no spread and
+    decides nothing, so a capped calibration that reaches this check
+    with fewer rounds refuses instead of standing as a sample.
     """
     if benchmark.disabled:
         # Plain gate: untimed correctness run by design.  Name the
@@ -190,6 +205,14 @@ def _check_enabled(benchmark, expected_rounds: int | None = None) -> None:
         "refusing to report a figure with nothing timed (build_mode: "
         f"{benchmark.extra_info.get('build_mode', 'unnamed')})"
     )
+    if expected_rounds is None:
+        assert rounds >= _MIN_ROUNDS, (
+            f"benchmark recorded {rounds} rounds, want at least {_MIN_ROUNDS}: "
+            "a single-sample figure has no spread and cannot distinguish a "
+            "regression from noise (a capped --benchmark-max-time/-min-rounds "
+            "run must not stand as a measurement; build_mode: "
+            f"{benchmark.extra_info.get('build_mode', 'unnamed')})"
+        )
     if expected_rounds is not None:
         assert rounds == expected_rounds, (
             f"pedantic benchmark recorded {rounds} rounds, want exactly "
@@ -199,13 +222,51 @@ def _check_enabled(benchmark, expected_rounds: int | None = None) -> None:
         )
 
 
+@contextmanager
+def _gc_paused():
+    """Freeze cyclic GC collection across a timed region.
+
+    The plain ``benchmark(...)`` cases time a single repeated call
+    whose allocations the cyclic collector reclaims in periodic
+    bursts: a round that happens to trigger a collection reads
+    several times the ordinary rounds, and the mean/median over a
+    wall-time-bounded sample then depends on where the burst fell
+    rather than on the work. pytest-benchmark can freeze GC with
+    ``--benchmark-disable-gc``, but ``make bench`` does not pass it,
+    so the figure collected garbage time on some runs and not
+    others. Disabling here, with the caller's prior state restored
+    after, keeps every timed round the same work class; the
+    correctness pins after the timed call run with GC as found.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
 # --- Pure function benchmarks (no DB) ---
 
 
 def test_bench_tokenize(benchmark):
-    """Benchmark tokenizing a real assembly sample."""
+    """Benchmark tokenizing a real assembly sample.
+
+    One untimed call first, as the minhash cases do: the first
+    tokenize in a fresh process pays lexer construction and the
+    token-type classification caches the timed repetitions never
+    see. ``benchmark(...)`` calibration would absorb it untimed by
+    accident of its loop count; warming here makes every timed
+    round the warm work the figure names, on purpose. GC is frozen
+    across the timed call (``_gc_paused``) so a periodic collection
+    burst cannot land inside one round and read as the work.
+    """
     _benchmark_mode(benchmark)
-    result = benchmark(code_tokenize, _SAMPLE_CODE)
+    _check_harness_pins()
+    code_tokenize(_SAMPLE_CODE)
+    with _gc_paused():
+        result = benchmark(code_tokenize, _SAMPLE_CODE)
     _check_enabled(benchmark)
     assert isinstance(result, list) and result, "tokenize returned no tokens"
     assert all(isinstance(t, str) and t for t in result)
@@ -216,9 +277,16 @@ def test_bench_tokenize(benchmark):
 
 
 def test_bench_tokenize_no_normalize(benchmark):
-    """Benchmark tokenizing without normalization."""
+    """Benchmark tokenizing without normalization.
+
+    Warmed and GC-frozen like ``test_bench_tokenize``: the first
+    call pays lexer/classification setup the timed rounds never
+    see, and a collection burst must not land inside a round.
+    """
     _benchmark_mode(benchmark)
-    result = benchmark(code_tokenize, _SAMPLE_CODE, False)
+    code_tokenize(_SAMPLE_CODE, False)
+    with _gc_paused():
+        result = benchmark(code_tokenize, _SAMPLE_CODE, False)
     _check_enabled(benchmark)
     assert isinstance(result, list) and result, "unnormalized tokenize returned no tokens"
     assert all(isinstance(t, str) and t for t in result)
@@ -227,9 +295,16 @@ def test_bench_tokenize_no_normalize(benchmark):
 
 
 def test_bench_normalize(benchmark):
-    """Benchmark string normalization."""
+    """Benchmark string normalization.
+
+    Warmed and GC-frozen like ``test_bench_tokenize``: the first
+    call pays lexer/classification setup the timed rounds never
+    see, and a collection burst must not land inside a round.
+    """
     _benchmark_mode(benchmark)
-    result = benchmark(string_normalize, _SAMPLE_CODE)
+    string_normalize(_SAMPLE_CODE)
+    with _gc_paused():
+        result = benchmark(string_normalize, _SAMPLE_CODE)
     _check_enabled(benchmark)
     assert isinstance(result, str) and result.strip(), "normalize returned empty text"
     assert string_normalize(_FIXED_CODE) == _FIXED_NORMALIZED
@@ -248,7 +323,8 @@ def test_bench_minhash_small(benchmark):
     """
     _benchmark_mode(benchmark)
     code_create_minhash(_SAMPLE_CODE)
-    result = benchmark(code_create_minhash, _SAMPLE_CODE)
+    with _gc_paused():
+        result = benchmark(code_create_minhash, _SAMPLE_CODE)
     _check_enabled(benchmark)
     assert result.jaccard(result) == 1.0, "minhash must be self-identical"
     # Self-identity alone holds for any deterministic hash, even a broken
@@ -267,7 +343,8 @@ def test_bench_minhash_large(benchmark):
     """
     _benchmark_mode(benchmark)
     code_create_minhash(_LARGE_CODE)
-    result = benchmark(code_create_minhash, _LARGE_CODE)
+    with _gc_paused():
+        result = benchmark(code_create_minhash, _LARGE_CODE)
     _check_enabled(benchmark)
     assert result.jaccard(result) == 1.0, "minhash must be self-identical"
     assert result.jaccard(code_create_minhash(_LARGE_CODE)) == 1.0
@@ -360,3 +437,60 @@ def test_bench_find_matches(benchmark, db_session):
     # The per-round check in ``_timed_find`` above proves that for every
     # round; this pins the last round's full ordering the same way.
     assert scores[0] == 100.0, "rotated find must return the exact self-match first"
+
+
+# --- Harness self-checks (no timing; run in the plain gate) ---
+
+
+class _FakeStats:
+    """Stand-in for ``benchmark.stats.stats`` carrying ``rounds`` samples."""
+
+    def __init__(self, rounds):
+        self.data = list(range(rounds))
+
+
+class _FakeStatsWrap:
+    def __init__(self, rounds):
+        self.stats = _FakeStats(rounds)
+
+
+class _FakeBenchmark:
+    """Minimal benchmark fixture double for the harness pins below."""
+
+    def __init__(self, rounds):
+        self.disabled = False
+        self.stats = _FakeStatsWrap(rounds)
+        self.extra_info = {"build_mode": "test"}
+
+
+def _check_harness_pins() -> None:
+    """Pin the capped-run refusal and the GC freeze/restore.
+
+    Not a ``test_*`` function: ``tests/test_makefile.py`` pins this
+    file to exactly its six benchmark cases (a dropped case must
+    shrink the passed count), so the pins ride inside
+    ``test_bench_tokenize``, which the plain gate already runs
+    untimed. Before the ``_MIN_ROUNDS`` floor, ``_check_enabled``
+    accepted any ``>= 1`` round: a ``--benchmark-max-time`` run that
+    calibrated to a single round passed green with a figure that
+    has no spread, no median, and no way to distinguish a regression
+    from noise.
+    """
+    fake = _FakeBenchmark(1)
+    with pytest.raises(AssertionError, match="want at least"):
+        _check_enabled(fake)
+    assert fake.extra_info["rounds_timed"] == "1"
+    floor = _FakeBenchmark(_MIN_ROUNDS)
+    _check_enabled(floor)
+    assert floor.extra_info["rounds_timed"] == str(_MIN_ROUNDS)
+    gc.enable()
+    with _gc_paused():
+        assert not gc.isenabled()
+    assert gc.isenabled()
+    gc.disable()
+    try:
+        with _gc_paused():
+            assert not gc.isenabled()
+        assert not gc.isenabled(), "prior disabled state must be restored"
+    finally:
+        gc.enable()
