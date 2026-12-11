@@ -924,12 +924,12 @@ def _reverify_corpus_pinned() -> None:
 # it never chose -- instead of waiting for the swap to finish.  The
 # pools those tests drive never call back into these helpers, so the
 # lock order here is always ``_SWAP_LOCK`` outside ``_CORPUS_LOCK``
-# (and ``_CHUNK_LOCK`` only after it), never inverted.  Cleanups
-# registered with ``addCleanup`` run before ``tearDown`` releases it,
-# so the pin re-hash stays inside the window too.  ``threading.Lock``
+# (and ``_CHUNK_LOCK`` only after it), never inverted.  The release
+# is ``setUp``'s first ``addCleanup`` registration, so LIFO cleanup
+# order runs it last -- after the pin re-hash a test registers --
+# keeping that re-hash inside the window too.  ``threading.Lock``
 # is not reentrant, so no such test may call another such test (or
-# itself) while holding it; each acquires it once, via ``setUp`` /
-# ``tearDown``.
+# itself) while holding it; each acquires it once, in ``setUp``.
 _SWAP_LOCK = threading.Lock()
 
 
@@ -945,20 +945,31 @@ class _SwapSerializedTestCase(unittest.TestCase):
     _swap_lock_holder: str | None = None
 
     def setUp(self) -> None:
-        """Take the suite swap lock before the test body runs."""
+        """Take the suite swap lock before the test body runs.
+
+        The release is registered as the first cleanup, so it runs
+        last (cleanups are LIFO): the pin re-verification that
+        ``_assert_corpus_pinned`` registers runs while the lock is
+        still held, and only then does the next swap test get the
+        lock.  Releasing in ``tearDown`` instead would free the lock
+        before every cleanup -- ``tearDown`` runs before cleanups --
+        letting the next test publish its scratch directory while
+        this test's re-verification still re-hashes the corpus.
+        """
         if self._testMethodName == self._swap_lock_holder:
             self.fail("swap tests must not nest _SWAP_LOCK (it is not reentrant)")
         # pylint: disable-next=consider-using-with
         _SWAP_LOCK.acquire()
         self._swap_lock_holder = self._testMethodName
+        self.addCleanup(self._release_swap_lock)
 
-    def tearDown(self) -> None:
-        """Release the suite swap lock after the test body (and cleanups).
+    def _release_swap_lock(self) -> None:
+        """Release the suite swap lock, once.
 
-        A no-op when ``setUp`` never took it -- which never happens,
-        but ``tearDown`` still runs if a subclass ``setUp`` raises
-        after acquiring, so the release must not error over a lock
-        this case never held.
+        Registered by ``setUp`` before any cleanup a test registers,
+        so LIFO order runs it after them.  Cleanups also run when
+        ``setUp`` fails after acquiring, where ``tearDown`` would
+        not.  The holder check keeps a second call a no-op.
         """
         if self._swap_lock_holder is not None:
             self._swap_lock_holder = None
@@ -1263,18 +1274,32 @@ class TestCorpusHelpersUnderConcurrency(_SwapSerializedTestCase):
                 _TEXTS.clear()
                 _BLOBS.clear()
             stop = threading.Event()
+            flipped = threading.Event()
+            flips = 0
 
             def flipper() -> None:
+                nonlocal flips
                 global _TEST_DATA
                 current = dir_a
                 while not stop.wait(0.002):
                     current = dir_b if current == dir_a else dir_a
                     with _CORPUS_LOCK:
                         _TEST_DATA = current
+                        flips += 1
+                    flipped.set()
 
             thread = threading.Thread(target=flipper)
             try:
                 thread.start()
+                # Refuse to judge single-threaded: wait until the
+                # flipper has actually swapped once before reading.
+                # (Counting flips after the loop instead would race
+                # thread scheduling on a warm-cache run and fail an
+                # unchanged build whose loop simply finished first.)
+                self.assertTrue(
+                    flipped.wait(timeout=10),
+                    "flipper never swapped the directory; reads ran single-threaded",
+                )
                 for _iteration in range(100):
                     self.assertIn(_read("1000XXXX.asm"), (text_a, text_b))
                     self.assertIn(_corpus_blob("1000XXXX.asm"), (blob_a, blob_b))
@@ -1288,6 +1313,11 @@ class TestCorpusHelpersUnderConcurrency(_SwapSerializedTestCase):
                     _BLOBS.clear()
                     _BLOBS.update(saved_blobs)
                     _TEST_DATA = saved_data
+                self.assertGreaterEqual(
+                    flips,
+                    1,
+                    "flipper never swapped the directory; concurrent check ran single-threaded",
+                )
 
     def test_blob_answers_its_own_snapshot_under_swap(self):
         """A blob attempt stamped in A never answers (or stores) B's blob.
@@ -1948,14 +1978,35 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
             _corpus_blob(windowed_name, ngram_size=3), _corpus_blob(windowed_name, ngram_size=5)
         )
         # Batch lanes over the fallback blobs agree with scalar bits.
+        # The query is the largest corpus blob and the fallback blobs
+        # sit among real corpus candidates, not first: as query (the
+        # old shape) the lone sub-shingle blob shares no lane with any
+        # real fingerprint, so every lane was an endpoint (1.0 against
+        # itself, 0.0 against the rest) and a batch fault on interior
+        # counts passed.  Here the fallback blob is a candidate scored
+        # against a query carrying interior lanes, so its packed shape
+        # is judged by the same counting the interior lanes prove.
         largest = _largest_by_tokens(files)
-        candidates = [*_corpus_blobs(below_default, ngram_size=3), _corpus_blob(largest)]
+        candidates = [
+            _corpus_blob(largest),
+            *_corpus_blobs(below_default, ngram_size=3),
+            *_corpus_blobs(files[::61], ngram_size=3),
+        ]
+        self.assertEqual(
+            len(set(candidates)),
+            len(candidates),
+            "fallback batch candidates not distinct; lane check would be vacuous",
+        )
         query = candidates[0]
         expected = [minhash_jaccard(query, blob) for blob in candidates]
         self.assertEqual(
             _float_bits([expected[0]]),
             _float_bits([1.0]),
             "exact-text lane missing; fallback parity would be vacuous",
+        )
+        self.assertTrue(
+            any(0.0 < lane < 1.0 for lane in expected),
+            "fallback batch lanes carry no interior lane; count check would be vacuous",
         )
         self.assertEqual(
             _float_bits(minhash_jaccard_batch(query, candidates)),
@@ -3554,9 +3605,14 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
         self.assertGreater(len(files), 0, "test corpus is missing")
         _assert_corpus_pinned(self, files)
         largest = _largest_by_tokens(files)
+        picks = (files[0], files[len(files) // 2], largest)
+        self.assertEqual(
+            len(set(picks)),
+            len(picks),
+            "template picks not distinct; dict fold would silently drop a file",
+        )
         encoded_by_file = {
-            name: [token.encode("utf-8") for token in _tokens_for_file(name)]
-            for name in (files[0], files[len(files) // 2], largest)
+            name: [token.encode("utf-8") for token in _tokens_for_file(name)] for name in picks
         }
         for values in encoded_by_file.values():
             self.assertTrue(values, "corpus file tokenized to nothing; lane check would be vacuous")
