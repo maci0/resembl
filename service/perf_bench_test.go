@@ -341,6 +341,26 @@ func BenchmarkNewRequestIDSeeded(b *testing.B) {
 	b.Log("bench level: " + benchLevel())
 	b.Setenv("RESEMBL_SEED", "42")
 	benchMode(b)
+	// Branch proof, untimed: the memoised RNG draws a continuing
+	// sequence, so resetting the seed must reproduce the first draw
+	// of a fresh source-42 RNG and the next draw must differ from
+	// it. A newRequestID that ignored RESEMBL_SEED (or re-seeded per
+	// call) returned the same 16 hex chars under this bench's name:
+	// the seeded figure then timed the unseeded draw, and the
+	// shape checks in the loop below passed both branches alike.
+	seedRNGMu.Lock()
+	seedInit = false
+	seedRNGMu.Unlock()
+	first := newRequestID()
+	seedRNGMu.Lock()
+	seedInit = false
+	seedRNGMu.Unlock()
+	if again := newRequestID(); again != first {
+		b.Fatalf("seeded newRequestID not reproducible after reseed: %q then %q (timing a different branch)", first, again)
+	}
+	if next := newRequestID(); next == first {
+		b.Fatalf("seeded newRequestID repeated %q (re-seeded or constant draw; timing no continuing sequence)", first)
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

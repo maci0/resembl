@@ -515,12 +515,16 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 		ch := g.ch
 		mu.Unlock()
 		<-ch
+		// Earlier queries sleep longest: reverse-order delivery even
+		// if a goroutine is scheduled late after the gate opens.
+		// Record completion only after the stagger, immediately
+		// before the reply is written: recording before the sleep
+		// measured post-gate scheduling noise, and the not-sorted
+		// verdict below passed however the replies were delivered.
+		time.Sleep(time.Duration(n-idx) * 2 * time.Millisecond)
 		mu.Lock()
 		completionOrder = append(completionOrder, idx)
 		mu.Unlock()
-		// Earlier queries sleep longest: reverse-order delivery even
-		// if a goroutine is scheduled late after the gate opens.
-		time.Sleep(time.Duration(n-idx) * 2 * time.Millisecond)
 		quoted, _ := json.Marshal(body.Query)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))

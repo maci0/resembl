@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -451,6 +452,7 @@ func TestConcurrentCustodyClaimReleaseChurn(t *testing.T) {
 	var heldMu sync.Mutex
 	var held int64
 	var maxHeld int64
+	var acquired int64
 	var wg sync.WaitGroup
 	for w := 0; w < 16; w++ {
 		wg.Add(1)
@@ -461,6 +463,7 @@ func TestConcurrentCustodyClaimReleaseChurn(t *testing.T) {
 				if err != nil {
 					continue
 				}
+				atomic.AddInt64(&acquired, 1)
 				heldMu.Lock()
 				held++
 				if held > maxHeld {
@@ -491,6 +494,14 @@ func TestConcurrentCustodyClaimReleaseChurn(t *testing.T) {
 	}
 	if maxHeld > 4 {
 		t.Fatalf("held peak %d exceeds capacity 4 (double claim)", maxHeld)
+	}
+	// The churn must have reached Claim at all: a Claim that always
+	// refused (ErrCapacity or an error arm) left held/maxHeld at 0,
+	// under the ceiling above, so the peak verdict passed over a
+	// loop that never held a slot. Under 16 racers on 4 slots some
+	// claims must land; refuse a churn that acquired nothing.
+	if got := atomic.LoadInt64(&acquired); got == 0 {
+		t.Fatal("concurrent churn acquired no slot in 1600 attempts (Claim never landed; peak verdict vacuous)")
 	}
 	var releases []func() error
 	for i := 0; i < 4; i++ {
