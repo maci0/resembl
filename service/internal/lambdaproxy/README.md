@@ -5,7 +5,7 @@ This adapter translates AWS API Gateway HTTP API v2 events into the existing Res
 Build an artifact without deploying it:
 
 ```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -o bootstrap ./cmd/resembl-lambda
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags='-s -w' -o bootstrap ./cmd/resembl-lambda
 ```
 
 HTTP method names retain their case; only exact `HEAD` suppresses the response body.

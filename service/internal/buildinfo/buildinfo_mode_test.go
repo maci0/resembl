@@ -98,7 +98,8 @@ func TestNonShippedReasonPinsFailClosedModeNaming(t *testing.T) {
 		{"buildmode empty named not default", "-buildmode", "", true},
 		{"trimpath clean", "-trimpath", "true", false},
 		{"ldflags clean", "-ldflags", "-s -w", false},
-		{"cgo clean", "CGO_ENABLED", "0", false},
+		{"cgo disabled is shipped", "CGO_ENABLED", "0", false},
+		{"cgo enabled is not shipped", "CGO_ENABLED", "1", true},
 	}
 	for _, tc := range cases {
 		if _, got := nonShippedReason(tc.key, tc.val); got != tc.want {

@@ -232,9 +232,13 @@ func optimizationDisabled(gcflags string) bool {
 // "exe" (pie, c-archive, …) links a different artifact whose code
 // runs under a different loader/codegen contract, so it is named
 // too (verified on go1.27.4: a default build records "-buildmode"="exe"
-// and -buildmode=pie records "pie"; the shipped builds pass none).
-// Every other setting (-trimpath, -ldflags, CGO,
-// …) leaves codegen unchanged and is ignored.
+// and -buildmode=pie records "pie"; the shipped builds pass none). A
+// recorded CGO_ENABLED=1 is not the shipped mode: the deployment
+// builds pin CGO_ENABLED=0 (Makefile and Dockerfile), so a
+// dynamically linked cgo build runs the cgo resolver/net paths the
+// shipped static build never takes and its timings are not
+// comparable. Every other setting (-trimpath, -ldflags, …) leaves
+// codegen unchanged and is ignored.
 func nonShippedReason(key, value string) (string, bool) {
 	switch key {
 	case "-gcflags":
@@ -275,6 +279,10 @@ func nonShippedReason(key, value string) (string, bool) {
 	case "-buildmode":
 		if value != "exe" {
 			return fmt.Sprintf("link-mode build (-buildmode %s)", value), true
+		}
+	case "CGO_ENABLED":
+		if value == "1" {
+			return "cgo-enabled build (CGO_ENABLED=1; shipped builds pin CGO_ENABLED=0)", true
 		}
 	}
 	return "", false

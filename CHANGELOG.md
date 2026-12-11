@@ -27,6 +27,11 @@ project follows [Semantic Versioning](https://semver.org/).
   and disabled-benchmark notes even when an earlier check fails (via
   an `EXIT` trap that preserves the exit code), instead of only on a
   green run. Build only.
+- The Go bench step no longer times a figure through a `--flag` spelling,
+  a flag-like `BENCHTIME`, or a build with no recorded settings, and the
+  shipped-mode verdict now names a `CGO_ENABLED=1` build. A comparable-looking
+  `ns/op` from those builds previously passed `make service-bench` (or
+  `service-test-one` for `--bench`) as shipped.
 
 ### Changed
 

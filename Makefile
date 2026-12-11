@@ -464,7 +464,7 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 		echo "Use 'make service-bench BENCH=<name>' for a shipped-mode figure."; exit 1 ;; \
 	esac
 	@case " $(GO_TEST_ARGS) " in \
-	*" -bench "*|*" -bench="*|*" -benchtime"*|*" -benchmem"*|*" -cpuprofile"*|*" -memprofile"*) \
+	*" -bench "*|*" -bench="*|*" --bench"*|*" -benchtime"*|*" --benchtime"*|*" -benchmem"*|*" --benchmem"*|*" -cpuprofile"*|*" --cpuprofile"*|*" -memprofile"*|*" --memprofile"*) \
 		echo "make service-test-one: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries a timing flag; this step times nothing by design."; \
 		echo "Use 'make service-bench BENCH=<name>' (shipped mode only) for a figure."; exit 1 ;; \
 	esac
@@ -507,9 +507,14 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 	*) echo "make service-bench: BENCH='$(BENCH)' names no benchmark (want Benchmark*); refusing to time a test or nothing."; exit 1 ;; \
 	esac
 	@case " $(GO_TEST_ARGS) " in \
-	*" -bench "*|*" -bench="*|*" -race"*|*" -asan"*|*" -msan"*|*" -cover"*|*" -tags "*|*" -tags="*) \
+	*" -bench "*|*" -bench="*|*" -race"*|*" -asan"*|*" -msan"*|*" -cover"*|*" -tags "*|*" -tags="*|*" --bench"*|*" --race"*|*" --asan"*|*" --msan"*|*" --cover"*|*" --tags"*) \
 		echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries -bench/-race/-asan/-msan/-cover/-tags; only the shipped mode is timed here."; \
 		echo "Drop the flag (see 'make service-check' for the race gate); a figure from any other mode is not comparable."; exit 1 ;; \
+	esac
+	@case "$(BENCHTIME)" in \
+	*[!A-Za-z0-9.~]*) \
+		echo "make service-bench: BENCHTIME='$(BENCHTIME)' is not a bare -benchtime value; refusing to pass it to go test."; \
+		echo "Use a plain value such as BENCHTIME=10x or BENCHTIME=2s."; exit 1 ;; \
 	esac
 	@case " $(GO_TEST_ARGS) " in \
 	*"gcflags"*) \
@@ -529,11 +534,12 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 		echo "make service-bench: GOEXPERIMENT=$${GOEXPERIMENT} is set; shipped builds record none, so refusing to time different code."; exit 1; \
 	fi
 	@$(GO_CHECK)
-	@out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -count=1 -run '^$$' -bench '$(BENCH)' -benchtime=$(if $(BENCHTIME),$(BENCHTIME),1s) $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
+	@out=$$(cd service && CGO_ENABLED=0 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -count=1 -run '^$$' -bench '$(BENCH)' -benchtime=$(if $(BENCHTIME),$(BENCHTIME),1s) $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
 	echo "$$out"; \
 	case "$$out" in \
 	*"no tests to run"*) echo "service-bench: BENCH='$(BENCH)' matched no benchmark in PKG='$(PKG)' (nothing timed)"; exit 1 ;; \
 	*"not the shipped mode"*) echo "service-bench: figure timed in a non-shipped build (see bench log above); refusing to report it as shipped"; exit 1 ;; \
+	*"unknown mode"*) echo "service-bench: figure timed in a build with no recorded settings (see bench log above); refusing to report it as shipped"; exit 1 ;; \
 	esac; \
 	case "$$out" in \
 	*"Benchmark"*"ns/op"*) ;; \

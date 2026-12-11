@@ -29,7 +29,7 @@ func scrubbedBuildEnv() []string {
 	for _, kv := range env {
 		key, _, _ := strings.Cut(kv, "=")
 		switch key {
-		case "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS":
+		case "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS", "CGO_ENABLED":
 			continue
 		}
 		out = append(out, kv)
@@ -63,7 +63,7 @@ func TestBootstrapRuntimeDenyAll(t *testing.T) {
 	// GOFLAGS) so the plain build below is the shipped mode its
 	// assertions name, not whatever the shell exported; then pin
 	// GOFLAGS so -mod/GOTOOLCHAIN are the stated ones.
-	build.Env = append(scrubbedBuildEnv(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local")
+	build.Env = append(scrubbedBuildEnv(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build failed: %s", out)
 	}

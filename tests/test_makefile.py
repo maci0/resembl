@@ -667,7 +667,7 @@ class MakefileShellTests(unittest.TestCase):
                 make,
                 "service-test-one",
                 "TEST=TestBoundaryAndLocalAdapter",
-                "GO_TEST_ARGS=-bench=BenchmarkServeFind -benchtime=10x",
+                "GO_TEST_ARGS=--bench=BenchmarkServeFind -benchtime=10x",
             ],
             cwd=root,
             capture_output=True,
@@ -722,7 +722,14 @@ class MakefileShellTests(unittest.TestCase):
         if make is None:
             self.skipTest("make is required")
         root = _ROOT
-        for args in ("-race", "-cover", "-gcflags=all=-N", "-gcflags=all=-l"):
+        for args in (
+            "-race",
+            "--race",
+            "-cover",
+            "--cover",
+            "-gcflags=all=-N",
+            "-gcflags=all=-l",
+        ):
             with self.subTest(args=args):
                 result = subprocess.run(
                     [
@@ -758,6 +765,28 @@ class MakefileShellTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("nothing timed", result.stdout + result.stderr)
+
+    def test_service_bench_refuses_flag_like_benchtime(self) -> None:
+        """BENCHTIME carrying a flag refuses before any figure prints."""
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        result = subprocess.run(
+            [
+                make,
+                "service-bench",
+                "BENCH=BenchmarkServeFind",
+                "BENCHTIME=10x -race",
+            ],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        out = result.stdout + result.stderr
+        self.assertIn("not a bare -benchtime value", out)
+        self.assertNotIn("ns/op", out)
 
     def test_service_bench_times_in_shipped_mode(self) -> None:
         """A real bench run reports a figure and no non-shipped verdict."""
@@ -1236,9 +1265,10 @@ class MakefileShellTests(unittest.TestCase):
         env_base = dict(os.environ)
         env_base["GOFLAGS"] = "-mod=readonly"
         env_base["GOTOOLCHAIN"] = "local"
+        env_base["CGO_ENABLED"] = "0"
         cases = [
             ("plain", [], {}, "optimized (shipped mode"),
-            ("race", ["-race"], {}, "race-instrumented"),
+            ("race", ["-race"], {"CGO_ENABLED": "1"}, "race-instrumented"),
             ("cover", ["-cover"], {}, "coverage-instrumented"),
             ("goamd64-v3", [], {"GOAMD64": "v3"}, "instruction-set level GOAMD64=v3"),
             # GOEXPERIMENT=simd is a wider/autovectorized codegen level
