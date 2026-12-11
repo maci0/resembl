@@ -127,14 +127,21 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// characters exceed EncodedLen(maxBody) cannot decode within
 		// maxBody. The decoded-size verdict still comes from the
 		// drain-check below.
-		significant := 0
-		for i := 0; i < len(event.Body); i++ {
-			if c := event.Body[i]; c != '\r' && c != '\n' {
-				significant++
+		// Significant characters never exceed the raw length, so a
+		// body within EncodedLen(maxBody) needs no scan at all; past
+		// it, the count can stop the moment it crosses the limit
+		// instead of walking the whole (potentially far larger)
+		// attacker-supplied string.
+		if len(event.Body) > maxEncodedBody {
+			significant := 0
+			for i := 0; i < len(event.Body); i++ {
+				if c := event.Body[i]; c != '\r' && c != '\n' {
+					significant++
+					if significant > maxEncodedBody {
+						return bad(http.StatusRequestEntityTooLarge)
+					}
+				}
 			}
-		}
-		if significant > maxEncodedBody {
-			return bad(http.StatusRequestEntityTooLarge)
 		}
 	} else if len(event.Body) > maxEncodedBody {
 		return bad(http.StatusRequestEntityTooLarge)
@@ -166,7 +173,12 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// a corrupt tail cannot reach the handler as a truncated query.
 	// The plain-text branch is a strings.Reader and never errors here.
 	if br, ok := bodyReader.(*base64BodyReader); ok {
-		if _, derr := io.Copy(io.Discard, br); derr != nil || br.err != nil {
+		// LimitReader bounds the drain-check to maxBody+1 decoded
+		// bytes: past the limit the verdict is already 413, and the
+		// rest of an over-limit body need not be decoded just to be
+		// refused. A decoder error within the limit still surfaces
+		// in br.err / the copy error and refuses as 400 below.
+		if _, derr := io.Copy(io.Discard, io.LimitReader(br, maxBody+1)); derr != nil || br.err != nil {
 			return bad(http.StatusBadRequest)
 		}
 		if br.n > maxBody {
@@ -178,13 +190,21 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// of per header: whether any Cookie entries ride alongside a
 	// Cookie header.
 	hasCookies := len(event.Cookies) != 0
-	seen := make(map[string]bool, len(event.Headers))
+	// Duplicate canonical names need a second header to occur, so the
+	// seen-set is only allocated when more than one header arrives;
+	// the common single-header invocation pays no map allocation.
+	var seen map[string]bool
+	if len(event.Headers) > 1 {
+		seen = make(map[string]bool, len(event.Headers))
+	}
 	for name, value := range event.Headers {
 		canonical := http.CanonicalHeaderKey(name)
-		if seen[canonical] {
-			return bad(http.StatusBadRequest)
+		if seen != nil {
+			if seen[canonical] {
+				return bad(http.StatusBadRequest)
+			}
+			seen[canonical] = true
 		}
-		seen[canonical] = true
 		if !validHeader(name, value) || canonical == "Authorization" && strings.Contains(value, ",") || canonical == "Cookie" && hasCookies {
 			return bad(http.StatusBadRequest)
 		}

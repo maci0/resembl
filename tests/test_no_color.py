@@ -13,6 +13,8 @@ ANSI_ESCAPE_RE = re.compile(r"\x1b\[[\d;]*[a-zA-Z]|\x1b\][\d;]*\x07")
 #: A quoted 64-hex-digit checksum in JSON output, compiled once rather than
 #: per test call (the module-level ``re.compile``s above are the pattern).
 _CHECKSUM_RE = re.compile(r'"([0-9a-f]{64})"')
+_COUNT_RE = re.compile(r"\b1\b")
+_COLOR_SGR_RE = re.compile(r"\x1b\[[\d;]*3[0-9]")
 
 
 class TestNoColorOutput(BaseCLITest):
@@ -75,7 +77,7 @@ class TestNoColorOutput(BaseCLITest):
             None,
         )
         self.assertIsNotNone(count_row, result.stdout)
-        self.assertRegex(count_row or "", r"\b1\b")
+        self.assertRegex(count_row or "", _COUNT_RE)
         self._assert_no_ansi(result.stdout, "stdout")
         self._assert_no_ansi(result.stderr, "stderr")
 
@@ -118,8 +120,9 @@ class TestCompareAccent(BaseCLITest):
     the one that stands out in the table.
     """
 
-    #: A foreground SGR: any ``ESC [ <params> m`` that sets a color.
-    COLOR_SGR_RE = re.compile(r"\x1b\[[\d;]*3[0-9]")
+    #: A foreground SGR: any ``ESC [ <params> m`` that sets a color,
+    #: compiled once at module level above.
+    COLOR_SGR_RE = _COLOR_SGR_RE
 
     def test_only_hybrid_score_is_accented(self) -> None:
         self.run_command("add other_snippet 'MOV EBX, 2; RET'")
