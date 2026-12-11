@@ -89,10 +89,15 @@ func TestPinnedBatchForwardsFindParameters(t *testing.T) {
 func TestPinnedBatchResultsFollowQueryOrder(t *testing.T) {
 	pin := strings.Repeat("a", 64)
 	queries := []string{"ret", "nop", "xor eax, eax"}
+	// Handler goroutines report via t.Error*: serialize on mu so
+	// concurrent fan-out handlers cannot race testing.T state.
+	var mu sync.Mutex
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
 			t.Errorf("decode: %v", err)
+			mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -322,12 +327,15 @@ func TestPinnedBatchMixedRejectionsPreserveOrderAndBytes(t *testing.T) {
 	queryStringErr2 := []byte(`{"error":"bad request: query must be a string"}`)
 	queryEmptyErr := []byte(`{"error":"bad request: query must not be empty"}`)
 	utf8Err := []byte(`{"error":"bad request: query input is not valid UTF-8"}`)
+	var mu sync.Mutex
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Query json.RawMessage `json:"query"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
 			t.Errorf("decode: %v", err)
+			mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -957,7 +965,9 @@ func TestPinnedBatchShortBandsMatchScalarFindBytes(t *testing.T) {
 			Query json.RawMessage `json:"query"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
 			t.Errorf("decode: %v", err)
+			mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
