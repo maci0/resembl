@@ -226,14 +226,24 @@ export POSIXLY_CORRECT := 1
 # in `dist`, baking another tree's code into the release artifact),
 # and PYTHONHOME redirects the interpreter itself. Tests that need
 # a PYTHONPATH set it per-subprocess, as the suite already does.
-# UV_DEFAULT_INDEX/UV_INDEX_URL are scrubbed for the same reason:
+# The uv index/build spellings are scrubbed for the same reason:
 # an ambient index URL makes `make install`/`make dist` resolve
 # against a different index than uv.lock names, widening the
-# network fetch the locked+hashed build is supposed to close. The
-# reviewed spellings (uv.lock's index, build-constraints.txt) are
-# the only sources a release build reads.
+# network fetch the locked+hashed build is supposed to close.
+# UV_DEFAULT_INDEX/UV_INDEX_URL alone did not close it: uv also
+# honours UV_INDEX and UV_EXTRA_INDEX_URL (verified against
+# `uv build -v` 0.13.10: an exported UV_EXTRA_INDEX_URL sent the
+# build backend fetch to that index even under --require-hashes,
+# which pins bytes per index, not the set of indexes), plus
+# UV_FIND_LINKS, UV_INDEX_STRATEGY, UV_INSECURE_HOST,
+# UV_BUILD_CONSTRAINT (which would override the reviewed
+# --build-constraints file), UV_CONSTRAINT/UV_OVERRIDE, and the
+# UV_NO_BUILD*/UV_NO_BINARY*/UV_NO_SOURCES*/UV_NO_BUILD_ISOLATION
+# build-shaping switches. The reviewed spellings (uv.lock's
+# index, build-constraints.txt) are the only sources a release
+# build reads.
 _AMBIENT_GIT_CEILING := $(GIT_CEILING_DIRECTORIES)
-unexport GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE TAR_OPTIONS GZIP PYTHONPATH PYTHONHOME UV_DEFAULT_INDEX UV_INDEX_URL
+unexport GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE TAR_OPTIONS GZIP PYTHONPATH PYTHONHOME UV_DEFAULT_INDEX UV_INDEX_URL UV_INDEX UV_EXTRA_INDEX_URL UV_FIND_LINKS UV_INDEX_STRATEGY UV_INSECURE_HOST UV_BUILD_CONSTRAINT UV_CONSTRAINT UV_OVERRIDE UV_NO_BUILD UV_NO_BUILD_PACKAGE UV_NO_BINARY UV_NO_BINARY_PACKAGE UV_NO_SOURCES UV_NO_SOURCES_PACKAGE UV_NO_BUILD_ISOLATION UV_REQUIRE_HASHES UV_NO_VERIFY_HASHES UV_SYSTEM_PYTHON UV_NO_SYSTEM_PYTHON
 # The ceiling dist-verify exports for its second build (see `dist-verify`:
 # it stops discovery at the snapshot parent) must survive the scrub
 # above -- it is a deliberate, named input, not ambient state. Restore
@@ -290,7 +300,7 @@ endif
 # lists the tree being checked. The ceiling dist-verify exports for
 # its second build is restored after the unset, so discovery still
 # stops at the snapshot parent in that build and nowhere else.
-GIT_SHELL_PREFIX := unset GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE TAR_OPTIONS GZIP PYTHONPATH PYTHONHOME UV_DEFAULT_INDEX UV_INDEX_URL;
+GIT_SHELL_PREFIX := unset GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE TAR_OPTIONS GZIP PYTHONPATH PYTHONHOME UV_DEFAULT_INDEX UV_INDEX_URL UV_INDEX UV_EXTRA_INDEX_URL UV_FIND_LINKS UV_INDEX_STRATEGY UV_INSECURE_HOST UV_BUILD_CONSTRAINT UV_CONSTRAINT UV_OVERRIDE UV_NO_BUILD UV_NO_BUILD_PACKAGE UV_NO_BINARY UV_NO_BINARY_PACKAGE UV_NO_SOURCES UV_NO_SOURCES_PACKAGE UV_NO_BUILD_ISOLATION UV_REQUIRE_HASHES UV_NO_VERIFY_HASHES UV_SYSTEM_PYTHON UV_NO_SYSTEM_PYTHON;
 ifneq ($(GIT_CEILING_DIRECTORIES),)
 GIT_SHELL_PREFIX += GIT_CEILING_DIRECTORIES=$(GIT_CEILING_DIRECTORIES) export GIT_CEILING_DIRECTORIES;
 endif
@@ -1081,13 +1091,13 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 		snap=.; \
 	else \
 		snap=$$(mktemp -d .scratch/dist-snap-XXXXXX); \
-		umask 022; git $(GIT_DIR_ARG) archive HEAD -- $(DIST_PATHSPEC) | env -u TAR_OPTIONS tar --format=ustar -xf - -C "$$snap"; \
+		umask 022; git $(GIT_DIR_ARG) archive HEAD --format=tar --output=$$snap.tar $(DIST_PATHSPEC); env -u TAR_OPTIONS tar --format=ustar -xf "$$snap.tar" -C "$$snap"; rm -f "$$snap.tar"; \
 	fi; \
 	trap 'if [ "$$snap" != "." ]; then rm -rf "$$snap"; fi' EXIT; \
 	abs_snap=$$(cd "$$snap" && pwd); \
 	cd "$$snap" && rm -rf build/lib build/bdist.* resembl.egg-info dist && \
 	umask 022; \
-	env -u PYTHONPATH -u PYTHONHOME -u UV_DEFAULT_INDEX -u UV_INDEX_URL SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" LC_ALL=C TZ=UTC UV_PYTHON=3.15.2 PYTHONHASHSEED=0 uv build --python 3.15.2 --build-constraints build-constraints.txt --require-hashes --out-dir dist; \
+	env -u PYTHONPATH -u PYTHONHOME -u UV_DEFAULT_INDEX -u UV_INDEX_URL -u UV_INDEX -u UV_EXTRA_INDEX_URL -u UV_FIND_LINKS -u UV_INDEX_STRATEGY -u UV_INSECURE_HOST -u UV_BUILD_CONSTRAINT -u UV_CONSTRAINT -u UV_OVERRIDE -u UV_NO_BUILD -u UV_NO_BUILD_PACKAGE -u UV_NO_BINARY -u UV_NO_BINARY_PACKAGE -u UV_NO_SOURCES -u UV_NO_SOURCES_PACKAGE -u UV_NO_BUILD_ISOLATION -u UV_REQUIRE_HASHES -u UV_NO_VERIFY_HASHES -u UV_SYSTEM_PYTHON -u UV_NO_SYSTEM_PYTHON SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" LC_ALL=C TZ=UTC UV_PYTHON=3.15.2 PYTHONHASHSEED=0 uv build --python 3.15.2 --build-constraints build-constraints.txt --require-hashes --out-dir dist; \
 	cd "$(CURDIR)"; \
 	for sdist in "$$abs_snap"/dist/*.tar.gz; do \
 		unpack=$$(mktemp -d .scratch/sdist-XXXXXX); \
@@ -1097,13 +1107,15 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 			--mtime="@$(SOURCE_DATE_EPOCH)" \
 			--owner=0 --group=0 --numeric-owner \
 			--mode='a+rX' \
-			--directory "$$unpack" --file - "$$root" | env -u GZIP gzip -n -9 > "$$sdist.tmp"; \
+			--directory "$$unpack" --file "$$sdist.tmp.tar" "$$root"; \
+		env -u GZIP gzip -n -9 "$$sdist.tmp.tar" > "$$sdist.tmp"; \
+		rm -f "$$sdist.tmp.tar"; \
 		mv "$$sdist.tmp" "$$sdist"; \
 		rm -rf "$$unpack"; \
 	done; \
 	for whl in "$$snap"/dist/*.whl; do \
 		tmp=$${whl}.tmp; \
-		$(UV_RUN) python -c "import sys, zipfile; src, dst = sys.argv[1], sys.argv[2]; zi = zipfile.ZipFile(src); zo = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=9); [exec('ni = zipfile.ZipInfo(i.filename, i.date_time)\nni.compress_type = i.compress_type\nni.create_system = 3\nni.create_version = i.create_version\nni.extract_version = i.extract_version\nni.internal_attr = i.internal_attr\nni.external_attr = (0o100644 << 16)\nni.flag_bits = 0\nzo.writestr(ni, zi.read(i.filename))') for i in sorted(zi.infolist(), key=lambda i: i.filename)]; zo.close(); zi.close()" "$$whl" "$$tmp"; \
+		UV_PYTHON=3.15.2 $(UV_RUN) --python 3.15.2 python -c "import sys, zipfile; src, dst = sys.argv[1], sys.argv[2]; zi = zipfile.ZipFile(src); zo = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=9); [exec('ni = zipfile.ZipInfo(i.filename, i.date_time)\nni.compress_type = i.compress_type\nni.create_system = 3\nni.create_version = i.create_version\nni.extract_version = i.extract_version\nni.internal_attr = i.internal_attr\nni.external_attr = (0o100644 << 16)\nni.flag_bits = 0\nzo.writestr(ni, zi.read(i.filename))') for i in sorted(zi.infolist(), key=lambda i: i.filename)]; zo.close(); zi.close()" "$$whl" "$$tmp"; \
 		mv "$$tmp" "$$whl"; \
 	done; \
 	if [ "$$snap" != "." ]; then \
@@ -1159,7 +1171,7 @@ dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set ag
 	second=$$(mktemp -d .scratch/dist-second-XXXXXX); \
 	trap 'rm -rf "$$second"' EXIT; \
 	second_git_dir=$$(git rev-parse --absolute-git-dir) || { echo "dist-verify needs a git checkout to name for its second build"; exit 1; }; \
-	git $(GIT_DIR_ARG) archive HEAD | env -u TAR_OPTIONS tar --format=ustar -xf - -C "$$second"; \
+	git $(GIT_DIR_ARG) archive HEAD --format=tar --output=$$second.tar; env -u TAR_OPTIONS tar --format=ustar -xf "$$second.tar" -C "$$second"; rm -f "$$second.tar"; \
 	if [ -n "$(strip $(findstring n,$(filter-out --%,$(MAKEFLAGS))))" ]; then \
 		echo "make -n dist-verify: second build at $$second (dry run, not built)"; \
 	else \
@@ -1202,7 +1214,7 @@ dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set ag
 # keeps the mode it already has.
 sbom: sync  ## Write build/sbom.cdx.json, the CycloneDX 1.5 inventory of the runtime dependencies
 	@mkdir -p build
-	env -u PYTHONPATH -u PYTHONHOME -u UV_DEFAULT_INDEX -u UV_INDEX_URL uv export --frozen --preview-features sbom-export --format cyclonedx1.5 \
+	env -u PYTHONPATH -u PYTHONHOME -u UV_DEFAULT_INDEX -u UV_INDEX_URL -u UV_INDEX -u UV_EXTRA_INDEX_URL -u UV_FIND_LINKS -u UV_INDEX_STRATEGY -u UV_INSECURE_HOST -u UV_BUILD_CONSTRAINT -u UV_CONSTRAINT -u UV_OVERRIDE -u UV_NO_BUILD -u UV_NO_BUILD_PACKAGE -u UV_NO_BINARY -u UV_NO_BINARY_PACKAGE -u UV_NO_SOURCES -u UV_NO_SOURCES_PACKAGE -u UV_NO_BUILD_ISOLATION -u UV_REQUIRE_HASHES -u UV_NO_VERIFY_HASHES -u UV_SYSTEM_PYTHON -u UV_NO_SYSTEM_PYTHON uv export --frozen --preview-features sbom-export --format cyclonedx1.5 \
 		--no-dev --python 3.15.2 --quiet --output-file build/sbom.cdx.json
 	@SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" $(UV_RUN) python -c "import json, uuid, hashlib, os; from datetime import datetime, timezone; p='build/sbom.cdx.json'; d=json.load(open(p)); e=int(__import__('os').environ.get('SOURCE_DATE_EPOCH','0')); d['metadata']['timestamp']=datetime.fromtimestamp(e, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'); d['serialNumber']='urn:uuid:'+str(uuid.UUID(hex=hashlib.sha256(open('uv.lock','rb').read()).hexdigest()[:32])); f=open(p,'w'); json.dump(d, f, indent=2, sort_keys=True); f.write(chr(10)); f.close(); os.chmod(p, 0o644)"
 	@echo "wrote build/sbom.cdx.json"

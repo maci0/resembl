@@ -8,6 +8,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `make dist` can no longer report success on a half-built sdist:
+  its tar normalization ran `tar | gzip`, and on a shell without
+  `pipefail` (dash) a failing `tar` still left a valid, empty
+  gzip archive, so `make dist` moved it over the shipped sdist
+  and exited 0. The tar and gzip steps now run sequentially, and
+  the `git archive` snapshot steps are de-piped the same way (via
+  `--output` files) for the same reason.
 - `make check` / `make test` skip notes no longer claim coverage a
   green run did not get: the DuckDB note said its suite was skipped
   when the suite fails loud on a missing dev extra, and the Go-half

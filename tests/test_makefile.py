@@ -24,7 +24,9 @@ _BENCH_SERVE_FIND_RE = re.compile(
 )
 _PASSED_SUMMARY_RE = re.compile(r"^6 passed in [0-9.]+s$")
 _DIST_PATHSPEC_RE = re.compile(r"(?m)^DIST_PATHSPEC := (.+)$")
-_DIST_ARCHIVE_RE = re.compile(r"git \$\(GIT_DIR_ARG\) archive HEAD -- \$\(DIST_PATHSPEC\)")
+_DIST_ARCHIVE_RE = re.compile(
+    r"git \$\(GIT_DIR_ARG\) archive HEAD --format=tar --output=\$\$snap\.tar \$\(DIST_PATHSPEC\)"
+)
 # Compiled once: the ISA-pin test searched every dry-run line with a
 # string pattern, re-parsing it per line.
 _GO_INVOCATION_RE = re.compile(r"\bgo (?:vet|test|build)\b")
@@ -896,7 +898,7 @@ class MakefileShellTests(unittest.TestCase):
                 self.assertIn(needle, text)
         dist_block = text.split("\ndist:")[1].split("\ndist-verify:")[0]
         self.assertIn("git $(GIT_DIR_ARG) archive", dist_block)
-        self.assertIn("tar -xf -", dist_block)
+        self.assertIn('tar --format=ustar -xf "$$snap.tar"', dist_block)
 
     def test_dist_guards_the_build_inputs_the_snapshot_executes(self) -> None:
         """`make dist` refuses a dirty Makefile/.python-version, not only dirty payloads.
@@ -1018,7 +1020,19 @@ class MakefileShellTests(unittest.TestCase):
         # The snapshot extracts read the same pinned format, so a
         # POSIXLY_CORRECT in the builder's shell cannot reshape the
         # tree the second build packs either.
-        self.assertEqual(text.count("tar --format=ustar -xf -"), 2)
+        self.assertEqual(text.count("tar --format=ustar -xf"), 2)
+        self.assertEqual(text.count("tar --format=ustar -xf -"), 0)
+        # Sequential file steps, never a tar|gzip or git|tar pipe:
+        # dash runs recipes without pipefail, so a piped tar failure
+        # left a valid empty gzip that dist then shipped as success.
+        self.assertIn('--file "$$sdist.tmp.tar"', text)
+        self.assertIn('gzip -n -9 "$$sdist.tmp.tar" > "$$sdist.tmp"', text)
+        self.assertIn("--format=tar --output=$$snap.tar", text)
+        self.assertIn("--format=tar --output=$$second.tar", text)
+        dist_block = text.split("\ndist:")[1].split("\ndist-verify:")[0]
+        self.assertNotIn("gzip -n -9 > ", dist_block.replace('> "$$sdist.tmp"', ""))
+        self.assertNotIn("| env -u GZIP gzip", dist_block)
+        self.assertNotIn("archive HEAD -- $(DIST_PATHSPEC) |", dist_block)
 
     def test_ambient_python_and_uv_index_env_is_scrubbed(self) -> None:
         """Ambient PYTHONPATH/PYTHONHOME/index env never reaches a build child.
@@ -1040,16 +1054,38 @@ class MakefileShellTests(unittest.TestCase):
         if make is None:
             self.skipTest("make is required")
         text = _makefile_text()
+        for name in (
+            "UV_INDEX",
+            "UV_EXTRA_INDEX_URL",
+            "UV_FIND_LINKS",
+            "UV_INDEX_STRATEGY",
+            "UV_INSECURE_HOST",
+            "UV_BUILD_CONSTRAINT",
+            "UV_CONSTRAINT",
+            "UV_OVERRIDE",
+            "UV_NO_BUILD",
+            "UV_NO_BINARY",
+            "UV_NO_SOURCES",
+            "UV_NO_BUILD_ISOLATION",
+            "UV_REQUIRE_HASHES",
+            "UV_NO_VERIFY_HASHES",
+            "UV_SYSTEM_PYTHON",
+        ):
+            with self.subTest(name=name):
+                self.assertIn(name, text)
+                self.assertIn(f"-u {name} ", text)
         self.assertIn(
             "unexport GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE "
             "GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE "
-            "TAR_OPTIONS GZIP PYTHONPATH PYTHONHOME UV_DEFAULT_INDEX UV_INDEX_URL",
+            "TAR_OPTIONS GZIP PYTHONPATH PYTHONHOME UV_DEFAULT_INDEX UV_INDEX_URL "
+            "UV_INDEX UV_EXTRA_INDEX_URL",
             text,
         )
         self.assertIn(
             "unset GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE "
             "GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE "
-            "TAR_OPTIONS GZIP PYTHONPATH PYTHONHOME UV_DEFAULT_INDEX UV_INDEX_URL;",
+            "TAR_OPTIONS GZIP PYTHONPATH PYTHONHOME UV_DEFAULT_INDEX UV_INDEX_URL "
+            "UV_INDEX UV_EXTRA_INDEX_URL",
             text,
         )
         self.assertIn("env -u PYTHONPATH -u PYTHONHOME -u UV_DEFAULT_INDEX -u UV_INDEX_URL ", text)
@@ -1059,12 +1095,21 @@ class MakefileShellTests(unittest.TestCase):
                 "include Makefile\n"
                 "env-probe:\n"
                 "\t@printf 'PYTHONPATH=[%s] PYTHONHOME=[%s] "
-                "UV_DEFAULT_INDEX=[%s] UV_INDEX_URL=[%s]\\n' "
+                "UV_DEFAULT_INDEX=[%s] UV_INDEX_URL=[%s] "
+                "UV_EXTRA_INDEX_URL=[%s] UV_BUILD_CONSTRAINT=[%s]\\n' "
                 '"$${PYTHONPATH-}" "$${PYTHONHOME-}" '
-                '"$${UV_DEFAULT_INDEX-}" "$${UV_INDEX_URL-}"\n',
+                '"$${UV_DEFAULT_INDEX-}" "$${UV_INDEX_URL-}" '
+                '"$${UV_EXTRA_INDEX_URL-}" "$${UV_BUILD_CONSTRAINT-}"\n',
                 encoding="utf-8",
             )
-            for name in ("PYTHONPATH", "PYTHONHOME", "UV_DEFAULT_INDEX", "UV_INDEX_URL"):
+            for name in (
+                "PYTHONPATH",
+                "PYTHONHOME",
+                "UV_DEFAULT_INDEX",
+                "UV_INDEX_URL",
+                "UV_EXTRA_INDEX_URL",
+                "UV_BUILD_CONSTRAINT",
+            ):
                 env = dict(os.environ)
                 env[name] = "/tmp/builder-private"
                 result = subprocess.run(
@@ -1094,7 +1139,8 @@ class MakefileShellTests(unittest.TestCase):
         text = _makefile_text()
         sbom = text.split("\nsbom:")[1]
         self.assertIn(
-            "env -u PYTHONPATH -u PYTHONHOME -u UV_DEFAULT_INDEX -u UV_INDEX_URL uv export",
+            "env -u PYTHONPATH -u PYTHONHOME -u UV_DEFAULT_INDEX -u UV_INDEX_URL "
+            "-u UV_INDEX -u UV_EXTRA_INDEX_URL -u UV_FIND_LINKS",
             sbom,
         )
         self.assertIn(
@@ -1177,7 +1223,8 @@ class MakefileShellTests(unittest.TestCase):
             second = work / ".scratch" / "snap"
             second.mkdir(parents=True)
             subprocess.run(
-                "git archive HEAD | tar -xf - -C .scratch/snap",
+                "git archive HEAD --format=tar --output=snap.tar "
+                "&& tar --format=ustar -xf snap.tar -C .scratch/snap",
                 shell=True,
                 cwd=work,
                 check=True,
@@ -1242,7 +1289,10 @@ class MakefileShellTests(unittest.TestCase):
                 continue
             if "git diff" in recipe_line or "git ls-files" in recipe_line:
                 self.assertIn("$(GIT_DIR_ARG)", recipe_line, recipe_line)
-        self.assertIn("git $(GIT_DIR_ARG) archive HEAD -- $(DIST_PATHSPEC)", text)
+        self.assertIn(
+            "git $(GIT_DIR_ARG) archive HEAD --format=tar --output=$$snap.tar $(DIST_PATHSPEC)",
+            text,
+        )
         dist_verify = text.split("\ndist-verify:")[1].split("\nsbom:")[0]
         self.assertIn("git $(GIT_DIR_ARG) archive HEAD", dist_verify)
         self.assertIn("rev-parse --absolute-git-dir", dist_verify)
