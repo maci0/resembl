@@ -67,7 +67,7 @@ Batch version of `code_create_minhash` for multiple snippets.
 Return the SHA256 hex digest of the normalized snippet.
 
 ### `string_normalize(code_snippet: str) → str`
-Normalize an assembly snippet to a canonical string (strips comments, collapses whitespace runs to a single separator).
+Normalize an assembly snippet to a canonical string (strips comments; a whitespace run becomes one space, or one newline when it held a newline).
 
 ## Snippet Operations
 
@@ -140,7 +140,7 @@ band key depends on it, so changing it makes them incomparable with new
 ones; `resembl serve` reports it in the fingerprint scheme (see
 `docs/http_api.md`).
 
-### `db_backup(session, backup_dir: str, *, keep: int = 7) → dict` / `db_verify_backup(session, backup_path: str, *, max_age_days: float | None = None) → dict`
+### `db_backup(session, backup_dir: str, *, keep: int = 7) → dict` / `db_verify_backup(session: Session | None, backup_path: str, *, max_age_days: float | None = None) → dict`
 `db_backup` writes a consistent, restorable copy of the default SQLite
 database into `backup_dir` (via SQLite's online backup API) with a
 manifest holding the snippet count, fingerprint version and a content

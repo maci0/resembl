@@ -144,7 +144,7 @@ Global options go before the subcommand: `resembl --format json find ...`.
     any were.  Only the files the export itself wrote are ever removed, so
     anything else living in the directory is left alone.  The file list is
     kept in `DIRECTORY/.resembl-export.json`; a missing or damaged manifest
-    simply disables the pruning for that run.
+    disables the pruning for that run.
 
 **export-yara** *OUTPUT_FILE* [--force]
 :   Export all snippets to *OUTPUT_FILE* as YARA string-matching rules.

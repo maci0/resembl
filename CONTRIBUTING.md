@@ -138,7 +138,7 @@ resembl is developed test-first.
     ```bash
     UV_PROJECT_ENVIRONMENT=.venv-fuzz uv run --python 3.15.2 --frozen --extra fuzz ./fuzzers/fuzz_code_tokenize.py -max_total_time=60
     ```
-    If a crash is found, the fuzzer will stop and create a `crash-<hash>` file in the root directory containing the input that caused the failure. This file is crucial for debugging and should be included in any bug report.
+    If a crash is found, the fuzzer will stop and create a `crash-<hash>` file in the root directory containing the input that caused the failure. This file is needed for debugging and should be included in any bug report.
 
     `make fuzz` wraps the same command: it runs every script in `fuzzers/` for `FUZZ_SECONDS` (60 by default) and asks uv for the `fuzz` extra itself, so there is no separate sync step to remember. Pass one script to fuzz only that entry point:
     ```bash
@@ -154,7 +154,7 @@ Once your code and tests are ready, stage your changes and commit them. This act
 git add .
 git commit
 ```
-The commit message itself is a crucial part of your contribution and must follow a specific format, as detailed in the next section.
+The commit message itself is part of your contribution and must follow a specific format, as detailed in the next section.
 
 ## Part 4: Quality, Standards, and Conventions
 The standards every change is held to.

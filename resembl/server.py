@@ -1580,10 +1580,9 @@ _DATABASE_PATHS = ("/find", "/find-batch", "/find-pinned", "/runtime-generation"
 
 
 class _FindHandler(BaseHTTPRequestHandler):
-    """Serves ``POST /find`` and ``POST /find-batch``; one session per request
+    """Serves every endpoint in ``_ALL_PATHS``; one session per request
     (concurrent reads).  Also carries this server's 403, 404, 405 and 415
-    answers, which need no database, and the ``GET /health`` and
-    ``GET /metrics`` endpoints a supervisor and a scraper read."""
+    answers, which need no database."""
 
     # HTTP/1.1 enables keep-alive: well-behaved clients reuse the connection
     # instead of opening a fresh one per request, which cut measured

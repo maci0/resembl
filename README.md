@@ -365,8 +365,9 @@ Properties behind these measurements:
   cache for the build.  A 500k cold build takes ~1.8 min versus ~27 min before this optimization.
 - `reindex --jobs N` recomputes fingerprints in parallel (≈5× faster with 8 workers) and commits
   periodically on SQLite so the WAL stays bounded.
-- **CLI startup is lean**: numpy and the database engine are imported lazily, so commands
-  that never touch fingerprints (`list`, `stats`, `export`, …) skip ~200 ms of startup.
+- **Lazy heavy imports**: numpy and MinHash are imported lazily inside `resembl.scoring`,
+  so `import resembl` never pays for them; the CLI's database stack still loads at startup,
+  but fingerprint-free commands (`list`, `export`) skip fingerprint computation.
 - **Instant warm finds with `serve`**: start `resembl serve` once and `find` (or the stdlib-only
   `resembl-find` client) answers in a few milliseconds instead of the ~450 ms of interpreter and
   library startup a fresh process pays (measured 74 ms end to end at 5k snippets on a loaded machine,
