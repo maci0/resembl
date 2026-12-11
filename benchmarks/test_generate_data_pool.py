@@ -121,7 +121,11 @@ class TestImportRateOverflow(unittest.TestCase):
         refuse at ``%.3f``.  A measurable rate still returns.
         """
         self.assertEqual(_import_rate_files_per_second(1000, 2.0), 500.0)
-        for num_files, elapsed in ((1, 3.0), (5, 20.0), (1, 10**30)):
+        # Exactly 0.5 files/s is the ``:,.0f`` tie: round-half-even
+        # sends the dyadic tie 0.5 to the even neighbour 0, printing
+        # ``0 files/s`` over a timed import -- the same dead figure
+        # the ``< 0.5`` wording meant to refuse, missed at the tie.
+        for num_files, elapsed in ((1, 3.0), (5, 20.0), (1, 10**30), (1, 2.0)):
             with self.subTest(num_files=num_files, elapsed=elapsed):
                 with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
                     _import_rate_files_per_second(num_files, elapsed)
@@ -549,6 +553,23 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             conn.commit()
             conn.close()
             self.assertEqual(minhash_bytes_per_snippet(mixed), 520.0)
+            # Stored empty blobs count in COUNT(minhash) but add no bytes:
+            # their average (0.0, or 1 B over 25 rows = 0.04 B) prints 0.0
+            # at %.1f -- the dead figure the no-blob refusal exists to keep
+            # off the page -- so a sub-0.05 B average refuses by name.
+            for rows, label in (
+                ([(b"",), (b"",)], "empty blobs only"),
+                ([(b"x",)] + [(b"",)] * 24, "1 B over 25 rows"),
+            ):
+                with self.subTest(label=label):
+                    tiny = os.path.join(work, f"tiny-{label}.db")
+                    conn = sqlite3.connect(tiny)
+                    conn.execute("CREATE TABLE snippet (minhash BLOB)")
+                    conn.executemany("INSERT INTO snippet VALUES (?)", rows)
+                    conn.commit()
+                    conn.close()
+                    with self.assertRaisesRegex(RuntimeError, "not measurable"):
+                        minhash_bytes_per_snippet(tiny)
 
 
 def _counted_generate_one(one_arg, submitted, errors, lock) -> None:

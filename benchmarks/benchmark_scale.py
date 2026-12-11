@@ -269,9 +269,11 @@ def _import_rate_files_per_second(num_files: int, elapsed: float) -> float:
     # either huge int alone overflows float: a quotient over inputs
     # float cannot represent is not a measurable rate, so refuse huge
     # ints by magnitude (never converting them) alongside the checks
-    # above.  ``:.0f`` below also prints a rate under 0.5 files/s as
-    # ``0 files/s`` over a timed import, the dead-figure shape the
-    # elapsed guards refuse at ``%.3f`` -- refused after the division.
+    # above.  ``:.0f`` below also prints a rate at or below 0.5 files/s
+    # as ``0 files/s`` over a timed import (0.5 itself is the
+    # round-half-even tie to the even neighbour 0), the dead-figure
+    # shape the elapsed guards refuse at ``%.3f`` -- refused after the
+    # division.
     if isinstance(num_files, int) and abs(num_files) > 2**53:
         count_measurable = False
     if isinstance(elapsed, int) and abs(elapsed) > 2**53:
@@ -289,7 +291,7 @@ def _import_rate_files_per_second(num_files: int, elapsed: float) -> float:
         rate = num_files / elapsed
     except OverflowError:
         raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s") from None
-    if not _math.isfinite(rate) or rate <= 0 or rate < 0.5:
+    if not _math.isfinite(rate) or rate <= 0 or rate <= 0.5:
         raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s")
     return rate
 
@@ -328,6 +330,20 @@ def minhash_bytes_per_snippet(db_path: str) -> float:
         # refuse by name like the absent-database case above.
         raise RuntimeError(
             f"MinHash footprint is not measurable: no stored MinHash blobs in {db_path!r}"
+        )
+    # Stored empty blobs count in ``COUNT(minhash)`` while adding no
+    # bytes, so the average can still be a dead figure at the
+    # ``%.1f`` print: 0.0 over all-empty blobs, or 0.04 (1 B over 25
+    # rows) beside one real byte. Refuse a sub-0.05 B average like
+    # the no-blob case above instead of printing ``0.0`` over blobs
+    # that were stored. The comparison is exact integer arithmetic
+    # (``total / count < 0.05`` as ``total * 20 < count``) where both
+    # operands are small-int SQLite aggregates, so no computed-float
+    # tie can slip it.
+    if total * 20 < count:
+        raise RuntimeError(
+            f"MinHash footprint is not measurable: average {total / count!r} B "
+            f"over {count} stored blob(s) in {db_path!r} prints as 0.0"
         )
     return total / count
 
