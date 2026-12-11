@@ -2557,6 +2557,14 @@ def _grapheme_clusters(text: str) -> Iterator[str]:
 
 def _truncate_utf8_graphemes(text: str, max_bytes: int) -> str:
     """Return *text* truncated to *max_bytes* UTF-8 bytes, on a grapheme boundary."""
+    # ASCII fast path: every ASCII code point is its own grapheme cluster
+    # (no combining marks, joiners, variation selectors or regional
+    # indicators exist below U+0080) and encodes to exactly one byte, so
+    # the byte cut and the cluster cut coincide.  Filename stems are
+    # overwhelmingly ASCII, and the cluster walk below costs ~70 µs per
+    # long stem where the slice is a single C-level copy.
+    if text.isascii():
+        return text[:max_bytes] if max_bytes >= 0 else ""
     budget = max_bytes
     out: list[str] = []
     for cluster in _grapheme_clusters(text):
@@ -2581,7 +2589,13 @@ def _export_safe_filename(name: str) -> str:
     cleaned = _INVALID_FILENAME_CHARS.sub("_", name.replace("..", "_"))
     cleaned = os.path.basename(cleaned)
     cleaned = unicodedata.normalize("NFC", cleaned)
-    if len(cleaned.encode("utf-8")) > _EXPORT_STEM_MAX_BYTES:
+    # ASCII encodes one byte per character, so the length check needs no
+    # encoded copy of the stem; only a non-ASCII stem pays for ``encode``.
+    if cleaned.isascii():
+        over_limit = len(cleaned) > _EXPORT_STEM_MAX_BYTES
+    else:
+        over_limit = len(cleaned.encode("utf-8")) > _EXPORT_STEM_MAX_BYTES
+    if over_limit:
         # Truncate by whole grapheme clusters so the cut never splits a
         # multi-code-point sequence: NFC first composes e + combining acute
         # into one code point, but sequences NFC does not compose (emoji
