@@ -1431,6 +1431,31 @@ class TestServerMode(_ServeTestCase):
                     expected = {"query": query, **single}
                     self.assertEqual(entry, expected)
 
+    def test_find_batch_repeated_query_entries_match_single_find_each_time(self):
+        """Repeated identical queries in one batch each equal their serial find.
+
+        The odd-size pins above use distinct valid queries, so a
+        batch-local cache keyed by query text (or an entry shared
+        across duplicate lanes) that returned the first lane's entry
+        for every repeat -- still carrying the same echoed query, so
+        the echo pin passes -- would hide behind identical payloads.
+        Here the same query repeats at positions 0, 2 and 4 around
+        different queries, and every entry is compared as parsed
+        JSON against its own serial /find reference, never against
+        the batch code or a sibling entry.
+        """
+        port = self._start_server()
+        repeated = "push ebx\nmov eax, 5\npop ebx\nret"
+        other = "xor eax, eax\npop ebx\nret"
+        queries = [repeated, other, repeated, other, repeated]
+        payload = _post_json(port, "/find-batch", {"queries": queries, "top_n": 5})
+        self.assertEqual(len(payload["results"]), len(queries))
+        for index, (query, entry) in enumerate(zip(queries, payload["results"], strict=True)):
+            with self.subTest(index=index, query=query):
+                self.assertEqual(entry["query"], query)
+                single = _post_json(port, "/find", {"query": query, "top_n": 5})
+                self.assertEqual(entry, {"query": query, **single})
+
     def test_find_batch_isolates_bad_queries(self):
         """A malformed query fails itself, not the whole batch."""
         port = self._start_server()

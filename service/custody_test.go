@@ -738,6 +738,98 @@ func TestPinnedBatchShortSingleWaveMatchesSerialFindBytes(t *testing.T) {
 // A nil or zero-value TokenAuthority has no credential: it must deny
 // (never panic per handler goroutine, never allow the all-zero token
 // against an empty resource).
+// TestPinnedBatchRepeatedQueryOccurrencesMatchSerialFindBytes pins
+// repeated occurrences of one query inside a single wave: the
+// distinct-query pins above key their per-query dispatch counts by
+// query text, so a fan-out that memoized by text or appended one
+// entry per distinct query while crediting every occurrence would
+// keep the echoed query -- and the distinct count -- right while
+// dropping or sharing later occurrences. Here one query repeats at
+// positions 0, 2 and 4 around a different query; expected entries
+// come from the scalar Find path per occurrence, the envelope is
+// built independently in query order, and the backend counts every
+// dispatch occurrence (the repeated query exactly three times per
+// batched call).
+func TestPinnedBatchRepeatedQueryOccurrencesMatchSerialFindBytes(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	queries := []string{"repeat-q", "other-q", "repeat-q", "other-q", "repeat-q"}
+	var mu sync.Mutex
+	perQuery := make(map[string]int)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		perQuery[body.Query]++
+		mu.Unlock()
+		quoted, _ := json.Marshal(body.Query)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	entries := make([]json.RawMessage, 0, len(queries))
+	for _, q := range queries {
+		quoted, mErr := json.Marshal(q)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		single, mErr := engine.Find(context.Background(), json.RawMessage(`{"query":`+string(quoted)+`}`))
+		if mErr != nil {
+			t.Fatalf("serial Find for %q: %v", q, mErr)
+		}
+		var result map[string]json.RawMessage
+		if mErr := json.Unmarshal(single, &result); mErr != nil {
+			t.Fatalf("serial Find result for %q: %v", q, mErr)
+		}
+		if string(result["echo"]) != string(quoted) {
+			t.Fatalf("serial reference for %q returned %s (fixture does not echo)", q, single)
+		}
+		result["query"] = quoted
+		entry, mErr := json.Marshal(result)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entries = append(entries, entry)
+	}
+	want, err := json.Marshal(map[string]any{"results": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	for q := range perQuery {
+		delete(perQuery, q)
+	}
+	mu.Unlock()
+	rawQueries, err := json.Marshal(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	if err != nil {
+		t.Fatalf("repeated-query batch: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("repeated-query batch bytes differ from serial Find order:\n got %s\nwant %s", got, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for q, wantCount := range map[string]int{"repeat-q": 3, "other-q": 2} {
+		if perQuery[q] != wantCount {
+			t.Fatalf("query %q dispatched %d times, want %d (every occurrence exactly once): %v", q, perQuery[q], wantCount, perQuery)
+		}
+	}
+}
+
 func TestTokenAuthorityNilAndZeroDeny(t *testing.T) {
 	zeroToken := "Bearer " + strings.Repeat("00", 32)
 	var nilAuth *TokenAuthority
