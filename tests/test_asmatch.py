@@ -308,6 +308,8 @@ class TestResembl(_SharedEngineDBTest):
         )
         batch = minhash_jaccard_batch(query, blobs, chunk_size=3)
         self.assertEqual(len(batch), len(expected))
+        fmt = f">{perm}I"
+        query_lanes = struct.unpack(fmt, query[8 : 8 + 4 * perm])
         for index, (got, want) in enumerate(zip(batch, expected, strict=True)):
             self.assertEqual(
                 struct.pack(">d", got),
@@ -323,8 +325,8 @@ class TestResembl(_SharedEngineDBTest):
             count = sum(
                 a == b
                 for a, b in zip(
-                    struct.unpack(f">{perm}I", query[8 : 8 + 4 * perm]),
-                    struct.unpack(f">{perm}I", blobs[index][8 : 8 + 4 * perm]),
+                    query_lanes,
+                    struct.unpack(fmt, blobs[index][8 : 8 + 4 * perm]),
                     strict=True,
                 )
             )
@@ -979,6 +981,7 @@ class TestDBCoreFunctions(_IsolatedDBTest):
 
         rng = random.Random(7)
         perm = 97
+        fmt = f">{perm}I"
         blobs = []
         for i in range(8):
             values = [rng.randrange(4) for _ in range(perm)]
@@ -988,7 +991,7 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                 values = [0] * perm
             elif i == 2:
                 values = [1] * perm  # disjoint from rows 0/1: 0.0 pairs
-            blob = b"RMLH" + struct.pack(">I", perm) + struct.pack(f">{perm}I", *values)
+            blob = b"RMLH" + struct.pack(">I", perm) + struct.pack(fmt, *values)
             blobs.append(blob)
             self.session.add(
                 Snippet(
@@ -1001,7 +1004,6 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                 )
             )
         self.session.commit()
-        fmt = f">{perm}I"
         unpacked = [struct.unpack(fmt, blob[8 : 8 + 4 * perm]) for blob in blobs]
         total = sum(
             sum(a == b for a, b in zip(left, right, strict=True))

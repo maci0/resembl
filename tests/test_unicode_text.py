@@ -636,8 +636,9 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             session.commit()
             # Independent oracle: interpreted lanes, exact rationals.
             payloads = []
+            fmt = f">{num_perm}I"
             for row in rows:
-                values = struct.unpack(f">{num_perm}I", row.minhash[8:])
+                values = struct.unpack(fmt, row.minhash[8:])
                 payloads.append(values)
             # One length for the pair oracle: fixed once payloads are
             # built, it replaces len() in both loop bounds and the
