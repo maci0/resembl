@@ -180,14 +180,15 @@ class TestBenchmarkScaleScript(unittest.TestCase):
             # a scale result.
             for pattern, label in _SCALE_TIMING_RES:
                 _timing_seconds(pattern, result.stdout, label)
-            thin = _THIN_CLIENT_RE.search(result.stdout)
-            self.assertIsNotNone(thin, result.stdout)
-            assert thin is not None  # narrow for the type checker
             # ``avg_ms`` prints with ``%.1f``: a genuine sub-0.05ms amortized
             # figure rounds to ``0.0`` and is refused here exactly like a
-            # dead path, which is the intent (no measurable work). The
-            # ``>`` form also refuses NaN were the pattern ever widened.
-            self.assertGreater(float(thin.group(1)), 0.0)
+            # dead path, which is the intent (no measurable work). Route
+            # through ``_timing_seconds`` so the verdict also refuses
+            # non-finite values: ``assertGreater(float(...), 0.0)`` passed
+            # for ``inf`` (a 400-digit figure parses to ``inf``), and a
+            # NaN were the pattern widened would fail only by accident
+            # of comparison semantics.
+            _timing_seconds(_THIN_CLIENT_RE, result.stdout, "thin-client warm find")
             self.assertIn("Successfully generated 5", result.stdout)
             self.assertFalse(os.path.exists(decoy), "The run wrote to RESEMBL_DATABASE_URL.")
 

@@ -1389,16 +1389,29 @@ class TestCLIServeLifecycle(BaseCLITest):
         timeout: the verdict must say the serve never advertised, not
         that it was merely slow.
         """
+        import math
         import time
 
         from resembl.paths import server_port_allowed
 
+        # A NaN/inf/negative budget must fail closed here, not poll
+        # forever (inf) or expire instantly with a misleading verdict
+        # (NaN compares false against every monotonic read).
+        if isinstance(timeout, bool) or not math.isfinite(timeout) or timeout < 0:
+            raise AssertionError(
+                f"port-file wait timeout must be finite and non-negative, got {timeout!r}"
+            )
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 with open(port_file, encoding="utf-8") as f:
                     port = f.read().strip()
-                if port.isdigit():
+                # ASCII digits only: ``str.isdigit`` also admits
+                # superscripts (``int('²³')`` raises ValueError, which
+                # escaped this loop instead of polling on) and
+                # non-ASCII decimal spellings the ASCII port file a
+                # serve writes can never contain.
+                if port.isascii() and port.isdigit():
                     advertised = int(port)
                     # ``isdigit`` alone admits ``0`` and any value past
                     # 65535 (``99999`` parses fine); a stale/planted port

@@ -33,6 +33,10 @@ def _valid_timeout(timeout: float) -> float:
     legitimately waits that long, and the cap keeps the deadline
     representable on every platform clock.
     """
+    # bool is an int subclass (True==1): Event.wait(True) silently
+    # waited one second for a caller bug, so refuse it by name.
+    if isinstance(timeout, bool):
+        raise AssertionError(f"timeout must be a number, got {timeout!r}")
     # Compare before converting: math.isnan/isinf and the :g format
     # convert to float, so a huge int (10**400) raised OverflowError
     # instead of the promised AssertionError, and a huge negative
@@ -111,7 +115,19 @@ class ReachedLock:
             )
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
-        """Record arrival, then delegate to the wrapped lock's ``acquire``."""
+        """Record arrival, then delegate to the wrapped lock's ``acquire``.
+
+        ``timeout=-1`` is ``threading.Lock``'s own block-forever
+        sentinel (the ``__enter__`` default), so it passes through
+        unchecked; every other value goes through
+        :func:`_valid_timeout`. Without that, a production
+        ``acquire(timeout=NaN)`` reached the real lock as a bare
+        ``ValueError`` (infinity/huge ints as ``OverflowError``)
+        instead of the probe's ``AssertionError`` verdict, and a
+        negative other than -1 silently polled once.
+        """
+        if timeout != -1:
+            timeout = _valid_timeout(timeout)
         self._record_arrival()
         return self._lock.acquire(blocking, timeout)
 
