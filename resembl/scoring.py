@@ -1215,10 +1215,13 @@ def minhash_jaccard_batch(
 
     Raises ``ValueError`` when the query or a candidate is malformed, when
     a candidate uses a different permutation count than the query —
-    matching :func:`minhash_jaccard` — or when *chunk_size* is below 1
-    (``range`` would raise ``ValueError`` with no message).
+    matching :func:`minhash_jaccard` — or when *chunk_size* is not a
+    positive integer.  A ``bool`` would otherwise be read as 1 (``True``
+    chunks one candidate at a time) and a float would leak a bare
+    ``TypeError`` from ``range`` — the same wrong-type rejection
+    ``MinHash.num_perm`` applies.
     """
-    if chunk_size < 1:
+    if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size < 1:
         raise ValueError(f"chunk_size must be at least 1, got {chunk_size!r}")
     if not packed_list:
         return []
