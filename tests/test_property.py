@@ -349,22 +349,28 @@ class TestPropertyMinHashTemplate(unittest.TestCase):
 
                 failures: list[BaseException] = []
                 failures_lock = threading.Lock()
+                ran: list[int] = []
 
                 def _fold(
                     group: list[bytes],
                     target: MinHash,
                     errors: list[BaseException],
                     errors_lock: threading.Lock,
+                    completed: list[int],
                 ) -> None:
                     try:
                         for value in group:
                             target.update(value)
+                        with errors_lock:
+                            completed.append(1)
                     except BaseException as exc:  # pylint: disable=broad-exception-caught
                         with errors_lock:
                             errors.append(exc)
 
                 threads = [
-                    threading.Thread(target=_fold, args=(group, shared, failures, failures_lock))
+                    threading.Thread(
+                        target=_fold, args=(group, shared, failures, failures_lock, ran)
+                    )
                     for group in disjoint
                 ]
                 for thread in threads:
@@ -381,6 +387,12 @@ class TestPropertyMinHashTemplate(unittest.TestCase):
                     self.assertFalse(thread.is_alive(), "concurrent fold worker did not finish")
                 if failures:
                     raise failures[0]
+                # Completion count beside the digest: a worker whose
+                # group never ran (thread never started, empty group
+                # after a strategy change) leaves no failure, and the
+                # digest alone passes when its lanes were already
+                # minima from a peer. Every group must fold exactly once.
+                self.assertEqual(len(ran), len(disjoint), "every lane group must fold exactly once")
                 self.assertEqual(
                     shared.digest().tolist(),
                     sequential.digest().tolist(),

@@ -150,6 +150,45 @@ func TestLatencyHistogramBucketBoundaries(t *testing.T) {
 	}
 }
 
+// TestLatencyHistogramSplitsByPath pins the other unit class: percentiles
+// are read per path label, so a fast /healthz or /metrics share must not
+// pull a regressed /v1/find tail down (nor a slow /metrics scrape push an
+// unchanged /v1/find tail up). Recording only /v1/find passes with every
+// named label folded into one series, so each label gets a slow 2xx sample
+// whose bucket must land only in its own path series; the residual "other"
+// bucket is pinned the same way with an unknown path.
+func TestLatencyHistogramSplitsByPath(t *testing.T) {
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	for _, path := range []string{"/v1/find", "/v1/find-batch", "/healthz", "/metrics", "/nope"} {
+		m.record(path, 200, 0.4)
+	}
+	out := m.render()
+	labelOf := map[string]string{
+		"/v1/find":       "/v1/find",
+		"/v1/find-batch": "/v1/find-batch",
+		"/healthz":       "/healthz",
+		"/metrics":       "/metrics",
+		"/nope":          "other",
+	}
+	for _, path := range []string{"/v1/find", "/v1/find-batch", "/healthz", "/metrics", "/nope"} {
+		label := labelOf[path]
+		for _, want := range []string{
+			fmt.Sprintf("resembl_service_request_duration_seconds_count{path=%q,status_class=\"2xx\"} 1\n", label),
+			fmt.Sprintf("resembl_service_request_duration_seconds_sum{path=%q,status_class=\"2xx\"} 0.400000\n", label),
+			fmt.Sprintf("resembl_service_request_duration_seconds_bucket{path=%q,status_class=\"2xx\",le=\"0.5\"} 1\n", label),
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("path %s (label %s) series missing %q:\n%s", path, label, want, out)
+			}
+		}
+	}
+}
+
 // TestLatencyHistogramConcurrentRecordRender exercises the same maps
 // from many goroutines as concurrent handlers do: record writes the
 // four maps while render reads them, and the interleaved calls here

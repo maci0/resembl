@@ -51,6 +51,38 @@ func isTransportMethod(s string) bool {
 	return true
 }
 
+// hasURLControl reports whether s carries a byte net/url refuses in a URL
+// (c < 0x20 or 0x7f): url.Parse rejects the whole target for any of them,
+// so such an input never reaches ServeHTTP through a real transport.
+func hasURLControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// hasInvalidEscape reports whether s carries a % not followed by two hex
+// digits: url.Parse rejects the whole target ("invalid URL escape"), so
+// such an input likewise never reaches the handler.
+func hasInvalidEscape(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		if i+2 >= len(s) || !isHexDigit(s[i+1]) || !isHexDigit(s[i+2]) {
+			return true
+		}
+		i += 2
+	}
+	return false
+}
+
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
 // FuzzServeHTTP drives Service.ServeHTTP with caller-controlled method,
 // path, content type, body and authorization header. It asserts the
 // invariants callers rely on: ServeHTTP never panics, it always answers
@@ -107,14 +139,21 @@ func FuzzServeHTTP(f *testing.F) {
 		// still answer a token-valid odd method, so skipping on any
 		// error would let a fuzzed path orbit the handler without
 		// ever reaching it and read as a pass. Build such a request
-		// wide (struct literal) and drive it through instead.
+		// wide (struct literal) and drive it through instead. The
+		// control test is the range net/url rejects (c < 0x20 or
+		// 0x7f), not a four-char list: \x0b, \x0c, \x08 and \x7f also
+		// fail url.Parse, and a list missing them drives those inputs
+		// through a hand-built request whose URL.Path is the raw
+		// target rather than the parsed form a real transport
+		// delivers. Invalid % escapes fail the same way and likewise
+		// never reach a handler, so they skip beside the controls.
 		target := path
 		if !strings.HasPrefix(target, "/") {
 			target = "/" + target
 		}
 		req, err := http.NewRequest(method, "http://fixture"+target, strings.NewReader(body))
 		if err != nil {
-			if !isTransportMethod(method) || strings.ContainsAny(target, " \t\r\n\x00") {
+			if !isTransportMethod(method) || hasURLControl(target) || hasInvalidEscape(target) {
 				t.Skip("transport rejects method/target outright (never reaches a handler)")
 			}
 			req = &http.Request{
