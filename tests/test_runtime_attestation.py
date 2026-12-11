@@ -117,6 +117,20 @@ def test_go_version_gate_reads_bare_major_and_components() -> None:
     assert _go_version_too_old("go\u0661.27") is False
     assert _go_version_too_old("go\u00b2.27") is False
     assert _go_version_too_old("go1.\u00b27") is False
+    # Token selection in the warm-engine test must use the same ASCII
+    # gate: ``isdigit`` picked ``go².27`` out of
+    # ``go version go².27 go1.26 ...``, decided undecided, and ran
+    # ``go test`` against the old toolchain instead of skipping.
+    parts = ["go", "version", "go\u00b2.27", "go1.26", "linux/amd64"]
+    token = next(
+        (
+            part
+            for part in parts
+            if len(part) >= 3 and part.startswith("go") and "0" <= part[2] <= "9"
+        ),
+        "",
+    )
+    assert _go_version_too_old(token) is True
 
 
 def _file_sha256(path: str | Path) -> str:
@@ -235,11 +249,16 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
         # ``[""]`` by luck.  Compare ``(major, minor)`` as integers so
         # ``go1.9`` reads older than ``go1.27`` (a lexical compare would
         # invert them) and ``go10.0`` reads newer than ``go1.27``.
+        # ASCII digit only, as ``_go_version_too_old`` requires:
+        # ``isdigit`` also accepts non-ASCII digits (superscripts,
+        # Arabic-Indic), so a shim printing ``go².27`` before the real
+        # ``go1.26`` token won the search, decided undecided (``False``),
+        # and turned a clean skip into a hard ``go test`` failure.
         token = next(
             (
                 part
                 for part in parts
-                if len(part) >= 3 and part.startswith("go") and part[2].isdigit()
+                if len(part) >= 3 and part.startswith("go") and "0" <= part[2] <= "9"
             ),
             "",
         )
