@@ -24,6 +24,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The MIPS register examples in `docs/tutorial.md` and `docs/api_reference.md`
+  and the candidate-scoring description in `docs/flowcharts.md` now match the
+  tokenizer and the chunked find path they describe. A bare `$t0` lexes as a
+  single `REG` token; the `$` plus name form (`$`, `REG`) appears only inside
+  an instruction, as in `mov $a0, $t9`. Candidate Jaccards are fetched and
+  scored one bounded chunk at a time, not in a single pass over every
+  candidate fingerprint. `docs/user_stories.md` is re-dated to this review.
+
 - Four gate steps that could pass having checked nothing now fail instead.
   `make fuzz` refuses an empty fuzzer list (no `fuzzers/fuzz_*.py`, no
   `FUZZER`) rather than exiting 0 over an unrun loop; `make service-fuzz`

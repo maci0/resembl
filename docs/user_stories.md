@@ -6,7 +6,7 @@ Each story's acceptance criteria are the requirement: a criterion that no
 command or test can check is a defect in the criterion, not a loose goal. Keep
 them in step with the CLI in the same change that moves the behavior.
 
-Last reviewed: 2026-11-08.
+Last reviewed: 2026-12-11.
 
 ---
 

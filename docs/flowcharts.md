@@ -86,8 +86,10 @@ constant-time: crowded buckets raise the candidate count and the scoring work
 (README, "Properties behind these measurements").  An in-process `find`
 writes to the database twice over: the reindex above when the fingerprint
 stamps disagree with the configuration, and the index build when it is
-missing or was built at other parameters.  Candidate scoring is vectorized (one SIMD
-numpy pass over all candidate fingerprints) with an early exit that skips
+missing or was built at other parameters.  Candidate Jaccards are computed vectorized (one SIMD
+numpy pass per chunk of candidate fingerprints, fetched and scored a
+chunk at a time so peak memory tracks the chunk, not the band population),
+with an early exit that skips
 the Levenshtein call for candidates that cannot beat the current top-N.
 
 ## Import Snippets Flow
