@@ -805,6 +805,113 @@ class TestBatchJaccardBitParity(unittest.TestCase):
         )
 
 
+class TestConcurrentMinHashFolds(unittest.TestCase):
+    """Banded folds on one shared instance keep the sequential lanes.
+
+    ``MinHash`` documents one instance may be shared across threads:
+    the fold (scalar ``update`` and batched ``update_batch``) is
+    serialized by the instance lock while hashing runs outside it, so
+    concurrent folds of disjoint sets must compose to exactly the
+    one-thread digest, lane for lane -- the stored-fingerprint
+    contract is exact, and a lost lane (the pre-lock read-modify-write
+    discard) corrupts it silently.  The batch-only concurrent test in
+    ``test_minhash_equivalence`` accepts a lost update; this pins the
+    stronger shipped claim for both fold forms at odd widths, with
+    empty and single-item bands and more workers than jobs.
+
+    Non-vacuity: a counting wrapper proves every band ran (a worker
+    skipped would leave its lanes at the sequential fold's, or at the
+    sentinel, indistinguishably if its items never moved a lane), and
+    each band's items must move the digest from the sentinel, so a
+    skipped band cannot hide behind lanes another band already set.
+    """
+
+    def test_concurrent_scalar_and_batch_folds_match_sequential_lanes(self):
+        """Every worker's fold lands once; digest equals sequential bits."""
+        import threading
+
+        from resembl.minhash import MinHash
+
+        rng = random.Random(20261211)
+        for num_perm in (1, 3, 7):
+            for workers in (2, 5):
+                for per_worker in (0, 1, 7):
+                    with self.subTest(num_perm=num_perm, workers=workers, per_worker=per_worker):
+                        bands = [
+                            [rng.randbytes(rng.randint(1, 24)) for _ in range(per_worker)]
+                            for _worker in range(workers)
+                        ]
+                        # Non-vacuity: a band alone must move lanes off
+                        # the all-max sentinel a skipped fold would
+                        # leave, or the equality below cannot see it
+                        # dropped.
+                        for band in bands:
+                            if not band:
+                                continue
+                            probe = MinHash(num_perm=num_perm)
+                            probe.update_batch(band)
+                            self.assertTrue(
+                                all(int(value) < (1 << 32) - 1 for value in probe.digest()),
+                                "band leaves a sentinel lane; a skipped fold would hide",
+                            )
+                        for use_batch in (False, True):
+                            with self.subTest(use_batch=use_batch):
+                                sequential = MinHash(num_perm=num_perm)
+                                for band in bands:
+                                    if use_batch:
+                                        sequential.update_batch(band)
+                                    else:
+                                        for item in band:
+                                            sequential.update(item)
+                                shared = MinHash(num_perm=num_perm)
+                                barrier = threading.Barrier(workers)
+                                ran: list[int] = []
+                                ran_lock = threading.Lock()
+                                failures: list[BaseException] = []
+
+                                def fold(
+                                    band: list[bytes],
+                                    target: MinHash,
+                                    gate: threading.Barrier,
+                                ) -> None:
+                                    try:
+                                        gate.wait(timeout=30)
+                                        if use_batch:
+                                            target.update_batch(band)
+                                        else:
+                                            for item in band:
+                                                target.update(item)
+                                        with ran_lock:
+                                            ran.append(1)
+                                    except BaseException as exc:  # noqa: BLE001
+                                        with ran_lock:
+                                            failures.append(exc)
+
+                                threads = [
+                                    threading.Thread(
+                                        target=fold, args=(band, shared, barrier)
+                                    )
+                                    for band in bands
+                                ]
+                                for thread in threads:
+                                    thread.start()
+                                for thread in threads:
+                                    thread.join(timeout=60)
+                                    self.assertFalse(
+                                        thread.is_alive(), "concurrent fold worker did not finish"
+                                    )
+                                if failures:
+                                    raise failures[0]
+                                # Every job ran exactly once: a band that
+                                # never folded (or folded twice under a
+                                # retry) cannot be told from the digest
+                                # alone when its lanes were already minima.
+                                self.assertEqual(len(ran), workers)
+                                self.assertEqual(
+                                    shared.digest().tolist(), sequential.digest().tolist()
+                                )
+
+
 class TestDbUrlMask(unittest.TestCase):
     """db_url_mask hides credentials before URLs reach output/messages."""
 

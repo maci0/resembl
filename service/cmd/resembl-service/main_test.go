@@ -128,8 +128,13 @@ func TestNewServerRejectsBadConfiguration(t *testing.T) {
 // while a default-level build keeps the shipped claim. A timing
 // from a wide-level build is codegen for instructions older CPUs
 // fault on, so reading it as the shipped level understates the
-// shipped binary's cost. Both binaries are built for real, so a
-// parser that only matches one spelling fails here.
+// shipped binary's cost. Every named wide level is built for
+// real (v2 plus the FMA-carrying v3/v4 levels on amd64, a minor
+// and a major step on arm64, and the GOEXPERIMENT=simd
+// autovectorized codegen), so a level check that only matched the
+// first step above shipped, or a GOEXPERIMENT rule that dropped
+// simd, fails here instead of passing a wide-level figure as the
+// shipped one. A parser that only matches one spelling fails here.
 func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 	level := map[string]string{
 		"amd64": "GOAMD64",
@@ -146,17 +151,31 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 	if level == "GOARM64" {
 		shippedLevel = "v8.0"
 	}
-	wideLevel := map[string]string{"GOAMD64": "v2", "GOARM64": "v8.2"}[level]
+	// Every level above shipped a release build could plausibly be
+	// cut at: first step (v2 / v8.2), later FMA levels (v3, v4 on
+	// amd64) and a major step (v9.0 on arm64).
+	wideLevels := map[string][]string{
+		"GOAMD64": {"v2", "v3", "v4"},
+		"GOARM64": {"v8.2", "v9.0"},
+	}[level]
 	builds := map[string]struct {
-		value string
-		mode  string
+		env  string
+		mode string
 	}{
-		"shipped level": {shippedLevel, "optimized (shipped mode"},
-		"wide level":    {wideLevel, "instruction-set level " + level + "="},
+		"shipped level": {level + "=" + shippedLevel, "optimized (shipped mode"},
+		// GOEXPERIMENT=simd autovectorizes at a wider codegen than
+		// either shipped level; it must name itself not-shipped too.
+		"simd experiment": {"GOEXPERIMENT=simd", "experiment build GOEXPERIMENT=simd"},
 	}
-	// Build both binaries in parallel: the builds share no state (distinct
+	for _, wide := range wideLevels {
+		builds["wide level "+wide] = struct {
+			env  string
+			mode string
+		}{level + "=" + wide, "instruction-set level " + level + "=" + wide}
+	}
+	// Build all binaries in parallel: the builds share no state (distinct
 	// output paths, distinct GOAMD64/GOARM64 levels) and the version runs
-	// below are cheap once a binary exists, so the pair cost is the slower
+	// below are cheap once a binary exists, so the set cost is the slower
 	// build, not the sum. Failures are collected per build and reported on
 	// the test goroutine after the joins — t.Fatal from a worker would not
 	// stop the test and would race the reporting.
@@ -167,8 +186,8 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 	for name, build := range builds {
 		wg.Add(1)
 		go func(name string, build struct {
-			value string
-			mode  string
+			env  string
+			mode string
 		}) {
 			defer wg.Done()
 			// A per-build TempDir: t.TempDir() itself is safe to call
@@ -179,7 +198,7 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 			command := exec.Command("go", "build", "-o", bin, ".")
 			command.Env = append(scrubbedBuildEnv(),
 				"GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local", "CGO_ENABLED=0",
-				level+"="+build.value)
+				build.env)
 			if out, err := command.CombinedOutput(); err != nil {
 				mu.Lock()
 				errs[name] = &buildError{out: out, err: err}
@@ -207,8 +226,11 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 			if !strings.Contains(string(out), build.mode) {
 				t.Fatalf("%s %s: output does not name mode %q: %q", name, arg, build.mode, out)
 			}
-			if name == "wide level" && !strings.Contains(string(out), "not the shipped mode") {
+			if name != "shipped level" && !strings.Contains(string(out), "not the shipped mode") {
 				t.Fatalf("%s %s: wide-level build reads as shipped: %q", name, arg, out)
+			}
+			if name == "shipped level" && strings.Contains(string(out), "not the shipped mode") {
+				t.Fatalf("%s %s: shipped-level build wrongly denied: %q", name, arg, out)
 			}
 		}
 	}
