@@ -140,7 +140,7 @@ types:  ## Run ty over resembl/, tests/, fuzzers/ and benchmarks/
 # reaches the commit and still needs the check, while an ignored scratch
 # file a contributor never commits no longer fails a gate that claims to
 # reproduce the commit gate.
-HYGIENE_FILES = $(shell git ls-files --cached --others --exclude-standard '*.py' '*.md' '*.yml' '*.yaml' '*.toml' '*.cfg' '*.txt' '*.asm' '*.json' '*.go' '*.typed' '*.in' '*.lock' '*Dockerfile*' '*dockerignore*' '*.version' 'LICENSE' 'NOTICE' 'brand-source.json' Makefile .pre-commit-config.yaml .gitattributes .gitignore)
+HYGIENE_FILES = $(shell git ls-files --cached --others --exclude-standard '*.py' '*.md' '*.yml' '*.yaml' '*.toml' '*.cfg' '*.txt' '*.asm' '*.json' '*.go' '*.typed' '*.in' '*.lock' '*.sh' '*.mod' '*.sum' '*.example' '*Dockerfile*' '*dockerignore*' '*.version' 'LICENSE' 'NOTICE' 'brand-source.json' Makefile .pre-commit-config.yaml .gitattributes .gitignore .python-version)
 
 # The pre-commit config runs trailing-whitespace and end-of-file-fixer over
 # every commit; no CI workflow runs them.  That leaves the commit gate and
@@ -429,6 +429,10 @@ FUZZERS = $(notdir $(wildcard fuzzers/fuzz_*.py))
 FUZZER ?=
 
 fuzz:  ## Fuzz every entry point for FUZZ_SECONDS, or one via FUZZER=<name> (installs the fuzz extra)
+	@if [ -z "$(if $(FUZZER),$(FUZZER),$(FUZZERS))" ]; then \
+		echo "make fuzz found no fuzzers to run (fuzzers/fuzz_*.py is empty"; \
+		echo "and FUZZER is unset), so it would pass having fuzzed nothing."; exit 1; \
+	fi
 	UV_PROJECT_ENVIRONMENT=.venv-fuzz $(UV_SYNC) --python 3.15.2 --locked --extra fuzz
 	@for f in $(if $(FUZZER),$(FUZZER),$(FUZZERS)); do \
 		echo "== fuzzers/$$f for $(FUZZ_SECONDS)s"; \

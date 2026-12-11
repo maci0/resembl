@@ -588,6 +588,68 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("benchmarks/benchmark_scale.py", scaled.stdout)
         self.assertIn("--num-files 5000", scaled.stdout)
 
+    def test_fuzz_names_empty_fuzzer_list(self) -> None:
+        """With no fuzzers to run, `make fuzz` fails instead of passing vacuously.
+
+        The loop iterates $(FUZZERS), a wildcard over fuzzers/fuzz_*.py:
+        an empty wildcard leaves the loop body unrun and the target
+        exits 0 having fuzzed nothing, as the hygiene target already
+        refuses a vacuous pass.
+        """
+        make = shutil.which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = Path(__file__).resolve().parent.parent
+        result = subprocess.run(
+            [make, "fuzz", "FUZZERS="],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("found no fuzzers", result.stdout + result.stderr)
+
+    def test_hygiene_covers_every_tracked_text_file(self) -> None:
+        """HYGIENE_FILES reaches every tracked text file, binaries aside.
+
+        The list is the pathspec set `make hygiene` checks; a tracked
+        text file outside it (no matching extension, like uv_sync.sh,
+        service/go.mod, config.toml.example or .python-version) passes
+        `make check` with trailing whitespace the commit hook would
+        refuse. Only the committed binary images stay out.
+        """
+        make = shutil.which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = Path(__file__).resolve().parent.parent
+        dry = subprocess.run(
+            [make, "-n", "hygiene"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        covered = dry.stdout.splitlines()[0].split('[ -z "')[1].split('"')[0].split()
+        tracked = subprocess.run(
+            ["git", "ls-files"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        ).stdout.splitlines()
+        binaries = {".ico", ".png", ".jpg", ".jpeg", ".gif", ".pdf", ".db", ".sqlite3", ".whl"}
+        missing = [
+            name
+            for name in tracked
+            if name not in covered and Path(name).suffix.lower() not in binaries
+        ]
+        self.assertEqual(missing, [], f"tracked text files hygiene never checks: {missing}")
+
     def test_bench_tests_name_their_build_mode(self) -> None:
         """Every benchmark test records its mode, read from a real disabled run.
 

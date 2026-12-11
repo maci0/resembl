@@ -119,7 +119,7 @@ jobs:
         with:
           name: junit-test-${{ matrix.python-version }}-${{ github.run_attempt }}
           path: junit-test.xml
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
 
   # README.md, CONTRIBUTING.md and docs/tutorial.md all document Windows
@@ -176,7 +176,7 @@ jobs:
         with:
           name: junit-portability-${{ matrix.os }}-${{ github.run_attempt }}
           path: junit-portability.xml
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
 
   fuzz:

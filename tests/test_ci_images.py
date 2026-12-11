@@ -651,6 +651,20 @@ class CiImagePinTests(unittest.TestCase):
         self.assertIn("|| true", text)
         self.assertIn("Usage of resembl-service:", text)
 
+    def test_timing_artifacts_fail_when_missing(self) -> None:
+        """A junit upload with no file fails the job instead of warning.
+
+        `if-no-files-found: warn` reads as a green step with no timings
+        saved: a pytest run that never wrote its --junitxml (crashed
+        before the report, wrong path) then hides the per-test times
+        the upload exists to keep, and the job still passes.
+        """
+        for rel in (".github/workflows/tests.yml", ".github/workflows/coverage.yml"):
+            text = (_ROOT / rel).read_text(encoding="utf-8")
+            with self.subTest(workflow=rel):
+                self.assertNotIn("if-no-files-found: warn", text)
+                self.assertIn("if-no-files-found: error", text)
+
 
 if __name__ == "__main__":
     unittest.main()

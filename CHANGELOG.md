@@ -18,6 +18,16 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Three gate steps that could pass having checked nothing now fail instead.
+  `make fuzz` refuses an empty fuzzer list (no `fuzzers/fuzz_*.py`, no
+  `FUZZER`) rather than exiting 0 over an unrun loop; `make hygiene` now
+  covers every tracked text file (`*.sh`, `*.mod`, `*.sum`, `*.example`,
+  `.python-version` join the pathspec list), so a trailing-whitespace edit
+  to `uv_sync.sh` or `service/go.mod` is caught here as the commit hook
+  catches it; and the junit timing uploads in the Test Suite and Code
+  Coverage workflows fail (`if-no-files-found: error`) when pytest wrote
+  no report, instead of passing with the per-test times silently absent.
+
 - The pre-commit hooks, the Build workflow's smoke install and the documented
   service image build now pin what they run. The black, ruff and pylint hooks
   name `--extra dev` like the ty hook and `make test` (those tools live in the
