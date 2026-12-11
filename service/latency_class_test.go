@@ -26,6 +26,11 @@ func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 		`status_class="5xx"`,
 		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"2xx\"} 1",
 		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"5xx\"} 1",
+		// Per-class sums: the fast 5xx sample must not dilute the 2xx
+		// mean, nor the slow 2xx sample inflate the 5xx mean. Counts
+		// alone would pass with pooled sums.
+		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"2xx\"} 0.400000",
+		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"5xx\"} 0.001000",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("render missing %q:\n%s", want, out)
@@ -33,6 +38,9 @@ func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 	}
 	if strings.Contains(out, `request_duration_seconds_count{path="/v1/find"} `) {
 		t.Fatalf("pooled (classless) histogram still rendered:\n%s", out)
+	}
+	if strings.Contains(out, `request_duration_seconds_sum{path="/v1/find"} `) {
+		t.Fatalf("pooled (classless) sum still rendered:\n%s", out)
 	}
 	// The latency figures must carry the build mode beside them: the
 	// exposition names shipped (1) only when buildinfo records the

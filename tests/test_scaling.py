@@ -76,6 +76,34 @@ def _unpickle_canary() -> None:
     raise AssertionError("hostile pickle blob was deserialized")
 
 
+def _exact_mean_jaccard(blobs: list[bytes]) -> float:
+    """Return the exact rational mean pairwise Jaccard of *blobs*.
+
+    Equal-lane counts are summed as Python ints and divided once via
+    :class:`fractions.Fraction`, mirroring ``db_calculate_average_similarity``.
+    Summing the per-pair floats (``count / num_perm`` each) reassociates and
+    can land a last bit away from the correctly rounded rational mean at
+    non-power-of-two permutation counts (perm=100: float-sum mean differs
+    in the final bit), so a float-sum oracle would reject the exact result
+    the production code now guarantees.
+    """
+    from fractions import Fraction
+
+    from resembl.scoring import minhash_num_perm
+
+    n = len(blobs)
+    if n < 2:
+        raise ValueError("_exact_mean_jaccard needs at least 2 blobs")
+    num_perm = minhash_num_perm(blobs[0])
+    lanes = [struct.unpack(f">{num_perm}I", blob[8:]) for blob in blobs]
+    total = sum(
+        sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
+        for i in range(n)
+        for j in range(i + 1, n)
+    )
+    return float(Fraction(total, num_perm * (n * (n - 1) // 2)))
+
+
 class BaseScalingTest(unittest.TestCase):
     """Shared in-memory DB + isolated cache dir for every test.
 
@@ -1264,8 +1292,17 @@ class TestResemblLSH(BaseScalingTest):
         fingerprint = minhash_new(4096)
         lsh.insert("match", fingerprint)
         packed = minhash_pack(fingerprint)
+        # Zero the first 800 bands: enough differing bands to exceed the
+        # compound-select limit, few enough that the rest still match.
+        # The byte offset must stay inside the packed blob: at a larger
+        # banding ``r`` the slice ``packed[changed:]`` would silently
+        # truncate the query to a short blob instead of naming the
+        # offset overflow here.
+        self.assertLess(800, lsh.b)
         changed = 8 + 800 * lsh.r * 4
+        self.assertLessEqual(changed, len(packed))
         query = packed[:8] + bytes(changed - 8) + packed[changed:]
+        self.assertEqual(len(query), len(packed))
         self.assertEqual(lsh.query(query), ["match"])
 
     def test_remove(self):
@@ -1630,7 +1667,7 @@ class TestIndexBuild(BaseScalingTest):
         blobs like the sibling test below.
         """
         from resembl.models import Snippet as SnippetModel
-        from resembl.models import minhash_ensure_packed, minhash_jaccard
+        from resembl.models import minhash_ensure_packed
 
         mnemonics = ["mov", "add", "xor", "push", "pop", "inc", "dec", "test", "cmp", "jmp"]
         prepared = [
@@ -1651,9 +1688,7 @@ class TestIndexBuild(BaseScalingTest):
         ]
         n = len(blobs)
         self.assertEqual(n, 29)
-        expected = sum(
-            minhash_jaccard(blobs[i], blobs[j]) for i in range(n) for j in range(i + 1, n)
-        ) / (n * (n - 1) // 2)
+        expected = _exact_mean_jaccard(blobs)
         self.assertNotIn(expected, (0.0, 1.0))
 
         similarity = db_calculate_average_similarity(self.session)
@@ -1670,22 +1705,19 @@ class TestIndexBuild(BaseScalingTest):
         calls; the per-pair values (equal-count / num_perm) must stay
         identical, so the returned mean matches the direct loop exactly.
         """
-        from resembl.models import minhash_jaccard
-
         self._add(12, "avg")
         blobs = [
             minhash_ensure_packed(row.minhash) for row in self.session.exec(select(Snippet)).all()
         ]
-        n = len(blobs)
-        expected = sum(
-            minhash_jaccard(blobs[i], blobs[j]) for i in range(n) for j in range(i + 1, n)
-        ) / (n * (n - 1) // 2)
+        self.assertEqual(len(blobs), 12)
+        expected = _exact_mean_jaccard(blobs)
         # count (12) <= sample_size -> the exact whole-corpus sample is used.
         result = db_calculate_average_similarity(self.session, sample_size=1000)
-        self.assertAlmostEqual(result, expected, places=12)
-        # Stricter: the vector form must be bit-identical, not merely
-        # within 12 places (a float reassociation would pass AlmostEqual
-        # yet break the exact-output contract the per-pair values keep).
+        # Bit-identical, not merely within 12 places (a float reassociation
+        # would pass AlmostEqual yet break the exact-output contract the
+        # per-pair values keep).  The oracle is the exact rational mean,
+        # not a float sum of per-pair values, which can differ last-bit
+        # at non-power-of-two permutation counts.
         self.assertEqual(result, expected)
 
     def test_average_similarity_exact_at_non_power_of_two_perms(self):

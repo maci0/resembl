@@ -28,6 +28,13 @@ func TestBatchResponseLimitIncludesTheAssembledEnvelope(t *testing.T) {
 				t.Fatal(err)
 			}
 			padding := limit + delta - len(baseline)
+			// Go division/modulo truncate toward zero: a negative
+			// padding (baseline already over the limit) would hand
+			// strings.Repeat a negative count and panic, masking the
+			// fixture-size bug as a crash. Name it instead.
+			if padding < 0 {
+				t.Fatalf("baseline response of %d bytes already exceeds limit %d", len(baseline), limit+delta)
+			}
 			for i, query := range queries {
 				size := padding / len(queries)
 				if i < padding%len(queries) {
