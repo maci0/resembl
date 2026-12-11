@@ -1219,13 +1219,12 @@ def serve(
     token.
     """
     port_refusal = (
-        f"[red]Error:[/red] --port must be 0 or between {SERVER_PORT_MIN} and"
-        f" {SERVER_PORT_MAX} (got {port})."
+        f"--port must be 0 or between {SERVER_PORT_MIN} and {SERVER_PORT_MAX} (got {port})."
     )
     # The find clients dial only server_port_allowed ports; a server bound
     # elsewhere would never be used.
     if port != 0 and not server_port_allowed(port):
-        err_console.print(port_refusal)
+        _error_print(port_refusal)
         raise typer.Exit(code=USAGE_ERROR)
     from .server import serve as serve_start
     from .server import serve_token_check
@@ -1286,9 +1285,9 @@ def serve(
 
     if token is None and not _is_loopback_bind(host):
         if not allow_unauthenticated and not serve_allow_unauthenticated_get():
-            err_console.print(
-                "[red]Error:[/red] refusing to bind non-loopback "
-                f"{_display(host)} without --allow-unauthenticated: the "
+            _error_print(
+                "refusing to bind non-loopback "
+                f"{host} without --allow-unauthenticated: the "
                 "server has no authentication and anyone who can reach the "
                 "port can read the corpus. Bind loopback, set "
                 "RESEMBL_SERVE_TOKEN for --stateless, or put an "
@@ -1313,14 +1312,11 @@ def serve(
         # ("bind(): port must be 0-65535"), not OSError.  The range check
         # above rejects it first; keep this as a safety net so a future
         # caller that bypasses it still gets a clean usage error.
-        err_console.print(port_refusal)
+        _error_print(port_refusal)
         raise typer.Exit(code=USAGE_ERROR) from None
     except OSError as e:
         # e.g. --port already in use by another process.
-        err_console.print(
-            f"[red]Error:[/red] could not bind {_display(host)}:{port}: "
-            f"{_display(str(e.strerror or e))}"
-        )
+        _error_print(f"could not bind {host}:{port}: {e.strerror or e}")
         raise typer.Exit(code=1) from e
     _echo(f"[dim]resembl server listening on {_display(host)}:{httpd.server_address[1]}[/dim]")
 
@@ -1545,15 +1541,13 @@ def _resolve_checksum(prefix: str) -> str | None:
     ).all()
 
     if len(candidate_checksums) == 0:
-        err_console.print(f"[red]Error:[/red] No snippet found matching '{_display(prefix)}'.")
+        _error_print(f"No snippet found matching '{prefix}'.")
         return None
     if len(candidate_checksums) > 1:
         total = state.session.exec(
             select(func.count(col(SnippetModel.checksum))).where(like_expr)
         ).one()
-        err_console.print(
-            f"[red]Error:[/red] Ambiguous prefix '{_display(prefix)}' matches {total} snippets."
-        )
+        _error_print(f"Ambiguous prefix '{prefix}' matches {total} snippets.")
         return None
     return candidate_checksums[0]
 
@@ -1694,8 +1688,8 @@ def app_callback(
     env_level = log_level_get()
     if env_level is not None:
         if env_level not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
-            err_console.print(
-                f"[red]Error:[/red] {LOG_LEVEL_ENV_VAR} must be one of DEBUG, INFO, "
+            _error_print(
+                f"{LOG_LEVEL_ENV_VAR} must be one of DEBUG, INFO, "
                 f"WARNING, ERROR, CRITICAL, got '{env_level}'."
             )
             raise typer.Exit(code=2)
@@ -1710,13 +1704,13 @@ def app_callback(
     # pin/seed at startup with a clear message, instead of depending on
     # which code path happens to read it.
     clock_override = os.environ.get(CLOCK_ENV_VAR)
-    if clock_override is not None and clock_override.strip():
-        if parse_instant(clock_override) is None:
-            err_console.print(
-                f"[red]Error:[/red] {CLOCK_ENV_VAR}={clock_override!r} is not an "
-                "ISO 8601 instant."
-            )
-            raise typer.Exit(code=2)
+    if (
+        clock_override is not None
+        and clock_override.strip()
+        and parse_instant(clock_override) is None
+    ):
+        _error_print(f"{CLOCK_ENV_VAR}={clock_override!r} is not an ISO 8601 instant.")
+        raise typer.Exit(code=2)
     from .diagnostics import SEED_ENV_VAR
 
     seed_override = os.environ.get(SEED_ENV_VAR)
@@ -1724,9 +1718,7 @@ def app_callback(
         try:
             int(seed_override.strip(), 10)
         except ValueError:
-            err_console.print(
-                f"[red]Error:[/red] {SEED_ENV_VAR}={seed_override!r} is not an integer."
-            )
+            _error_print(f"{SEED_ENV_VAR}={seed_override!r} is not an integer.")
             raise typer.Exit(code=2) from None
     if quiet:
         log_level = logging.WARNING
@@ -1772,10 +1764,7 @@ def app_callback(
         # An unknown format is a usage error, not a silent fallback: the
         # renderers branch on this value, so an unrecognized one used to
         # print a table the caller had asked not to get, with exit 0.
-        err_console.print(
-            f"[red]Error:[/red] --format must be one of {', '.join(FORMATS)}, "
-            f"got '{_display(state.format)}'."
-        )
+        _error_print(f"--format must be one of {', '.join(FORMATS)}, got '{state.format}'.")
         raise typer.Exit(code=2)
     if state.format == "json" and output_format != "text":
         # `--format json` (or a config default of json) is structured
@@ -1810,10 +1799,7 @@ def _db_open() -> None:
         # mask them before the message reaches the terminal.  The URL comes
         # from the same resolver the engine used, so the message names the
         # database that actually failed.
-        err_console.print(
-            f"[red]Error:[/red] cannot open the database "
-            f"({_display(db_url_mask(db_url_get()))}): {_display(str(e))}"
-        )
+        _error_print(f"cannot open the database ({db_url_mask(db_url_get())}): {e}")
         raise typer.Exit(code=1) from e
     _close_active_session()
     state.session = Session(get_engine())
@@ -1868,7 +1854,7 @@ def add(
         if state.format in ("json", "csv"):
             _fail("Failed to add snippet.")
         else:
-            err_console.print("[red]Error:[/red] Snippet could not be added (empty code?).")
+            _error_print("Snippet could not be added (empty code?).")
         raise typer.Exit(code=1)
 
 
@@ -1995,7 +1981,7 @@ def import_cmd(
             )
         file_paths.sort()
     else:
-        err_console.print(f"[red]Error:[/red] Directory not found: {_display(path)}")
+        _error_print(f"Directory not found: {path}")
         raise typer.Exit(code=1)
 
     if not file_paths:
@@ -2004,9 +1990,8 @@ def import_cmd(
         # and exit 0, which reads as a successful import of a directory the
         # user meant to load.  The same error the missing-directory case
         # gives, with the reason spelled out.
-        err_console.print(
-            f"[red]Error:[/red] No .asm or .txt files found in {_display(path)} "
-            "(searched recursively, case-insensitive)."
+        _error_print(
+            f"No .asm or .txt files found in {path} (searched recursively, case-insensitive)."
         )
         raise typer.Exit(code=1)
 
@@ -2218,17 +2203,11 @@ def list_cmd(
         # the range syntax names ASCII digits, and saying so is the
         # difference between the error and the silent acceptance.
         if len(parts) != 2 or not all(part.isascii() and part.isdigit() for part in parts):
-            err_console.print(
-                "[red]Error:[/red] Invalid --range: use start-end (e.g., 10-30), "
-                f"got '{_display(range_str)}'."
-            )
+            _error_print(f"Invalid --range: use start-end (e.g., 10-30), got '{range_str}'.")
             raise typer.Exit(code=USAGE_ERROR)
         start, end = map(int, parts)
         if end < start:
-            err_console.print(
-                f"[red]Error:[/red] Invalid --range '{_display(range_str)}': "
-                "start must not exceed end."
-            )
+            _error_print(f"Invalid --range '{range_str}': start must not exceed end.")
             raise typer.Exit(code=USAGE_ERROR)
 
     if end is None:
@@ -2300,9 +2279,7 @@ def show(
 
     snippet = snippet_get(state.session, resolved)
     if not snippet:
-        err_console.print(
-            f"[red]Error:[/red] Snippet with checksum {_display(resolved)} not found."
-        )
+        _error_print(f"Snippet with checksum {resolved} not found.")
         raise typer.Exit(code=1)
 
     if state.format in ("json", "csv"):
@@ -2346,9 +2323,7 @@ def rm(
     )
     _backup_before_delete(backup_dir, no_backup)
     if not snippet_delete(state.session, resolved, quiet=state.quiet):
-        err_console.print(
-            f"[red]Error:[/red] Snippet with checksum '{_display(resolved)}' not found."
-        )
+        _error_print(f"Snippet with checksum '{resolved}' not found.")
         raise typer.Exit(code=1)
 
 
@@ -2548,7 +2523,7 @@ def find(
         query_string = _query_inline_statements(piped) if piped.strip() else None
 
     if not query_string:
-        err_console.print("[red]Error:[/red] No query provided. Use --query, --file, or stdin.")
+        _error_print("No query provided. Use --query, --file, or stdin.")
         raise typer.Exit(code=USAGE_ERROR)
 
     # Fast path: if a `serve` process is running for this database, ask it
@@ -2639,7 +2614,7 @@ def find_batch(
     if any(0xD800 <= ord(ch) <= 0xDFFF for line in queries for ch in line):
         _fail("query input is not valid UTF-8.", code=USAGE_ERROR)
     if not queries:
-        err_console.print("[red]Error:[/red] No queries found in the file.")
+        _error_print("No queries found in the file.")
         raise typer.Exit(code=USAGE_ERROR)
 
     results: list[dict] = []
@@ -2878,23 +2853,26 @@ def backup(
             rows.append(("Old backups removed", str(result["num_removed"])))
         _echo_kv_table("Backup Complete", rows)
     if result.get("manifest_written") is False or result.get("verified") is False:
-        err_console.print(
-            "[red]Error:[/red] Backup file is complete but its manifest could not be "
+        _error_print(
+            "Backup file is complete but its manifest could not be "
             "written; verify-backup cannot cross-check it. Treat it as unverified."
             if result.get("manifest_written") is False
-            else "[red]Error:[/red] Backup failed verification; treat it as unrestorable."
+            else "Backup failed verification; treat it as unrestorable."
         )
         raise typer.Exit(code=1)
     if result.get("shared_volume"):
-        err_console.print(
-            "[red]Error:[/red] Backup directory is on the same volume as the live "
-            "database; instance loss takes both. Point the backup at different "
-            "storage (docs/restore.md) or re-run with --allow-shared-volume to accept "
-            "the risk."
-            if not allow_shared_volume
-            else "[yellow]Warning:[/yellow] Backup directory shares a volume with the "
-            "live database; instance loss takes both."
-        )
+        if not allow_shared_volume:
+            _error_print(
+                "Backup directory is on the same volume as the live "
+                "database; instance loss takes both. Point the backup at different "
+                "storage (docs/restore.md) or re-run with --allow-shared-volume to accept "
+                "the risk."
+            )
+        else:
+            err_console.print(
+                "[yellow]Warning:[/yellow] Backup directory shares a volume with the "
+                "live database; instance loss takes both."
+            )
         if not allow_shared_volume:
             raise typer.Exit(code=1)
 
@@ -2910,7 +2888,7 @@ def verify_backup_cmd(
 ) -> None:
     """Check a backup opens and holds its manifest's snippet count."""
     if not os.path.isfile(backup_path):
-        err_console.print(f"[red]Error:[/red] File not found: {_display(backup_path)}")
+        _error_print(f"File not found: {backup_path}")
         raise typer.Exit(code=1)
     result = db_verify_backup(None, backup_path, max_age_days=max_age_days)
     if state.format in ("json", "csv"):
@@ -2936,7 +2914,7 @@ def restore(
 ) -> None:
     """Restore a verified backup over the live database."""
     if not os.path.isfile(backup_path):
-        err_console.print(f"[red]Error:[/red] File not found: {_display(backup_path)}")
+        _error_print(f"File not found: {backup_path}")
         raise typer.Exit(code=1)
     _confirm(f"Restore backup '{backup_path}' over the live database?", force)
     try:
@@ -2978,7 +2956,7 @@ def merge(
     if "://" not in source:
         source_path = os.path.abspath(source)
         if not os.path.exists(source_path):
-            err_console.print(f"[red]Error:[/red] File not found: {_display(source_path)}")
+            _error_print(f"File not found: {source_path}")
             raise typer.Exit(code=1)
 
     if state.format not in ("json", "csv"):
@@ -3105,7 +3083,7 @@ def collection_create_cmd(
         # Driver text carries the SQL statement and its bind parameters, which
         # must not reach the terminal; the name is the caller's own input.
         logger.error("Could not create collection %r: %s", name, e)
-        err_console.print(f"[red]Error:[/red] could not create collection '{_display(name)}'.")
+        _error_print(f"could not create collection '{name}'.")
         raise typer.Exit(code=1) from e
     if already_existed:
         _echo(f"[green]✓[/green] Collection [bold]{_display(col.name)}[/bold] already exists.")
@@ -3126,7 +3104,7 @@ def collection_delete_cmd(
     if collection_delete(state.session, name, quiet=state.quiet):
         _echo(f"[green]✓[/green] Deleted collection [bold]{_display(name)}[/bold]")
     else:
-        err_console.print(f"[red]Error:[/red] Collection '{_display(name)}' not found.")
+        _error_print(f"Collection '{name}' not found.")
         raise typer.Exit(code=1)
 
 
@@ -3237,7 +3215,7 @@ def collection_add_cmd(
         )
     else:
         if not state.quiet:
-            err_console.print("[red]Error:[/red] Failed to add snippet to collection.")
+            _error_print("Failed to add snippet to collection.")
         raise typer.Exit(code=1)
 
 
@@ -3257,7 +3235,7 @@ def collection_remove_cmd(
         _echo(f"[green]✓[/green] Removed [bold]{_display(names)}[/bold] from its collection")
     else:
         if not state.quiet:
-            err_console.print("[red]Error:[/red] Failed to remove snippet from collection.")
+            _error_print("Failed to remove snippet from collection.")
         raise typer.Exit(code=1)
 
 
@@ -3317,6 +3295,14 @@ def config_list_cmd() -> None:
         _echo(table)
 
 
+def _bad_config_key(key: str) -> NoReturn:
+    """Exit with a usage error naming the valid keys."""
+    _fail(
+        f"Invalid configuration key: '{key}'. Valid keys: {', '.join(DEFAULTS)}.",
+        code=USAGE_ERROR,
+    )
+
+
 @config_app.command("get")
 def config_get_cmd(
     key: str = typer.Argument(help="The configuration key to get."),
@@ -3325,11 +3311,7 @@ def config_get_cmd(
     if key not in DEFAULTS:
         # Same rule as `config set`: an unknown key is a typo, not a value.
         # getattr's default would have answered "None" and exited 0.
-        err_console.print(
-            f"[red]Error:[/red] Invalid configuration key: '{_display(key)}'. "
-            f"Valid keys: {', '.join(DEFAULTS)}."
-        )
-        raise typer.Exit(code=USAGE_ERROR)
+        _bad_config_key(key)
     cfg = load_config()
     value = getattr(cfg, key)
     if state.format in ("json", "csv"):
@@ -3345,18 +3327,14 @@ def config_set_cmd(
 ) -> None:
     """Set a configuration value."""
     if key not in DEFAULTS:
-        err_console.print(
-            f"[red]Error:[/red] Invalid configuration key: '{_display(key)}'. "
-            f"Valid keys: {', '.join(DEFAULTS)}."
-        )
-        raise typer.Exit(code=USAGE_ERROR)
+        _bad_config_key(key)
     default_value = DEFAULTS[key]
     try:
         typed_value: int | float | str = type(default_value)(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        err_console.print(
-            f"[red]Error:[/red] Invalid value for '{_display(key)}': expected "
-            f"{type(default_value).__name__}, got '{_display(value)}'."
+        _error_print(
+            f"Invalid value for '{key}': expected {type(default_value).__name__}, "
+            f"got '{value}'."
         )
         raise typer.Exit(code=USAGE_ERROR) from exc
     # "nan"/"inf" coerce to a float cleanly but would poison every downstream
@@ -3366,10 +3344,7 @@ def config_set_cmd(
     # with the same checker the config file is read through (config.validate_value).
     problem = validate_value(key, typed_value)
     if problem is not None:
-        err_console.print(
-            f"[red]Error:[/red] Invalid value for '{_display(key)}': "
-            f"{_display(problem)}, got '{_display(value)}'."
-        )
+        _error_print(f"Invalid value for '{key}': {problem}, got '{value}'.")
         raise typer.Exit(code=USAGE_ERROR)
     try:
         new_config = update_config(key, typed_value)
@@ -3386,11 +3361,7 @@ def config_unset_cmd(
 ) -> None:
     """Unset a configuration value."""
     if key not in DEFAULTS:
-        err_console.print(
-            f"[red]Error:[/red] Invalid configuration key: '{_display(key)}'. "
-            f"Valid keys: {', '.join(DEFAULTS)}."
-        )
-        raise typer.Exit(code=USAGE_ERROR)
+        _bad_config_key(key)
     try:
         new_config = remove_config_key(key)
     except OSError as e:

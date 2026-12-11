@@ -99,7 +99,6 @@ from .scoring import (
     minhash_ensure_packed,
     minhash_from_tokens,
     minhash_jaccard_batch,
-    minhash_num_perm,
     minhash_pack,
     normalize_unicode,
     score_hybrid,
@@ -182,10 +181,8 @@ def _fsync_quiet(path: str) -> None:
     except OSError as e:
         logger.warning("fsync failed for %s: %s", path, e)
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.close(fd)
-        except OSError:
-            pass
 
 
 def _backup_stem(backup_path: str) -> str:
@@ -2077,10 +2074,8 @@ def snippet_export_yara(session: Session, output_file: str) -> dict:
         os.replace(tmp_path, output_file)
     except BaseException:
         # The half-written temp must not outlive a failed export.
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_path)
-        except OSError:
-            pass
         raise
 
     end_time = monotonic_now()
@@ -2866,10 +2861,8 @@ def _export_manifest_write(export_dir: str, written: set[str]) -> bool:
         _fsync_quiet(export_dir)
     except OSError as e:
         logger.warning("Could not write the export manifest: %s", e)
-        try:
+        with contextlib.suppress(OSError):
             os.remove(tmp_path)
-        except OSError:
-            pass
         return False
     return True
 
@@ -2965,10 +2958,8 @@ def snippet_export(session: Session, export_dir: str) -> dict:
             # every rename in this export durable with one flush, the same
             # contract as batching the group-commit elsewhere.
         except BaseException:
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
-            except OSError:
-                pass
             raise
         num_exported += 1
 
@@ -3208,17 +3199,13 @@ def db_restore(session: Session, backup_path: str, dest_path: str | None = None)
         raise ValueError(f"restore destination is a directory: {dest_abs}")
     # Close the live session/engine so the file is not held open while
     # its directory entry is replaced.
-    try:
+    with contextlib.suppress(Exception):
         session.close()
-    except Exception:
-        pass
-    try:
+    with contextlib.suppress(Exception):
         bind = session.get_bind()
         dispose = getattr(bind, "dispose", None)
         if callable(dispose):
             dispose()
-    except Exception:
-        pass
     dest_dir = os.path.dirname(dest_abs) or "."
     os.makedirs(dest_dir, exist_ok=True)
     fd, tmp = tempfile.mkstemp(
@@ -3510,14 +3497,9 @@ def _db_backup_impl(session: Session, backup_dir: str, *, keep: int = 7) -> dict
         # The backup target lives beside the live file only when the caller
         # pointed backup_dir at the database's own directory; the temp file
         # below is never the live file itself, so this guards the rename
-        # target, not the copy.
-        if live_dir == backup_dir and (
-            live_base == backup_name or live_base.startswith("assembly-")
-        ):
-            # Different names, same directory: safe.  Only an exact name
-            # collision would overwrite the live file.
-            if live_base == backup_name:
-                raise ValueError("backup destination is the live database file")
+        # target, not the copy.  Different names, same directory: safe.
+        if live_dir == backup_dir and live_base == backup_name:
+            raise ValueError("backup destination is the live database file")
         # Failure-domain concentration (docs/restore.md): a backup on the
         # same filesystem as the live database protects only against a
         # deleted/corrupted file, not instance/disk loss — both die
@@ -3970,9 +3952,10 @@ def db_verify_backup(
         # The shared manifest records only the newest backup's own name,
         # so treat it as this file's contract only when it names this
         # file; otherwise it describes a different backup in the directory.
-        if os.path.basename(manifest_path) == DB_BACKUP_MANIFEST_NAME:
-            if not isinstance(data, dict) or data.get("backup") != os.path.basename(backup_path):
-                continue
+        if os.path.basename(manifest_path) == DB_BACKUP_MANIFEST_NAME and (
+            not isinstance(data, dict) or data.get("backup") != os.path.basename(backup_path)
+        ):
+            continue
         if isinstance(data, dict) and isinstance(data.get("num_snippets"), int):
             if isinstance(data.get("num_snippets"), bool):
                 # ``True`` is an ``int`` equal to 1: a manifest recording a

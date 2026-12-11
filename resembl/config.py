@@ -340,10 +340,8 @@ def save_config(config: dict | ResemblConfig) -> None:
             # a Ctrl-C lands here as often as a serialization error: the
             # ``with`` closes the handle, then the name goes.
             tmp.close()
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
-            except OSError:
-                pass
             raise
 
     try:
@@ -363,10 +361,8 @@ def save_config(config: dict | ResemblConfig) -> None:
     except OSError:
         # The temp file would otherwise accumulate in the config directory on
         # every failed save (e.g. read-only target); remove it and re-raise.
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_path)
-        except OSError:
-            pass
         raise
 
 

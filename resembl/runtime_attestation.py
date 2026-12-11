@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 MAX_FILES = 10000
@@ -55,14 +56,12 @@ def verify_runtime(manifest_path: str, expected: str) -> None:
         if not isinstance(filename, str):
             continue
         if filename.endswith(".pyc"):
-            try:
+            # source_from_cache raises when the pyc has no source path;
+            # a stale .pyc still names a verifiable file, so keep
+            # the original name and let the digest check below reject
+            # it as unverified rather than silently hiding the module.
+            with suppress(ValueError):
                 filename = importlib.util.source_from_cache(filename)
-            except ValueError:
-                # source_from_cache raises when the pyc has no source path;
-                # a stale .pyc still names a verifiable file, so keep
-                # the original name and let the digest check below reject
-                # it as unverified rather than silently hiding the module.
-                pass
         required.add(str(Path(filename).resolve()))
     if len(required) > MAX_FILES or not required.issubset(document):
         raise ValueError("unverified runtime module")

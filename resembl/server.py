@@ -32,7 +32,7 @@ import threading
 import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from fractions import Fraction
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1698,9 +1698,9 @@ class _FindHandler(BaseHTTPRequestHandler):
                 supplied
                 and len(supplied.encode("utf-8", errors="surrogatepass"))
                 <= self._MAX_REQUEST_ID_CHARS
+                and not any(ord(ch) in _LOG_CONTROL_CHARS for ch in supplied)
             ):
-                if not any(ord(ch) in _LOG_CONTROL_CHARS for ch in supplied):
-                    return supplied
+                return supplied
         return self.request_id
 
     def parse_request(self) -> bool:
@@ -1773,14 +1773,13 @@ class _FindHandler(BaseHTTPRequestHandler):
         self._in_flight = False
         try:
             super().handle_one_request()
-            if not self._body_read and not self.close_connection:
-                # Handlers that answer before ``_read_body`` (host, route,
-                # content-type and verb refusals) leave body bytes on the
-                # stream; the next request would parse them as a request
-                # line.  Drain them here, keeping the connection reusable, or
-                # close it when the declared length cannot be trusted.
-                if not self._drain_body():
-                    self.close_connection = True
+            # Handlers that answer before ``_read_body`` (host, route,
+            # content-type and verb refusals) leave body bytes on the
+            # stream; the next request would parse them as a request
+            # line.  Drain them here, keeping the connection reusable, or
+            # close it when the declared length cannot be trusted.
+            if not self._body_read and not self.close_connection and not self._drain_body():
+                self.close_connection = True
         finally:
             if self._in_flight:
                 cast("_FindServer", self.server).request_finished()
@@ -2876,10 +2875,8 @@ class _FindServer(
                 "handler slots exhausted: closed connection from %s without a response",
                 client_address[0] if client_address else "unknown",
             )
-            try:
+            with suppress(OSError):
                 request.close()
-            except OSError:
-                pass
             return
         # Ownership of the slot passes to the handler thread once it
         # starts; until then the accept loop owns it.  A failure raised
@@ -3008,10 +3005,8 @@ class _FindServer(
         lock_fd = getattr(self, "_advertisement_lock_fd", None)
         if lock_fd is not None and lock_fd >= 0:
             self._advertisement_lock_fd = -1
-            try:
+            with suppress(OSError):
                 os.close(lock_fd)
-            except OSError:
-                pass
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         """Swallow routine client-disconnection failures; delegate the rest.
@@ -3101,10 +3096,8 @@ def _advertisement_lock_release(fd: int) -> None:
     ``server_close`` leaves behind, so a double release stays a no-op.
     """
     if fd >= 0:
-        try:
+        with suppress(OSError):
             os.close(fd)
-        except OSError:
-            pass
 
 
 def _find_defaults_load() -> ResemblConfig:
@@ -3422,10 +3415,8 @@ def serve(
                 os.fsync(f.fileno())
         finally:
             if fd_open:
-                try:
+                with suppress(OSError):
                     os.close(fd)
-                except OSError:
-                    pass
         os.replace(tmp_port_path, port_file)
         tmp_port_path_open = False
         # fsync the directory so the rename itself survives an OS crash;
@@ -3458,10 +3449,8 @@ def serve(
         if not tmp_port_path_open or tmp_port_path is None:
             httpd.server_close()
             raise
-        try:
+        with suppress(OSError):
             os.remove(tmp_port_path)
-        except OSError:
-            pass
         httpd.server_close()
         raise
 

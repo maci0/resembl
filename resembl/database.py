@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 
 from sqlalchemy import CheckConstraint, Connection, Engine, ForeignKeyConstraint, Table, event
 from sqlalchemy.engine.interfaces import DBAPIConnection
@@ -592,7 +593,7 @@ def _ensure_constraints_postgresql(eng: Engine) -> None:
             if row.get("name"):
                 names.add(str(row["name"]))
             options = row.get("options") or {}
-            try:
+            with suppress(KeyError, TypeError):
                 fk_signatures.add(
                     (
                         tuple(row["constrained_columns"]),
@@ -601,8 +602,6 @@ def _ensure_constraints_postgresql(eng: Engine) -> None:
                         str(options.get("ondelete") or "").upper(),
                     )
                 )
-            except KeyError, TypeError:
-                pass
         for constraint in _named_constraints(table_name):
             if str(constraint.name) in names:
                 continue
