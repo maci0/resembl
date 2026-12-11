@@ -97,6 +97,7 @@ func TestNonShippedReasonPinsFailClosedModeNaming(t *testing.T) {
 		{"interfacecycles allows cycles the shipped build rejects", "-gcflags", "all=-d=interfacecycles", true},
 		{"variablemakethreshold allocation threshold fails closed", "-gcflags", "all=-d=variablemakethreshold=1", true},
 		{"loopvarhash overrides loopvar fails closed", "-gcflags", "all=-d=loopvarhash=1", true},
+		{"mergelocalshash print flag stays clean", "-gcflags", "all=-d=mergelocalshash=1", false},
 		{"maxshapelen hash-string length stays clean", "-gcflags", "all=-d=maxshapelen=10", false},
 		{"unknown d subflag fails closed", "-gcflags", "all=-d=nosuchsubflag", true},
 		{"unknown gcflag fails closed", "-gcflags", "all=-nosuchflag", true},

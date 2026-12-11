@@ -83,6 +83,33 @@ _GO_DRIVING_RE = re.compile(
 # refused, never read as shipped.
 _ISA_VARS = "GOAMD64|GOARM64|GORISCV64|GOPPC64|GOMIPS64|GOEXPERIMENT|GO386|GOMIPS|GOWASM|GOARM"
 _GO_ASSIGN_RE = re.compile(rf"(?m)^(\s*)[\"']?({_ISA_VARS})[\"']?[ \t]*:[ \t]*(.+?)[ \t]*$")
+# Flow-map YAML (``env: {GOAMD64: v3}``) is the same assignment as the
+# block spelling above, but the line-anchored pattern never matches it:
+# the key follows ``{``/``,`` mid-line, so a wider level in flow form
+# passed while GitHub Actions set it. This pattern judges the token
+# exactly as the inline scan judges ``$``-expanded values: only a
+# provably shipped literal is clean (see ``_yaml_flow_isa_value``);
+# anything expanded or composed is refused by sentinel, never skipped.
+_GO_FLOW_ASSIGN_RE = re.compile(rf"(?<![A-Za-z0-9_\"'])[\"']?({_ISA_VARS})[\"']?[ \t]*:[ \t]*([^\s,}}\]]+)")
+
+
+def _yaml_flow_isa_value(raw: str) -> str:
+    """Normalize one flow-map value token as YAML composes it.
+
+    A token carrying ``$`` or a backtick is expanded by the shell or
+    Actions expression layer at run time (``${{ vars.LEVEL }}``,
+    ``$LEVEL``): its value is whatever the runner exports, so it
+    returns the ``<indirect>`` sentinel no shipped level names --
+    refused for every variable, never read as the shipped-empty
+    GOEXPERIMENT/GOWASM read. Otherwise the token is its quoted
+    pieces joined (``"si"md`` composes to ``simd`` in YAML) and
+    quote-normalized by ``_unquote``.
+    """
+    if "$" in raw or "`" in raw:
+        return "<indirect>"
+    joined = _QUOTED_PIECE_RE.sub(lambda match: match.group(0)[1:-1], raw)
+    return _unquote(joined)
+
 
 # The full inline token, quote pieces and shell expansions included
 # (``$E``, ``${E:-simd}``, ``$(...)``, backticks, ``''simd``,
@@ -336,6 +363,20 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
                     self.assertTrue(
                         _isa_level_is_shipped(var, stripped_value),
                         f"{workflow.name}: inline {var}={stripped_value!r} "
+                        "widens the shipped level",
+                    )
+            # Flow-map YAML assignments (``env: {GOAMD64: v3}``) are the
+            # same env spelling as the block form, but the line-anchored
+            # scan never matches a key following ``{``/``,`` mid-line, so
+            # a wider flow level passed while Actions set it. Judge each
+            # flow token by the shipped table via the same sentinel rule
+            # as the inline scan: expanded values refuse, literals pin.
+            for var, value in _GO_FLOW_ASSIGN_RE.findall(text):
+                stripped_value = _yaml_flow_isa_value(value)
+                with self.subTest(workflow=workflow.name, flow=f"{var}={stripped_value}"):
+                    self.assertTrue(
+                        _isa_level_is_shipped(var, stripped_value),
+                        f"{workflow.name}: flow {var}={stripped_value!r} "
                         "widens the shipped level",
                     )
             # Every job that drives Go must itself or its workflow
@@ -611,6 +652,44 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
         for needle in ("  GOAMD64: v1\n", "  GOARM64: v8.0\n", '  GOEXPERIMENT: ""\n'):
             self.assertIn(needle, text)
         self.assertIn("'go'", text)
+
+    def test_flow_map_assignments_name_their_value(self):
+        """Flow-map YAML (``env: {GOAMD64: v3}``) is the same assignment.
+
+        The block scan anchors at line start, so a flow key following
+        ``{``/``,`` matched nothing and read clean while Actions set
+        the wider level. Each flow token judges by the shipped table;
+        an expanded token (``$LEVEL``, ``${{ vars.X }}``) refuses by
+        sentinel, never read as the shipped-empty GOEXPERIMENT.
+        Planted fault: dropping the flow pass makes every widened
+        case below read shipped and this test fails.
+        """
+        shipped = {
+            "env: {GOAMD64: v1, GOARM64: v8.0}\n": [("GOAMD64", "v1"), ("GOARM64", "v8.0")],
+            'env: {GOEXPERIMENT: ""}\n': [("GOEXPERIMENT", "")],
+            "env: {'GOAMD64': 'v01'}\n": [("GOAMD64", "v01")],
+        }
+        for text, expected in shipped.items():
+            with self.subTest(text=text):
+                got = [(v, _yaml_flow_isa_value(raw)) for v, raw in _GO_FLOW_ASSIGN_RE.findall(text)]
+                self.assertEqual(got, expected, text)
+                for var, value in got:
+                    self.assertTrue(_isa_level_is_shipped(var, value), f"{var}={value!r}")
+        widened = {
+            "env: {GOAMD64: v3}\n": ("GOAMD64", "v3"),
+            "env: {GOAMD64: v3, GOARM64: v8.0}\n": ("GOAMD64", "v3"),
+            "env: {GOEXPERIMENT: simd}\n": ("GOEXPERIMENT", "simd"),
+            "env: {GOEXPERIMENT: $E}\n": ("GOEXPERIMENT", "<indirect>"),
+            "env: {GOAMD64: $L}\n": ("GOAMD64", "<indirect>"),
+        }
+        for text, expected in widened.items():
+            with self.subTest(text=text):
+                matches = _GO_FLOW_ASSIGN_RE.findall(text)
+                self.assertTrue(matches, text)
+                var, raw = matches[0]
+                self.assertEqual((var, _yaml_flow_isa_value(raw)), expected)
+                self.assertFalse(_isa_level_is_shipped(var, _yaml_flow_isa_value(raw)))
+        self.assertEqual(_GO_FLOW_ASSIGN_RE.findall("env: {XGOAMD64: v3}\n"), [])
 
 
 class TestSuiteIsolation(unittest.TestCase):

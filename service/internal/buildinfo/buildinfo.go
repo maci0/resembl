@@ -549,6 +549,7 @@ var diagnosticDebugSubflags = map[string]bool{
 	"literalallochash":      true,
 	"locationlists":         true,
 	"maxshapelen":           true,
+	"mergelocalshash":       true,
 	"mergelocalsdumpfunc":   true,
 	"mergelocalshtrace":     true,
 	"mergelocalstrace":      true,
