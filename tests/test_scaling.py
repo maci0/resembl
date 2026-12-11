@@ -118,18 +118,26 @@ def _exact_mean_jaccard(blobs: list[bytes]) -> float:
     """
     from fractions import Fraction
 
+    import numpy as np
+
     from resembl.scoring import minhash_num_perm
 
     n = len(blobs)
     if n < 2:
         raise ValueError("_exact_mean_jaccard needs at least 2 blobs")
     num_perm = minhash_num_perm(blobs[0])
-    lanes = [struct.unpack(f">{num_perm}I", blob[8:]) for blob in blobs]
-    total = sum(
-        sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
-        for i in range(n)
-        for j in range(i + 1, n)
-    )
+    # Integer equality counts via numpy, mirroring the production
+    # ``db_calculate_average_similarity`` oracle: ``frombuffer`` on the
+    # joined payloads avoids one ``struct.unpack`` tuple per blob, and
+    # the vectorized compare replaces the O(n^2 * num_perm) interpreted
+    # double loop (measured ~17x at n=100, ~16x at n=30).  Counts are
+    # summed as Python ints and divided once, so the result is still
+    # the exact rational mean, not a reassociated float sum.
+    values = np.frombuffer(b"".join(blob[8:] for blob in blobs), dtype=">u4").reshape(n, num_perm)
+    total = 0
+    for i in range(n - 1):
+        row_counts = (values[i + 1 :] == values[i]).sum(axis=1, dtype=np.int64)
+        total += int(row_counts.sum())
     return float(Fraction(total, num_perm * (n * (n - 1) // 2)))
 
 
@@ -1186,11 +1194,16 @@ class TestFindScaling(BaseScalingTest):
         # still route it into the candidate set.  The last row keeps the
         # reindex-probe blob (first row) healthy, so no auto-reindex heals it
         # before scoring.
-        # Unordered full fetch, as before: the identity map has not yet
-        # loaded these rows, so the "last" row here is also last in the
-        # probe's unordered limit(1) read -- the corrupt blob must not be
-        # sampled by the fingerprint probe (it keeps the first row healthy).
-        victim = list(self.session.exec(select(Snippet)).all())[-1]
+        # Last row by rowid (insertion order): the identity map has not
+        # yet loaded these rows, so this is also last in the probe's
+        # unordered limit(1) read -- the corrupt blob must not be sampled
+        # by the fingerprint probe (it keeps the first row healthy).
+        # ``rowid DESC LIMIT 1`` instead of ``select(...).all()[-1]``:
+        # the unbounded fetch materialized every row (code + minhash
+        # bodies) to keep one.
+        victim = require_value(
+            self.session.exec(select(Snippet).order_by(text("rowid DESC")).limit(1)).first()
+        )
         checksum = victim.checksum
         victim.minhash = b"garbage"
         self.session.add(victim)
@@ -2721,9 +2734,12 @@ class TestFingerprintPermStamp(BaseScalingTest):
         """Rewrite one stored blob to a valid packed blob at 64 permutations."""
         from resembl.minhash import MinHash
 
-        # Unordered full fetch, as before: the identity map has not yet
-        # loaded these rows, so "last" here matches the probe's read order.
-        victim = list(self.session.exec(select(Snippet)).all())[-1]
+        # Last row by rowid (insertion order), matching the probe's
+        # unordered read order without materializing every row to keep
+        # one (see test_find_survives_corrupt_candidate).
+        victim = require_value(
+            self.session.exec(select(Snippet).order_by(text("rowid DESC")).limit(1)).first()
+        )
         victim.minhash = minhash_pack(MinHash(num_perm=64))
         self.session.add(victim)
         self.session.commit()
