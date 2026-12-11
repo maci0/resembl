@@ -1341,10 +1341,15 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
         label = _metric_path_label(path)
         status_label = str(status)
         # ``isfinite`` raises OverflowError on an int too large to convert
-        # to float; such a reading is unusable, not a crash in ``send_response``.
+        # to float and TypeError on a non-number; such a reading is
+        # unusable, not a crash in ``send_response`` (the hook every answer
+        # passes through).  A bool is finite too (``True`` reads as a 1.0 s
+        # latency) but is never a duration, so it is unusable as well.
         try:
-            _finite = seconds is not None and math.isfinite(seconds)
-        except OverflowError:
+            _finite = (
+                seconds is not None and not isinstance(seconds, bool) and math.isfinite(seconds)
+            )
+        except OverflowError, TypeError, ValueError:
             _finite = False
         usable = _finite and cast("float", seconds) >= 0
         if usable and _clock_pinned_here():

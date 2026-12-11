@@ -179,7 +179,11 @@ def avg_time_per_item(time_elapsed: float, item_count: int) -> float:
     cost.  The 0.0 here decides nothing by itself: it is the division
     guard, not a measurement.
     """
-    if item_count <= 0:
+    # A bool is an int subclass (``True`` reads as a one-item count) and a
+    # count beyond float range overflows the division's int-to-float
+    # conversion: both are caller bugs, and both must read 0.0 like the
+    # other unusable readings instead of raising or inventing an average.
+    if isinstance(item_count, bool) or not isinstance(item_count, int) or item_count <= 0:
         return 0.0
     try:
         finite = math.isfinite(time_elapsed)
@@ -189,7 +193,10 @@ def avg_time_per_item(time_elapsed: float, item_count: int) -> float:
         return 0.0
     if not finite or time_elapsed < 0:
         return 0.0
-    return float(time_elapsed) / item_count
+    try:
+        return float(time_elapsed) / item_count
+    except OverflowError:
+        return 0.0
 
 
 def timestamp_normalize(value: str | None) -> str | None:
