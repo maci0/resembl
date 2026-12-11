@@ -26,8 +26,17 @@ func TestPinnedBatchForwardsFindParameters(t *testing.T) {
 	var mu sync.Mutex
 	var gotBodies []map[string]any
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// UseNumber keeps each number's source spelling: decoding
+		// into any would fold 5 and 5.0 (and 0.9 and 0.90) into one
+		// float64, so a forwarding path that re-spelled top_n as
+		// 5.0 -- which the Python side's integer validator refuses
+		// -- passed the float64 compares below. FindBatch forwards
+		// the caller's parameter bytes verbatim (json.RawMessage),
+		// so the exact spellings are the contract this pins.
 		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		dec := json.NewDecoder(r.Body)
+		dec.UseNumber()
+		if err := dec.Decode(&body); err != nil {
 			mu.Lock()
 			t.Errorf("decode: %v", err)
 			mu.Unlock()
@@ -54,10 +63,13 @@ func TestPinnedBatchForwardsFindParameters(t *testing.T) {
 		t.Fatalf("backend calls %d, want 2", len(bodies))
 	}
 	for i, body := range bodies {
-		if v, ok := body["top_n"]; !ok || v != float64(5) {
+		// Exact json.Number spellings (see UseNumber above), never
+		// a float64 == compare: float64 equality cannot tell the
+		// integer 5 from the float spelling 5.0.
+		if v, ok := body["top_n"]; !ok || v != json.Number("5") {
 			t.Errorf("call %d top_n=%v, want 5 (find parameters must reach /find-pinned)", i, body["top_n"])
 		}
-		if v, ok := body["threshold"]; !ok || v != float64(0.9) {
+		if v, ok := body["threshold"]; !ok || v != json.Number("0.9") {
 			t.Errorf("call %d threshold=%v, want 0.9", i, body["threshold"])
 		}
 		if v, ok := body["normalize"]; !ok || v != false {

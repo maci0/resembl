@@ -64,8 +64,15 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 			if math.IsNaN(sum) || math.IsInf(sum, 0) {
 				t.Fatalf("sum poisoned by %v sample: %v", tc.seconds, sum)
 			}
-			if sum != tc.wantSum {
-				t.Fatalf("sum after %v sample + 0.001 follow-up = %v, want %v", tc.seconds, sum, tc.wantSum)
+			// Bit compare, never ==: == cannot tell -0 from +0, so a
+			// sum that kept the negative-zero sign bit would pass
+			// here and only the rendered-line scan below could
+			// catch it (and only when no follow-up sample washed
+			// the sign away, as the lone -0 block after this loop
+			// pins). Sibling lanes below compare bits for the
+			// same reason.
+			if math.Float64bits(sum) != math.Float64bits(tc.wantSum) {
+				t.Fatalf("sum after %v sample + 0.001 follow-up = %v (%x), want %v (%x)", tc.seconds, sum, math.Float64bits(sum), tc.wantSum, math.Float64bits(tc.wantSum))
 			}
 			if n != tc.wantCount {
 				t.Fatalf("count = %d, want %d", n, tc.wantCount)
@@ -135,6 +142,26 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 	}
 	if !strings.Contains(out, "resembl_service_request_latency_unknown_total 1\n") {
 		t.Fatalf("refused NaN must count only as unknown:\n%s", out)
+	}
+	// A lone negative-zero sample (no follow-up to wash its sign
+	// away) must leave a +0 sum: record adds to the zero-value sum,
+	// and (+0) + (-0) is +0. A first-sample assignment form would
+	// keep the -0 bits and render "-0.000000" here while passing
+	// every follow-up case above, where the +0.001 sample clears
+	// the sign either way.
+	mNegZero := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	mNegZero.record("/v1/find", 200, math.Copysign(0, -1))
+	negZeroSum, negZeroCount, _ := mNegZero.snapshot([2]string{"/v1/find", "2xx"})
+	if negZeroCount != 1 || math.Float64bits(negZeroSum) != math.Float64bits(0.0) {
+		t.Fatalf("lone -0 sample: sum bits/count = %v (%x)/%d, want +0 bits/1", negZeroSum, math.Float64bits(negZeroSum), negZeroCount)
+	}
+	if negZeroOut := mNegZero.render(); !strings.Contains(negZeroOut, `resembl_service_request_duration_seconds_sum{path="/v1/find",status_class="2xx"} 0.000000`) || strings.Contains(negZeroOut, "-0.000000") {
+		t.Fatalf("lone -0 sum must render 0.000000, never -0.000000:\n%s", negZeroOut)
 	}
 }
 
