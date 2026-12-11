@@ -4365,11 +4365,6 @@ def snippet_version_list(
         .order_by(col(SnippetVersion.created_at).desc(), col(SnippetVersion.id).desc())
     )
     if limit is not None:
-        # ``_usable_limit`` refuses a non-integer bound here with the
-        # bound named (instead of a driver error at bind time) and
-        # clamps a genuine int to the signed 64-bit bind range, as
-        # ``snippet_list`` does: above it the DBAPI bind overflows
-        # instead of capping the fetch at every row that exists.
         usable_limit = _usable_limit(limit)
         if usable_limit is None or usable_limit <= 0:
             return []
@@ -4379,11 +4374,6 @@ def snippet_version_list(
         {"id": vid, "snippet_checksum": s_checksum, "created_at": created_at}
         for vid, s_checksum, created_at in rows
     ]
-
-
-def _fingerprint_stamps_clear(session: Session) -> None:
-    """Drop all three fingerprint stamps so the next ``find`` reindexes once."""
-    fingerprint_stamps_clear(session)
 
 
 def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool = False) -> dict:
@@ -4733,7 +4723,7 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
         # (added == 0) leaves every fingerprint untouched, and clearing the
         # stamps there would force a pointless full reindex on the next find.
         if added:
-            _fingerprint_stamps_clear(session)
+            fingerprint_stamps_clear(session)
     except _MergeRetryError:
         # A concurrent merge committed this chunk's checksums first.
         # The rows now exist locally, so a re-run takes the existing-row
@@ -4743,7 +4733,7 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
         session.rollback()
         if _merge_retry_seen:
             if added:
-                _fingerprint_stamps_clear(session)
+                fingerprint_stamps_clear(session)
             return {"error": "merge collided with a concurrent writer"}
         return db_merge(session, source_db_path, _merge_retry_seen=True)
     except Exception:
@@ -4759,7 +4749,7 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
         # in the log; the caller gets a stable message naming the source.
         session.rollback()
         if added:
-            _fingerprint_stamps_clear(session)
+            fingerprint_stamps_clear(session)
         return {"error": f"merge failed for {db_url_mask(source_db_path)}"}
     finally:
         source_session.close()

@@ -68,6 +68,14 @@ _loopback_opener_lock = threading.Lock()
 def _loopback_opener_get() -> urllib.request.OpenerDirector:
     """Return the shared no-proxy opener, building it once.
 
+    Loopback must not go through a proxy (``http_proxy``): the server is
+    on this host, and a proxied request would either fail or send the
+    corpus query to a third party.  ``ProxyHandler({})`` disables proxies.
+    ``urlopen()``'s context is an SSLContext, not an opener: passing an
+    opener there only wrapped it as an HTTPSHandler context, so the
+    default opener's env ProxyHandler still proxied the http request.
+    ``OpenerDirector.open()`` is the opener-aware path.
+
     The opener is rebuilt when ``urllib.request.build_opener`` itself has
     been replaced (tests patch it): identity of the builder function is
     the cache key, so a patch takes effect on the next request and the
@@ -507,13 +515,6 @@ def _main(argv: list[str] | None = None) -> int:
         headers={"Content-Type": "application/json"},
     )
     try:
-        # Loopback must not go through a proxy (http_proxy): the server is
-        # on this host, and a proxied request would either fail or send the
-        # corpus query to a third party.  ProxyHandler({}) disables proxies.
-        # urlopen()'s context is an SSLContext, not an opener: passing an
-        # opener there only wrapped it as an HTTPSHandler context, so the
-        # default opener's env ProxyHandler still proxied the http request.
-        # OpenerDirector.open() is the opener-aware path.
         with _loopback_opener_get().open(request, timeout=5) as response:
             payload = json.loads(_read_bounded_response(response).decode("utf-8"))
     except urllib.error.HTTPError as exc:

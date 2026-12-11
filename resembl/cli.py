@@ -1009,15 +1009,9 @@ def _server_request(
         headers={"Content-Type": "application/json"},
     )
     try:
-        # Loopback must not go through a proxy (http_proxy): the server is
-        # on this host, and a proxied request would either fail or send the
-        # corpus query to a third party.  ProxyHandler({}) disables proxies.
-        # urlopen()'s context is an SSLContext, not an opener: passing an
-        # opener there only wrapped it as an HTTPSHandler context, so the
-        # default opener's env ProxyHandler still proxied the http request.
-        # OpenerDirector.open() is the opener-aware path.  A batch passes
-        # its own opener so the chunk loop builds the handler chain once,
-        # not once per chunk; the default is the shared loopback opener.
+        # A batch passes its own opener so the chunk loop builds the handler
+        # chain once, not once per chunk; the default is the shared loopback
+        # opener (see ``find_client._loopback_opener_get``).
         active_opener = opener if opener is not None else _loopback_opener_get()
         with active_opener.open(request, timeout=timeout) as response:
             payload = json.loads(_read_bounded_response(response).decode("utf-8"))
