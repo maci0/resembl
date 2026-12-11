@@ -44,14 +44,18 @@ class TestTheme(unittest.TestCase):
 
         Membership in {green, yellow, red} alone would pass a wrong
         interior tier (e.g. 60.0 reading green): the sweep pins the
-        tier each hundredth must take, from the same SCORE_STRONG /
-        SCORE_WEAK constants the boundary test names.
+        tier each hundredth must take. The expected tier is computed
+        in integer hundredths (8000 / 5000), not by re-running the
+        float ``>= SCORE_STRONG`` comparison under test: an oracle
+        sharing the implementation's constants and float division
+        adapts to a wrong threshold (8.0 for 80.0) or a binary-float
+        boundary slip and passes the mutated implementation. The
+        input score still arrives as ``hundredths / 100``, the same
+        double a caller formatting to two decimals produces.
         """
         for hundredths in range(10001):
             score = hundredths / 100
-            expected = (
-                "green" if score >= SCORE_STRONG else "yellow" if score >= SCORE_WEAK else "red"
-            )
+            expected = "green" if hundredths >= 8000 else "yellow" if hundredths >= 5000 else "red"
             self.assertEqual(score_color(score), expected, f"score {score}")
 
     def test_score_color_nonfinite_and_out_of_range(self):
