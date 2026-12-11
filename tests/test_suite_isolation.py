@@ -26,7 +26,14 @@ _FAILED_RE = re.compile(r"(?:^|\s)([0-9]+) failed(?:\s|,|$)")
 # per-job-chunk loops: each call re-walked the re cache (and, on a
 # cold cache, recompiled) for a pattern that never changes. Hoisted
 # once here, like the summary patterns above; semantics unchanged.
-_GO_DRIVING_RE = re.compile(r"(?m)^[ \t]*(?:-[ \t]*)?(?:run:[ \t]*)?go (?:test|build|vet|run)\b")
+# ``go`` as a command word, not only at a step's start: a step may
+# prefix it with ``cd service &&``, an env assignment or ``env``
+# (``run: cd service && go test``, ``run: GOAMD64=v3 go test``), and
+# the start-anchored spelling skipped such a workflow entirely, so
+# it tested the ambient ISA level under no pin at all. A comment
+# naming ``go test`` also matches, which only forces the pin check
+# on that workflow -- failing closed, never open.
+_GO_DRIVING_RE = re.compile(r"(?m)(?:^|[\s;&|(])go[ \t]+(?:test|build|vet|run)\b")
 _GO_ASSIGN_RE = re.compile(r"(?m)^(\s*)(GOAMD64|GOARM64|GOEXPERIMENT):[ \t]*(.+?)[ \t]*$")
 _JOB_SPLIT_RE = re.compile(r"(?m)^  (?=[\w-]+:\s*$)")
 
