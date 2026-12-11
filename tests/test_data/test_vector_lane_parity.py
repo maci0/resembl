@@ -1507,6 +1507,10 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         )
         expected: list[float] = []
         regrouped_differs = False
+        # One precompiled packer for this test: ``Struct(">d")`` is
+        # fixed for every lane, so rebuilding it per candidate and per
+        # ``_score_bits`` call re-parsed the same format each time.
+        pack_lane = Struct(">d").pack
         for text in candidates:
             if not text.strip():
                 expected.append(0.0)
@@ -1522,13 +1526,13 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 100.0,
                 max(0.0, (jaccard * (100 * weight)) + (levenshtein * (1 - weight))),
             )
-            if Struct(">d").pack(regrouped) != Struct(">d").pack(want):
+            if pack_lane(regrouped) != pack_lane(want):
                 regrouped_differs = True
 
         # Scores land in [0.0, 100.0], outside ``_float_bits``' Jaccard
         # bound, so lanes pack bare here and compare as raw bits.
         def _score_bits(values: list[float]) -> list[bytes]:
-            return [Struct(">d").pack(value) for value in values]
+            return [pack_lane(value) for value in values]
 
         self.assertTrue(
             regrouped_differs,
@@ -3078,9 +3082,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             # it, then the expected lanes stay in pick order verbatim.
             from sqlmodel import select
 
-            stored_code_by_key = {
-                row.checksum: row.code for row in session.exec(select(Snippet)).all()
-            }
+            stored_code_by_key = dict(session.exec(select(Snippet.checksum, Snippet.code)).all())
             for key, text in zip(ordered_keys, texts, strict=True):
                 self.assertEqual(stored_code_by_key[key], text)
             expected_ordered_bits = expected_bits
@@ -3226,7 +3228,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             corrupt_key, stale_key = candidates[2], candidates[6]
             rows_by_key = {row.checksum: row for row in rows}
             rows_by_key[corrupt_key].minhash = b"not-a-packed-fingerprint"
-            stale_blob = minhash_pack(code_create_minhash(texts[6], num_perm=64))
+            stale_blob = _corpus_blob(picked[6], num_perm=64)
             rows_by_key[stale_key].minhash = stale_blob
             session.add(rows_by_key[corrupt_key])
             session.add(rows_by_key[stale_key])
@@ -3457,12 +3459,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         malformed.append(("extended", blobs[1] + b"\x00" * 4))
         # Self-consistent 64-permutation blob: pairing it with the
         # 128-permutation query is the mismatch, not the blob itself.
-        malformed.append(
-            (
-                "wrong-count",
-                minhash_pack(code_create_minhash(_read(picked[1]), num_perm=64)),
-            )
-        )
+        malformed.append(("wrong-count", _corpus_blob(picked[1], num_perm=64)))
         # Non-packed (legacy) blob: must fall back to the scalar path.
         malformed.append(("non-packed", b"not-a-packed-fingerprint"))
         for label, bad in malformed:
