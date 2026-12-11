@@ -76,6 +76,14 @@ jobs:
           # serves that day. The wheel itself is hashed into the same file:
           # a bare path argument carries no hash for --require-hashes to
           # check, and --hash must sit on the requirement line itself.
+          # Exactly one wheel: `ls` of two puts both names in $wheel
+          # (newline-joined), so the smoke test would install no
+          # artifact and pass having timed nothing.
+          wheel_count=$(ls dist/*.whl | wc -l)
+          if [ "$wheel_count" -ne 1 ]; then
+            echo "expected exactly one wheel in dist/, found $wheel_count" >&2
+            exit 1
+          fi
           wheel=$(ls dist/*.whl)
           printf 'resembl @ file://%s/%s --hash=sha256:%s\n' "$PWD" "$wheel" \
             "$(sha256sum "$wheel" | cut -d' ' -f1)" \
@@ -96,8 +104,19 @@ jobs:
           # the publisher's digests for the pinned setuptools, the same file
           # `make dist` verifies its build backend against.
           : > "$RUNNER_TEMP/sdist-constraints.txt"
+          # grep exits 1 when every line is filtered (or the file is
+          # empty): that is the no-constraints case, not a failure to
+          # read, so only exit >1 refuses. A bare `|| true` also
+          # absorbed a missing constraints file, installing the sdist
+          # unconstrained and passing unchecked.
           grep -v '^resembl @ file://' "$RUNNER_TEMP/constraints.txt" \
-            > "$RUNNER_TEMP/sdist-constraints.txt" || true
+            > "$RUNNER_TEMP/sdist-constraints.txt" || [ $? -eq 1 ]
+          # Exactly one sdist, for the same reason as the wheel above.
+          sdist_count=$(ls dist/*.tar.gz | wc -l)
+          if [ "$sdist_count" -ne 1 ]; then
+            echo "expected exactly one sdist in dist/, found $sdist_count" >&2
+            exit 1
+          fi
           sdist=$(ls dist/*.tar.gz)
           printf 'resembl @ file://%s/%s --hash=sha256:%s\n' "$PWD" "$sdist" \
             "$(sha256sum "$sdist" | cut -d' ' -f1)" \
@@ -161,6 +180,23 @@ jobs:
         with:
           name: resembl-dist-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: dist
+
+      - name: Check the downloaded artifacts
+        # The download must hold exactly the two archives the dist job
+        # uploaded: `subject-path: 'dist/*'` below would attest any
+        # extra file that landed there (a stray log, a second archive)
+        # as if it were a release artifact, so refuse an unexpected
+        # set instead of attesting whatever arrived.
+        run: |
+          set -euo pipefail
+          wheel_count=$(ls dist/*.whl | wc -l)
+          sdist_count=$(ls dist/*.tar.gz | wc -l)
+          total_count=$(ls dist/ | wc -l)
+          if [ "$wheel_count" -ne 1 ] || [ "$sdist_count" -ne 1 ] || [ "$total_count" -ne 2 ]; then
+            echo "expected exactly one wheel and one sdist in dist/, found $wheel_count wheel(s), $sdist_count sdist(s), $total_count file(s)" >&2
+            ls -la dist/ >&2
+            exit 1
+          fi
 
       - name: Attest the sdist and the wheel
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
