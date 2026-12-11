@@ -72,6 +72,10 @@ _HEX_KEY_RE = re.compile(r"[0-9a-f]*")
 #: re-parsed the format on every candidate this harness built.
 _COUNT_PACK = struct.Struct(">I").pack
 
+#: Pre-parsed ``">I"`` unpacker for header counts: ``struct.unpack``
+#: re-parsed the format on every refusal check this harness ran.
+_COUNT_UNPACK = struct.Struct(">I").unpack
+
 #: Permutation count of ``_CONTROL``, read through the production header
 #: parser: ``(len - 8) // 4`` would silently truncate a payload whose
 #: length is not a multiple of 4, and the ``or 128`` fallback would invent
@@ -163,7 +167,7 @@ def _documented_refusal(blob: bytes, num_perm: int, b_value: int, r_value: int) 
     """
     if len(blob) < 8 or not blob.startswith(MINHASH_MAGIC):
         return True
-    header_count = struct.unpack(">I", blob[4:8])[0]
+    header_count = _COUNT_UNPACK(blob[4:8])[0]
     if not (2 <= header_count <= MAX_NUM_PERM) or len(blob) != 8 + 4 * header_count:
         return True
     if header_count != num_perm:

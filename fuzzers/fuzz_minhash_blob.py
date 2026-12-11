@@ -172,6 +172,10 @@ _LANES_97_PACK = struct.Struct(">97I").pack
 #: the header is built per input on the mode-2/3/4 draws.
 _COUNT_PACK = struct.Struct(">I").pack
 
+#: Pre-parsed ``">I"`` unpacker for header counts: ``struct.unpack``
+#: re-parsed the format on every refusal check this harness ran.
+_COUNT_UNPACK = struct.Struct(">I").unpack
+
 #: Fixed 97-lane header (magic + count): the odd-width and tied-lane
 #: checks build it per call from a constant width.
 _HEADER_97 = MINHASH_MAGIC + _COUNT_PACK(97)
@@ -244,7 +248,7 @@ def _documented_blob_refusal(candidate: bytes) -> bool:
     """
     if len(candidate) < 8 or not candidate.startswith(MINHASH_MAGIC):
         return True
-    count = struct.unpack(">I", candidate[4:8])[0]
+    count = _COUNT_UNPACK(candidate[4:8])[0]
     return not (2 <= count <= MAX_NUM_PERM) or len(candidate) != 8 + 4 * count
 
 
