@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -658,5 +659,116 @@ func TestPinnedEngineConcurrentFindAndBatch(t *testing.T) {
 	defer callsMu.Unlock()
 	if want := workers * rounds * 3; calls != want {
 		t.Fatalf("backend calls %d, want %d", calls, want)
+	}
+}
+
+// TestPinnedBatchEnvelopeCapCountsSeparatorBeforeTailEntry pins the
+// banded fan-out's assembled-envelope cap at its exact edge when the
+// entry that overflows opens a short final wave: the multi-entry
+// limit pin uses three queries in one wave, so a cap check that
+// charged the separator after writing, or only within the first
+// wave, would admit an envelope one byte past
+// maxEngineResponseBytes while the other pins pass. Here
+// maxBatchFanOut+1 distinct queries span a full wave and a
+// one-entry tail; the tail entry is padded so the joined envelope
+// is exactly at the cap (admitted byte-for-byte, every job once)
+// and one byte past it (refused, no bytes).
+func TestPinnedBatchEnvelopeCapCountsSeparatorBeforeTailEntry(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	const limit = 8 << 20
+	const n = maxBatchFanOut + 1
+	queries := make([]string, n)
+	for i := range queries {
+		queries[i] = fmt.Sprintf("q%02d", i)
+	}
+	tail := queries[n-1]
+	entryFor := func(q, pad string) json.RawMessage {
+		quoted, _ := json.Marshal(q)
+		padJSON, _ := json.Marshal(pad)
+		entry, _ := json.Marshal(map[string]json.RawMessage{"echo": quoted, "pad": padJSON, "query": quoted})
+		return entry
+	}
+	buildBaseline := func(pad string) []byte {
+		var buf bytes.Buffer
+		buf.WriteString(`{"results":[`)
+		for i, q := range queries {
+			p := ""
+			if q == tail {
+				p = pad
+			}
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.Write(entryFor(q, p))
+		}
+		buf.WriteString(`]}`)
+		return buf.Bytes()
+	}
+	for _, delta := range []int{0, 1} {
+		baseline := buildBaseline("")
+		headroom := limit + delta - len(baseline)
+		if headroom < 0 {
+			t.Fatalf("baseline envelope of %d bytes already exceeds limit+delta %d", len(baseline), limit+delta)
+		}
+		pad := strings.Repeat("x", headroom)
+		want := buildBaseline(pad)
+		if len(want) != limit+delta {
+			t.Fatalf("fixture envelope size=%d want=%d", len(want), limit+delta)
+		}
+		var mu sync.Mutex
+		perQuery := make(map[string]int)
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Query string `json:"query"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			perQuery[body.Query]++
+			mu.Unlock()
+			p := ""
+			if body.Query == tail {
+				p = pad
+			}
+			quoted, _ := json.Marshal(body.Query)
+			padJSON, _ := json.Marshal(p)
+			result, _ := json.Marshal(map[string]json.RawMessage{"echo": quoted, "pad": padJSON})
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":` + string(result) + `}`))
+		}))
+		engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+		if err != nil {
+			backend.Close()
+			t.Fatal(err)
+		}
+		rawQueries, err := json.Marshal(queries)
+		if err != nil {
+			engine.CloseIdleConnections()
+			backend.Close()
+			t.Fatal(err)
+		}
+		got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+		engine.CloseIdleConnections()
+		backend.Close()
+		if delta > 0 {
+			if err == nil || err.Error() != "invalid engine response" || len(got) != 0 {
+				t.Fatalf("tail-overflow batch: bytes=%d error=%v, want 0 bytes and invalid engine response", len(got), err)
+			}
+		} else if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("exact-cap tail batch: bytes=%d want=%d error=%v", len(got), len(want), err)
+		}
+		mu.Lock()
+		if len(perQuery) != n {
+			t.Fatalf("delta=%d distinct queries dispatched %d, want %d (every job exactly once): %v", delta, len(perQuery), n, perQuery)
+		}
+		for _, q := range queries {
+			if perQuery[q] != 1 {
+				t.Fatalf("delta=%d query %q dispatched %d times, want exactly once: %v", delta, q, perQuery[q], perQuery)
+			}
+		}
+		mu.Unlock()
 	}
 }
