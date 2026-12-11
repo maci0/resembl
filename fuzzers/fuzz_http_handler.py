@@ -177,6 +177,27 @@ def _request_bytes(
     return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body
 
 
+def _declared_content_length(text: str) -> int | None:
+    """Return the declared length *text* names, or None when refused.
+
+    Mirrors ``server._content_length_parse``: ASCII decimal digits
+    only (``int()`` alone accepts ``"+2"``, ``"1_0"`` and non-ASCII
+    digits), leading zeros stripped before conversion so a zero-padded
+    run past ``int()``'s digit limit still names its small length, and
+    a significant run over 19 digits refused outright.  A bare
+    ``int(text)`` diverges on both: ``"0" * 5000`` raises ``ValueError``
+    here for a length the server reads as 0, misjudging an exactly
+    framed request incomplete.
+    """
+    candidate = text.strip(" \t")
+    if not candidate or not candidate.isascii() or not candidate.isdecimal():
+        return None
+    digits = candidate.lstrip("0") or "0"
+    if len(digits) > 19:
+        return None
+    return int(digits)
+
+
 def _request_is_complete(
     method: str,
     path: str,
@@ -214,18 +235,12 @@ def _request_is_complete(
             return False
     if length_override is None:
         return True
-    # Mirror ``server._content_length_parse`` (ASCII digits only,
-    # optional surrounding space/tab): ``int()`` alone accepts
-    # "+2", "1_0" and non-ASCII digits such as "٢", all of which the
-    # server refuses with 400, so counting them complete would
-    # demand an answer the refusal (or the latin-1 render) cannot
-    # give in the demanded shape.
-    candidate = length_override.strip(" \t")
-    if not candidate or not candidate.isascii() or not candidate.isdecimal():
-        return False
-    try:
-        declared = int(candidate)
-    except ValueError:
+    # Mirror ``server._content_length_parse`` via
+    # ``_declared_content_length``: counting a refused spelling
+    # complete would demand an answer the refusal (or the latin-1
+    # render) cannot give in the demanded shape.
+    declared = _declared_content_length(length_override)
+    if declared is None:
         return False
     return declared == len(body)
 
@@ -266,12 +281,8 @@ def _answer_demandable(
             return False
     if length_override is None:
         return True
-    candidate = length_override.strip(" \t")
-    if not candidate or not candidate.isascii() or not candidate.isdecimal():
-        return True
-    try:
-        declared = int(candidate)
-    except ValueError:
+    declared = _declared_content_length(length_override)
+    if declared is None:
         return True
     return declared <= len(body) or declared > _MAX_BODY_BYTES
 
@@ -309,17 +320,12 @@ def _read_response(stream: io.BufferedReader, method: str = "") -> tuple[int, di
             if b":" in line:
                 name, _, value = line.decode("latin-1").partition(":")
                 headers[name.strip().casefold()] = value.strip()
-        length = headers.get("content-length", "0").strip(" \t")
-        # ASCII digits only, as in ``server._content_length_parse``:
-        # ``int()`` would also accept "+5", "1_0" and non-ASCII
-        # digits, mis-sizing the body read off the wire.
-        if not length or not length.isascii() or not length.isdecimal():
-            size = 0
-        else:
-            try:
-                size = int(length)
-            except ValueError:
-                size = 0
+        # ASCII digits only, as in ``server._content_length_parse``
+        # (see ``_declared_content_length``): ``int()`` would also
+        # accept "+5", "1_0" and non-ASCII digits, mis-sizing the
+        # body read off the wire.
+        declared_size = _declared_content_length(headers.get("content-length", "0"))
+        size = declared_size if declared_size is not None else 0
         # A HEAD answer carries ``Content-Length`` for the body the
         # method would have returned, but no bytes on the wire:
         # reading ``size`` bytes would consume the next response's
