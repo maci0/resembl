@@ -26,6 +26,7 @@ import csv
 import difflib
 import json
 import logging
+import math
 import multiprocessing
 import operator
 import os
@@ -518,22 +519,51 @@ def _duration_fields_pinned(data: object) -> bool:
 #: over zero items (``avg_time_per_item``'s 0.0 division guard) decides
 #: nothing; a reader comparing only the average cannot tell it from a
 #: measured instant pass, so the count rides beside it wherever shipped.
+#: ``num_files`` (import) is the denominator the average was computed over
+#: (files presented, not rows added), so a pure re-import (``num_imported``
+#: 0) keeps its measured per-file average instead of being nulled as
+#: no-work; ``num_exported``/``num_reindexed`` are their own denominators.
 _WORK_COUNT_FIELDS = (
-    ("avg_time_per_snippet", ("num_exported", "num_reindexed", "num_imported")),
+    ("avg_time_per_snippet", ("num_exported", "num_reindexed", "num_files")),
     ("avg_jaccard_similarity", ("similarity_sampled",)),
 )
 
 
+def _usable_duration(value: object) -> bool:
+    """Return whether *value* is a finite, non-negative duration reading.
+
+    A pinned clock makes every duration 0.0 by construction, and a
+    poisoned clock can ship a negative/NaN/``inf`` elapsed: both read as
+    an instant (or absurd) verdict beside a genuine measurement.  ``bool``
+    is never a duration.  Callers null the figure instead of shipping it.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError, TypeError, ValueError:
+        return False
+
+
 def _verdictless_averages(data: object) -> object:
-    """Return *data* with no-verdict averages replaced by ``None``.
+    """Return *data* with no-verdict figures replaced by ``None``.
 
     A per-item average over zero items, and a similarity average over
     fewer than two sampled rows, carry no figure: shipping 0.0 / 1.0
     there passes an unchanged or empty build as the fastest (or most
-    similar) verdict.  Copy-on-write: the caller's dict is never mutated.
+    similar) verdict.  An *unusable* ``time_elapsed`` (a negative/NaN/
+    ``inf`` reading from a poisoned clock) likewise decides nothing —
+    null it (and the averages derived from it) rather than shipping an
+    absurd verdict beside a genuine one.  A pinned clock's 0.0 stays
+    numeric (benchmark readers and the ``clock`` field already name
+    that mode), but an average that is itself unusable is still nulled.
+    Copy-on-write: the caller's dict is never mutated.
     """
     if isinstance(data, dict):
         out = dict(data)
+        elapsed_unusable = "time_elapsed" in out and not _usable_duration(out.get("time_elapsed"))
+        if elapsed_unusable:
+            out["time_elapsed"] = None
         for field, counts in _WORK_COUNT_FIELDS:
             if field not in out:
                 continue
@@ -542,7 +572,7 @@ def _verdictless_averages(data: object) -> object:
                 # present decides.  ``num_snippets`` on stats is a corpus
                 # size, not an exported count, so it is not consulted.
                 covered = next((out[c] for c in counts if c in out), None)
-                if covered == 0:
+                if covered == 0 or elapsed_unusable or not _usable_duration(out.get(field)):
                     out[field] = None
             elif out.get("similarity_sampled", 2) < 2:
                 out[field] = None
@@ -1956,6 +1986,10 @@ def import_cmd(
     time_elapsed = end_time - start_time
     stats = {
         "num_imported": added_total,
+        # Files presented (the average's denominator), shipped so a JSON
+        # reader can tell a pure re-import's measured per-file average
+        # from a no-work guard 0.0 -- see ``_WORK_COUNT_FIELDS``.
+        "num_files": len(file_paths),
         "aliased": aliased_total,
         "time_elapsed": time_elapsed,
         # Per file processed, not per newly added row: preparation and the

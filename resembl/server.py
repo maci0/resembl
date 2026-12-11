@@ -1468,19 +1468,27 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
                 )
             lines.append(f'resembl_server_request_duration_seconds_count{{path="{label}"}} {total}')
         hits = cache_hits + cache_misses
-        hit_rate = cache_hits / hits if hits else 0.0
         lines += [
             "# HELP resembl_server_result_cache_total Result-cache lookups, by outcome.",
             "# TYPE resembl_server_result_cache_total counter",
             f'resembl_server_result_cache_total{{result="hit"}} {cache_hits}',
             f'resembl_server_result_cache_total{{result="miss"}} {cache_misses}',
-            (
-                "# HELP resembl_server_result_cache_hit_ratio Share of lookups "
-                "answered from the version-guarded result cache."
-            ),
-            "# TYPE resembl_server_result_cache_hit_ratio gauge",
-            f"resembl_server_result_cache_hit_ratio {hit_rate:.6f}",
         ]
+        if hits:
+            # No lookups yet: the ratio is undefined, not 0.0 -- shipping
+            # 0.000000 there reads as a measured all-miss cache and fails
+            # (or passes) an unchanged build.  Omit the ratio series
+            # until a lookup exists; the hit/miss counters above still
+            # show zero lookups.
+            hit_rate = cache_hits / hits
+            lines += [
+                (
+                    "# HELP resembl_server_result_cache_hit_ratio Share of lookups "
+                    "answered from the version-guarded result cache."
+                ),
+                "# TYPE resembl_server_result_cache_hit_ratio gauge",
+                f"resembl_server_result_cache_hit_ratio {hit_rate:.6f}",
+            ]
         if query_errors:
             lines += [
                 (

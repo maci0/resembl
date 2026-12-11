@@ -77,6 +77,12 @@ Contracts pinned here (all stated exact in the package docstrings and
   would read it as a measurement), so the pins drive the real entry
   points at those thresholds and keep a normal reading exact beside
   them, proving the refusal did not flatten real measurements.
+- No-verdict duration figures decide nothing: a pure re-import's
+  measured per-file average survives (``num_files`` is its denominator,
+  not ``num_imported``), a zero-work average and a negative/NaN
+  ``time_elapsed`` are nulled by ``cli._verdictless_averages``, and the
+  result-cache hit ratio is omitted (not ``0.000000``) while no lookup
+  has happened (``server._ServerMetrics.render``).
 
 Run directly, the module prints one line per check and exits
 non-zero on the first failure; under pytest it is collected as
@@ -633,6 +639,62 @@ def test_server_latency_figures_never_render_inf() -> None:
     assert expected_sum in ordinary.render(), "ordinary readings must still sum exactly"
 
 
+def test_no_verdict_duration_figures_are_nulled_or_omitted() -> None:
+    """Zero-work/unusable averages and undefined ratios decide nothing.
+
+    A pure re-import (no new row, files presented > 0) keeps its
+    measured per-file average: nulling it on ``num_imported == 0``
+    would fail a measured pass as no-work.  A zero-file average and a
+    negative/NaN ``time_elapsed`` (with the average derived from it)
+    are nulled instead of shipping the division guard's 0.0 or an
+    absurd duration as a verdict.  A normal measured figure stays
+    exact beside each refusal.  The hit ratio is omitted while no
+    result-cache lookup has happened, not shipped as 0.000000.
+    """
+    from resembl.cli import _verdictless_averages
+    from resembl.server import _ServerMetrics
+
+    reimport = _verdictless_averages(
+        {
+            "num_imported": 0,
+            "num_files": 3,
+            "time_elapsed": 0.3,
+            "avg_time_per_snippet": 0.1,
+        }
+    )
+    assert isinstance(reimport, dict)
+    assert (
+        reimport["avg_time_per_snippet"] == 0.1
+    ), "pure re-import's measured per-file average must survive"
+    no_work = _verdictless_averages(
+        {"num_imported": 0, "num_files": 0, "time_elapsed": 0.0, "avg_time_per_snippet": 0.0}
+    )
+    assert isinstance(no_work, dict)
+    assert no_work["avg_time_per_snippet"] is None, "zero-work average must decide nothing"
+    for bad_elapsed in (-1.0, float("nan"), float("inf")):
+        poisoned = _verdictless_averages(
+            {
+                "time_elapsed": bad_elapsed,
+                "num_reindexed": 5,
+                "avg_time_per_snippet": 0.0,
+            }
+        )
+        assert isinstance(poisoned, dict)
+        assert poisoned["time_elapsed"] is None, f"unusable elapsed {bad_elapsed!r} must be nulled"
+        assert (
+            poisoned["avg_time_per_snippet"] is None
+        ), "average derived from an unusable elapsed must be nulled"
+    measured = _verdictless_averages(
+        {"time_elapsed": 0.3, "num_reindexed": 5, "avg_time_per_snippet": 0.06}
+    )
+    assert isinstance(measured, dict)
+    assert measured["avg_time_per_snippet"] == 0.06, "genuine measurement must stay exact"
+    assert measured["time_elapsed"] == 0.3, "genuine elapsed must stay exact"
+    assert (
+        "resembl_server_result_cache_hit_ratio " not in _ServerMetrics().render()
+    ), "hit ratio with zero lookups is undefined, not 0.000000"
+
+
 _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
     test_normalized_find_jaccards_chunk_independent_and_bit_exact,
@@ -641,6 +703,7 @@ _CHECKS = (
     test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes,
     test_similarity_estimate_lanes_match_exact_rational_mean,
     test_server_latency_figures_never_render_inf,
+    test_no_verdict_duration_figures_are_nulled_or_omitted,
 )
 
 
