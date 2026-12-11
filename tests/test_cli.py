@@ -1007,8 +1007,10 @@ class TestCLIImport(BaseCLITest):
             class _CountingExecutor(_ThreadPoolExecutor):
                 # pylint: disable=arguments-differ
                 def submit(self, fn, *args, **kwargs):
-                    with submitted_lock:
-                        submitted_args.append(args)
+                    # Recording lives in the factory wrapper below: it
+                    # forwards no job arg to this method (the wrapped
+                    # callable already carries it), so appending here
+                    # recorded empty tuples -- count only, no identity.
                     return super().submit(fn, *args, **kwargs)
 
                 # pylint: enable=arguments-differ
@@ -1029,6 +1031,12 @@ class TestCLIImport(BaseCLITest):
                 real_submit = executor.submit
 
                 def submit(fn, *args, **kwargs):  # pylint: disable=unused-argument
+                    # Record the job arg itself (the (path, ngram, perm)
+                    # tuple), not the forwarded remainder, so the
+                    # every-job-once identity pin below can see which
+                    # file each submission carried.
+                    with submitted_lock:
+                        submitted_args.append(args)
                     return real_submit(_record_thread((fn, args[0] if args else None)), *args[1:])
 
                 executor.submit = submit
@@ -1073,6 +1081,16 @@ class TestCLIImport(BaseCLITest):
             par_result, submitted_args, pool_thread_idents = _import_into(par_db, jobs=2)
             self.assertEqual(par_result.exit_code, 0, par_result.output)
             self.assertEqual(len(submitted_args), file_count, "every job must run exactly once")
+            # Count alone passes a replayed band beside a dropped job
+            # (same total, wrong identities): pin the submitted paths
+            # themselves, as the PG reindex twin does for its bands.
+            submitted_paths = [args[0][0] for args in submitted_args]
+            self.assertEqual(len(set(submitted_paths)), file_count, "a job ran in two bands")
+            self.assertEqual(
+                [os.path.basename(p) for p in submitted_paths],
+                [f"s{i}.asm" for i in range(file_count)],
+                "parallel path submitted jobs do not cover every file once, in order",
+            )
             self.assertGreater(len(pool_thread_idents), 1, "banded path fell back to one thread")
             seq_data = json.loads(seq_result.output)
             par_data = json.loads(par_result.output)
@@ -1180,8 +1198,10 @@ class TestCLIImport(BaseCLITest):
             class _CountingExecutor(_ThreadPoolExecutor):
                 # pylint: disable=arguments-differ
                 def submit(self, fn, *args, **kwargs):
-                    with submitted_lock:
-                        submitted_args.append(args)
+                    # Recording lives in the factory wrapper below: it
+                    # forwards no job arg to this method (the wrapped
+                    # callable already carries it), so appending here
+                    # recorded empty tuples -- count only, no identity.
                     return super().submit(fn, *args, **kwargs)
 
                 # pylint: enable=arguments-differ
@@ -1202,6 +1222,12 @@ class TestCLIImport(BaseCLITest):
                 real_submit = executor.submit
 
                 def submit(fn, *args, **kwargs):  # pylint: disable=unused-argument
+                    # Record the job arg itself (the (path, ngram, perm)
+                    # tuple), not the forwarded remainder, so the
+                    # every-job-once identity pin below can see which
+                    # file each submission carried.
+                    with submitted_lock:
+                        submitted_args.append(args)
                     return real_submit(_record_thread((fn, args[0] if args else None)), *args[1:])
 
                 executor.submit = submit
@@ -1248,6 +1274,16 @@ class TestCLIImport(BaseCLITest):
             par_result, submitted_args, pool_thread_idents = _import_into(par_db, jobs=2)
             self.assertEqual(par_result.exit_code, 0, par_result.output)
             self.assertEqual(len(submitted_args), file_count, "every job must run exactly once")
+            # Same identity pin as the happy-path twin: a refilled
+            # window that replays one job beside a dropped one keeps
+            # the count above while shifting every later row.
+            submitted_paths = [args[0][0] for args in submitted_args]
+            self.assertEqual(len(set(submitted_paths)), file_count, "a job ran in two bands")
+            self.assertEqual(
+                [os.path.basename(p) for p in submitted_paths],
+                [f"s{i:02d}.asm" for i in range(file_count)],
+                "parallel path submitted jobs do not cover every file once, in order",
+            )
             self.assertGreater(len(pool_thread_idents), 1, "banded path fell back to one thread")
             seq_data = json.loads(seq_result.output)
             par_data = json.loads(par_result.output)
