@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
-from sqlalchemy import Connection, Engine
+from sqlalchemy import Connection, Engine, TextClause
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, col, select, text
@@ -116,6 +116,8 @@ _VERSION_UPSERT_DUCKDB = (
 class _IdentifierPreparer(Protocol):
     def quote(self, name: str, /) -> str: ...
 
+    def __hash__(self) -> int: ...
+
 
 class _Dialect(Protocol):
     @property
@@ -134,6 +136,18 @@ class _BoundSession(Protocol):
     def get_bind(self) -> _Bind: ...
 
 
+@lru_cache(maxsize=16)
+def _quoted_app_meta_cols(preparer: _IdentifierPreparer) -> tuple[str, str]:
+    """Quoted ``app_meta`` ``key``/``value`` columns for a dialect preparer.
+
+    Cached by the preparer object: quoting is a pure function of the
+    preparer, and ``_stamp_get``/``_stamp_set`` re-derive it on every stamp
+    read/write (every ``find`` and every add's reconcile).  SQLAlchemy
+    preparers are per-engine objects, so the bounded cache stays tiny.
+    """
+    return preparer.quote("key"), preparer.quote("value")
+
+
 def _app_meta_cols(session: _BoundSession) -> tuple[str, str]:
     """``app_meta``'s ``key`` and ``value`` columns, quoted for the session's dialect.
 
@@ -142,8 +156,7 @@ def _app_meta_cols(session: _BoundSession) -> tuple[str, str]:
     DuckDB accept it.  The dialect's identifier preparer knows which quoting
     character to emit.
     """
-    preparer = session.get_bind().dialect.identifier_preparer
-    return preparer.quote("key"), preparer.quote("value")
+    return _quoted_app_meta_cols(session.get_bind().dialect.identifier_preparer)
 
 
 def dialect_name(session: _BoundSession) -> str:
@@ -443,7 +456,7 @@ def lsh_meta_get(session: Session) -> tuple[float, int] | None:
     rebuilding on a transient lock.
     """
     try:
-        row = OrmSession.execute(session, text(_META_SELECT)).one_or_none()
+        row = OrmSession.execute(session, _meta_select_stmt()).one_or_none()
     except OperationalError as exc:
         # ASCII-only fold: DB driver messages are ASCII; folding the
         # message the way a Unicode reader would (long s -> s) could
@@ -486,13 +499,15 @@ def lsh_meta_get(session: Session) -> tuple[float, int] | None:
 
 def lsh_meta_set(session: Session, threshold: float, num_perm: int) -> None:
     """Record that ``lsh_bucket`` holds a complete index (id = 1)."""
-    OrmSession.execute(session, text(_meta_upsert_sql(session)), {"t": threshold, "n": num_perm})
+    OrmSession.execute(
+        session, _meta_upsert_stmt(dialect_name(session)), {"t": threshold, "n": num_perm}
+    )
     session.commit()
 
 
 def lsh_meta_clear(session: Session) -> None:
     """Remove the metadata row (the index must be rebuilt)."""
-    OrmSession.execute(session, text("DELETE FROM lsh_meta WHERE id = 1"))
+    OrmSession.execute(session, _meta_clear_stmt())
     session.commit()
 
 
@@ -569,7 +584,7 @@ def _stamp_get(session: Session, key: str) -> int | None:
     # malformed duplicate-key population.
     row = OrmSession.execute(
         session,
-        text(f"SELECT {value_col} FROM app_meta WHERE {key_col} = :key LIMIT 1"),
+        _stamp_select_stmt(key_col, value_col),
         {"key": key},
     ).one_or_none()
     if row is None:
@@ -588,21 +603,103 @@ def _stamp_get(session: Session, key: str) -> int | None:
         return None
 
 
-def _stamp_set(session: Session, key: str, value: int) -> None:
+# Compiled ``TextClause`` objects for the fixed stamp statements, cached per
+# dialect name.  The statement text depends only on the dialect (and, for
+# ``app_meta``, its quoted columns, which the preparer derives from the
+# dialect), so caching by dialect name is exact: a ``TextClause`` is
+# immutable and shareable across sessions.  Re-parsing the bind markers on
+# every stamp read/write taxed every ``find`` (via the legacy header probe's
+# neighbouring stamp reads) and every add's reconcile.
+@lru_cache(maxsize=16)
+def _stamp_select_stmt(key_col: str, value_col: str) -> TextClause:
+    """Return the cached single-stamp SELECT for *key_col*/*value_col*."""
+    return text(f"SELECT {value_col} FROM app_meta WHERE {key_col} = :key LIMIT 1")
+
+
+@lru_cache(maxsize=16)
+def _stamp_delete_stmt(key_col: str) -> TextClause:
+    """Return the cached single-stamp DELETE for *key_col*."""
+    return text(f"DELETE FROM app_meta WHERE {key_col} = :key")
+
+
+@lru_cache(maxsize=16)
+def _stamps_clear_stmt(key_col: str) -> TextClause:
+    """Return the cached all-stamps DELETE for *key_col*."""
+    return text(f"DELETE FROM app_meta WHERE {key_col} IN (:k0, :k1, :k2)")
+
+
+@lru_cache(maxsize=16)
+def _stamp_upsert_stmt(dialect: str, key_col: str, value_col: str) -> TextClause:
+    """Return the cached stamp upsert for *dialect* and its quoted columns."""
+    if dialect == "mysql":
+        sql = _VERSION_UPSERT_MYSQL
+    elif dialect == "duckdb":
+        sql = _VERSION_UPSERT_DUCKDB
+    else:
+        sql = _VERSION_UPSERT_SQLITE_PG
+    return text(sql.format(k=key_col, v=value_col))
+
+
+@lru_cache(maxsize=16)
+def _meta_select_stmt() -> TextClause:
+    """Return the cached ``lsh_meta`` reader (dialect-independent text)."""
+    return text(_META_SELECT)
+
+
+@lru_cache(maxsize=16)
+def _meta_upsert_stmt(dialect: str) -> TextClause:
+    """Return the cached ``lsh_meta`` upsert for *dialect*."""
+    if dialect == "mysql":
+        return text(_META_UPSERT_MYSQL)
+    if dialect == "duckdb":
+        return text(_META_UPSERT_DUCKDB)
+    return text(_META_UPSERT_SQLITE_PG)
+
+
+@lru_cache(maxsize=16)
+def _meta_clear_stmt() -> TextClause:
+    """Return the cached ``lsh_meta`` deleter (dialect-independent text)."""
+    return text("DELETE FROM lsh_meta WHERE id = 1")
+
+
+@lru_cache(maxsize=16)
+def _bucket_remove_stmt() -> TextClause:
+    """Return the cached ``lsh_bucket`` deleter (dialect-independent text)."""
+    return text("DELETE FROM lsh_bucket WHERE checksum = :c")
+
+
+@lru_cache(maxsize=16)
+def _insert_stmt(dialect: str) -> TextClause:
+    """Return the cached conflict-ignore bucket insert for *dialect*."""
+    if dialect == "mysql":
+        return text(_INSERT_MYSQL)
+    if dialect in ("postgresql", "duckdb"):
+        return text(_INSERT_PG)
+    return text(_INSERT_SQLITE)
+
+
+def _stamp_set(session: Session, key: str, value: int, *, commit: bool = True) -> None:
     """Upsert one integer ``app_meta`` stamp."""
+    key_col, value_col = _app_meta_cols(session)
     OrmSession.execute(
         session,
-        text(_version_upsert_sql(session)),
+        _stamp_upsert_stmt(dialect_name(session), key_col, value_col),
         {"k": key, "v": str(value)},
     )
-    session.commit()
+    if commit:
+        session.commit()
 
 
-def _stamp_clear(session: Session, key: str) -> None:
+def _stamp_clear(session: Session, key: str, *, commit: bool = True) -> None:
     """Delete one ``app_meta`` stamp row."""
     key_col, _value_col = _app_meta_cols(session)
-    OrmSession.execute(session, text(f"DELETE FROM app_meta WHERE {key_col} = :key"), {"key": key})
-    session.commit()
+    OrmSession.execute(
+        session,
+        _stamp_delete_stmt(key_col),
+        {"key": key},
+    )
+    if commit:
+        session.commit()
 
 
 def fingerprint_version_get(session: Session) -> int | None:
@@ -677,7 +774,7 @@ def fingerprint_stamps_clear(session: Session) -> None:
     key_col, _value_col = _app_meta_cols(session)
     OrmSession.execute(
         session,
-        text(f"DELETE FROM app_meta WHERE {key_col} IN (:k0, :k1, :k2)"),
+        _stamps_clear_stmt(key_col),
         {
             "k0": _VERSION_STAMP_KEY,
             "k1": _NGRAM_STAMP_KEY,
@@ -752,14 +849,17 @@ def fingerprint_stamps_reconcile(
     # One batched read for the three stamps (see ``fingerprint_stamps_get``):
     # this runs on every ``snippet_add`` / ``snippet_add_batch``, so three
     # keyed selects there cost three round trips per write where one indexed
-    # ``IN`` lookup suffices.  The writes below stay per-key — a clear and a
-    # set hit different rows, and batching them would couple their commits.
+    # ``IN`` lookup suffices.  The writes below stay per-key (a clear and a
+    # set hit different rows) but share one commit: they describe one
+    # population change, so three commits (three fsyncs on SQLite) bought
+    # only latency, never atomicity the caller could observe mid-reconcile.
     stamps = fingerprint_stamps_get(session)
     currents = {
         _VERSION_STAMP_KEY: stamps.version,
         _NGRAM_STAMP_KEY: stamps.ngram,
         _PERM_STAMP_KEY: stamps.perm,
     }
+    changed = False
     for key, expected in (
         (_VERSION_STAMP_KEY, FINGERPRINT_VERSION),
         (_NGRAM_STAMP_KEY, ngram_size),
@@ -773,13 +873,17 @@ def fingerprint_stamps_reconcile(
             # the population is now mixed, so the stamp must go — keeping
             # it would tell ``find`` everything matches and silently hide
             # the old rows.
-            _stamp_clear(session, key)
+            _stamp_clear(session, key, commit=False)
+            changed = True
         elif fresh_database:
             # No pre-existing rows: the rows just written ARE the population.
-            _stamp_set(session, key, expected)
+            _stamp_set(session, key, expected, commit=False)
+            changed = True
         # else: stamp absent with pre-existing rows (legacy database, or a
         # merge cleared it) — leave it absent; publishing a value here would
         # vouch for rows this write never saw.
+    if changed:
+        session.commit()
 
 
 def band_buckets(packed: bytes, num_perm: int, b: int, r: int) -> list[str]:
@@ -951,7 +1055,7 @@ class ResemblLSH:
         params = [
             {"band": band, "bucket": bucket, "checksum": key} for band, bucket in enumerate(buckets)
         ]
-        OrmSession.execute(self.session, text(_insert_sql(self.session)), params=params)
+        OrmSession.execute(self.session, _insert_stmt(dialect_name(self.session)), params=params)
         if commit:
             self.session.commit()
 
@@ -1005,9 +1109,7 @@ class ResemblLSH:
         commit together with the snippet row it belongs to; see
         :func:`resembl.cache.lsh_index_purge`.
         """
-        OrmSession.execute(
-            self.session, text("DELETE FROM lsh_bucket WHERE checksum = :c"), {"c": checksum}
-        )
+        OrmSession.execute(self.session, _bucket_remove_stmt(), {"c": checksum})
 
     def query(self, value: bytes | MinHash) -> list[str]:
         """Return the keys whose fingerprints share a band bucket with *value*.
