@@ -145,8 +145,19 @@ class MinHash:
 
         The lock is construction machinery, not fingerprint state; a
         restored instance builds a fresh one in :meth:`__setstate__`.
+
+        The snapshot runs under the same lock :meth:`__setstate__`
+        restores under: an unlocked ``dict(self.__dict__)`` can straddle
+        a concurrent restore into this live instance and return a state
+        mixing one side's ``seed`` with the other's ``hashvalues``
+        (unreachable under the GIL, where the copy is one C call, but a
+        real interleaving on free-threaded builds).  The arrays inside
+        the state stay shared: every writer rebinds ``hashvalues``
+        rather than mutating it in place, so the snapshot's arrays are
+        never written after publication.
         """
-        state = dict(self.__dict__)
+        with self._lock:
+            state = dict(self.__dict__)
         # Legacy pickles carry ``_permutations_lock``; drop either spelling.
         state.pop("_lock", None)
         state.pop("_permutations_lock", None)

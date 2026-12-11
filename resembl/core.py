@@ -4261,13 +4261,18 @@ def collection_add_snippet(
             logger.error("Collection '%s' not found.", collection_name)
         return None
 
-    snippet = _snippet_or_none(session, checksum, quiet)
-    if not snippet:
-        return None
+    # CAS retry as a loop, not recursion (see ``snippet_name_add``): a
+    # sustained concurrent writer can lose the compare-and-swap
+    # arbitrarily many times, and one stack frame per loss surfaces as
+    # RecursionError instead of the retry eventually landing.
+    while True:
+        snippet = _snippet_or_none(session, checksum, quiet)
+        if not snippet:
+            return None
 
-    if not _snippet_collection_cas_update(session, checksum, snippet.collection, collection_name):
+        if _snippet_collection_cas_update(session, checksum, snippet.collection, collection_name):
+            break
         session.rollback()
-        return collection_add_snippet(session, collection_name, checksum, quiet=quiet)
     session.commit()
     session.refresh(snippet)
     return snippet
@@ -4277,13 +4282,15 @@ def collection_remove_snippet(
     session: Session, checksum: str, quiet: bool = False
 ) -> Snippet | None:
     """Remove a snippet from its collection."""
-    snippet = _snippet_or_none(session, checksum, quiet)
-    if not snippet:
-        return None
+    # CAS retry as a loop, not recursion (see ``snippet_name_add``).
+    while True:
+        snippet = _snippet_or_none(session, checksum, quiet)
+        if not snippet:
+            return None
 
-    if not _snippet_collection_cas_update(session, checksum, snippet.collection, None):
+        if _snippet_collection_cas_update(session, checksum, snippet.collection, None):
+            break
         session.rollback()
-        return collection_remove_snippet(session, checksum, quiet=quiet)
     session.commit()
     session.refresh(snippet)
     return snippet
