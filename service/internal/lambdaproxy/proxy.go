@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -167,9 +166,10 @@ func (r *response) snapLiveLocked() {
 	if r.live != nil {
 		r.header = r.live.Clone()
 	}
-	if r.header == nil {
-		r.header = make(http.Header)
-	}
+	// A nil header (Header never called, recorder built bare) stays
+	// nil: Handle only ranges over it, and ranging a nil map is a
+	// no-op, so allocating an empty map here paid one allocation per
+	// latch for a map nothing writes into.
 	r.live = nil
 }
 
@@ -294,10 +294,14 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	if event.RawQueryString != "" {
 		target += "?" + event.RawQueryString
 	}
-	parsed, err := url.ParseRequestURI(target)
-	if err != nil || parsed.IsAbs() || parsed.Host != "" {
-		return bad(http.StatusBadRequest)
-	}
+	// No ParseRequestURI pre-check: NewRequestWithContext below parses
+	// "http://lambda.invalid"+target with the same URL parser and
+	// refuses (400) on every target it cannot parse, so the pre-check
+	// re-parsed the full target on every invocation only to repeat a
+	// verdict the request construction already gives. A parsed but
+	// absolute/hosted target cannot arise here: target starts with a
+	// single "/" (guarded above), so it is path-absolute by
+	// construction and the fixed prefix supplies the only host.
 	if event.IsBase64Encoded {
 		// The size guard counts only the characters the decoder
 		// reads: base64.NewDecoder ignores CR/LF, so a wrapped

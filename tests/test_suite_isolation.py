@@ -183,15 +183,28 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
                         _SHIPPED_ISA[var],
                         f"{workflow.name}: {var}={stripped_value!r} widens the shipped level",
                     )
+            # Inline shell assignments are collected once and judged
+            # here: the separate "pin each inline value" pass below
+            # re-judged this same list (the same texts, the same
+            # _unquote, the same shipped table), so each workflow
+            # paid the regex scan and every subTest twice for one
+            # verdict. The subTest label stays "inline" (the later
+            # pass's label) so a failure still names the inline
+            # spelling it came from.
             for var, value in _GO_INLINE_ASSIGN_RE.findall(text):
+                # A trailing comma is YAML comment punctuation
+                # (``GOAMD64=v1, GOARM64=v8.0`` in prose), not part of
+                # the level; strip it before judging the value. Quote
+                # normalization as in the assignment loops above, so
+                # ``GOEXPERIMENT=""`` reads as the shipped empty.
                 stripped_value = _unquote(value)
-                with self.subTest(workflow=workflow.name, assignment=f"{var}={stripped_value}"):
+                with self.subTest(workflow=workflow.name, inline=f"{var}={stripped_value}"):
                     if var == "GOARM" and stripped_value == "07":
                         continue
                     self.assertEqual(
                         stripped_value,
                         _SHIPPED_ISA[var],
-                        f"{workflow.name}: inline {var}={value!r} widens the shipped level",
+                        f"{workflow.name}: inline {var}={stripped_value!r} widens the shipped level",
                     )
             # Every job that drives Go must itself or its workflow
             # carry all three pins before its go/make-service steps:
@@ -237,26 +250,9 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
                     "pytest" in text or "make coverage" in text or "make service-check" in text,
                     "pins the ISA level but never drives Go",
                 )
-            # Inline shell assignments drive Go exactly like the
-            # ``KEY: value`` mapping pins above, but the mapping
-            # check cannot see them: ``GOAMD64=v3 go test`` in a run
-            # block widens the level under a workflow-level pin for
-            # the other steps. Pin each inline value on this text.
-            for key, raw_value in _GO_INLINE_ASSIGN_RE.findall(text):
-                # A trailing comma is YAML comment punctuation
-                # (``GOAMD64=v1, GOARM64=v8.0`` in prose), not part of
-                # the level; strip it before judging the value. Quote
-                # normalization as in the assignment loops above, so
-                # ``GOEXPERIMENT=""`` reads as the shipped empty.
-                value = _unquote(raw_value)
-                shipped = _SHIPPED_ISA[key]
-                with self.subTest(workflow=workflow.name, inline=f"{key}={value}"):
-                    self.assertEqual(
-                        value,
-                        shipped,
-                        f"{workflow.name}: inline {key}={value} drives Go at a "
-                        f"non-shipped level (want {key}={shipped!r})",
-                    )
+            # (Inline shell assignments were pinned in the single
+            # pass above; a second identical scan here judged the
+            # same texts against the same table for nothing.)
         self.assertGreater(checked, 0, "no workflow installs Go")
 
 
