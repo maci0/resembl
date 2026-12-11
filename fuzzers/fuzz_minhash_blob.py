@@ -115,11 +115,15 @@ _CONTROL_PID = -1
 #: state where the body touches any).
 _CONTROL_LOCK = threading.Lock()
 
-#: Serializes the ``mock.patch.object`` scalar-fallback guard in
-#: ``test_one_input``: the patch swaps a module global every
-#: threaded caller resolves through, so two concurrent inputs
-#: would each displace the other's counting wrapper and read the
-#: other's (or the original's) count as their own.
+#: Serializes every process-wide patch in this harness: the
+#: ``mock.patch.object`` scalar-fallback guard in ``test_one_input``
+#: (the patch swaps a module global every threaded caller resolves
+#: through, so two concurrent inputs would each displace the other's
+#: counting wrapper and read the other's (or the original's) count as
+#: their own) and the ``os.process_cpu_count`` / ``sched_getaffinity``
+#: / ``cpu_count`` patches in ``_check_worker_band_sizing`` (they swap
+#: attributes on the shared ``os`` module, so two concurrent runs
+#: restore out of order and each reads the other's patched chain).
 _PATCH_LOCK = threading.Lock()
 
 #: Bytewise ``^ 0xFF`` table: ``bytes.translate`` inverts the payload
@@ -661,26 +665,31 @@ def _check_worker_band_sizing() -> None:
 
     from resembl.core import adaptive_worker_count, available_cpu_count
 
-    with _uc_patch("os.process_cpu_count", return_value=0, create=True):
-        assert available_cpu_count() == 1, "zero process count must floor at one band"
-    with (
-        _uc_patch("os.process_cpu_count", None, create=True),
-        _uc_patch("os.sched_getaffinity", return_value={0, 1, 2}, create=True),
-        _uc_patch("os.cpu_count", return_value=64),
-    ):
-        assert available_cpu_count() == 3, "affinity mask must cap bands below machine width"
-    with (
-        _uc_patch("os.process_cpu_count", return_value=None, create=True),
-        _uc_patch("os.sched_getaffinity", return_value={0, 1, 2, 3}, create=True),
-        _uc_patch("os.cpu_count", return_value=64),
-    ):
-        assert available_cpu_count() == 4, "indeterminable count must fall through to affinity"
-    with (
-        _uc_patch("os.process_cpu_count", None, create=True),
-        _uc_patch("os.sched_getaffinity", side_effect=OSError("no affinity"), create=True),
-        _uc_patch("os.cpu_count", return_value=9),
-    ):
-        assert available_cpu_count() == 9, "failed affinity must fall through to cpu_count"
+    # ``_PATCH_LOCK`` serializes the ``os`` patches: they swap
+    # attributes on the shared ``os`` module every thread resolves
+    # through, so concurrent runs would restore out of order and
+    # each read the other's patched fall-through chain.
+    with _PATCH_LOCK:
+        with _uc_patch("os.process_cpu_count", return_value=0, create=True):
+            assert available_cpu_count() == 1, "zero process count must floor at one band"
+        with (
+            _uc_patch("os.process_cpu_count", None, create=True),
+            _uc_patch("os.sched_getaffinity", return_value={0, 1, 2}, create=True),
+            _uc_patch("os.cpu_count", return_value=64),
+        ):
+            assert available_cpu_count() == 3, "affinity mask must cap bands below machine width"
+        with (
+            _uc_patch("os.process_cpu_count", return_value=None, create=True),
+            _uc_patch("os.sched_getaffinity", return_value={0, 1, 2, 3}, create=True),
+            _uc_patch("os.cpu_count", return_value=64),
+        ):
+            assert available_cpu_count() == 4, "indeterminable count must fall through to affinity"
+        with (
+            _uc_patch("os.process_cpu_count", None, create=True),
+            _uc_patch("os.sched_getaffinity", side_effect=OSError("no affinity"), create=True),
+            _uc_patch("os.cpu_count", return_value=9),
+        ):
+            assert available_cpu_count() == 9, "failed affinity must fall through to cpu_count"
     assert adaptive_worker_count(10_000, 3) == 3, "band count not capped by available CPUs"
     assert adaptive_worker_count(10_000, 0) == 1, "zero-CPU caller must still get one band"
     assert adaptive_worker_count(0, 8) == 1, "empty job must still get one band"
