@@ -617,11 +617,23 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
                     fp_terms = [
                         fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(len(node_list))
                     ]
-                    # 1-(1-x) cancels catastrophically when x=(1-s^r)^b
-                    # is tiny (e.g. s=0.99,r=1,b=128: inner**b=1e-256,
-                    # 1-(1-that)=0.0): compute the miss probability
-                    # directly, as production does.
-                    fn_terms = [fn_factor[i] * (fn_inner[i] ** b) for i in range(len(node_list))]
+                    # Verbatim production form ``1-(1-(1-s^r)^b)``, NOT the
+                    # algebraically equal ``(1-s^r)^b``: the double negation
+                    # cancels catastrophically when ``(1-s^r)^b`` is tiny
+                    # (e.g. s=0.5,r=1,b=54: ``1-2**-54`` rounds to 1.0, so
+                    # the miss term is 0.0 while the direct form keeps
+                    # 5.6e-17), and both production and the datasketch
+                    # oracle integrate that exact integrand.  A direct-form
+                    # reference therefore picks a different winner in the
+                    # FN-only regime -- (0.5, 128, 0.0, 1.0) bands (128, 1)
+                    # directly but (54, 1) in production/oracle -- so this
+                    # reference must reproduce the cancellation bit-for-bit;
+                    # mathematical accuracy here would invert the parity
+                    # contract the vendored module is pinned to.
+                    fn_terms = [
+                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b))
+                        for i in range(len(node_list))
+                    ]
                     err = math.fsum(fp_terms) * w_fp + math.fsum(fn_terms) * w_fn
                     if best_err is None or err < best_err:
                         best_err = err
@@ -636,6 +648,11 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
             (0.37, 32, 0.9, 0.1),
             (0.8, 16, 1.0, 0.0),
             (0.5, 128, 0.0, 0.0),
+            # FN-only: the regime where the direct-form miss term above
+            # diverges (see its comment); (0.5, 128) bands (54, 1) in
+            # production and the datasketch oracle, (128, 1) directly.
+            (0.5, 128, 0.0, 1.0),
+            (0.95, 128, 0.0, 1.0),
         ]
         for threshold, num_perm, w_fp, w_fn in cases:
             with self.subTest(threshold=threshold, num_perm=num_perm, w_fp=w_fp, w_fn=w_fn):
@@ -649,6 +666,12 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
         self.assertEqual(optimal_param(0.1406009, 128, 0.5, 0.5), (58, 2))
         # Exact tie (both weights zero): the first candidate wins.
         self.assertEqual(optimal_param(0.5, 128, 0.0, 0.0), (1, 1))
+        # FN-only winner is the cancellation plateau's first candidate,
+        # matching the datasketch oracle's integrand exactly.
+        from datasketch.lsh import _optimal_param
+
+        self.assertEqual(optimal_param(0.5, 128, 0.0, 1.0), (54, 1))
+        self.assertEqual(_optimal_param(0.5, 128, 0.0, 1.0), (54, 1))
 
     def test_rejects_non_finite_and_out_of_range_inputs(self):
         """NaN/inf thresholds or weights raise instead of returning (1, 1)."""
