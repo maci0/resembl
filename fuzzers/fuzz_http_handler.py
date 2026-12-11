@@ -196,11 +196,9 @@ def _request_is_complete(
     """
     if not _is_parseable_request(method, path):
         return False
-    # HEAD answers carry no body by definition, so the harness's
-    # Content-Length read would stall waiting for bytes that never
-    # come; a HEAD is not demanded an answer through that path.
-    if method == "HEAD":
-        return False
+    # HEAD is judged like any other method: ``_read_response`` reads
+    # no body for it (its ``Content-Length`` names a body that never
+    # arrives on the wire), so an exactly-framed HEAD is complete.
     # Fields rendered latin-1 in ``_request_bytes`` must be latin-1
     # encodable, or rendering raises before any request is sent; a
     # character above U+00FF in the path, host or length is such an
@@ -230,7 +228,7 @@ def _request_is_complete(
     return declared == len(body)
 
 
-def _read_response(stream: io.BufferedReader) -> tuple[int, dict, str] | None:
+def _read_response(stream: io.BufferedReader, method: str = "") -> tuple[int, dict, str] | None:
     """Read one HTTP response; None when the connection drops or stalls.
 
     *stream* is the connection's one buffered reader (see
@@ -274,6 +272,12 @@ def _read_response(stream: io.BufferedReader) -> tuple[int, dict, str] | None:
                 size = int(length)
             except ValueError:
                 size = 0
+        # A HEAD answer carries ``Content-Length`` for the body the
+        # method would have returned, but no bytes on the wire:
+        # reading ``size`` bytes would consume the next response's
+        # head (the keep-alive probe) and desync the connection.
+        if method == "HEAD":
+            size = 0
         raw = stream.read(size) if 0 < size <= _MAX_BODY_BYTES else b""
         return status, headers, raw.decode("utf-8", errors="replace")
     except OSError, ValueError:
@@ -557,7 +561,7 @@ def test_one_input(data):
         sock.makefile("rb") as stream,
     ):
         sock.sendall(raw)
-        first = _read_response(stream)
+        first = _read_response(stream, method)
         if first is None:
             if complete:
                 # A complete request got no answer: a handler hang,
@@ -581,10 +585,16 @@ def test_one_input(data):
             501,
             503,
         ), f"undocumented status {status} for {method} {path!r}"
+        # A HEAD answer carries the headers (and the would-be
+        # ``Content-Length``) but no body by definition, so neither
+        # the JSON-envelope nor the non-empty-payload asserts apply:
+        # the status allowlist above is the only body-free check.
+        if method == "HEAD":
+            payload = {}
         # /metrics is a pre-rendered Prometheus string, not JSON;
         # every other answer is the JSON envelope, and an HTML page
         # means a stdlib fallback escaped the handler.
-        if status == 200 and path.split("?", 1)[0] == "/metrics":
+        elif status == 200 and path.split("?", 1)[0] == "/metrics":
             assert text.startswith(
                 "# HELP resembl_server_up"
             ), f"/metrics answer lost its exposition: {text[:80]!r}"
@@ -595,7 +605,7 @@ def test_one_input(data):
             except ValueError as exc:
                 raise AssertionError(f"answer is not valid JSON: {text[:80]!r}") from exc
             assert isinstance(payload, dict), f"answer is not a JSON object: {payload!r}"
-        if status >= 400:
+        if status >= 400 and method != "HEAD":
             assert "error" in payload, f"error answer without the envelope: {payload!r}"
             error_text = str(payload["error"])
             assert not any(
@@ -613,6 +623,13 @@ def test_one_input(data):
             assert not any(
                 ord(ch) in _CONTROL_CHARS for ch in echoed
             ), f"echoed a control-carrying id: {echoed!r}"
+        if not complete:
+            # An incompletely framed request desyncs its own
+            # keep-alive tail: the declared length swallowed (or
+            # short-read) the probe bytes, so the probe's answer
+            # cannot be judged on this connection.  The first
+            # answer above was still judged against the envelope.
+            return
         sock.sendall(probe)
         second = _read_response(stream)
         if second is None:
