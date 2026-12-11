@@ -517,6 +517,88 @@ class TestBatchConsistency(BaseScalingTest):
                     bits(expected[:1]),
                 )
 
+    def test_jaccard_batch_tied_lanes_match_scalar_bits(self):
+        """Tied small-domain lanes keep scalar bits where float32 would not.
+
+        ``test_jaccard_batch_bit_identical_to_scalar`` draws full-range
+        uint32 lanes, so equality counts are almost always 0 (or the
+        full self-match): a batch lane that divided in float32 — or
+        reassociated the count — still lands on those endpoints
+        bit-for-bit at non-dyadic perms and the fault ships green.
+        This pin uses lanes over values 0..3 at an odd/tied width
+        (99), forcing interior counts strictly between 0 and perm,
+        and compares every lane as raw float64 bits against scalar
+        ``minhash_jaccard`` (never through a reducing checksum).
+        Non-vacuity: at least one interior count where the float32
+        quotient's bits differ from the scalar bits, a duplicate
+        lane, the exact self-match lane and a zero-match lane, so
+        a collapsed or cheaper lane form cannot pass.  Chunk sizes
+        1, 4 (short final batch over 7 candidates) and the default
+        pin the short-tail lanes too.
+        """
+        import numpy as np
+
+        from resembl.scoring import minhash_jaccard_batch
+
+        def packed(values):
+            return (
+                b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
+            )
+
+        def bits(values):
+            return [struct.pack(">d", v) for v in values]
+
+        perm = 99
+        rng = random.Random(20261211)
+        query_values = [rng.randrange(4) for _ in range(perm)]
+        query = packed(query_values)
+        blobs = [packed([rng.randrange(4) for _ in range(perm)]) for _ in range(5)]
+        blobs[0] = query  # exact match lane: count == perm
+        blobs[1] = blobs[2]  # duplicate lanes must agree bit-for-bit
+        # Zero-match lane: every lane shifted off the query value.
+        blobs.append(packed([(value % 4 + 1) % 4 for value in query_values]))
+        expected = [minhash_jaccard(query, b) for b in blobs]
+        counts = [
+            sum(
+                1
+                for a, b in zip(query_values, struct.unpack(f">{perm}I", blob[8:]), strict=True)
+                if a == b
+            )
+            for blob in blobs
+        ]
+        self.assertEqual(counts[0], perm, "self-match lane missing; pin would be vacuous")
+        self.assertEqual(counts[-1], 0, "zero-match lane missing; pin would be vacuous")
+        interior = [c for c in counts if 0 < c < perm]
+        self.assertTrue(interior, f"no interior count lane: {counts}")
+        self.assertGreater(
+            len(set(interior)), 1, f"interior lanes collapsed to one count: {counts}"
+        )
+        # Scalar bits are the correctly rounded rational count/perm.
+        for count, value in zip(counts, expected, strict=True):
+            self.assertEqual(
+                bits([value]),
+                bits([count / perm]),
+                f"lane count={count}: scalar reference is not count/perm",
+            )
+        # Non-vacuity: a float32 lane must differ on at least one
+        # interior lane, or the bit compare below cannot catch a
+        # cheaper lane form (at perm=99, count=1 already differs).
+        float32_lanes = [float(np.float32(count) / np.float32(perm)) for count in counts]
+        self.assertNotEqual(
+            bits(float32_lanes),
+            bits(expected),
+            "float32 lanes already match scalar bits; bit check would be vacuous",
+        )
+        for chunk_size in (1, 4, 50_000):
+            with self.subTest(chunk_size=chunk_size):
+                got = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
+                self.assertEqual(len(got), len(expected))
+                self.assertEqual(
+                    bits(got),
+                    bits(expected),
+                    f"chunk_size={chunk_size}: tied batch lanes diverged from scalar bits",
+                )
+
     def test_batch_matches_single_consistency(self):
         codes = [
             "push ebx; mov eax, dword [esp+0x10]; pop ebx; ret",
