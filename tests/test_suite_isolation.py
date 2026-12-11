@@ -40,8 +40,19 @@ _FAILED_RE = re.compile(r"(?:^|\s)([0-9]+) failed(?:\s|,|$)")
 # skipping the pin check while the wider level ran. Widening to ``/``
 # cannot match ``xgo``/``my-go`` (those need a preceding separator
 # class char, not a letter or ``-``), so prose like ``xgo test``
-# stays unmatched.
-_GO_DRIVING_RE = re.compile(r"(?m)(?:^|[\s;&|(/])go[ \t]+(?:test|build|vet|run)\b")
+# stays unmatched. The global ``go -C <dir>`` flag (``go -C service
+# test``, ``go -C=service build`` -- verified go1.27.4: both forms
+# drive the subcommand in <dir>) sits between ``go`` and the
+# subcommand, so requiring the subcommand immediately after ``go``
+# read a ``go -C`` step as not driving Go at all and its workflow
+# carried no pin check while it ran at the ambient level. The
+# optional ``-C`` group covers both spellings; its directory token
+# stops at whitespace, so ``go -C service test`` still names ``test``
+# as the subcommand while ``xgo``/``my-go`` stay unmatched (the
+# leading boundary is unchanged).
+_GO_DRIVING_RE = re.compile(
+    r"(?m)(?:^|[\s;&|(/])go[ \t]+(?:-C(?:[ \t]+[^\s;&|]+|=\S*)[ \t]*)?(?:test|build|vet|run)\b"
+)
 # Every ISA-level variable buildinfo names (GOAMD64/GOARM64/GOEXPERIMENT
 # plus the other arches' GO386/GOARM/GORISCV64/GOPPC64/GOMIPS/GOMIPS64/
 # GOWASM), longest first so GOARM64 wins over GOARM (and GOAMD64 over a
@@ -445,6 +456,29 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(_is_go_driving(text), text)
         self.assertFalse(_is_go_driving("run: xgo test ./..."), "xgo is not the go tool")
+
+    def test_go_c_flag_counts_as_go_driving(self):
+        """``go -C <dir> test`` drives Go like bare ``go test``.
+
+        The global ``-C`` flag sits between ``go`` and the subcommand
+        (``go -C service test``, ``go -C=service build``, beside an
+        inline level assignment), so requiring the subcommand right
+        after ``go`` read a ``go -C`` step as not driving at all and
+        its workflow carried no ISA-pin check while it ran at the
+        ambient level. ``xgo``/``my-go`` still do not drive.
+        """
+        for text in (
+            "run: go -C service test ./...",
+            "run: go -C=service build ./...",
+            "run: go -C service vet ./...",
+            "run: go -C service run ./cmd/...",
+            "run: GOAMD64=v3 go -C service test ./...",
+            "run: cd service && go -C . test ./...",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(_is_go_driving(text), text)
+        self.assertFalse(_is_go_driving("run: xgo test ./..."), "xgo is not the go tool")
+        self.assertFalse(_is_go_driving("run: my-go test ./..."), "my-go is not the go tool")
 
     def test_codeql_go_leg_counts_as_go_driving(self):
         from pathlib import Path
