@@ -290,7 +290,19 @@ class TestResembl(unittest.TestCase):
                 f"lane {index}: batch {got!r} != scalar {want!r}",
             )
             # Exact rational oracle: count/perm correctly rounded once.
-            count = round(want * perm)
+            # The count comes from the integer lanes, never round(want*perm):
+            # deriving it from the float under test makes the oracle agree
+            # with any off-by-one count (want=11/97 derives 11 and passes
+            # bit-for-bit), and round() round-trips through binary float
+            # with banker's rounding on exact halves.
+            count = sum(
+                a == b
+                for a, b in zip(
+                    struct.unpack(f">{perm}I", query[8 : 8 + 4 * perm]),
+                    struct.unpack(f">{perm}I", blobs[index][8 : 8 + 4 * perm]),
+                    strict=True,
+                )
+            )
             self.assertEqual(
                 struct.pack(">d", want), struct.pack(">d", float(Fraction(count, perm)))
             )
@@ -844,6 +856,7 @@ class TestDBCoreFunctions(_IsolatedDBTest):
         """
         import random
         import struct
+        from fractions import Fraction
 
         from resembl.minhash import MinHash
 
@@ -884,7 +897,11 @@ class TestDBCoreFunctions(_IsolatedDBTest):
             for values_j in unpacked[i + 1 :]:
                 total += sum(a == b for a, b in zip(values_i, values_j, strict=True))
                 pairs += 1
-        expected = total / (perm * pairs)
+        # Exact rational oracle, not total/(perm*pairs): int/int division
+        # is correctly rounded today, but spelling the Fraction states the
+        # contract (one correctly-rounded int/int -> float64) and cannot
+        # silently become a truncating or float32 division.
+        expected = float(Fraction(total, perm * pairs))
 
         got = db_calculate_average_similarity(self.session)
         self.assertEqual(struct.pack(">d", got), struct.pack(">d", expected))
