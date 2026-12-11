@@ -15,7 +15,7 @@
 // -buildmode such as pie) or on a different
 // instruction-set level (GOAMD64/GOARM64 or any other arch's
 // recorded level key — GO386, GOARM, GORISCV64, GOPPC64,
-// GOMIPS/GOMIPS64 — not exactly that arch's shipped default:
+// GOMIPS/GOMIPS64, GOWASM — not exactly that arch's shipped default:
 // below-default levels such as v0 are levels no shipped build
 // takes either, so only the defaults are comparable — or any
 // recorded GOEXPERIMENT — the shipped builds record none, so
@@ -39,14 +39,17 @@
 // The shipped instruction-set levels are the Go defaults (GOAMD64=v1,
 // GOARM64=v8.0, and for the arches the Dockerfile's TARGETARCH can
 // reach: GO386=sse2, GOARM=7, GORISCV64=rva20u64, GOPPC64=power8,
-// GOMIPS/GOMIPS64=hardfloat — verified go1.27.4: a default build
+// GOMIPS/GOMIPS64=hardfloat, GOWASM=none recorded — verified
+// go1.27.4: a default build
 // records exactly these, a shifted one the shifted value): the
 // Dockerfile and Makefile builds pin the shipped levels explicitly
 // (GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=), so an ambient wider level
 // or experiment in the builder's env cannot widen the shipped
 // binary; a v2/v3, a softfloat GO386, a GOARM=5, a rva22u64/power9
 // build or an arm64 level above v8.0 is a different build measured
-// on different code. s390x/loong64/wasm record no level key at all.
+// on different code. s390x/loong64 record no level key at all;
+// a default wasm build records none, a feature-enabled one records
+// GOWASM.
 package buildinfo
 
 import (
@@ -574,14 +577,16 @@ func externalLink(ldflags string) bool {
 // is the one exception the go tool does emit. GOAMD64/GOARM64 must
 // equal the shipped defaults (v1 / v8.0) exactly; unparseable levels
 // are named rather than guessed. The other arches' level keys
-// (GO386, GOARM, GORISCV64, GOPPC64, GOMIPS/GOMIPS64) must equal
-// their shipped defaults exactly too (verified go1.27.4: a default
-// GOARCH=386 build records GO386=sse2 and GO386=softfloat records
-// softfloat; GOARM defaults to 7; GORISCV64 defaults to rva20u64;
-// GOPPC64 to power8; GOMIPS/GOMIPS64 to hardfloat): the Dockerfile
+// (GO386, GOARM, GORISCV64, GOPPC64, GOMIPS/GOMIPS64, GOWASM) must
+// equal their shipped defaults exactly too (verified go1.27.4: a
+// default GOARCH=386 build records GO386=sse2 and GO386=softfloat
+// records softfloat; GOARM defaults to 7; GORISCV64 defaults to
+// rva20u64; GOPPC64 to power8; GOMIPS/GOMIPS64 to hardfloat; a
+// default js/wasm build records no GOWASM and
+// GOWASM=satconv,signext records "satconv,signext"): the Dockerfile
 // pins GOARCH only from TARGETARCH, so any of those arches can ship,
 // and a softfloat/rva22/power9 build previously read as shipped.
-// s390x/loong64/wasm record no level key, so nothing to name there.
+// s390x/loong64 record no level key, so nothing to name there.
 // A recorded GOEXPERIMENT is named too:
 // the go tool records it only when experiments are set (verified on
 // go1.27.4: "-X:simd" in runtime.Version and "GOEXPERIMENT"="simd"
@@ -676,6 +681,15 @@ func nonShippedReason(key, value string) (string, bool) {
 	case "GOMIPS", "GOMIPS64":
 		if value != "hardfloat" {
 			return fmt.Sprintf("instruction-set level %s=%s (shipped level is hardfloat)", key, value), true
+		}
+	case "GOWASM":
+		// The go tool records GOWASM only when features are set
+		// (verified go1.27.4: GOWASM=satconv,signext records
+		// "satconv,signext"; a default js/wasm build records no
+		// GOWASM): any recorded value enables wasm extensions the
+		// shipped builds never use.
+		if value != "" {
+			return fmt.Sprintf("instruction-set level GOWASM=%s (shipped builds enable none)", value), true
 		}
 	case "GOEXPERIMENT":
 		if value != "" {
