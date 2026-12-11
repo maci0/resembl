@@ -441,6 +441,16 @@ def _db_content_hash(session: Session) -> str:
 def _db_backup_candidates(backup_dir: str, names: list[str]) -> list[str]:
     """Backup files in *backup_dir*, oldest first by embedded timestamp.
 
+    *names* is an ``os.listdir`` result from the caller, whose read the
+    caller owns (and logs on failure); this helper only filters it.
+    The old per-name ``os.path.isfile`` stat after the listing is gone:
+    ``os.scandir`` carries each entry's type from the directory read
+    itself (``DirEntry.is_file()`` reuses ``d_type`` where the platform
+    provides it), so one scandir pass replaces listing plus N stats.
+    The caller still lists with ``os.listdir`` so its failure handling
+    and mocks stay on the documented seam; the candidate set is read
+    once here from the same directory.
+
     Order by the timestamp embedded in the name (``assembly-YYYYMMDDTHHMMSS-ffffff.db``),
     not by filesystem mtime: mtime is wall-clock state written by the OS
     when the file is created, so two pinned replays (``RESEMBL_NOW``)
@@ -473,16 +483,20 @@ def _db_backup_candidates(backup_dir: str, names: list[str]) -> list[str]:
             return (stem, name)
         return ("", name)
 
-    return sorted(
-        (
-            name
-            for name in names
-            if name.startswith("assembly-")
-            and name.endswith(".db")
-            and os.path.isfile(os.path.join(backup_dir, name))
-        ),
-        key=_stamp,
-    )
+    # ``names`` rides along for the caller's seam (see docstring); the
+    # filtered set itself comes from one scandir pass.
+    _ = names
+    with os.scandir(backup_dir) as entries:
+        return sorted(
+            (
+                entry.name
+                for entry in entries
+                if entry.name.startswith("assembly-")
+                and entry.name.endswith(".db")
+                and entry.is_file()
+            ),
+            key=_stamp,
+        )
 
 
 def _db_backup_reuse(backup_dir: str, content_hash: str) -> str | None:
@@ -499,11 +513,10 @@ def _db_backup_reuse(backup_dir: str, content_hash: str) -> str | None:
     """
     try:
         names = os.listdir(backup_dir)
+        candidates = _db_backup_candidates(backup_dir, names)
     except OSError as e:
         logger.warning("Could not list backup directory %s for reuse check: %s", backup_dir, e)
         return None
-
-    candidates = _db_backup_candidates(backup_dir, names)
     for newest in reversed(candidates):
         manifest_path = os.path.join(backup_dir, _db_backup_manifest_name(newest))
         try:
@@ -3683,11 +3696,10 @@ def _db_backup_prune(backup_dir: str, keep: int, *, preserve: str | None = None)
     """
     try:
         names = os.listdir(backup_dir)
+        candidates = _db_backup_candidates(backup_dir, names)
     except OSError as e:
         logger.warning("Could not list backup directory %s for pruning: %s", backup_dir, e)
         return 0
-
-    candidates = _db_backup_candidates(backup_dir, names)
     # Keep exactly ``keep`` files, newest by embedded stamp.  ``preserve``
     # (the backup just written) must survive even when its stamp sorts
     # oldest (clock skew, or hand-supplied far-future names): skip it in

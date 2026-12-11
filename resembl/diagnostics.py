@@ -172,7 +172,9 @@ def _random_snippet_rows(
     return rows
 
 
-def _similarity_estimate(session: Session, sample_size: int = 100) -> tuple[float | None, int]:
+def _similarity_estimate(
+    session: Session, sample_size: int = 100, *, count: int | None = None
+) -> tuple[float | None, int]:
     """Estimate average Jaccard similarity and name the usable sample size.
 
     Returns ``(None, n)`` when fewer than two usable fingerprints remain:
@@ -180,10 +182,15 @@ def _similarity_estimate(session: Session, sample_size: int = 100) -> tuple[floa
     1.0 read as perfect similarity for an empty sample.  ``n`` is the
     count actually compared (after corrupt/stale blobs are skipped), so a
     reader knows whether the figure covered the whole corpus or a sample.
+
+    *count* optionally carries a caller-measured snippet count (``db_stats``
+    already counts for its own report), sparing this helper its second
+    full-table ``COUNT`` on the same session.
     """
     if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 1:
         raise ValueError(f"sample_size must be at least 1, got {sample_size!r}")
-    count = session.exec(select(func.count(col(Snippet.checksum)))).one()
+    if count is None:
+        count = session.exec(select(func.count(col(Snippet.checksum)))).one()
     if count < 2:
         return None, count
 
@@ -333,7 +340,7 @@ def db_stats(session: Session) -> dict:
     for code in sample_codes:
         all_tokens.update(code_tokenize(code))
 
-    similarity, similarity_sampled = _similarity_estimate(session)
+    similarity, similarity_sampled = _similarity_estimate(session, count=num_snippets)
     return {
         "num_snippets": num_snippets,
         "avg_snippet_size": avg_snippet_size,
