@@ -135,6 +135,79 @@ func TestConcurrentFloatSubNanosecondSamplesMatchSerialTotal(t *testing.T) {
 	}
 }
 
+// TestConcurrentMixedFloatSamplesMatchSerialNsTotal pins the
+// carried-remainder lane under handler goroutines for mixed
+// sub-nanosecond lanes, not only the uniform 0.4ns lane above: a
+// carry that reset per distinct sample value, or rounded each
+// lane before adding it to the carried fraction, agrees with
+// itself on a uniform lane while losing nanoseconds the serial
+// total keeps. The banded form must equal the serial form
+// bit-for-bit on the integer lane over a repeating mixed lane
+// cycle (0.4, 0.9, 0.25, 1.5, 2.5 ns), and the float sum must stay
+// within rounding of the serial sum (the float lane itself is
+// order-dependent under concurrent addition). The exact decimal
+// total is a second pin: 4008 cycles x 5.55ns = 22244.4ns,
+// rounding to 22244, which the serial carry lands on, so a
+// carry dropped in both
+// forms cannot agree with itself at the wrong total.
+func TestConcurrentMixedFloatSamplesMatchSerialNsTotal(t *testing.T) {
+	const workers, perWorker = 8, 2505
+	lanes := []float64{0.4e-9, 0.9e-9, 0.25e-9, 1.5e-9, 2.5e-9}
+	newMetrics := func() *serviceMetrics {
+		return &serviceMetrics{
+			requests: make(map[[2]string]int64),
+			buckets:  make(map[[3]interface{}]int64),
+			sums:     make(map[[2]string]float64),
+			counts:   make(map[[2]string]int64),
+		}
+	}
+	key := [2]string{"/v1/find", "2xx"}
+	recordCycle := func(m *serviceMetrics) {
+		for i := 0; i < perWorker; i++ {
+			m.record("/v1/find", 200, lanes[i%len(lanes)])
+		}
+	}
+	serial := newMetrics()
+	for w := 0; w < workers; w++ {
+		recordCycle(serial)
+	}
+	wantNs, wantOK := serial.snapshotNs(key)
+	wantSum, wantCount, wantRecorded := serial.snapshot(key)
+	if !wantOK || wantNs != 22244 {
+		t.Fatalf("serial mixed ns sum = %d (recorded=%v), want exactly 22244 (20040 samples = 4008 cycles x 5.55ns)", wantNs, wantOK)
+	}
+	concurrent := newMetrics()
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			recordCycle(concurrent)
+		}()
+	}
+	wg.Wait()
+	if workers != 8 || perWorker != 2505 {
+		t.Fatalf("concurrent case shrank: workers=%d perWorker=%d, want 8/2505", workers, perWorker)
+	}
+	gotNs, gotOK := concurrent.snapshotNs(key)
+	if !gotOK || !wantOK || gotNs != wantNs {
+		t.Fatalf(
+			"concurrent mixed ns sum = %d (recorded=%v), serial = %d (recorded=%v); banded carry must equal one-thread ns lane",
+			gotNs, gotOK, wantNs, wantOK,
+		)
+	}
+	gotSum, gotCount, gotRecorded := concurrent.snapshot(key)
+	if !gotRecorded || !wantRecorded || gotCount != wantCount || gotCount != workers*perWorker {
+		t.Fatalf(
+			"concurrent mixed count = %d (recorded=%v), serial = %d, want %d samples (every job once)",
+			gotCount, gotRecorded, wantCount, workers*perWorker,
+		)
+	}
+	if math.IsNaN(gotSum) || math.IsInf(gotSum, 0) || math.Abs(gotSum-wantSum) > 1e-9 {
+		t.Fatalf("concurrent mixed float sum = %v, serial = %v (diff must stay within rounding)", gotSum, wantSum)
+	}
+}
+
 // TestPinnedClockLatenciesDecideNothing pins the refusal rule the
 // Python server already applies in record_request: under
 // RESEMBL_NOW every elapsed is 0 by construction, so bucketing it

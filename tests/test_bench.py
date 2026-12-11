@@ -1044,6 +1044,58 @@ def _check_harness_pins() -> None:
     assert (
         "RESEMBL_SEED pinned" not in _unpinned_fake.extra_info["build_mode"]
     ), f"an unpinned run must not name a pin, got {_unpinned_fake.extra_info['build_mode']!r}"
+    # The mode lines of the two copies must name the same pin/ISA
+    # facts beside every figure: ``benchmarks.benchmark_mode_line``
+    # and this suite's ``_benchmark_mode`` are separate spellings of
+    # the same level naming, and a figure saved from one copy beside
+    # a wall time from the other must not read as the same level
+    # (section 3: base and candidate compared on different levels).
+    # The SIMD helper copies above are compared directly; their
+    # callers were not, so a pin named in one caller but dropped in
+    # the other (RESEMBL_SEED is the live example: named here, and
+    # the benchmarks copy names it through a local diagnostics
+    # import) passed both copies' own pins while the two saved
+    # figures carried different facts. Drive both callers under the
+    # same pins and require each pin/ISA fact to appear in both
+    # lines, and neither in an unpinned line.
+    from benchmarks.benchmark import benchmark_mode_line as _bench_mode_line
+
+    def _mode_facts(line: str) -> dict[str, bool]:
+        return {
+            "RESEMBL_NOW pinned": "RESEMBL_NOW pinned" in line,
+            "RESEMBL_SEED pinned": "RESEMBL_SEED pinned" in line,
+            "numpy SIMD runtime": "numpy SIMD runtime" in line,
+            "shipped ISA level undeclared": "shipped ISA level undeclared" in line,
+        }
+
+    for _pin_env, _want_now, _want_seed in (
+        ({"RESEMBL_NOW": "2024-06-01T12:00:00Z"}, True, False),
+        ({"RESEMBL_SEED": "123"}, False, True),
+        ({"RESEMBL_NOW": "not-a-date", "RESEMBL_SEED": "x"}, True, True),
+        ({}, False, False),
+    ):
+        _suite_fake = _FakeBenchmark(_MIN_ROUNDS)
+        with _mock.patch.dict(os.environ, _pin_env, clear=False), redirect_stderr(io.StringIO()):
+            for _knob in ("RESEMBL_NOW", "RESEMBL_SEED"):
+                if _knob not in _pin_env:
+                    os.environ.pop(_knob, None)
+            _benchmark_mode(_suite_fake)
+            _bench_line = _bench_mode_line()
+        _suite_facts = _mode_facts(_suite_fake.extra_info["build_mode"])
+        _bench_facts = _mode_facts(_bench_line)
+        assert _suite_facts == _bench_facts, (
+            "mode-line pin/ISA facts must agree across copies for "
+            f"env={_pin_env}: suite={_suite_facts} benchmarks={_bench_facts}"
+        )
+        assert (
+            _suite_facts["RESEMBL_NOW pinned"] is _want_now
+        ), f"RESEMBL_NOW fact wrong for env={_pin_env}: {_suite_facts}"
+        assert (
+            _suite_facts["RESEMBL_SEED pinned"] is _want_seed
+        ), f"RESEMBL_SEED fact wrong for env={_pin_env}: {_suite_facts}"
+        assert (
+            _suite_facts["numpy SIMD runtime"] and _suite_facts["shipped ISA level undeclared"]
+        ), f"mode lines must name SIMD runtime and shipped level: {_suite_facts}"
     fake = _FakeBenchmark(1)
     with pytest.raises(AssertionError, match="want at least"):
         _check_enabled(fake)
