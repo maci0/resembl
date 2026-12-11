@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -159,6 +160,12 @@ func (e *PinnedSQLiteEngine) findPinnedBody(ctx context.Context, body json.RawMe
 // or a batch the boundary admitted would fan out here (or the reverse).
 const maxBatchQueries = 1000
 
+// maxBatchFanOut bounds concurrent /find-pinned dispatches per batch:
+// the backend's handler bound and DB pool admit far more, and the Go
+// transport pools 8 idle connections per host, so a wider fan-out
+// queues against the pool instead of widening the pipe.
+const maxBatchFanOut = 16
+
 func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
 	var request map[string]json.RawMessage
 	if json.Unmarshal(body, &request) != nil || request == nil {
@@ -174,27 +181,29 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 	}
 	// Carry the find parameters (top_n, threshold, normalize, ...) into
 	// every fanned-out single: a batch that names them must not silently
-	// search with the engine defaults instead. Building one map and
-	// mutating its "query" (and findPinned's proof fields) per entry
-	// avoids the per-entry map copy plus a marshal/unmarshal round-trip
-	// through Find that the fan-out used to pay for every query; the
-	// marshalled bytes of each single are identical either way (a map's
-	// JSON encoding is key-sorted).
-	params := make(map[string]json.RawMessage, len(request))
+	// search with the engine defaults instead. The marshalled bytes of
+	// each single are identical either way (a map's JSON encoding is
+	// key-sorted).
+	baseParams := make(map[string]json.RawMessage, len(request))
 	for key, value := range request {
 		if key != "queries" {
-			params[key] = value
+			baseParams[key] = value
 		}
 	}
-	// Accumulate the envelope in one buffer instead of retaining every
-	// marshalled entry and copying them all again in a final Marshal:
-	// the old form held up to maxEngineResponseBytes of entries plus a
-	// second full copy per concurrent batch. The buffer is capped by the
-	// same limit accounting below, so its peak is the response itself.
-	var buf bytes.Buffer
-	buf.WriteString(`{"results":[`)
-	for i, q := range queries {
-		// findPinned overwrites every proof field before dispatch.
+	// fanOut runs one query against a per-query copy of baseParams
+	// (findPinned writes query/proof fields into the map it marshals)
+	// and returns the marshalled entry, or a fatal error. The three
+	// per-query rejections the Python engine raises (only these were
+	// downgraded to per-entry errors; every other 400 fails the batch)
+	// arrive prefixed ("bad request: ...", as service.go writes them),
+	// so match the full message and carry each reason's JSON encoding
+	// pre-marshalled. encoding/json marshals string keys in sorted
+	// order, so {"error": ..., "query": ...} is byte-identical either way.
+	fanOut := func(q json.RawMessage) (json.RawMessage, error) {
+		params := make(map[string]json.RawMessage, len(baseParams)+4)
+		for key, value := range baseParams {
+			params[key] = value
+		}
 		params["query"] = q
 		var entry map[string]json.RawMessage
 		_, err := e.findPinned(ctx, params, &entry)
@@ -203,17 +212,6 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 			if !errors.As(err, &rejection) || rejection.Status != http.StatusBadRequest {
 				return nil, err
 			}
-			// The three per-query rejections the Python engine raises
-			// (see FindBatch's history: only these were downgraded to
-			// per-entry errors; every other 400 still fails the batch).
-			// Their messages arrive prefixed ("bad request: ...", as
-			// service.go writes them), so match the full message and
-			// carry each reason's JSON encoding pre-marshalled --
-			// the old code TrimPrefix-ed the message, switched on the
-			// trimmed string, then json.Marshal-ed that same constant
-			// string back to bytes on every rejected query.
-			// encoding/json marshals string keys in sorted order, so
-			// {"error": ..., "query": ...} is byte-identical either way.
 			switch rejection.Message {
 			case "bad request: query must be a string":
 				entry = map[string]json.RawMessage{"error": batchQueryStringErrorJSON}
@@ -225,38 +223,63 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 				return nil, err
 			}
 		}
-		// entry is the decoded inner result (or the error entry above);
-		// append the caller's query exactly as the old round-trip did.
-		// The old code started from an empty entry map on errors and a
-		// freshly unmarshalled one on success, which is what entry is.
 		if entry == nil {
 			entry = map[string]json.RawMessage{}
 		}
 		entry["query"] = q
-		encoded, err := json.Marshal(entry)
-		if err != nil {
-			return nil, err
+		return json.Marshal(entry)
+	}
+	// Dispatch queries in waves of at most maxBatchFanOut concurrent
+	// calls: each is an independent loopback round trip to a threaded
+	// backend, and serial dispatch charged a full round trip per query
+	// (1000 per max batch). Waves -- not a worker pool over the whole
+	// batch -- keep retained results bounded by one wave's entries plus
+	// the partially assembled envelope, and stop dispatching after the
+	// first wave holding a fatal error (the first such error in query
+	// order, as the serial loop returned). Each wave joins the envelope
+	// strictly in query order before the next wave dispatches, under
+	// the same cap accounting the serial loop used: the envelope is
+	// `{"results":[` + entries joined by "," + `]}`, charge the
+	// separator before writing (never past the cap), and compare
+	// against the remaining headroom instead of summing
+	// buf.Len()+sep+len(entry)+2 (a backend result already capped at
+	// maxEngineResponseBytes makes the sum rely on int never
+	// overflowing). buf.Len() itself never exceeds the cap (checked
+	// per entry), so remaining is never negative here.
+	var buf bytes.Buffer
+	buf.WriteString(`{"results":[`)
+	for start := 0; start < len(queries); start += maxBatchFanOut {
+		end := min(start+maxBatchFanOut, len(queries))
+		wave := make([]json.RawMessage, end-start)
+		errs := make([]error, end-start)
+		var wg sync.WaitGroup
+		for i := start; i < end; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				wave[i-start], errs[i-start] = fanOut(queries[i])
+			}(i)
 		}
-		// The envelope is `{"results":[` + entries joined by "," + `]}`;
-		// charge the separator before writing (never past the cap).
-		// Compare against the remaining headroom instead of summing
-		// buf.Len()+sep+len(encoded)+2: a backend result already
-		// capped at maxEngineResponseBytes (http_engine.go reads at
-		// most cap+1 and rejects past it, but a future caller or a
-		// larger cap must not rely on int never overflowing the sum).
-		// buf.Len() itself never exceeds the cap (checked per entry),
-		// so remaining is never negative here.
-		sep := 0
-		if i > 0 {
-			sep = 1
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				return nil, err
+			}
 		}
-		if len(encoded) > maxEngineResponseBytes-sep-len(`]}`)-buf.Len() {
-			return nil, errors.New("invalid engine response")
+		for i := start; i < end; i++ {
+			entryBytes := wave[i-start]
+			sep := 0
+			if i > 0 {
+				sep = 1
+			}
+			if len(entryBytes) > maxEngineResponseBytes-sep-len(`]}`)-buf.Len() {
+				return nil, errors.New("invalid engine response")
+			}
+			if sep == 1 {
+				buf.WriteByte(',')
+			}
+			buf.Write(entryBytes)
 		}
-		if sep == 1 {
-			buf.WriteByte(',')
-		}
-		buf.Write(encoded)
 	}
 	buf.WriteString(`]}`)
 	if buf.Len() > maxEngineResponseBytes {

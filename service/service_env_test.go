@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -97,15 +98,15 @@ func TestNewRequestIDRejectsInvalidSeed(t *testing.T) {
 // edges: 1000 queries (Python MAX_BATCH_QUERIES) fan out, 1001 are refused
 // before any dispatch, an empty list is a valid empty batch (Python
 // answers []), and a JSON null is not a list (Go unmarshals it to a nil
-// slice, which must read as invalid, not as the empty batch). The calls
-// counter runs on the httptest server goroutine while FindBatch awaits
-// each response before returning, so the reads after each call are
-// happens-after the writes.
+// slice, which must read as invalid, not as the empty batch). FindBatch
+// fans out concurrently (waves of maxBatchFanOut), so the counter is
+// atomic: a bare increment raced between handler goroutines and lost
+// counts under parallel dispatch.
 func TestPinnedBatchQueryCountBoundary(t *testing.T) {
 	pin := strings.Repeat("a", 64)
-	calls := 0
+	var calls atomic.Int64
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
+		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"matches":[]}}`))
 	}))
@@ -130,8 +131,8 @@ func TestPinnedBatchQueryCountBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%d queries rejected: %v", maxBatchQueries, err)
 	}
-	if calls != maxBatchQueries {
-		t.Fatalf("backend calls = %d, want %d (one fan-out per query)", calls, maxBatchQueries)
+	if got := calls.Load(); got != maxBatchQueries {
+		t.Fatalf("backend calls = %d, want %d (one fan-out per query)", got, maxBatchQueries)
 	}
 	var envelope struct {
 		Results []json.RawMessage `json:"results"`
@@ -139,12 +140,12 @@ func TestPinnedBatchQueryCountBoundary(t *testing.T) {
 	if json.Unmarshal(got, &envelope) != nil || len(envelope.Results) != maxBatchQueries {
 		t.Fatalf("max-size batch shape wrong: %s", got[:min(len(got), 120)])
 	}
-	calls = 0
+	calls.Store(0)
 	if _, err := engine.FindBatch(context.Background(), batchOf(maxBatchQueries+1)); err == nil {
 		t.Fatalf("%d queries accepted, want rejection", maxBatchQueries+1)
 	}
-	if calls != 0 {
-		t.Fatalf("oversized batch dispatched %d backend calls, want 0", calls)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("oversized batch dispatched %d backend calls, want 0", got)
 	}
 	got, err = engine.FindBatch(context.Background(), json.RawMessage(`{"queries":[]}`))
 	if err != nil || string(got) != `{"results":[]}` {
