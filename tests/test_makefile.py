@@ -857,7 +857,22 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("DIST_GIT_DIR ?=", text)
         self.assertIn("--git-dir=$(DIST_GIT_DIR) --work-tree=$(CURDIR)", text)
         self.assertIn("git $(GIT_DIR_ARG) rev-parse --verify HEAD", text)
-        self.assertIn("git $(GIT_DIR_ARG) diff --quiet HEAD --", text)
+        # The guard diffs against a fresh index read from HEAD, and
+        # every git call in it is spelled with $(GIT_DIR_ARG): a plain
+        # `git diff` in an exported tree (no .git, discovery ceiled
+        # off by dist-verify) exits 129 with a usage dump, and the
+        # named repo's own index -- another worktree's, or the main
+        # tree's when run from a linked worktree -- carries a stale
+        # stat cache that reports files byte-identical to HEAD as
+        # differing, or an edited export as clean. Either way the
+        # guard stops guarding the tree being built.
+        self.assertIn('GIT_INDEX_FILE="$$guard_idx" git $(GIT_DIR_ARG) read-tree HEAD', text)
+        self.assertIn('GIT_INDEX_FILE="$$guard_idx" git $(GIT_DIR_ARG) diff --quiet HEAD --', text)
+        for recipe_line in text.splitlines():
+            if recipe_line.lstrip().startswith(("#", "echo")) or "HYGIENE_FILES" in recipe_line:
+                continue
+            if "git diff" in recipe_line or "git ls-files" in recipe_line:
+                self.assertIn("$(GIT_DIR_ARG)", recipe_line, recipe_line)
         self.assertIn("git $(GIT_DIR_ARG) archive HEAD -- $(DIST_PATHSPEC)", text)
         dist_verify = text.split("\ndist-verify:")[1].split("\nsbom:")[0]
         self.assertIn("git $(GIT_DIR_ARG) archive HEAD", dist_verify)

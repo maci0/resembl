@@ -183,6 +183,16 @@ export PYTHONHASHSEED := 0
 # the archive still snapshots the named repo's HEAD at the same paths.
 # GIT_DIR/GIT_WORK_TREE are not accepted instead: a named variable is
 # the reviewed spelling, an ambient pair from the caller's shell is not.
+# In a linked worktree `--absolute-git-dir` is the per-worktree dir
+# (`.git/worktrees/<name>`), whose index is that worktree's: the
+# `dist` guard therefore runs against a fresh index read from HEAD
+# (`GIT_INDEX_FILE` under the snapshot), never the named repo's own.
+# Another worktree's -- or the main tree's, when the common dir is
+# named instead -- stale stat cache makes `git diff HEAD` report
+# files that byte-match HEAD as differing (and the per-worktree
+# index can report an edited export clean), so the guard would
+# either refuse a clean snapshot or pass a dirty one. A
+# `read-tree HEAD` index hashes the files actually present.
 DIST_GIT_DIR ?=
 GIT_DIR_ARG =
 ifneq ($(DIST_GIT_DIR),)
@@ -872,10 +882,13 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 		echo "make dist needs a git checkout with a HEAD commit to build from"; exit 1; \
 	fi; \
 	if [ -z "$${RESEMBL_DIST_SNAPSHOT:-}" ]; then \
-		differ=$$( { git $(GIT_DIR_ARG) diff --quiet HEAD -- $(DIST_PATHSPEC) || git $(GIT_DIR_ARG) diff --name-only HEAD -- $(DIST_PATHSPEC); \
-			git $(GIT_DIR_ARG) ls-files --others --exclude-standard -- $(DIST_PATHSPEC); \
-			git $(GIT_DIR_ARG) ls-files --others --ignored --exclude-standard -- $(DIST_PATHSPEC); } \
+		mkdir -p .scratch; guard_idx=$$(mktemp .scratch/dist-guard-XXXXXX); rm -f "$$guard_idx"; \
+		GIT_INDEX_FILE="$$guard_idx" git $(GIT_DIR_ARG) read-tree HEAD || exit 1; \
+		differ=$$( { GIT_INDEX_FILE="$$guard_idx" git $(GIT_DIR_ARG) diff --quiet HEAD -- $(DIST_PATHSPEC) || GIT_INDEX_FILE="$$guard_idx" git $(GIT_DIR_ARG) diff --name-only HEAD -- $(DIST_PATHSPEC); \
+			GIT_INDEX_FILE="$$guard_idx" git $(GIT_DIR_ARG) ls-files --others --exclude-standard -- $(DIST_PATHSPEC); \
+			GIT_INDEX_FILE="$$guard_idx" git $(GIT_DIR_ARG) ls-files --others --ignored --exclude-standard -- $(DIST_PATHSPEC); } \
 			| grep -v '__pycache__/' | grep -v '\.py[co]$$' || true); \
+		rm -f "$$guard_idx"; \
 	fi; \
 	if [ -n "$$differ" ]; then \
 		echo "make dist builds the committed tree. These paths differ from HEAD"; \
@@ -1004,6 +1017,6 @@ dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set ag
 sbom: sync  ## Write build/sbom.cdx.json, the CycloneDX 1.5 inventory of the runtime dependencies
 	@mkdir -p build
 	uv export --frozen --preview-features sbom-export --format cyclonedx1.5 \
-		--no-dev --quiet --output-file build/sbom.cdx.json
+		--no-dev --python 3.15.2 --quiet --output-file build/sbom.cdx.json
 	@SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" $(UV_RUN) python -c "import json, uuid, hashlib; from datetime import datetime, timezone; p='build/sbom.cdx.json'; d=json.load(open(p)); e=int(__import__('os').environ.get('SOURCE_DATE_EPOCH','0')); d['metadata']['timestamp']=datetime.fromtimestamp(e, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'); d['serialNumber']='urn:uuid:'+str(uuid.UUID(hex=hashlib.sha256(open('uv.lock','rb').read()).hexdigest()[:32])); json.dump(d, open(p,'w'), indent=2, sort_keys=True); open(p,'a').write('\n')"
 	@echo "wrote build/sbom.cdx.json"

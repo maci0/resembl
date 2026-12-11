@@ -681,6 +681,30 @@ class CiImagePinTests(unittest.TestCase):
                     f"{rel} docker build example lacks the epoch build-arg",
                 )
 
+    def test_exports_name_the_pinned_python(self) -> None:
+        """Every uv export resolves for 3.15.2, the interpreter the build pins.
+
+        Without --python, uv export resolves for whatever interpreter
+        the host offers, so the SBOM and the build.yml constraints
+        could describe a dependency set no shipped artifact installs.
+        dist already pins --python 3.15.2 on uv build; the exports
+        name it too, so the lock is read for one interpreter everywhere.
+        """
+        makefile = _cached_text(_ROOT / "Makefile")
+        self.assertIn(
+            "uv export --frozen --preview-features sbom-export --format cyclonedx1.5",
+            makefile,
+        )
+        self.assertIn(
+            "--no-dev --python 3.15.2 --quiet", makefile, "Makefile sbom export python pin"
+        )
+        build = _cached_text(_ROOT / ".github" / "workflows" / "build.yml")
+        self.assertIn(
+            "uv export --frozen --no-dev --no-emit-project --python 3.15.2",
+            build,
+            "build.yml constraints export python pin",
+        )
+
     def test_sbom_validation_uses_uv_python(self) -> None:
         """The SBOM JSON check runs on the pinned interpreter, not bare python3.
 
