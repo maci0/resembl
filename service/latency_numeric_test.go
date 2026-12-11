@@ -402,18 +402,21 @@ func TestLatencyBucketJustBelowEachBound(t *testing.T) {
 // rounds to 2^63 must saturate -- int64(2^63) is implementation-
 // defined (MinInt64 on amd64) and would seed sumsNs negative --
 // while the float immediately below must convert to its exact
-// truncated integer, never saturate. MaxFloat64 (pinned in
+// round-half-even integer, never saturate. MaxFloat64 (pinned in
 // pinned_clock_test.go) sits far past the threshold and cannot see
 // a >= regressed to >, a threshold moved one float up, or a
 // saturation value short of MaxInt64: all three agree at
 // MaxFloat64. The oracle recomputes the conversion in the test
-// (truncation of the same float product), so a one-lane threshold
-// fault changes the recorded integer and fails here.
+// (round-half-even of the same float product, as record does), so
+// a one-lane threshold fault changes the recorded integer and
+// fails here. At the threshold magnitude the float spacing is
+// 1024 ns, so truncating and rounding agree there; the small
+// lanes below pin the rounding mode itself.
 func TestRecordSaturatesNsExactlyAtThresholdLane(t *testing.T) {
 	const thresholdSeconds = 9223372036.854776 // float64(2^63)/1e9, rounded
 	at := thresholdSeconds
 	below := math.Nextafter(at, 0)
-	if !(below < at) || at*1e9 < 9223372036854775807.0 || below*1e9 >= 9223372036854775807.0 {
+	if !(below < at) || math.RoundToEven(at*1e9) < 9223372036854775807.0 || math.RoundToEven(below*1e9) >= 9223372036854775807.0 {
 		t.Fatalf("fixture threshold lanes drifted: below=%v (%v ns) at=%v (%v ns)",
 			below, below*1e9, at, at*1e9)
 	}
@@ -434,15 +437,32 @@ func TestRecordSaturatesNsExactlyAtThresholdLane(t *testing.T) {
 	if got, ok := mAt.snapshotNs(key); !ok || got != math.MaxInt64 {
 		t.Fatalf("at-threshold sample ns = %d (recorded=%v), want saturated %d", got, ok, int64(math.MaxInt64))
 	}
-	// Just-below lane: no saturation; the exact truncated product.
+	// Just-below lane: no saturation; the exact round-half-even product.
 	mBelow := newMetrics()
 	mBelow.record("/v1/find", 200, below)
-	wantBelow := int64(below * 1e9)
+	wantBelow := int64(math.RoundToEven(below * 1e9))
 	if wantBelow >= math.MaxInt64 {
-		t.Fatalf("fixture: just-below product truncates to %d, not below MaxInt64", wantBelow)
+		t.Fatalf("fixture: just-below product rounds to %d, not below MaxInt64", wantBelow)
 	}
 	if got, ok := mBelow.snapshotNs(key); !ok || got != wantBelow {
-		t.Fatalf("just-below sample ns = %d (recorded=%v), want exact truncated %d", got, ok, wantBelow)
+		t.Fatalf("just-below sample ns = %d (recorded=%v), want exact rounded %d", got, ok, wantBelow)
+	}
+	// Rounding-mode lanes: 1.5ns rounds half-even to 2 (a truncating
+	// cast gives 1) and 2.5ns rounds half-even to 2 (round-half-up
+	// gives 3), so a cast-mode regression fails here even though it
+	// agrees with rounding at the threshold lanes above.
+	for _, lane := range []struct {
+		seconds float64
+		wantNs  int64
+	}{
+		{1.5e-9, 2},
+		{2.5e-9, 2},
+	} {
+		mHalf := newMetrics()
+		mHalf.record("/v1/find", 200, lane.seconds)
+		if got, ok := mHalf.snapshotNs(key); !ok || got != lane.wantNs {
+			t.Fatalf("half-even lane %v s: ns = %d (recorded=%v), want %d", lane.seconds, got, ok, lane.wantNs)
+		}
 	}
 	// The float sum stays exact on both lanes (bit compare): the
 	// saturation lane is an integer-total verdict only, never a
