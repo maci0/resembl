@@ -1754,6 +1754,126 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                 f"(got {got!r}, want {want!r}, weight {weight!r})",
             )
 
+    def test_score_payload_floor_boundary_lanes_match_on_corpus(self):
+        """``/score`` keeps the lane exactly at ``jaccard_floor`` on corpus.
+
+        The interior-lane pin above runs at the default floor ``0.0``,
+        where only a zero lane can separate ``jaccard < floor`` from
+        ``jaccard <= floor`` -- and no picked corpus candidate scores
+        a zero Jaccard against the source, so that off-by-one survives
+        there.  The synthetic floor pins sit at ``0.9`` / ``0.999``
+        with lanes strictly below or at perfect ``1.0``, never exactly
+        on the floor.  Drive the real payload at a floor equal to one
+        corpus lane's scalar Jaccard (``texts[1]``: a count over 128
+        permutations lands on the dyadic ``0.15625`` exactly): that
+        lane must score bit-for-bit like scalar ``score_hybrid``, the
+        lane below it (``texts[3]``) and a blank candidate must stay
+        ``None`` under the positive floor, and the perfect lane stays
+        exactly ``100.0`` beside them.  A ``<=`` cut nulls the
+        at-floor lane and fails here; a cut that ignored the floor
+        scores the below lane instead of ``None``.
+
+        Non-vacuity: the at-floor lane's scalar bits are asserted
+        equal to the floor's bits and the below lane's strictly under
+        it before the payload runs, so the fixture cannot pass over
+        lanes that merely straddle a floor they never touch.
+        """
+        from rapidfuzz import fuzz
+
+        from resembl.config import ResemblConfig
+        from resembl.scoring import score_hybrid
+        from resembl.server import _score_payload
+
+        files = _corpus_files()
+        _assert_corpus_pinned(self, files)
+        picked = files[::61]
+        texts = [_read(name) for name in picked]
+        config = ResemblConfig()
+        self.assertGreaterEqual(
+            len(texts), 4, "fewer than four corpus picks; floor check would be vacuous"
+        )
+        source = texts[0]
+        source_blob = _blob_for_text(source, num_perm=config.num_permutations)
+        at_floor_text, below_text = texts[1], texts[3]
+        at_floor_jaccard = minhash_jaccard(
+            source_blob, _blob_for_text(at_floor_text, num_perm=config.num_permutations)
+        )
+        below_jaccard = minhash_jaccard(
+            source_blob, _blob_for_text(below_text, num_perm=config.num_permutations)
+        )
+        floor = at_floor_jaccard
+        self.assertEqual(
+            _float_bits([at_floor_jaccard]),
+            _float_bits([floor]),
+            "at-floor corpus lane drifted off the floor; boundary check would be vacuous",
+        )
+        self.assertLess(
+            below_jaccard,
+            floor,
+            "below-floor corpus lane no longer sits under the floor; check would be vacuous",
+        )
+        self.assertTrue(
+            0.0 < at_floor_jaccard < 1.0,
+            "at-floor lane is an endpoint, not the interior lane this check pins",
+        )
+        expected_score = score_hybrid(
+            at_floor_jaccard,
+            float(fuzz.ratio(source, at_floor_text)),
+            config.jaccard_weight,
+        )
+        self.assertTrue(
+            0.0 < expected_score < 100.0,
+            "at-floor expected lane collapsed to an endpoint; bit check would be vacuous",
+        )
+        # Scores land in [0.0, 100.0], outside ``_float_bits``' Jaccard
+        # bound: validate with the sibling pin's own packer shape so a
+        # non-float / non-finite / signed-zero lane cannot pack-equal
+        # the expected lane.
+        pack_lane = Struct(">d").pack
+
+        def _score_bits(values: list[float]) -> list[bytes]:
+            bits: list[bytes] = []
+            for value in values:
+                if isinstance(value, bool) or not isinstance(value, float):
+                    raise ValueError(f"non-float score lane: {value!r}")
+                if not math.isfinite(value):
+                    raise ValueError(f"non-finite score lane: {value!r}")
+                if (
+                    value < 0.0
+                    or value > 100.0
+                    or (value == 0.0 and math.copysign(1.0, value) < 0.0)
+                ):
+                    raise ValueError(f"score lane outside [0.0, 100.0]: {value!r}")
+                bits.append(pack_lane(value))
+            return bits
+
+        payload = _score_payload(
+            {
+                "source": source,
+                "candidates": [at_floor_text, below_text, source, "   "],
+                "jaccard_floor": floor,
+            },
+            config,
+        )
+        scores = payload["scores"]
+        self.assertEqual(len(scores), 4, f"/score lanes dropped: {scores!r}")
+        self.assertIsNotNone(scores[0], "lane exactly at jaccard_floor was nulled (``<=`` cut?)")
+        assert scores[0] is not None
+        self.assertEqual(
+            _score_bits([scores[0]]),
+            _score_bits([expected_score]),
+            "at-floor lane bits diverged from scalar score_hybrid",
+        )
+        self.assertIsNone(scores[1], "lane below jaccard_floor must stay None")
+        perfect = scores[2]
+        assert perfect is not None
+        self.assertEqual(
+            _score_bits([perfect]),
+            _score_bits([100.0]),
+            "perfect-match lane under the floor must stay exactly 100.0",
+        )
+        self.assertIsNone(scores[3], "blank candidate under a positive floor must stay None")
+
     def test_object_jaccard_lanes_match_scalar_bits_at_non_dyadic_width(self):
         """Object lanes keep scalar bits at 97 lanes, where float32 diverges.
 
