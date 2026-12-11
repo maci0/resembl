@@ -408,6 +408,9 @@ bench:  ## Run the microbenchmarks in tests/test_bench.py
 BENCH_ARGS ?=
 SCRIPT ?= benchmark.py
 benchmarks:  ## Run a benchmarks/ timing script (make benchmarks SCRIPT=benchmark_scale.py)
+	@case "$(SCRIPT)" in \
+		*[!A-Za-z0-9_.-]*) echo "make benchmarks: SCRIPT='$(SCRIPT)' is not a bare script name; it is spliced unquoted into the python line, so pass e.g. SCRIPT=benchmark_scale.py."; exit 1 ;; \
+	esac
 	@if [ ! -f "benchmarks/$(SCRIPT)" ]; then \
 		echo "make benchmarks: benchmarks/$(SCRIPT) does not exist."; \
 		echo "Available scripts: $$(cd benchmarks && ls *.py 2>/dev/null | tr '\n' ' ')"; \
@@ -820,16 +823,36 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 # nothing, so the recipe says so and fails, as service-test-one does for a
 # TEST that matched nothing: a typo must not read as a fuzzing pass.
 #
-# The skip the recipe also refuses: `go test` exits 0 on `--- SKIP`, so a
-# TEST naming an env-gated test (a limit that holds only in a configured
-# fixture) reported a pass with nothing run. service-test-one now fails
-# a matched `--- SKIP: <TEST>` the same way it fails "no tests to run".
+# FUZZER and FUZZ_SECONDS are validated before use: both are spliced into
+# the recipe, so an unquoted value containing a space (or a `;`) would
+# split or inject a second flag/argument — FUZZER='FuzzHandle
+# -bench=BenchmarkServeFind' would time a benchmark through the fuzz
+# step, silently in the unoptimized-by-default test build. Only a bare
+# fuzz-target name and a bare non-negative integer are accepted, the
+# same shape service-test-one/service-bench enforce for TEST/BENCH.
 service-fuzz:  ## Fuzz the Go service targets for FUZZ_SECONDS, or one via FUZZER=<name>
+	@if [ -z "$(FUZZ_SECONDS)" ]; then \
+		echo "make service-fuzz needs FUZZ_SECONDS=<seconds> (a bare non-negative integer, e.g. FUZZ_SECONDS=1)."; exit 1; \
+	fi
+	@case "$(FUZZER)" in \
+		Fuzz*) ;; \
+		"") ;; \
+		*) echo "make service-fuzz: FUZZER='$(FUZZER)' is not a bare fuzz-target name (Fuzz...); pass one target, e.g. FUZZER=FuzzServeHTTP."; exit 1 ;; \
+	esac
+	@case "$(FUZZER)" in \
+		*[\ \`\"\']*) echo "make service-fuzz: FUZZER='$(FUZZER)' carries whitespace or a quote; it would split or break out of the recipe. Name one bare target."; exit 1 ;; \
+	esac
+	@case "$(FUZZER)" in \
+		*'&'*|*'|'*|*'('*|*')'*|*';'*) echo "make service-fuzz: FUZZER='$(FUZZER)' carries a shell metacharacter; it is spliced into the recipe, so name one bare target."; exit 1 ;; \
+	esac
+	@case "$(FUZZ_SECONDS)" in \
+		*[!0-9]*) echo "make service-fuzz: FUZZ_SECONDS='$(FUZZ_SECONDS)' is not a bare non-negative integer; pass e.g. FUZZ_SECONDS=1."; exit 1 ;; \
+	esac
 	@$(GO_CHECK)
 	@for t in $(if $(FUZZER),$(FUZZER),FuzzHandle FuzzServeHTTP); do \
 		case $$t in FuzzHandle) d=service/internal/lambdaproxy ;; *) d=service ;; esac; \
 		echo "== fuzz $$t in $$d for $(FUZZ_SECONDS)s"; \
-		out=$$( ( cd $$d && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go test -run=$$t -fuzz=$$t -fuzztime=$(FUZZ_SECONDS)s . ) 2>&1 ) || { status=$$?; echo "$$out"; exit $$status; }; \
+		out=$$( ( cd $$d && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go test -run="^$$t$$" -fuzz="^$$t$$" -fuzztime=$(FUZZ_SECONDS)s . ) 2>&1 ) || { status=$$?; echo "$$out"; exit $$status; }; \
 		echo "$$out"; \
 		case "$$out" in *"no fuzz tests to fuzz"*) echo "service-fuzz: FUZZER='$$t' matched no fuzz test in $$d (nothing fuzzed)"; exit 1 ;; esac; \
 	done
@@ -843,6 +866,15 @@ FUZZERS = $(notdir $(wildcard fuzzers/fuzz_*.py))
 FUZZER ?=
 
 fuzz:  ## Fuzz every entry point for FUZZ_SECONDS, or one via FUZZER=<name> (installs the fuzz extra)
+	@case "$(FUZZER)" in \
+		*[!A-Za-z0-9_.-]*) echo "make fuzz: FUZZER='$(FUZZER)' is not a bare fuzzer name; it is spliced unquoted into the run line, so pass e.g. FUZZER=fuzz_code_tokenize.py."; exit 1 ;; \
+	esac
+	@case "$(FUZZ_SECONDS)" in \
+		*[!0-9]*) echo "make fuzz: FUZZ_SECONDS='$(FUZZ_SECONDS)' is not a bare non-negative integer; pass e.g. FUZZ_SECONDS=1."; exit 1 ;; \
+	esac
+	@if [ -z "$(FUZZ_SECONDS)" ]; then \
+		echo "make fuzz needs FUZZ_SECONDS=<seconds> (a bare non-negative integer, e.g. FUZZ_SECONDS=1)."; exit 1; \
+	fi
 	@if [ -z "$(if $(FUZZER),$(FUZZER),$(FUZZERS))" ]; then \
 		echo "make fuzz found no fuzzers to run (fuzzers/fuzz_*.py is empty"; \
 		echo "and FUZZER is unset), so it would pass having fuzzed nothing."; exit 1; \

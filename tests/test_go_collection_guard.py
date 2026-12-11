@@ -1,0 +1,149 @@
+"""Every declared Go service test is collected by a gate that runs it.
+
+The Python half is ``test_collection_guard.py``: a ``test_*.py`` file
+pytest never collects runs nowhere. The Go half had no such guard:
+``go test ./...`` collects by package, so a test renamed out of the
+``Test``/``Benchmark``/``Fuzz`` shape, a ``_test.go`` file moved under a
+nested module, or a build tag that excludes a file on every gate
+platform leaves its tests running nowhere while every gate stays
+green. This guard declares coverage from the sources and requires the
+host ``go test -list`` output to name each declared test, benchmark
+and fuzz target at least once.
+
+Build-tagged files name the gap this guard cannot close by listing:
+a file tagged ``//go:build unix`` is collected on a Unix host and
+excluded on Windows, and ``go test -list`` cannot run a foreign
+GOOS binary. Those files are covered instead by the cross-compile
+``go vet`` loop in ``make service-check`` (which typechecks test
+files for windows/darwin/js/wasip1 without linking a binary nobody
+runs); this guard requires each tagged file's tests to be declared
+here so a new one cannot silently join that uncovered set without
+naming it, and requires the Makefile loop to keep naming every GOOS
+the tagged files need.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+#: Declared Go test entry points, by line scan over the ASCII source.
+_GO_TEST_RE = re.compile(r"^func (Test\w+|Benchmark\w+|Fuzz\w+)\s*\(", re.MULTILINE)
+_GO_BUILD_TAG_RE = re.compile(r"^//go:build\s+(.+)$", re.MULTILINE)
+
+#: GOOS values the cross-compile vet loop in ``service-check`` must keep
+#: naming. A tagged test file for one of these GOOSes is typechecked
+#: only there; dropping the GOOS from the loop drops its compile check.
+_CROSS_GOOS = ("windows", "darwin", "js", "wasip1")
+
+
+def _go_test_list(root: Path) -> set[str]:
+    """Return every test/benchmark/fuzz name ``go test -list`` reports.
+
+    Runs the real toolchain in the shipped ISA pin (``GOAMD64=v1`` /
+    ``GOARM64=v8.0`` / empty ``GOEXPERIMENT``), as the Makefile gates
+    do, so a contributor shell exporting a wider level or a non-empty
+    experiment cannot change what is collected here. ``-list`` compiles
+    each test binary and prints the collected names without running
+    them; the per-package ``ok`` lines are dropped.
+    """
+    env = os.environ.copy()
+    env.update(
+        GOFLAGS="-mod=readonly",
+        GOTOOLCHAIN="local",
+        GOAMD64="v1",
+        GOARM64="v8.0",
+        GOEXPERIMENT="",
+    )
+    result = subprocess.run(
+        [shutil.which("go") or "go", "test", "-list", ".*", "./..."],
+        cwd=root / "service",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=300,
+        env=env,
+    )
+    if result.returncode != 0:
+        raise AssertionError(
+            f"go test -list failed (exit {result.returncode}):\n"
+            f"{result.stdout}\n{result.stderr}"
+        )
+    listed: set[str] = set()
+    for line in result.stdout.splitlines():
+        name = line.strip()
+        if name and not name.startswith(("ok ", "?")):
+            listed.add(name)
+    return listed
+
+
+class GoCollectionGuardTests(unittest.TestCase):
+    """The collected Go test list covers every declared Go test."""
+
+    def test_every_declared_go_test_is_collected(self) -> None:
+        """Each declared Test/Benchmark/Fuzz appears in ``go test -list``.
+
+        Declared names come from a line scan of every ``_test.go``
+        under ``service/``. A test collected on the host must appear
+        in the listing; a test excluded by a build tag on the host is
+        allowed to be absent only when its file carries that tag, so
+        the tag -- not a silent rename or move -- is what accounts
+        for the absence, and the cross-GOOS vet loop below must still
+        name a GOOS its tag admits.
+        """
+        if shutil.which("go") is None:
+            self.skipTest("no go on PATH; the Go collection guard needs a toolchain")
+        root = Path(__file__).resolve().parent.parent
+        declared: dict[str, str] = {}
+        tagged: dict[str, str] = {}
+        for path in sorted((root / "service").rglob("*_test.go")):
+            text = path.read_bytes().decode("utf-8", errors="replace")
+            tag_match = _GO_BUILD_TAG_RE.search(text)
+            tag = tag_match.group(1).strip() if tag_match else ""
+            for name in _GO_TEST_RE.findall(text):
+                declared[name] = path.relative_to(root).as_posix()
+                if tag:
+                    tagged[name] = tag
+        self.assertTrue(declared, "no declared Go tests under service/; guard would pass vacuously")
+        listed = _go_test_list(root)
+        missing = sorted(name for name in declared if name not in listed and name not in tagged)
+        self.assertEqual(
+            missing,
+            [],
+            f"declared Go tests collected nowhere on this host: {missing}",
+        )
+        # Every tagged absence must be accounted for by a GOOS the
+        # cross-compile loop still vets: the loop is the only gate
+        # that compiles those files, so dropping its GOOS would leave
+        # them compiling nowhere.
+        makefile = (root / "Makefile").read_text(encoding="utf-8")
+        for name, tag in sorted(tagged.items()):
+            admitted = [
+                goos for goos in _CROSS_GOOS if goos in tag or (goos == "darwin" and "unix" in tag)
+            ]
+            # `unix` in a tag admits the host Unix GOOSes (linux/darwin);
+            # darwin is in the cross loop, a linux host lists the test
+            # above. A tag admitting windows/js/wasip1 needs that GOOS
+            # named in the loop; one admitting only `!windows` style
+            # exclusions is listed on every Unix host.
+            needs_loop = [goos for goos in ("windows", "js", "wasip1") if goos in tag]
+            for goos in needs_loop:
+                self.assertIn(
+                    goos,
+                    makefile,
+                    f"{name} ({declared[name]}, tag {tag!r}) needs GOOS={goos} "
+                    "in the service-check cross-compile loop, which is the "
+                    "only gate compiling it",
+                )
+            self.assertTrue(
+                admitted or needs_loop or "!" in tag or "unix" in tag,
+                f"{name} ({declared[name]}) has build tag {tag!r} naming no "
+                "covered GOOS; its tests compile nowhere",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

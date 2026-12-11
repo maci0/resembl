@@ -1800,6 +1800,11 @@ class MakefileShellTests(unittest.TestCase):
         `go test -fuzz` exits 0 with "no fuzz tests to fuzz" for an unknown
         target, so a typo in FUZZER otherwise reads as a fuzzing pass,
         exactly the vacuous pass service-test-one already refuses for TEST.
+        A FUZZER that is not a bare ``Fuzz...`` name fails earlier, at
+        validation: it is spliced unquoted into the recipe, so a value
+        carrying whitespace or a shell metacharacter would split into a
+        second flag (e.g. ``-bench=...`` timed through the fuzz step) or
+        inject a command before any ``go test`` runs.
         """
         go = _which("go")
         make = _which("make")
@@ -1807,7 +1812,7 @@ class MakefileShellTests(unittest.TestCase):
             self.skipTest("make and go are required")
         root = _ROOT
         result = subprocess.run(
-            [make, "service-fuzz", "FUZZER=NoSuchFuzzTargetAnywhere", "FUZZ_SECONDS=1"],
+            [make, "service-fuzz", "FUZZER=FuzzNoSuchTargetAnywhere", "FUZZ_SECONDS=1"],
             cwd=root,
             capture_output=True,
             text=True,
@@ -1816,6 +1821,30 @@ class MakefileShellTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("matched no fuzz test", result.stdout + result.stderr)
+        for spliced, needle in (
+            ("FuzzHandle -bench=BenchmarkServeFind", "whitespace or a quote"),
+            ("FuzzHandle;echo-PWNED", "shell metacharacter"),
+        ):
+            result = subprocess.run(
+                [make, "service-fuzz", f"FUZZER={spliced}", "FUZZ_SECONDS=1"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(needle, result.stdout + result.stderr)
+        result = subprocess.run(
+            [make, "service-fuzz", "FUZZ_SECONDS=1;echo-PWNED"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("not a bare non-negative integer", result.stdout + result.stderr)
 
     def test_service_targets_pin_shipped_isa_levels(self) -> None:
         """Local Go gates pin v1/v8.0 like service.yml; service-bench refuses instead.
@@ -2373,6 +2402,20 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("benchmarks/nope.py", out)
         self.assertIn("benchmark.py", out)
         self.assertNotIn("can't open file", out)
+        # SCRIPT is spliced unquoted into the python line, so a value
+        # carrying a shell metacharacter would inject a command beside
+        # the timing figure instead of naming a missing script.
+        result = subprocess.run(
+            [make, "benchmarks", "SCRIPT=benchmark.py;echo-PWNED", f"SHELL={_which('sh')}"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, out)
+        self.assertIn("not a bare script name", out)
 
     def test_fuzz_names_missing_fuzzer_before_sync(self) -> None:
         """A FUZZER naming no fuzzers/<name> fails before the .venv-fuzz sync.
@@ -2398,6 +2441,28 @@ class MakefileShellTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, out)
         self.assertIn("fuzzers/nope.py", out)
         self.assertNotIn("uv-sync", out)
+        # FUZZER/FUZZ_SECONDS are spliced unquoted into the run line, so
+        # a value carrying a shell metacharacter would inject a command
+        # instead of naming a missing fuzzer.
+        for args, needle in (
+            (
+                ["FUZZER=fuzz_code_tokenize.py;echo-PWNED", "FUZZ_SECONDS=1"],
+                "not a bare fuzzer name",
+            ),
+            (["FUZZ_SECONDS=1;echo-PWNED"], "not a bare non-negative integer"),
+        ):
+            result = subprocess.run(
+                [make, "fuzz", *args, f"SHELL={_which('sh')}"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+            out = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, out)
+            self.assertIn(needle, out)
+            self.assertNotIn("uv-sync", out)
 
     @unittest.skipIf(os.name == "nt", "the empty-PATH probe is a POSIX shell run")
     def test_dist_verify_names_itself_when_uv_missing(self) -> None:
