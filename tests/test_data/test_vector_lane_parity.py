@@ -756,6 +756,13 @@ class TestCorpusHelpersUnderConcurrency(unittest.TestCase):
             try:
                 with patch.object(os, "listdir", fake_listdir):
                     thread_a.start()
+                    # Wait until A is stalled inside the listing before
+                    # probing: without this the probe races A's start --
+                    # a not-yet-scheduled A lets the probe succeed with
+                    # the listing outside the lock unproven (and A then
+                    # reads ``_TEST_DATA`` after the swap, failing the
+                    # ``a.asm`` expectation spuriously).
+                    self.assertTrue(entered.wait(timeout=10), "thread A never entered listdir")
                     # pylint: disable-next=consider-using-with
                     probed = _CORPUS_LOCK.acquire(timeout=1)  # timed probe must not block
                     if probed:
@@ -1121,13 +1128,18 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                             _WEIGHT_SUFFIXES_CACHE[weight] = suffixes
                     forms["reference"].extend(base + suffix for suffix in suffixes)
                     # Same hoist as the reference suffixes above: the
-                    # ``|1``..``|w`` bytes depend only on ``weight``.
-                    kplus_suffixes = _WEIGHT_SUFFIXES_KPLUS_CACHE.get(weight)
-                    if kplus_suffixes is None:
-                        kplus_suffixes = tuple(
-                            b"|" + str(k).encode("ascii") for k in range(1, weight + 1)
-                        )
-                        _WEIGHT_SUFFIXES_KPLUS_CACHE[weight] = kplus_suffixes
+                    # ``|1``..``|w`` bytes depend only on ``weight``, and
+                    # the check-then-act build/store runs under the same
+                    # ``_CORPUS_LOCK`` critical section as the reference
+                    # cache (without it two concurrent expansions split
+                    # the get/build/set sequence the cache comment pins).
+                    with _CORPUS_LOCK:
+                        kplus_suffixes = _WEIGHT_SUFFIXES_KPLUS_CACHE.get(weight)
+                        if kplus_suffixes is None:
+                            kplus_suffixes = tuple(
+                                b"|" + str(k).encode("ascii") for k in range(1, weight + 1)
+                            )
+                            _WEIGHT_SUFFIXES_KPLUS_CACHE[weight] = kplus_suffixes
                     forms["k_plus_one"].extend(base + suffix for suffix in kplus_suffixes)
             return forms
 
