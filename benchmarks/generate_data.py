@@ -81,7 +81,14 @@ def get_random_operand(size: int = 32, rng: random.Random | None = None) -> str:
     draws are not atomic, so two builders racing it produce files no
     seed can reproduce and, when a seed is set, files whose content
     depends on scheduling instead of on (seed, index).
+
+    *size* is a register width, strict int 8 or 32 only: any other
+    value (16, 64, ``True``, ``32.0``, ``"32"``) has no register set
+    here, and silently taking the 8-bit branch would build operands
+    at a width the caller did not ask for.
     """
+    if isinstance(size, bool) or not isinstance(size, int) or size not in (8, 32):
+        raise ValueError(f"size must be 8 or 32, got {size!r}")
     if rng is None:
         # Unseeded direct callers keep the historical module-RNG stream;
         # _generate_one always passes its per-file stream explicitly.

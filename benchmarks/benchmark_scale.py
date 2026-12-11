@@ -144,6 +144,21 @@ def db_size_mib(db_path: str) -> float:
     return os.path.getsize(db_path) / (1024 * 1024) if os.path.exists(db_path) else 0.0
 
 
+def _import_rate_files_per_second(num_files: int, elapsed: float) -> float:
+    """Return ``num_files / elapsed``, refusing a non-finite rate.
+
+    A positive finite *elapsed* can still overflow the quotient to
+    ``inf`` (``5 / 5e-324``): a subnormal elapsed is a clock that
+    cannot measure the run, so the rate refuses like the elapsed
+    guard in ``main`` -- and like the thin-client ``avg_ms`` quotient
+    below -- instead of printing ``inf files/s``.
+    """
+    rate = num_files / elapsed
+    if not _math.isfinite(rate):
+        raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s")
+    return rate
+
+
 def minhash_bytes_per_snippet(db_path: str) -> float:
     """Average stored MinHash byte size (compact format should be ~520 B).
 
@@ -267,7 +282,7 @@ def main() -> None:
     # Untimed work-count check: stored rows must equal files timed,
     # or files/s names a corpus the import never stored.
     require_imported_count(env, num_files)
-    print(f"Import took: {t:.3f}s  ({num_files / t:,.0f} files/s)")
+    print(f"Import took: {t:.3f}s  ({_import_rate_files_per_second(num_files, t):,.0f} files/s)")
     if is_sqlite:
         print(f"DB size: {db_size_mib(args.db):.2f} MiB")
         print(f"Avg MinHash bytes/snippet: {minhash_bytes_per_snippet(args.db):.1f}")

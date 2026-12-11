@@ -3140,6 +3140,26 @@ class TestBenchmarkWorkload(BaseScalingTest):
         self.assertEqual(db_size_mib(mib_path), 1.0)
         self.assertEqual(db_size_mib(mib_path + ".missing"), 0.0)
 
+    def test_import_rate_refuses_an_overflowing_quotient(self):
+        """A denormal-tiny elapsed overflows ``num_files / t`` to inf.
+
+        The elapsed guard alone (``t > 0`` and finite) passes a
+        subnormal ``t`` such as ``5e-324``, and ``5 / 5e-324`` is
+        ``inf`` in binary floating point -- printed as ``inf files/s``
+        beside an import time the script refused to call unmeasurable.
+        The thin-client ``avg_ms`` quotient in the same script already
+        refuses a non-finite result; the import rate must refuse it
+        too rather than publish an infinite rate over a clock that
+        cannot measure the run.
+        """
+        from benchmarks.benchmark_scale import _import_rate_files_per_second
+
+        self.assertEqual(_import_rate_files_per_second(1000, 2.0), 500.0)
+        for elapsed in (5e-324, 1e-320):
+            with self.subTest(elapsed=elapsed):
+                with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
+                    _import_rate_files_per_second(5, elapsed)
+
     def test_generation_refuses_a_workload_it_did_not_create(self):
         """A foreign .asm in the data dir is timed too; refuse it up front.
 

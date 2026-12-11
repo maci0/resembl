@@ -37,11 +37,14 @@ from benchmarks.benchmark import (
     run_timed_json_command,
 )
 from benchmarks.generate_data import (
+    REGISTERS_8,
+    REGISTERS_32,
     _data_dir_lock,
     _generate_one,
     _held_dirs,
     _held_lock,
     generate_files,
+    get_random_operand,
 )
 
 _LABEL_SUFFIX_RE = re.compile(r"\.(label|end)_\d+_")
@@ -314,6 +317,41 @@ class TestGenerateFilesCountValidation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             with self.assertRaisesRegex(ValueError, "got 0"):
                 generate_files(data_dir=os.path.join(work, "data"), num_files=0, jobs=1, seed=0)
+
+    def test_operand_size_must_be_a_register_width(self):
+        """Only 8/32 are register widths; anything else is refused by name.
+
+        ``get_random_operand(size=16)`` (or 64, 0, ``True``, ``"32"``)
+        silently took the 8-bit branch -- an 8-bit register and ``byte``
+        prefix for a width the caller asked for that this generator
+        cannot build -- so a corpus built at the wrong width timed as
+        the named one. The two widths the helper actually has
+        (``REGISTERS_8``/``REGISTERS_32``) still draw from their own
+        register sets and prefixes.
+        """
+        import random as _random
+
+        for bad in (16, 64, 0, -8, True, 32.0, "32"):
+            with self.subTest(size=bad):
+                with self.assertRaisesRegex(ValueError, "size must be 8 or 32"):
+                    get_random_operand(
+                        size=bad,  # ty: ignore[invalid-argument-type]
+                        rng=_random.Random(1),
+                    )
+        # The valid widths keep their register/prefix shapes: seeded
+        # draws that land on a register resp. a memory operand.
+        for size, registers, prefix in ((8, REGISTERS_8, "byte"), (32, REGISTERS_32, "dword")):
+            seen_register = seen_memory = False
+            for seed in range(200):
+                operand = get_random_operand(size=size, rng=_random.Random(seed))
+                if operand in registers:
+                    seen_register = True
+                elif operand.startswith(prefix + " ["):
+                    seen_memory = True
+                if seen_register and seen_memory:
+                    break
+            self.assertTrue(seen_register, f"size={size} never drew its registers")
+            self.assertTrue(seen_memory, f"size={size} never drew a {prefix} memory operand")
 
 
 class TestGenerateFilesPooledParity(unittest.TestCase):
