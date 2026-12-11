@@ -9,22 +9,70 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/maci0/resembl/service/internal/buildinfo"
 )
 
-func benchSvc(b *testing.B) *Service {
+// benchEngine counts Find calls so a bench can prove, after its timed
+// loop, that every iteration reached the engine: a handler change that
+// answered 200 without dispatching would otherwise time a shorter path
+// and read as a speed-up. One atomic add per call is the measurement's
+// planted-fault proof, charged inside the loop like the stub it replaces.
+type benchEngine struct{ calls atomic.Int64 }
+
+func (e *benchEngine) Find(_ context.Context, _ json.RawMessage) (json.RawMessage, error) {
+	e.calls.Add(1)
+	return json.RawMessage(`{"matches":[]}`), nil
+}
+
+func benchSvc(b *testing.B) (*Service, *benchEngine) {
 	b.Helper()
-	s, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 8, time.Second)
+	// Pin the environment branches the handler reads. newRequestID
+	// draws from a seeded RNG when RESEMBL_SEED is set and from
+	// crypto/rand otherwise, and New pins Service.now when
+	// RESEMBL_NOW is set: an inherited pin from the shell running
+	// `go test -bench` would time a different branch under the same
+	// bench name, so two figures would compare different work.
+	// Clearing them (restored after the bench) times the production
+	// defaults every run, whichever shell launched it.
+	if v, present := os.LookupEnv("RESEMBL_SEED"); present && strings.TrimSpace(v) != "" {
+		b.Logf("RESEMBL_SEED inherited; clearing for benchSvc benches (restored after); timed branch is unseeded")
+	}
+	b.Setenv("RESEMBL_SEED", "")
+	b.Setenv("RESEMBL_NOW", "")
+	benchMode(b)
+	eng := &benchEngine{}
+	s, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), eng, "index", 8, time.Second)
 	if err != nil {
 		b.Fatal(err)
 	}
 	if err = s.SetCustody(testCustody{}); err != nil {
 		b.Fatal(err)
 	}
-	return s
+	return s, eng
+}
+
+// benchMode names the build mode and the environment branches a figure
+// was timed in. buildinfo.String carries the shipped-mode verdict (and
+// "timings are not comparable" for a race/-cover/unoptimized or
+// widened-ISA build), which `go test -bench` otherwise drops: a -race
+// binary reports BenchmarkServeFind under the same name at several
+// times the ns/op, indistinguishable from a shipped-mode regression.
+func benchMode(b *testing.B) {
+	b.Helper()
+	seedBranch := "unseeded (RESEMBL_SEED unset/empty)"
+	if strings.TrimSpace(os.Getenv("RESEMBL_SEED")) != "" {
+		seedBranch = "seeded (RESEMBL_SEED set)"
+	}
+	nowBranch := "live clock (RESEMBL_NOW unset/empty)"
+	if strings.TrimSpace(os.Getenv("RESEMBL_NOW")) != "" {
+		nowBranch = "pinned clock (RESEMBL_NOW set)"
+	}
+	b.Logf("resembl bench: service; %s; RESEMBL_SEED %s; RESEMBL_NOW %s",
+		buildinfo.String(), seedBranch, nowBranch)
 }
 
 // benchLevel names the instruction-set level this benchmark binary was
@@ -55,30 +103,40 @@ func benchLevel() string {
 	return level + "=" + got + " (shipped " + level + "=" + ship + "); " + buildinfo.String()
 }
 
-func benchSvcLog(b *testing.B) *Service {
+func benchSvcLog(b *testing.B) (*Service, *benchEngine) {
 	b.Helper()
 	b.Log("bench level: " + benchLevel())
 	return benchSvc(b)
 }
 
 func BenchmarkServeFind(b *testing.B) {
-	s := benchSvcLog(b)
+	s, eng := benchSvcLog(b)
 	body := `{"query":"ret"}`
 	b.ReportAllocs()
+	var w *httptest.ResponseRecorder
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest("POST", "/v1/find", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer x")
-		w := httptest.NewRecorder()
+		w = httptest.NewRecorder()
 		s.ServeHTTP(w, req)
 		if w.Code != 200 {
 			b.Fatalf("status %d", w.Code)
 		}
 	}
+	// The timed loop must have reached the engine once per iteration
+	// and returned its result byte-for-byte: a 200 answered without a
+	// dispatch (or with a substituted body) times a different path.
+	if got := eng.calls.Load(); got != int64(b.N) {
+		b.Fatalf("engine reached %d times in %d iterations (timing a path that skips the engine)", got, b.N)
+	}
+	if body := w.Body.String(); body != `{"matches":[]}` {
+		b.Fatalf("timed response body %q, want the engine result", body)
+	}
 }
 
 func BenchmarkServeHealthz(b *testing.B) {
-	s := benchSvcLog(b)
+	s, eng := benchSvcLog(b)
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest("GET", "/healthz", nil)
@@ -88,10 +146,13 @@ func BenchmarkServeHealthz(b *testing.B) {
 			b.Fatalf("status %d, want 204 (timing a refusal, not healthz)", w.Code)
 		}
 	}
+	if got := eng.calls.Load(); got != 0 {
+		b.Fatalf("healthz dispatched to the engine %d times (timing find, not healthz)", got)
+	}
 }
 
 func BenchmarkServeUnknownPath(b *testing.B) {
-	s := benchSvcLog(b)
+	s, eng := benchSvcLog(b)
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		req, _ := http.NewRequest("GET", "http://x/nope", nil)
@@ -102,13 +163,16 @@ func BenchmarkServeUnknownPath(b *testing.B) {
 			b.Fatalf("status %d, want 404 (timing a wrong path, not the unknown-path echo)", w.Code)
 		}
 	}
+	if got := eng.calls.Load(); got != 0 {
+		b.Fatalf("unknown path dispatched to the engine %d times (timing find, not the echo)", got)
+	}
 }
 
 // benchSink keeps a benchmarked return value observable so the compiler
 // cannot delete the call as dead code. Go has no black_box; a
-// package-level sink the loop writes (and a final read keeps) is the
-// idiom testing.B sinks use. A bench that decides nothing must still
-// not time an empty path.
+// package-level sink the loop writes (and a post-loop check reads) is
+// the idiom testing.B sinks use. A bench that decides nothing must
+// still not time an empty path.
 var benchSink string
 
 func BenchmarkNewRequestIDUnseeded(b *testing.B) {
@@ -122,23 +186,31 @@ func BenchmarkNewRequestIDUnseeded(b *testing.B) {
 		b.Logf("RESEMBL_SEED inherited; unsetting for the unseeded bench (restored after)")
 	}
 	b.Setenv("RESEMBL_SEED", "")
+	benchMode(b)
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		benchSink = newRequestID()
+	}
+	if benchSink == "" {
+		b.Fatal("newRequestID returned empty in every iteration (timing no draw)")
 	}
 }
 
 func BenchmarkNewRequestIDSeeded(b *testing.B) {
 	b.Log("bench level: " + benchLevel())
 	b.Setenv("RESEMBL_SEED", "42")
+	benchMode(b)
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		benchSink = newRequestID()
 	}
+	if benchSink == "" {
+		b.Fatal("seeded newRequestID returned empty in every iteration (timing no draw)")
+	}
 }
 
 func BenchmarkMetricsRender(b *testing.B) {
-	s := benchSvcLog(b)
+	s, _ := benchSvcLog(b)
 	for i := 0; i < 1000; i++ {
 		s.metrics.record("/v1/find", 200, 0.001)
 	}
@@ -146,10 +218,13 @@ func BenchmarkMetricsRender(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		benchSink = s.metrics.render()
 	}
+	if !strings.Contains(benchSink, "resembl_service_up 1\n") {
+		b.Fatalf("metrics render returned no exposition (timing an empty render): %q", benchSink)
+	}
 }
 
 func BenchmarkMetricsRecord(b *testing.B) {
-	s := benchSvcLog(b)
+	s, _ := benchSvcLog(b)
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		s.metrics.record("/v1/find", 200, 0.001)
@@ -162,8 +237,11 @@ func BenchmarkMetricsRecord(b *testing.B) {
 // concurrent dispatches would serialize (or collide) server-side anyway.
 func BenchmarkFindPinnedSingle(b *testing.B) {
 	b.Log("bench level: " + benchLevel())
+	benchMode(b)
 	index, artifact, generation := strings.Repeat("a", 64), strings.Repeat("b", 64), "gen"
+	var hits atomic.Int64
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"index_sha256": index, "artifact_sha256": artifact, "generation": generation, "result": map[string]any{"matches": []any{}}})
 	}))
@@ -188,5 +266,14 @@ func BenchmarkFindPinnedSingle(b *testing.B) {
 			b.Fatal(err)
 		}
 		benchSink = string(raw)
+	}
+	// Warm-up plus one dispatch per timed iteration, each returning the
+	// backend's result: fewer hits (or a substituted result) times a
+	// path that never reached the backend.
+	if got, want := hits.Load(), int64(b.N)+1; got != want {
+		b.Fatalf("backend reached %d times, want %d (warm-up + %d iterations)", got, want, b.N)
+	}
+	if benchSink != `{"matches":[]}` {
+		b.Fatalf("timed result %q, want the backend result", benchSink)
 	}
 }

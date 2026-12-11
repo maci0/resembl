@@ -771,17 +771,20 @@ class TestDBMerge(BaseDBTest):
         # Seed the local database with 120 snippets (one batched insert).
         from resembl.core import snippet_add_batch, snippet_prepare
 
-        snippet_add_batch(
-            self.session,
-            [
-                p
-                for p in (
-                    snippet_prepare(f"s{i}", f"PUSH EBP\nMOV EAX, {i}\nPOP EBP\nRET", 3)
-                    for i in range(120)
-                )
-                if p
-            ],
-        )
+        prepared = [
+            p
+            for p in (
+                snippet_prepare(f"s{i}", f"PUSH EBP\nMOV EAX, {i}\nPOP EBP\nRET", 3)
+                for i in range(120)
+            )
+            if p
+        ]
+        # The SELECT bound below is meaningless if seeding dropped rows
+        # (snippet_prepare filters empties): prove all 120 overlaps exist
+        # before counting merge SELECTs, or a short seed passes by timing
+        # less work (§4 never-reached-work).
+        self.assertEqual(len(prepared), 120)
+        snippet_add_batch(self.session, prepared)
 
         # Source: the same 120 codes under new names (forces merges) + 10 new.
         source_snippets = [
