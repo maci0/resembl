@@ -296,13 +296,15 @@ class TestConfig(unittest.TestCase):
             with patch.dict(os.environ, {"RESEMBL_CONFIG_DIR": temp_dir}):
                 barrier = threading.Barrier(writers)
                 failures: list[Exception] = []
+                failures_lock = threading.Lock()
 
                 def writer(i: int) -> None:
                     try:
                         barrier.wait(timeout=10)
                         update_config("top_n", 10 + i)
                     except Exception as exc:  # pragma: no cover - surfaced below
-                        failures.append(exc)
+                        with failures_lock:
+                            failures.append(exc)
 
                 threads = [threading.Thread(target=writer, args=(i,)) for i in range(writers)]
                 for thread in threads:
@@ -430,13 +432,16 @@ class TestConfig(unittest.TestCase):
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX)
                     outcome: list[str] = []
+                    outcome_lock = threading.Lock()
 
                     def attempt() -> None:
                         try:
                             with _config_file_lock():
-                                outcome.append("acquired")
+                                with outcome_lock:
+                                    outcome.append("acquired")
                         except TimeoutError:
-                            outcome.append("timeout")
+                            with outcome_lock:
+                                outcome.append("timeout")
 
                     worker = threading.Thread(target=attempt, daemon=True)
                     worker.start()

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -15,12 +16,12 @@ import (
 // so the bound on the early-answer drain is pinned instead of assumed.
 type countingBody struct {
 	r io.Reader
-	n *int64
+	n *atomic.Int64
 }
 
 func (c *countingBody) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
-	*c.n += int64(n)
+	c.n.Add(int64(n))
 	return n, err
 }
 func (c *countingBody) Close() error { return nil }
@@ -41,7 +42,7 @@ func TestEarlyAnswerDrainIsBounded(t *testing.T) {
 	// 2 MiB body: above the 1 MiB drain bound, below the 8 MiB cap, so only
 	// the drain bound decides how much is consumed.
 	payload := strings.Repeat("x", 2<<20)
-	var drained int64
+	var drained atomic.Int64
 	req := httptest.NewRequest("POST", "/nope", nil)
 	req.Body = &countingBody{r: strings.NewReader(payload), n: &drained}
 	w := httptest.NewRecorder()
@@ -49,10 +50,10 @@ func TestEarlyAnswerDrainIsBounded(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("status %d, want 404", w.Code)
 	}
-	if drained > 1<<20 {
-		t.Fatalf("cleanup drain consumed %d bytes, want <= %d (1 MiB)", drained, 1<<20)
+	if got := drained.Load(); got > 1<<20 {
+		t.Fatalf("cleanup drain consumed %d bytes, want <= %d (1 MiB)", got, 1<<20)
 	}
-	if drained == 0 {
+	if drained.Load() == 0 {
 		t.Fatal("cleanup drain consumed nothing; small bodies should still be drained for reuse")
 	}
 }

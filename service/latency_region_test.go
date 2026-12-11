@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -56,7 +57,7 @@ func (c *stepClock) ticks() int64 {
 type slowDrainBody struct {
 	r       io.Reader
 	clock   *stepClock
-	drained *int64
+	drained *atomic.Int64
 }
 
 func (b *slowDrainBody) Read(p []byte) (int, error) {
@@ -66,7 +67,7 @@ func (b *slowDrainBody) Read(p []byte) (int, error) {
 	}
 	n, err := b.r.Read(p)
 	if b.drained != nil {
-		*b.drained += int64(n)
+		b.drained.Add(int64(n))
 	}
 	return n, err
 }
@@ -95,7 +96,7 @@ func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 	s.metrics.now = clock.now // started already read the real clock at New; re-pin for the request
 	// Re-pin started so the request's started and captures share the step clock.
 	s.metrics.started = clock.now()
-	var drained int64
+	var drained atomic.Int64
 	req := httptest.NewRequest("GET", "/healthz", &slowDrainBody{r: strings.NewReader("left-unread"), clock: clock, drained: &drained})
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, req)
@@ -111,8 +112,8 @@ func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 	// every byte of the unread body consumed, and the clock advanced
 	// at least one step past the handler-return capture (started +
 	// capture = 2 ticks, plus >=1 advance per drained chunk).
-	if drained != int64(len("left-unread")) {
-		t.Fatalf("cleanup drain consumed %d bytes, want %d (work never reached the drain)", drained, len("left-unread"))
+	if got := drained.Load(); got != int64(len("left-unread")) {
+		t.Fatalf("cleanup drain consumed %d bytes, want %d (work never reached the drain)", got, len("left-unread"))
 	}
 	if clock.ticks() < 3 {
 		t.Fatalf("step clock advanced only %d ticks; drain advance never landed", clock.ticks())
@@ -167,19 +168,19 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 	m := newMetrics()
 	m.record("/v1/find", 200, 31.0)
 	m.record("/v1/find", 200, 31.0)
-	if got := m.sums[key]; got != 62.0 {
-		t.Fatalf("finite above-top sum = %v, want 62 (31+31)", got)
-	}
-	if n := m.counts[key]; n != 2 {
-		t.Fatalf("count = %d, want 2", n)
+	if got, n, _ := m.snapshot(key); got != 62.0 || n != 2 {
+		t.Fatalf("finite above-top sum/count = %v/%d, want 62/2 (31+31)", got, n)
 	}
 	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		m := newMetrics()
 		m.record("/v1/find", 200, bad)
-		if got := m.sums[key]; got != 0 {
+		if got, _, _ := m.snapshot(key); got != 0 {
 			t.Fatalf("non-finite sample contributed %v to sum, want 0", got)
 		}
-		if m.buckets[[3]interface{}{"/v1/find", "2xx", 0}] != 0 {
+		m.mu.Lock()
+		firstBucket := m.buckets[[3]interface{}{"/v1/find", "2xx", 0}]
+		m.mu.Unlock()
+		if firstBucket != 0 {
 			t.Fatalf("non-finite sample landed in first finite bucket")
 		}
 		out := m.render()
@@ -190,7 +191,7 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 	m = newMetrics()
 	m.record("/v1/find", 200, math.MaxFloat64)
 	m.record("/v1/find", 200, math.MaxFloat64)
-	if got := m.sums[key]; math.IsInf(got, 0) || math.IsNaN(got) {
+	if got, _, _ := m.snapshot(key); math.IsInf(got, 0) || math.IsNaN(got) {
 		t.Fatalf("finite overflow sum = %v, want finite saturation", got)
 	}
 }
