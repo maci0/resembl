@@ -391,11 +391,26 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// Serve the checked bytes through the same reader type the
 		// handler already holds (req.Body wraps bodyReader): refill
 		// it with a fresh decoder-free source over buf, so no second
-		// decode runs and the request metadata is untouched.
+		// decode runs and the request metadata is untouched. No
+		// concurrent reader exists yet (ServeHTTP has not run), but
+		// the refill takes mu so every field write stays under the
+		// same lock Read holds.
+		br.mu.Lock()
 		br.src = ""
 		br.dec = bytes.NewReader(buf.Bytes())
 		br.n = 0
 		br.err = nil
+		br.mu.Unlock()
+	} else if req.Body != nil {
+		// Plain branch: NewRequest wrapped the event string reader
+		// directly, whose Read offset is not safe for concurrent
+		// use. Wrap the built body so joined helper goroutines
+		// reading r.Body concurrently serialize whole Reads instead
+		// of racing the offset (the encoded branch serializes
+		// inside base64BodyReader). Wrapping after NewRequest keeps
+		// the ContentLength/GetBody metadata the string reader gave
+		// the request; GetBody copies stay independent readers.
+		req.Body = &lockedReadCloser{rc: req.Body}
 	}
 	// Frame-invariant fact for the header guards, read once instead
 	// of per header: whether any Cookie entries ride alongside a
@@ -632,8 +647,13 @@ func headerToken(c byte) bool {
 // Handle drain-checks it before dispatch (a corrupt tail must be a
 // refused request, never a truncated body reaching the handler), then
 // rewinds it to a fresh decoder over the same event string so the
-// handler reads the identical bytes from the start.
+// handler reads the identical bytes from the start. mu serializes
+// concurrent Read calls: a handler fanning body reads out to joined
+// helper goroutines (as it may for response writes) otherwise races
+// dec/n/err under -race and can tear the byte count or latch a stale
+// error. Reads are serialized whole, never interleaved mid-call.
 type base64BodyReader struct {
+	mu  sync.Mutex
 	src string
 	dec io.Reader
 	n   int
@@ -641,6 +661,8 @@ type base64BodyReader struct {
 }
 
 func (r *base64BodyReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.err != nil {
 		return 0, r.err
 	}
@@ -660,10 +682,34 @@ func (r *base64BodyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// lockedReadCloser serializes Read and Close on an underlying body
+// whose reader is not safe for concurrent use (the plain-text branch's
+// string reader). One mu guards both operations so a helper goroutine
+// closing the body cannot race another goroutine's in-flight Read of
+// the delegate's offset. Bytes and errors pass through verbatim.
+type lockedReadCloser struct {
+	mu sync.Mutex
+	rc io.ReadCloser
+}
+
+func (r *lockedReadCloser) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.rc.Read(p)
+}
+
+func (r *lockedReadCloser) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.rc.Close()
+}
+
 // reset rewinds the decoder for a second pass; Handle's checked-bytes
 // path no longer calls it, but the method stays so the reader type's
 // contract is unchanged for any other caller.
 func (r *base64BodyReader) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.dec = base64.NewDecoder(base64.StdEncoding, strings.NewReader(r.src))
 	r.n = 0
 	r.err = nil

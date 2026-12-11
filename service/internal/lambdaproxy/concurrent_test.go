@@ -133,3 +133,71 @@ func TestHandleDoesNotAliasCallerCookies(t *testing.T) {
 		t.Fatalf("caller cookies aliased handler header: %q", cookies)
 	}
 }
+
+// TestHandleConcurrentBodyReads pins that joined helper goroutines
+// concurrently reading r.Body cannot tear either body branch under
+// -race: the base64 reader's decoder/count/error and the plain
+// branch's string-reader offset are each serialized by a mutex, so
+// every byte lands exactly once across the readers. Before the locks
+// the detector reported races in the base64 decoder source and in
+// the plain string reader on the two branches respectively.
+func TestHandleConcurrentBodyReads(t *testing.T) {
+	const body = "hello world hello world"
+	for _, encoded := range []bool{true, false} {
+		var mu sync.Mutex
+		var got []byte
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var wg sync.WaitGroup
+			for i := 0; i < 4; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					buf := make([]byte, 7)
+					for {
+						n, err := r.Body.Read(buf)
+						if n > 0 {
+							mu.Lock()
+							got = append(got, buf[:n]...)
+							mu.Unlock()
+						}
+						if err != nil {
+							break
+						}
+					}
+				}()
+			}
+			wg.Wait()
+			w.WriteHeader(http.StatusOK)
+		})
+		e := event(http.MethodPost, "/v1/find")
+		e.Body = body
+		e.IsBase64Encoded = encoded
+		if encoded {
+			e.Body = base64.StdEncoding.EncodeToString([]byte(body))
+		}
+		out, err := Handle(context.Background(), h, e)
+		if err != nil || out.StatusCode != http.StatusOK {
+			t.Fatalf("encoded=%v: status=%d err=%v", encoded, out.StatusCode, err)
+		}
+		if len(got) != len(body) {
+			t.Fatalf("encoded=%v: read %d bytes %q, want %d (torn concurrent reads)", encoded, len(got), got, len(body))
+		}
+		sortedGot := append([]byte(nil), got...)
+		sortedWant := append([]byte(nil), body...)
+		for i := 0; i < len(sortedGot); i++ {
+			for j := i + 1; j < len(sortedGot); j++ {
+				if sortedGot[j] < sortedGot[i] {
+					sortedGot[i], sortedGot[j] = sortedGot[j], sortedGot[i]
+				}
+			}
+			for j := i + 1; j < len(sortedWant); j++ {
+				if sortedWant[j] < sortedWant[i] {
+					sortedWant[i], sortedWant[j] = sortedWant[j], sortedWant[i]
+				}
+			}
+		}
+		if string(sortedGot) != string(sortedWant) {
+			t.Fatalf("encoded=%v: bytes %q, want permutation of %q", encoded, got, body)
+		}
+	}
+}
