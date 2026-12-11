@@ -39,7 +39,9 @@ _UV_VERSION_RE = re.compile(r'UV_VERSION: "([^"]+)"')
 _UV_DIGEST_RE = re.compile(r'UV_INSTALLER_SHA256: "([0-9a-f]{64})"')
 _RUNS_ON_RE = re.compile(r"^runs-on:\s+\S+-\d")
 _MATRIX_OS_RE = re.compile(r"^(ubuntu|macos|windows)-\d+(?:\.\d+)?$")
-_MATRIX_LABEL_RE = re.compile(r"[\w-]+-\d[\w.]*")
+_RUNS_ON_LIST_RE = re.compile(r"^runs-on:\s+\[(.+)\]\s*$")
+_MATRIX_OS_LIST_RE = re.compile(r"\bos:\s*\[([^\]]*)\]")
+_MATRIX_LABEL_TOKEN_RE = re.compile(r"[^\s,\[\]]+")
 _GO_IMAGE_PIN_RE = re.compile(r"ARG GO_IMAGE=\S+@sha256:[0-9a-f]{64}")
 _PERMISSIONS_RE = re.compile(r"(?m)^permissions:\s*\n")
 _RUN_UV_SYNC_RE = re.compile(r"(?m)^\s*run: uv sync\b")
@@ -201,18 +203,70 @@ class CiImagePinTests(unittest.TestCase):
                         f"{workflow.name}: {line.strip()!r} is not digest-pinned",
                     )
                 checked += len(images)
+                # An expression value (``image: ${{ matrix.image }}``)
+                # never matches the ``\S+`` finder above (the expression
+                # contains spaces), so it was checked by nobody: the
+                # ``checked`` floor passed on the other workflows'
+                # literal images while this one's image ran unpinned.
+                # Judge every image line, expressions included, by the
+                # same pin.
+                for line in text.splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("image:") and "${{" in stripped:
+                        self.fail(
+                            f"{workflow.name}: {stripped!r} names no digest-pinned "
+                            "image (expression value checked by no pin)"
+                        )
         self.assertGreater(checked, 0, "no service images found to check")
 
     def test_runner_labels_are_version_pinned(self) -> None:
-        """No workflow may use a floating `-latest` runner label."""
+        """No workflow may use a floating `-latest` runner label.
+
+        Every label form is judged, including the ones the scalar
+        check missed: a flow list ``runs-on: [ubuntu-latest]`` reads
+        as ``runs-on: [`` to the scalar regex (a floating label that
+        passed as pinned), a block sequence's ``- ubuntu-latest``
+        items never start with ``runs-on:`` at all, and a matrix
+        ``os:`` list spanning lines after ``os: [`` held only its
+        label-shaped tokens -- ``ubuntu-latest`` has no digit, so the
+        label finder skipped it and the ``checked`` floor still
+        passed on other workflows' labels. A ``self-hosted`` label is
+        a runner, just not a version-named GitHub one: it must not
+        pass as checked either.
+        """
         checked = 0
         for workflow in _WORKFLOWS:
             text = _cached_text(workflow)
             with self.subTest(workflow=workflow.name):
-                for line in text.splitlines():
+                # Matrix os lists in every spelling: flow form on the
+                # os: line, and block form on following ``- label``
+                # lines (the ``os:`` key's block). Tokens are split on
+                # commas/brackets, never filtered to label shape, so
+                # a floating or self-hosted token is judged, not
+                # skipped for lacking a digit.
+                for body in _MATRIX_OS_LIST_RE.findall(text):
+                    for label in _MATRIX_LABEL_TOKEN_RE.findall(body):
+                        self.assertRegex(
+                            label,
+                            _MATRIX_OS_RE,
+                            f"{workflow.name}: unpinned matrix os {label!r}",
+                        )
+                        checked += 1
+                lines = text.splitlines()
+                for idx, line in enumerate(lines):
                     stripped = line.strip()
                     if stripped.startswith("runs-on:"):
                         if "${{" in stripped:
+                            continue
+                        list_match = _RUNS_ON_LIST_RE.match(stripped)
+                        if list_match is not None:
+                            for label in _MATRIX_LABEL_TOKEN_RE.findall(list_match.group(1)):
+                                self.assertRegex(
+                                    label,
+                                    _MATRIX_OS_RE,
+                                    f"{workflow.name}: unpinned runs-on label {label!r}",
+                                )
+                                checked += 1
                             continue
                         self.assertRegex(
                             stripped,
@@ -220,14 +274,24 @@ class CiImagePinTests(unittest.TestCase):
                             f"{workflow.name}: unpinned runs-on: {stripped!r}",
                         )
                         checked += 1
-                    if stripped.startswith("os: ["):
-                        for label in _MATRIX_LABEL_RE.findall(stripped):
-                            self.assertRegex(
-                                label,
-                                _MATRIX_OS_RE,
-                                f"{workflow.name}: unpinned matrix os {label!r}",
-                            )
-                            checked += 1
+                    if stripped == "os:":
+                        # Block matrix: following lines at a deeper
+                        # indent carrying ``- label`` are the labels.
+                        indent = len(line) - len(line.lstrip())
+                        for following in lines[idx + 1 :]:
+                            if not following.strip():
+                                continue
+                            if len(following) - len(following.lstrip()) <= indent:
+                                break
+                            item = following.strip()
+                            if item.startswith("- "):
+                                label = item[2:].strip().strip("'\"")
+                                self.assertRegex(
+                                    label,
+                                    _MATRIX_OS_RE,
+                                    f"{workflow.name}: unpinned matrix os {label!r}",
+                                )
+                                checked += 1
         self.assertGreater(checked, 0, "no runner labels found to check")
 
     def test_dependabot_watches_docker(self) -> None:

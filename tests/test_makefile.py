@@ -19,7 +19,9 @@ _BENCH_MODE_RE = re.compile(r"^resembl bench: python \S+; (\S+) ", re.MULTILINE)
 # Compiled once, like the patterns above: assertRegex re-parses a
 # string pattern on every call.
 _CONSTRAINTS_HASH_RE = re.compile(r"--hash=sha256:[0-9a-f]{64}")
-_BENCH_SERVE_FIND_RE = re.compile(r"BenchmarkServeFind-\d+\s+\d+\s+\d+\s+ns/op")
+_BENCH_SERVE_FIND_RE = re.compile(
+    r"^BenchmarkServeFind-[1-9]\d*\s+[1-9]\d*\s+\d+\s+ns/op", re.MULTILINE
+)
 _PASSED_SUMMARY_RE = re.compile(r"^6 passed in [0-9.]+s$")
 _DIST_PATHSPEC_RE = re.compile(r"(?m)^DIST_PATHSPEC := (.+)$")
 _DIST_ARCHIVE_RE = re.compile(r"git archive HEAD -- \$\(DIST_PATHSPEC\)")

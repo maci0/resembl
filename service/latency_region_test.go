@@ -164,7 +164,7 @@ func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 
 // TestLatencyStillRecordsHandlerWork guards the other direction: the
 // capture must not drop or zero real work. Completed finds record
-// under their class and count.
+// under their class and count, with a positive recorded sum.
 func TestLatencyStillRecordsHandlerWork(t *testing.T) {
 	s, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second)
 	if err != nil {
@@ -173,6 +173,20 @@ func TestLatencyStillRecordsHandlerWork(t *testing.T) {
 	if err := s.SetCustody(testCustody{}); err != nil {
 		t.Fatal(err)
 	}
+	// Pin a step clock so "real work recorded" is judged in the
+	// clock's own units, not wall time under load: each request must
+	// contribute exactly one step (started read to handler-return
+	// capture), so two finds sum to exactly two steps. The count
+	// alone passed a record that zeroed every elapsed (a capture
+	// reading started twice, or a record that clamped a positive
+	// elapsed to 0): the count read 2 while sum/count rendered 0.
+	// A wall-clock run cannot assert the sum: a fast machine could
+	// legitimately capture near-zero, and a loaded one would flake
+	// against any fixed bound.
+	base := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
+	clock := &stepClock{t: base, base: base, step: 5 * time.Second}
+	s.metrics.now = clock.now
+	s.metrics.started = clock.base
 	for i := 0; i < 2; i++ {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest("POST", "/v1/find", strings.NewReader(`{"query":"ret"}`)))
@@ -180,8 +194,23 @@ func TestLatencyStillRecordsHandlerWork(t *testing.T) {
 			t.Fatalf("status %d, want 200", w.Code)
 		}
 	}
-	if _, n, _ := s.metrics.snapshot([2]string{"/v1/find", "2xx"}); n != 2 {
+	sum, n, _ := s.metrics.snapshot([2]string{"/v1/find", "2xx"})
+	if n != 2 {
 		t.Fatalf("/v1/find count %d, want 2 (recorded, not dropped)", n)
+	}
+	// Exact, in step units: two requests x one step each. Negated
+	// containment doubles as the NaN guard (every comparison against
+	// NaN is false, so a poisoned sum fails here too).
+	wantSum := 2 * float64(clock.step) / float64(time.Second)
+	if !(sum == wantSum) {
+		t.Fatalf("/v1/find sum %vs, want exactly %vs (2 requests x one step: work was recorded, not zeroed)", sum, 2*clock.step)
+	}
+	// One started read and one capture read per request, and no
+	// further reads in the record path: 4 ticks. An extra read here
+	// is another elapsed read whose value could silently replace
+	// the capture's.
+	if got := clock.ticks(); got != 4 {
+		t.Fatalf("step clock advanced %d ticks, want exactly 4 (started + capture per request); record path read the clock again", got)
 	}
 }
 
