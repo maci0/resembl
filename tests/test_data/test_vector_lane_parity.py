@@ -2624,7 +2624,8 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             len(blobs),
             "picked corpus blobs are not distinct; average-similarity check would be vacuous",
         )
-        # Lane format precompiled once: rebuilding ``Struct(f">{num_perm}I")``
+        # Lane format precompiled once for this width (as at the other
+        # lane-unpack sites): rebuilding ``Struct(f">{num_perm}I")``
         # per blob re-parsed the same format string for every blob.
         lane_struct = Struct(f">{num_perm}I")
         lanes = [lane_struct.unpack_from(blob, 8) for blob in blobs]
