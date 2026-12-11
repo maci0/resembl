@@ -89,6 +89,13 @@ project follows [Semantic Versioning](https://semver.org/).
   shipped-mode verdict now names a `CGO_ENABLED=1` build. A comparable-looking
   `ns/op` from those builds previously passed `make service-bench` (or
   `service-test-one` for `--bench`) as shipped.
+- The collection guard now covers nested suites (`tests/test_data/…`) and
+  the `benchmarks/` tests, not only top-level `tests/test_*.py`, so a
+  collected-nowhere file there fails the gate instead of rotting green.
+  The pytest-benchmark mode line now names the interpreter flags
+  (`optimize`/`dev_mode`/`debug`/GIL) beside every figure and survives a
+  reshaped numpy runtime dict, mirroring the bulk benchmark scripts.
+  Build only.
 - `make check` now also names a skipped DuckDB suite. The trap printed
   the PG/MySQL, Go-half and benchmark notes but not the DuckDB
   integration tests, which skip the same way when the `duckdb` extra is

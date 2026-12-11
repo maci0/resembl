@@ -1,8 +1,10 @@
 """Every declared test is collected by the shipped pytest run.
 
-A file named ``tests/test_*.py`` that pytest never collects runs nowhere:
-it can rot green while asserting nothing. This guard runs the real
-collection (``pytest --collect-only``) and requires each such file with a
+A file named ``test_*.py`` under ``tests/`` (including nested corpus
+suites such as ``tests/test_data/``) or ``benchmarks/`` that pytest
+never collects runs nowhere: it can rot green while asserting
+nothing. This guard runs the real collection
+(``pytest --collect-only``) and requires each such file with a
 declared test to contribute at least one nodeid, and the file's nodeid
 count to be at least its declared ``def test_`` count. The count check
 refuses a run that reaches only some of a file's cases (a test class
@@ -26,19 +28,26 @@ class CollectionGuardTests(unittest.TestCase):
     """The collected-test list covers every declared test file."""
 
     def test_every_test_file_is_collected(self) -> None:
-        """Each tests/test_*.py with a declared test appears in --collect-only.
+        """Each test_*.py with a declared test appears in --collect-only.
 
         Declared counts ``def test_`` definitions by AST-free line scan;
         collected counts nodeids naming the file. Parametrized cases
         expand counts above definitions, never below, so fewer nodeids
         than definitions means declared cases never reached collection.
+        The scan recurses under ``tests/`` (a nested suite such as
+        ``tests/test_data/test_vector_lane_parity.py`` is collected by
+        the shipped run and must not rot unseen) and covers
+        ``benchmarks/test_*.py``, which the shipped run collects too.
         """
         root = Path(__file__).resolve().parent.parent
         declared: dict[str, int] = {}
-        for p in (root / "tests").glob("test_*.py"):
-            count = len(_TEST_DEF_RE.findall(p.read_text(encoding="utf-8")))
-            if count:
-                declared[f"tests/{p.name}"] = count
+        for base in (root / "tests", root / "benchmarks"):
+            for p in sorted(base.rglob("test_*.py")):
+                if "__pycache__" in p.parts:
+                    continue
+                count = len(_TEST_DEF_RE.findall(p.read_text(encoding="utf-8")))
+                if count:
+                    declared[p.relative_to(root).as_posix()] = count
         self.assertTrue(declared, "no declared tests under tests/; guard would pass vacuously")
         result = subprocess.run(
             [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
@@ -57,7 +66,7 @@ class CollectionGuardTests(unittest.TestCase):
         collected_files: dict[str, int] = {}
         for line in result.stdout.splitlines():
             stripped = line.strip()
-            if "::" in stripped and stripped.startswith("tests/"):
+            if "::" in stripped and stripped.startswith(("tests/", "benchmarks/")):
                 node_file = stripped.split("::")[0].strip()
                 collected_files[node_file] = collected_files.get(node_file, 0) + 1
         missing = sorted(set(declared) - set(collected_files))

@@ -123,7 +123,10 @@ def _numpy_simd_extensions() -> str:
     ``NPY_DISABLE_CPU_FEATURES``, where ``__cpu_features__`` keeps
     reporting the host but dispatched loops ran at the baseline, so a
     figure saved there would read as wide-lane timing it never took.
-    Import failure names itself.
+    Import failure names itself, and a reshaped dict (``__cpu_features__``
+    a ``None``, a list, ...) degrades to that same named fallback
+    instead of crashing ``_benchmark_mode`` and losing the mode line
+    every figure rides on.
     """
     try:
         # Private numpy runtime dicts (no public stub); the fallback
@@ -133,13 +136,19 @@ def _numpy_simd_extensions() -> str:
             __cpu_dispatch__,
             __cpu_features__,
         )
-    except (
-        Exception
-    ):  # pylint: disable=broad-exception-caught  # numpy may be absent or reshaped; name it, never crash
+    except Exception:  # pylint: disable=broad-exception-caught
+        # Numpy may be absent or reshape these runtime dicts; name it,
+        # never crash ``_benchmark_mode``.
         return "unavailable (numpy import failed)"
-    dispatched = [f for f in __cpu_dispatch__ if __cpu_features__.get(f)]
-    named = [*__cpu_baseline__, *dispatched]
-    return "+".join(named) if named else "none"
+    try:
+        dispatched = [f for f in __cpu_dispatch__ if __cpu_features__.get(f)]
+        named = [*__cpu_baseline__, *dispatched]
+        return "+".join(named) if named else "none"
+    except Exception:  # pylint: disable=broad-exception-caught
+        # A reshaped runtime dict must name itself like an import
+        # failure, instead of crashing ``_benchmark_mode`` and losing
+        # the mode line every figure rides on.
+        return "unavailable (numpy import failed)"
 
 
 def _benchmark_mode(benchmark) -> str:
@@ -154,11 +163,22 @@ def _benchmark_mode(benchmark) -> str:
     The corpus fingerprint rides along so a saved figure names the input
     files it timed; a figure whose fingerprint differs timed different
     work and is not comparable.
+
+    The interpreter flags ride along too (``optimize``/``dev_mode``/
+    ``debug``/GIL), mirroring ``benchmarks.benchmark.benchmark_mode_line``:
+    a figure stored under ``-O`` or a debug build is not comparable
+    with a plain-interpreter figure, and the mode string must not
+    read as one when it is the other. Naming only the version left a
+    ``-O`` figure indistinguishable from a plain one in saved stats.
     """
     mode = "benchmark-enable" if not benchmark.disabled else "benchmark-disable"
+    gil = getattr(sys, "_is_gil_enabled", None)
+    gil_part = f"; gil={'on' if gil() else 'off'}" if callable(gil) else ""
     benchmark.extra_info["build_mode"] = (
         f"python {sys.version.split()[0]}; {mode} (no optimized/unoptimized split: "
         "interpreted code, no compile flag); "
+        f"optimize={sys.flags.optimize}; dev_mode={sys.flags.dev_mode}; "
+        f"debug={sys.flags.debug}{gil_part}; "
         f"arch {platform.machine()}; numpy SIMD runtime "
         f"{_numpy_simd_extensions()}; shipped ISA level undeclared "
         "(no -march/target flag in tree; numpy wheel dispatch is runtime)"
