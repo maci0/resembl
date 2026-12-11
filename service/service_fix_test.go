@@ -563,7 +563,7 @@ func TestCustodyConcurrentDoubleRelease(t *testing.T) {
 	_ = again()
 }
 
-// TestHintTargetsPinsWrapBoundaries pins the exact advance/release
+// TestHintTargetsPinsWrapBoundaries pins the exact advance
 // arithmetic hintTargets hands advanceHint, including probe counts
 // k > 0 at the wrap. The integration pins above land their claims
 // at k=0 only: an advance computed as start+k (one short) passes
@@ -573,36 +573,77 @@ func TestCustodyConcurrentDoubleRelease(t *testing.T) {
 func TestHintTargetsPinsWrapBoundaries(t *testing.T) {
 	max := uint64(math.MaxUint64)
 	cases := []struct {
-		name         string
-		start, k     uint64
-		advance, rel uint64
-		ok           bool
+		name     string
+		start, k uint64
+		advance  uint64
+		ok       bool
 	}{
-		{"ordinary claim", 10, 0, 11, 10, true},
-		{"ordinary probes", 10, 3, 14, 13, true},
-		{"advance lands exactly on max", max - 2, 1, max, max - 1, true},
-		{"advance max from max-1 k0", max - 1, 0, max, max - 1, true},
-		{"wrap at max k0", max, 0, 0, max, false},
-		{"wrap past max-1 at k1", max - 1, 1, 0, max, false},
-		{"wrap past max-2 at k2", max - 2, 2, 0, max, false},
-		{"wrap at max k2", max, 2, 2, max + 2, false},
+		{"ordinary claim", 10, 0, 11, true},
+		{"ordinary probes", 10, 3, 14, true},
+		{"advance lands exactly on max", max - 2, 1, max, true},
+		{"advance max from max-1 k0", max - 1, 0, max, true},
+		{"wrap at max k0", max, 0, 0, false},
+		{"wrap past max-1 at k1", max - 1, 1, 0, false},
+		{"wrap past max-2 at k2", max - 2, 2, 0, false},
+		{"wrap at max k2", max, 2, 2, false},
 	}
 	for _, tc := range cases {
-		advance, rel, ok := hintTargets(tc.start, tc.k)
+		advance, ok := hintTargets(tc.start, tc.k)
 		if ok != tc.ok {
-			t.Fatalf("%s: hintTargets(%d, %d) ok=%v, want %v (advance/release %d/%d)", tc.name, tc.start, tc.k, ok, tc.ok, advance, rel)
+			t.Fatalf("%s: hintTargets(%d, %d) ok=%v, want %v (advance %d)", tc.name, tc.start, tc.k, ok, tc.ok, advance)
 		}
 		if !ok {
 			continue
 		}
-		// On the ok lane the targets are the exact serial values:
-		// advance one past the landed probe, release on it, and
-		// no wrap anywhere between start and advance.
-		if advance != tc.advance || rel != tc.rel {
-			t.Fatalf("%s: hintTargets(%d, %d) = (%d, %d), want (%d, %d)", tc.name, tc.start, tc.k, advance, rel, tc.advance, tc.rel)
+		// On the ok lane the target is the exact serial value:
+		// one past the landed probe, with no wrap anywhere
+		// between start and advance.
+		if advance != tc.advance {
+			t.Fatalf("%s: hintTargets(%d, %d) = %d, want %d", tc.name, tc.start, tc.k, advance, tc.advance)
 		}
-		if advance != tc.start+tc.k+1 || rel != tc.start+tc.k {
-			t.Fatalf("%s: targets (%d, %d) not start+k+1/start+k for start=%d k=%d", tc.name, advance, rel, tc.start, tc.k)
+		if advance != tc.start+tc.k+1 {
+			t.Fatalf("%s: advance %d not start+k+1 for start=%d k=%d", tc.name, advance, tc.start, tc.k)
 		}
+	}
+}
+
+// TestCustodyReleaseDoesNotAdvanceHint pins the dropped release
+// advance: with the hint already past a claim's landed probe, the
+// release closure must leave the hint untouched (the old release
+// target start+k could only no-op against a hint already at
+// start+k+1 or beyond). The freed slot is still claimed on the
+// next lap, which the wrap test above already drives.
+func TestCustodyReleaseDoesNotAdvanceHint(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewFileCustody(dir, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := c.Claim()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := c.hint.Load()
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.hint.Load(); got != before {
+		t.Fatalf("release moved hint %d -> %d, want unchanged (release target could only no-op past the claim advance)", before, got)
+	}
+	// The freed slot-00 is re-claimable: one lap from the hint
+	// (now past slot-00, at slot-01) still finds it, at slot-01
+	// first.
+	again, err := c.Claim()
+	if err != nil {
+		t.Fatalf("claim after release: %v", err)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "slot-01")); err != nil || !st.IsDir() {
+		t.Fatalf("re-claim did not occupy slot-01: %v", err)
+	}
+	if err := again(); err != nil {
+		t.Fatal(err)
 	}
 }

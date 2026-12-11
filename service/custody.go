@@ -107,22 +107,21 @@ func (f *FileCustody) advanceHint(target uint64) {
 	}
 }
 
-// hintTargets returns the advanceHint targets for a claim that
+// hintTargets returns the advanceHint target for a claim that
 // landed k probes from its start: advance (past the landed slot,
-// for the success and sync-error paths) and release (the landed
-// slot itself, for the release closure). ok is false when start+k+1
-// would wrap past MaxUint64: the claim's own Add already wrapped
-// the hint to small values, and advancing to a pre-wrap target
-// would CAS it back across the wrap (see advanceHint), so the
-// caller skips both advances and loses only this claim's spread
+// for the success and sync-error paths). ok is false when
+// start+k+1 would wrap past MaxUint64: the claim's own Add already
+// wrapped the hint to small values, and advancing to a pre-wrap
+// target would CAS it back across the wrap (see advanceHint), so
+// the caller skips the advance and loses only this claim's spread
 // hint. advance < start detects the wrap: with no wrap
 // advance=start+k+1 > start always (k+1 >= 1).
-func hintTargets(start, k uint64) (advance, release uint64, ok bool) {
+func hintTargets(start, k uint64) (advance uint64, ok bool) {
 	advance = start + k + 1
 	if advance < start {
-		return 0, 0, false
+		return 0, false
 	}
-	return advance, start + k, true
+	return advance, true
 }
 
 // syncDirFile flushes directory entries against a directory held open at construction:
@@ -200,7 +199,7 @@ func (f *FileCustody) Claim() (func() error, error) {
 			}
 			return nil, err
 		}
-		advance, releaseTarget, hintOK := hintTargets(start, k)
+		advance, hintOK := hintTargets(start, k)
 		if err := syncDirFile(dirFile, directory); err != nil {
 			// The mkdir already published the slot durably enough
 			// that a later Claim must see it as occupied (same
@@ -223,16 +222,15 @@ func (f *FileCustody) Claim() (func() error, error) {
 					return
 				}
 				releaseErr = syncDirFile(dirFile, directory)
-				// The freed slot is the only one whose occupancy
-				// just changed; advance the hint to it (never
-				// backwards -- advanceHint) so the next claim
-				// finds it within one lap instead of after a lap
-				// of exist failures. mkdir remains the authority
-				// either way; a hint behind the freed slot only
-				// costs that lap.
-				if hintOK {
-					f.advanceHint(releaseTarget)
-				}
+				// No hint advance on release: advanceHint never
+				// moves backwards, and the hint already sits
+				// past this claim's landed probe (the claim-time
+				// advance put it at start+k+1; concurrent Adds
+				// only move it further), so a release target at
+				// the landed probe start+k could only no-op.
+				// A freed slot behind the hint is still found
+				// within one lap, and mkdir remains the
+				// authority either way.
 			})
 			return releaseErr
 		}, nil

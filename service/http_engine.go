@@ -93,7 +93,11 @@ func newLocalEngine(endpoint string, timeout time.Duration) (*LocalEngine, error
 	// ASCII-only fold: "LOCALHOST" is the same name, but a Unicode spelling
 	// that folds into ASCII (long s) must not pass as the loopback name
 	// — the same rule the Python side applies to its host comparisons.
-	if !isASCII(hostname) || (hostname != "localhost" && !strings.EqualFold(hostname, "localhost")) {
+	// asciiEqualFold discharges the isASCII gate and the case fold in
+	// one scan, exactly as isASCII(hostname) && strings.EqualFold
+	// (hostname, "localhost") -- including the exact-lowercase fast
+	// path the old pair took first.
+	if !asciiEqualFold(hostname, "localhost") {
 		if ip == nil || !ip.IsLoopback() {
 			return nil, errors.New("engine must be loopback")
 		}
