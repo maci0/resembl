@@ -116,6 +116,13 @@ _PATCH_LOCK = threading.Lock()
 #: in C instead of a Python generator over every byte per input.
 _INVERT_TABLE = bytes(range(255, -1, -1))
 
+#: ``_CONTROL`` with its last byte flipped, and with every payload byte
+#: inverted: fixed candidates, built once instead of per input. The
+#: zero-match form keeps the control header verbatim (magic + count),
+#: so only the payload is translated.
+_CONTROL_FLIPPED_LAST = _CONTROL[:-1] + bytes((_CONTROL[-1] ^ 0xFF,))
+_CONTROL_ZEROED = MINHASH_MAGIC + _CONTROL[4:8] + _CONTROL[8:].translate(_INVERT_TABLE)
+
 
 def _payload(fdp: atheris.FuzzedDataProvider, length: int) -> bytes:
     """Return *length* fuzzer-chosen hash-value bytes."""
@@ -286,14 +293,12 @@ def test_one_input(data):
     # ``==``.  ``chunk_size=1`` forces a short final batch per candidate, so
     # a reshape that reads past the end or appends spare lanes fails here
     # rather than only in a >50k-candidate run the fuzzer never reaches.
-    flipped = bytearray(_CONTROL)
-    flipped[-1] ^= 0xFF
     # A zero-match candidate (every hash value flipped) guarantees a
     # nontrivial lane even when ``candidate`` is the control itself, as
     # the control-payload mode makes it: the three lanes then cover a
-    # partial, self and zero match rather than three self-scores.
-    zeroed = MINHASH_MAGIC + _CONTROL[4:8] + _CONTROL[8:].translate(_INVERT_TABLE)
-    candidates = [_CONTROL, candidate, bytes(flipped), zeroed]
+    # partial, self and zero match rather than three self-scores. The
+    # flipped/zeroed controls are fixed blobs, built once at import.
+    candidates = [_CONTROL, candidate, _CONTROL_FLIPPED_LAST, _CONTROL_ZEROED]
     expected = [minhash_jaccard(candidate, c) for c in candidates]
     expected_bits = [struct.pack(">d", value) for value in expected]
     for chunk_size in (1, 50_000):
@@ -358,10 +363,13 @@ def _check_odd_width_lanes(query_lanes: tuple[int, ...]) -> None:
     at a chunk size that leaves a short final batch.
     """
     width = 97
+    # Header and lane format are fixed for this call: build once, not per blob.
+    header = MINHASH_MAGIC + struct.pack(">I", width)
+    fmt = f">{width}I"
 
     def packed(lanes: tuple[int, ...]) -> bytes:
         """Return a packed blob carrying *lanes* at the odd width."""
-        return MINHASH_MAGIC + struct.pack(">I", width) + struct.pack(f">{width}I", *lanes)
+        return header + struct.pack(fmt, *lanes)
 
     query = packed(query_lanes)
     # Flipping the low bit always differs (including the 2**32-1 -> 2**32-2
@@ -445,10 +453,13 @@ def _check_tied_lanes(query_lanes: tuple[int, ...], candidates: list[tuple[int, 
     import numpy as np
 
     width = len(query_lanes)
+    # Header and lane format are fixed for this call: build once, not per blob.
+    header = MINHASH_MAGIC + struct.pack(">I", width)
+    fmt = f">{width}I"
 
     def packed(lanes: tuple[int, ...]) -> bytes:
         """Return a packed blob carrying *lanes* at the odd width."""
-        return MINHASH_MAGIC + struct.pack(">I", width) + struct.pack(f">{width}I", *lanes)
+        return header + struct.pack(fmt, *lanes)
 
     query = packed(query_lanes)
     blobs = [packed(candidate) for candidate in candidates]

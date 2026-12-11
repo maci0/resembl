@@ -164,10 +164,10 @@ def _check_normalized_find(codes: list[str]) -> None:
         # exact-text row -- whose 1.0 lane the asserts below require --
         # whenever its checksum sorts there, including when two fuzzed
         # codes normalize to one fingerprint (dedup keeps one row).
-        # Exclude the query key, looked up by its prepared checksum so
+        # Exclude the query key, taken from its prepared checksum so
         # a normalized stored code still matches, then take the same
         # offsets, clamped to the list end at the minimum row count.
-        query_key = snippet_prepare("norm_0", query, 3, 128)[0]
+        query_key = prepared[0][0]
         droppable = [key for key in candidates if key != query_key]
         corrupt_key = droppable[min(2, len(droppable) - 1)]
         stale_key = droppable[min(6, len(droppable) - 1)]
@@ -195,6 +195,8 @@ def _check_normalized_find(codes: list[str]) -> None:
         assert (
             len({expected_by_key[key] for key in expected_keys}) >= 5
         ), "expected lanes collapsed below 5 distinct counts; bit parity would be weak"
+        # ``expected`` is loop-invariant: pack its bits once, not per chunk size.
+        expected_bits = _float_bits(expected)
         original: int = _core_module._FIND_CANDIDATE_CHUNK  # pylint: disable=protected-access
         try:
             for chunk_size in (1, 5, original):
@@ -205,7 +207,7 @@ def _check_normalized_find(codes: list[str]) -> None:
                     f"reordered or leaked a corrupt/stale/vanished candidate "
                     f"({len(keys)} kept, {len(expected_keys)} expected)"
                 )
-                assert _float_bits(jaccards) == _float_bits(expected), (
+                assert _float_bits(jaccards) == expected_bits, (
                     f"chunk_size={chunk_size}: normalized jaccard lanes diverged "
                     f"from scalar bits: {jaccards} vs {expected}"
                 )
@@ -246,6 +248,8 @@ def _check_raw_find(codes: list[str]) -> None:
             0.0 < value < 1.0 for value in expected
         ), "no interior expected lane; raw parity would be vacuous"
         assert 1.0 in expected, "exact-text lane missing; raw parity would be vacuous"
+        # ``expected`` is loop-invariant: pack its bits once, not per chunk size.
+        expected_bits = _float_bits(expected)
         original: int = _core_module._FIND_RAW_CANDIDATE_CHUNK  # pylint: disable=protected-access
         try:
             for chunk_size in (1, 3, original):
@@ -258,8 +262,8 @@ def _check_raw_find(codes: list[str]) -> None:
                     f"chunk_size={chunk_size}: raw keys dropped/duplicated/reordered "
                     f"({len(keys)} of {len(candidates)} kept)"
                 )
-                assert _float_bits(jaccards) == _float_bits(
-                    expected
+                assert (
+                    _float_bits(jaccards) == expected_bits
                 ), f"chunk_size={chunk_size}: raw jaccard lanes diverged from scalar bits"
             _core_module._FIND_RAW_CANDIDATE_CHUNK = 3  # pylint: disable=protected-access
             keys, jaccards = _find_candidate_raw_jaccards(session, candidates, query, 1.0, 3, 128)
