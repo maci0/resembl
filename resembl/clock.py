@@ -126,6 +126,24 @@ def monotonic_now() -> float:
     return time.monotonic()
 
 
+def clock_pinned() -> bool:
+    """Return whether durations are pinned to 0.0 by ``CLOCK_ENV_VAR``.
+
+    True exactly when :func:`monotonic_now` returns the constant 0.0
+    (a set, non-blank, parseable pin).  An unparseable pin raises here
+    just as it does on every read path, so naming the pin in a health
+    or metrics answer never silently passes over a typo.  Figures read
+    under a pin decide nothing and must be labelled as pinned wherever
+    they are printed beside a verdict.
+    """
+    override = os.environ.get(CLOCK_ENV_VAR)
+    if override is None or not override.strip():
+        return False
+    if parse_instant(override) is None:
+        raise ValueError(f"{CLOCK_ENV_VAR}={override!r} is not an ISO 8601 instant")
+    return True
+
+
 def _retry_sleep(delay: float) -> None:
     """Sleep *delay* seconds unless the clock is pinned.
 
@@ -150,10 +168,16 @@ def avg_time_per_item(time_elapsed: float, item_count: int) -> float:
     """Return the exact per-item seconds for *item_count* processed items.
 
     *time_elapsed* is in seconds; *item_count* is a 1-based count, so 0
-    (nothing processed) yields 0.0 rather than dividing by zero.
-    A negative count is a caller bug and also yields 0.0; a non-finite
-    elapsed time is rejected rather than propagated, since NaN/Inf in the
-    elapsed reading would silently poison every downstream total.
+    (nothing processed) yields 0.0 rather than dividing by zero: there is
+    no per-item verdict to report, and callers that print the average must
+    suppress it when the count is 0 (as the CLI import table does).
+    A negative count is a caller bug and also yields 0.0; a non-finite or
+    negative elapsed time is rejected to 0.0 rather than propagated, since
+    NaN/Inf in the elapsed reading would silently poison every downstream
+    total, and a negative reading (a clock step backwards, or a pinned
+    clock's difference gone wrong) must never read as a negative per-item
+    cost.  The 0.0 here decides nothing by itself: it is the division
+    guard, not a measurement.
     """
     if item_count <= 0:
         return 0.0
@@ -163,7 +187,7 @@ def avg_time_per_item(time_elapsed: float, item_count: int) -> float:
         # A huge int elapsed overflows the float conversion inside
         # ``math.isfinite``; treat it like the other unusable readings.
         return 0.0
-    if not finite:
+    if not finite or time_elapsed < 0:
         return 0.0
     return float(time_elapsed) / item_count
 

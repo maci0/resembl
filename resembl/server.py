@@ -42,6 +42,7 @@ from sqlalchemy.engine import Engine
 from sqlmodel import Session, col
 
 from .cache import lsh_index_build
+from .clock import clock_pinned as _clock_pinned_here
 from .clock import monotonic_now
 from .config import ResemblConfig
 from .core import (
@@ -1272,6 +1273,7 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
         self._cache_misses = 0
         self._query_errors: dict[str, int] = {}
         self._handler_rejected = 0
+        self._latency_unknown = 0
         self._started = monotonic_now()
 
     def record_handler_rejected(self) -> None:
@@ -1288,25 +1290,36 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
         """Seconds this process has been serving."""
         return monotonic_now() - self._started
 
-    def record_request(self, path: str, status: int, seconds: float) -> None:
+    def record_request(self, path: str, status: int, seconds: float | None) -> None:
         """Record one answered request under *path* with *status*.
 
-        A non-finite or negative *seconds* (a NaN clock reading would
-        poison the running sum for every later scrape, rendering
-        ``nan`` into the Prometheus exposition) is clamped to 0.0 for
-        the sum and buckets; the request itself still counts.
+        *seconds* is ``None`` when no latency clock started for this
+        answer (the request line failed to parse before
+        :meth:`_FindHandler.parse_request` could stamp it), and a
+        non-finite or negative value is likewise unmeasurable: both count
+        the request but enter no histogram bucket, sum, or duration
+        count, so an unstarted clock never reads as a 0.0 s instant
+        success and a poisoned reading never renders ``nan``/``inf`` or a
+        negative sum as a latency verdict.  The separate
+        ``resembl_server_request_latency_unknown_total`` counter names
+        how many answers carried no usable duration.
         """
-        try:
-            _usable = math.isfinite(seconds)
-        except OverflowError:
-            _usable = False
-        if not _usable or seconds < 0:
-            seconds = 0.0
         label = _metric_path_label(path)
         status_label = str(status)
+        # ``isfinite`` raises OverflowError on an int too large to convert
+        # to float; such a reading is unusable, not a crash in ``send_response``.
+        try:
+            _finite = seconds is not None and math.isfinite(seconds)
+        except OverflowError:
+            _finite = False
+        usable = _finite and cast("float", seconds) >= 0
         with self._lock:
             key = (label, status_label)
             self._requests[key] = self._requests.get(key, 0) + 1
+            if not usable:
+                self._latency_unknown += 1
+                return
+            assert seconds is not None  # narrowed by ``usable``
             self._sum[label] = self._sum.get(label, 0.0) + seconds
             self._count[label] = self._count.get(label, 0) + 1
             for bound in _LATENCY_BUCKETS:
@@ -1348,6 +1361,7 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
             cache_misses = self._cache_misses
             query_errors = sorted(self._query_errors.items())
             handler_rejected = self._handler_rejected
+            latency_unknown = self._latency_unknown
         lines = [
             "# HELP resembl_server_up 1 while this process is answering requests.",
             "# TYPE resembl_server_up gauge",
@@ -1418,6 +1432,13 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
             ),
             "# TYPE resembl_server_handler_rejected_total counter",
             f"resembl_server_handler_rejected_total {handler_rejected}",
+            (
+                "# HELP resembl_server_request_latency_unknown_total Answers with no "
+                "usable latency reading (clock never started, or non-finite/negative); "
+                "counted in requests_total but in no duration bucket, sum, or count."
+            ),
+            "# TYPE resembl_server_request_latency_unknown_total counter",
+            f"resembl_server_request_latency_unknown_total {latency_unknown}",
         ]
         return "\n".join(lines) + "\n"
 
@@ -1597,10 +1618,19 @@ class _FindHandler(BaseHTTPRequestHandler):
     #: made outside a request (a connection that never parsed one) readable.
     _request_start: float | None = None
 
-    def request_seconds(self) -> float:
-        """Seconds since this request started, or 0.0 outside one."""
+    def request_seconds(self) -> float | None:
+        """Seconds since this request started, or ``None`` outside one.
+
+        ``None`` (no clock started — the request line failed to parse
+        before :meth:`parse_request` stamps it) is deliberately not
+        0.0: a 0.0 would enter the latency histogram as an instant
+        success and read identically to a genuine sub-microsecond
+        request or a pinned-clock reading.  Callers that only log pass
+        it through as unknown; :meth:`_ServerMetrics.record_request`
+        counts such answers outside every duration bucket.
+        """
         if self._request_start is None:
-            return 0.0
+            return None
         return monotonic_now() - self._request_start
 
     server_version = "Resembl"
@@ -1970,14 +2000,16 @@ class _FindHandler(BaseHTTPRequestHandler):
         from sqlmodel import select
 
         if self.engine is None:
-            self._respond(
-                200,
-                {
-                    "status": "ok",
-                    "mode": "stateless",
-                    "uptime_seconds": round(_METRICS.uptime_seconds(), 3),
-                },
-            )
+            payload: dict[str, Any] = {
+                "status": "ok",
+                "mode": "stateless",
+                "uptime_seconds": round(_METRICS.uptime_seconds(), 3),
+            }
+            if _clock_pinned_here():
+                # Pinned clock: every duration reads 0.0 and decides
+                # nothing; name it beside the figure (see benchmark.py).
+                payload["clock"] = "pinned (durations read 0.0)"
+            self._respond(200, payload)
             return
         started = monotonic_now()
         try:
@@ -2000,16 +2032,16 @@ class _FindHandler(BaseHTTPRequestHandler):
                 },
             )
             return
-        self._respond(
-            200,
-            {
-                "status": "ok",
-                "mode": "database",
-                "database": "ok",
-                "uptime_seconds": round(_METRICS.uptime_seconds(), 3),
-                "latency_ms": round((monotonic_now() - started) * 1000, 3),
-            },
-        )
+        health_payload: dict[str, Any] = {
+            "status": "ok",
+            "mode": "database",
+            "database": "ok",
+            "uptime_seconds": round(_METRICS.uptime_seconds(), 3),
+            "latency_ms": round((monotonic_now() - started) * 1000, 3),
+        }
+        if _clock_pinned_here():
+            health_payload["clock"] = "pinned (durations read 0.0)"
+        self._respond(200, health_payload)
 
     def _handle_metrics(self) -> None:
         """Answer the counters in the Prometheus text exposition format."""
@@ -2386,6 +2418,12 @@ class _FindHandler(BaseHTTPRequestHandler):
         seconds = self.request_seconds()
         peer = self.client_address[0]
         record = f"{self.command} {self.path} {self.request_version}".translate(_LOG_CONTROL_CHARS)
+        if seconds is None:
+            # No clock started (unparseable request line): log the
+            # outcome without a duration figure rather than ``0.000s``,
+            # which would read as an instant answer it never was.
+            logger.debug("[%s] %s %s -> %s (latency unknown)", self.request_id, peer, record, code)
+            return
         logger.debug("[%s] %s %s -> %s in %.3fs", self.request_id, peer, record, code, seconds)
         if seconds >= _SLOW_REQUEST_SECONDS:
             safe_record = record.translate(_LOG_CONTROL_CHARS)
