@@ -162,8 +162,9 @@ def _exact_mean_jaccard(blobs: list[bytes]) -> float:
     values = np.frombuffer(b"".join(blob[8:] for blob in blobs), dtype=">u4").reshape(n, num_perm)
     total = 0
     for i in range(n - 1):
-        row_counts = (values[i + 1 :] == values[i]).sum(axis=1, dtype=np.int64)
-        total += int(row_counts.sum())
+        # Sum the whole compare block directly: the per-row int64
+        # counts array and its second sum only fed this same total.
+        total += int((values[i + 1 :] == values[i]).sum())
     return float(Fraction(total, num_perm * (n * (n - 1) // 2)))
 
 
@@ -1445,10 +1446,7 @@ class TestSnippetAddBatch(BaseScalingTest):
         bounded above, and bounded below so a dead listener (never
         firing) fails instead of satisfying the upper bound vacuously.
         """
-        items = []
-        for i in range(600):
-            code = f"MOV EAX, {i}; ADD EBX, {i % 7}"
-            items.append(self._prepare(f"fn_{i}", code))
+        items = [self._prepare(f"fn_{i}", f"MOV EAX, {i}; ADD EBX, {i % 7}") for i in range(600)]
         with counting_selects(ENGINE) as counts:
             result = snippet_add_batch(self.session, [i for i in items if i])
 
@@ -1543,10 +1541,16 @@ class TestFindScaling(BaseScalingTest):
     def test_many_candidates_fetched(self):
         # 600 snippets that normalize identically (unique raw text, identical
         # MinHash) land in the same LSH bucket -> 600 candidates.
-        items = []
-        for i in range(600):
-            code = f"; comment {i}\npush ebx\nmov eax, dword [esp+0x{i:X}]\npop ebx\nret"
-            items.append(require_value(snippet_prepare(f"fn_{i}", code, 3)))
+        items = [
+            require_value(
+                snippet_prepare(
+                    f"fn_{i}",
+                    f"; comment {i}\npush ebx\nmov eax, dword [esp+0x{i:X}]\npop ebx\nret",
+                    3,
+                )
+            )
+            for i in range(600)
+        ]
         snippet_add_batch(self.session, items)
 
         num_candidates, matches = snippet_find_matches(
@@ -1969,10 +1973,9 @@ class TestResemblLSH(BaseScalingTest):
         from resembl.lsh import ResemblLSH
 
         lsh = ResemblLSH(self.session, 0.5, NUM_PERMUTATIONS)
-        items = []
-        for i in range(450):
-            m = code_create_minhash(f"MOV EAX, {i}; RET")
-            items.append((f"k{i}", minhash_pack(m)))
+        items = [
+            (f"k{i}", minhash_pack(code_create_minhash(f"MOV EAX, {i}; RET"))) for i in range(450)
+        ]
         inserted = lsh.insert_batch(items)
         self.assertEqual(inserted, 450 * 25)
         m = code_create_minhash("MOV EAX, 42; RET")
