@@ -235,6 +235,56 @@ class TestBenchmarkModeLine(unittest.TestCase):
             self.assertEqual(_numpy_simd_extensions(), "X86_V2+X86_V3+X86_V4 (enabled: X86_V2)")
             self.assertIn("(enabled: X86_V2)", benchmark_mode_line())
 
+    def test_comma_separated_features_named_as_separate_features(self) -> None:
+        """Comma-separated knob values name each feature separately.
+
+        numpy parses ``NPY_DISABLE_CPU_FEATURES`` /
+        ``NPY_ENABLE_CPU_FEATURES`` on both commas and whitespace
+        (verified on numpy 2.5.5: ``X86_V3,X86_V4`` disables both
+        targets), so a comma list echoed back as one space-joined
+        token would credit a saved figure to a feature name no
+        target carries. Leading/trailing/doubled separators name
+        nothing extra.
+        """
+        import os as _os
+
+        fake_umath = types.ModuleType("numpy._core._multiarray_umath")
+        fake_umath.__cpu_baseline__ = ["X86_V2"]  # ty: ignore[missing-attribute]
+        fake_umath.__cpu_dispatch__ = ["X86_V3", "X86_V4"]  # ty: ignore[missing-attribute]
+        fake_umath.__cpu_features__ = {  # ty: ignore[missing-attribute]
+            "X86_V3": True,
+            "X86_V4": True,
+        }
+        cases = (
+            (
+                "NPY_DISABLE_CPU_FEATURES",
+                "AVX512F,X86_V3",
+                "X86_V2+X86_V3+X86_V4 (disabled: AVX512F X86_V3)",
+            ),
+            (
+                "NPY_DISABLE_CPU_FEATURES",
+                " AVX512F, X86_V3 ",
+                "X86_V2+X86_V3+X86_V4 (disabled: AVX512F X86_V3)",
+            ),
+            (
+                "NPY_ENABLE_CPU_FEATURES",
+                "X86_V2,X86_V3",
+                "X86_V2+X86_V3+X86_V4 (enabled: X86_V2 X86_V3)",
+            ),
+            (
+                "NPY_ENABLE_CPU_FEATURES",
+                ",X86_V2,,X86_V3,",
+                "X86_V2+X86_V3+X86_V4 (enabled: X86_V2 X86_V3)",
+            ),
+        )
+        for var, value, want in cases:
+            with self.subTest(var=var, value=value):
+                with (
+                    patch.dict(sys.modules, {"numpy._core._multiarray_umath": fake_umath}),
+                    patch.dict(_os.environ, {var: value}),
+                ):
+                    self.assertEqual(_numpy_simd_extensions(), want)
+
     def test_disabled_features_named_beside_dispatched(self) -> None:
         """``NPY_DISABLE_CPU_FEATURES`` rides beside the dispatched targets.
 

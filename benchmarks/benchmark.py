@@ -118,10 +118,23 @@ def _numpy_simd_extensions() -> str:
         or not isinstance(__cpu_features__, dict)
     ):
         return _unavailable_simd_level()
-    disabled = os.environ.get("NPY_DISABLE_CPU_FEATURES", "").split()
+    # numpy accepts comma- and space-separated feature lists, so
+    # ``AVX512F,X86_V3`` is two features, not one token a saved
+    # figure could be credited to: normalize commas to spaces
+    # before splitting, and drop empties from leading/trailing or
+    # doubled separators.
+    disabled = [
+        name
+        for name in os.environ.get("NPY_DISABLE_CPU_FEATURES", "").replace(",", " ").split()
+        if name
+    ]
     if disabled:
         text = f"{text} (disabled: {' '.join(disabled)})"
-    enabled = os.environ.get("NPY_ENABLE_CPU_FEATURES", "").split()
+    enabled = [
+        name
+        for name in os.environ.get("NPY_ENABLE_CPU_FEATURES", "").replace(",", " ").split()
+        if name
+    ]
     if enabled:
         text = f"{text} (enabled: {' '.join(enabled)})"
     return text
