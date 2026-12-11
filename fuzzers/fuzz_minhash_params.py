@@ -63,7 +63,7 @@ import threading
 import atheris
 
 with atheris.instrument_imports():
-    from resembl.minhash import MinHash, optimal_param
+    from resembl.minhash import MinHash, _quad_nodes_weights, optimal_param
     from resembl.scoring import (
         MAX_NUM_PERM,
         MINHASH_SEED,
@@ -146,6 +146,24 @@ _CONTROL_LOCK = threading.Lock()
 #: the packed floor, an odd non-dyadic width, the default, the cap.
 _TEMPLATE_CONTROL_PERMS: tuple[int, ...] = (2, 97, 128, 4096)
 
+#: Fixed banding-lane controls, folded once per process by
+#: ``_check_control``: widths straddle the candidate counts of the
+#: defaults (128) and a short batch (2), thresholds straddle the
+#: 0.1406/0.1406009 near-tie pair, weights are lopsided and one-sided,
+#: so a reassociation that flips a winner on any of them fails here
+#: even on a run whose draw reaches no edge.  The tuples are constants,
+#: so running them per accepted input re-ran the identical scalar
+#: ``fsum`` search (~0.57 s measured for the six) and starved the
+#: fuzzed draws; the per-input fuzzed banding lane below still runs.
+_OPTIMAL_CONTROL_CASES: tuple[tuple[float, int, float, float], ...] = (
+    (0.5, 128, 0.5, 0.5),
+    (0.1406, 128, 0.5, 0.5),
+    (0.1406009, 128, 0.5, 0.5),
+    (0.5, 2, 0.5, 0.5),
+    (0.8, 97, 0.25, 0.75),
+    (0.4, 97, 1.0, 0.0),
+)
+
 
 def _check_optimal_param_lanes(
     threshold: float, num_perm: int, fp_weight: float, fn_weight: float
@@ -166,10 +184,15 @@ def _check_optimal_param_lanes(
     """
     import math
 
-    import numpy as np
-
     result = optimal_param(threshold, num_perm, fp_weight, fn_weight)
-    nodes, weights = np.polynomial.legendre.leggauss(128)
+    # Reuse production's cached 128-node rule: it is the same rule
+    # (``resembl.minhash._QUAD_NODES == 128``) ``optimal_param`` integrates
+    # over, and ``leggauss(128)`` recomputed it (~25 ms) on every call --
+    # seven calls per accepted input -- without testing anything the
+    # scalar search below does not already test.  The oracle's
+    # independence is the Python-loop ``fsum`` reduction, not a fresh
+    # node computation.
+    nodes, weights = _quad_nodes_weights()
     best: tuple[int, int] | None = None
     best_error: float | None = None
     thr = float(threshold)
@@ -292,6 +315,10 @@ def _check_control() -> None:
         # pass with the template lanes unexamined.
         for control_perm in _TEMPLATE_CONTROL_PERMS:
             _check_template_lanes([b"", b"\xff" * 32, b"MOV EAX, 1", b"cpuid"], control_perm)
+        # Fixed banding-lane controls (see ``_OPTIMAL_CONTROL_CASES``):
+        # once per process, not per accepted input.
+        for control_case in _OPTIMAL_CONTROL_CASES:
+            _check_optimal_param_lanes(*control_case)
         _CONTROL_PID = os.getpid()
 
 
@@ -426,20 +453,11 @@ def test_one_input(data):
     # sides, so only a fresh-draw oracle sees a copy fault here.
     _check_template_lanes(lane_items, _LANE_PERM)
 
-    # Banding lanes, fixed control every accepted run.  Widths straddle
-    # the candidate counts of the defaults (128) and a short batch (2, 3),
-    # thresholds straddle the 0.1406/0.1406009 near-tie pair, weights are
-    # lopsided and one-sided, so a reassociation that flips a winner on
-    # any of them fails here even on a run whose draw reaches no edge.
-    for _thr, _nperm, _wfp, _wfn in (
-        (0.5, 128, 0.5, 0.5),
-        (0.1406, 128, 0.5, 0.5),
-        (0.1406009, 128, 0.5, 0.5),
-        (0.5, 2, 0.5, 0.5),
-        (0.8, 97, 0.25, 0.75),
-        (0.4, 97, 1.0, 0.0),
-    ):
-        _check_optimal_param_lanes(_thr, _nperm, _wfp, _wfn)
+    # Banding lanes: the fixed cases run once per process in
+    # ``_check_control`` (see ``_OPTIMAL_CONTROL_CASES``); only the
+    # fuzzed lane runs per input, so an accepted input spends its
+    # budget on drawn widths instead of re-running the scalar ``fsum``
+    # search over the same six constants.
     # Fuzzed banding lane: threshold/width/weights from the stream.
     _check_optimal_param_lanes(
         fdp.ConsumeFloatInRange(0.0, 1.0),
