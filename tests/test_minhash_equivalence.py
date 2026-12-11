@@ -622,9 +622,19 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
                 )
             )
 
+        # Cache each text's packed fingerprint as it is first built:
+        # the interior scan packs every candidate, and the expected-lane
+        # loop below re-packs the kept interior candidates (and the
+        # source, already packed as the query) -- ``code_create_minhash``
+        # re-lexes and re-hashes the text on every call, so reusing the
+        # scanned bytes cuts that duplicate lex+hash per kept candidate
+        # with byte-identical results.
+        packed_by_text: dict[str, bytes] = {source: query_packed}
         interior: list[str] = []
         for text in texts[1:]:
-            jaccard = minhash_jaccard(query_packed, packed(text))
+            blob = packed(text)
+            packed_by_text[text] = blob
+            jaccard = minhash_jaccard(query_packed, blob)
             if 0.0 < jaccard < 1.0:
                 interior.append(text)
         self.assertTrue(
@@ -637,7 +647,7 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
             if not text.strip():
                 expected.append(0.0)
                 continue
-            jaccard = minhash_jaccard(query_packed, packed(text))
+            jaccard = minhash_jaccard(query_packed, packed_by_text[text])
             levenshtein = float(fuzz.ratio(source, text))
             expected.append(score_hybrid(jaccard, levenshtein, weight))
             regrouped = min(

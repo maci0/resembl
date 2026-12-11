@@ -751,12 +751,14 @@ class TestPropertyJaccardBatch(unittest.TestCase):
                 # Bit-compare, not ``==``: ``0.0 == -0.0`` and a 1-ulp-off
                 # ``1.0/perm`` must not pass as the exact expected lane.
                 self.assertEqual(_float_bits(expected), _float_bits([1.0, 0.0, 1.0 / perm]))
+                # ``expected`` never changes across chunk sizes; pack its
+                # bits once instead of once per chunk comparison (the
+                # signed-zero/short-batch guards below do the same).
+                expected_bits = _float_bits(expected)
                 for chunk_size in (2, 50_000):
                     batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
                     self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
-                    self.assertEqual(
-                        _float_bits(batch), _float_bits(expected), f"chunk_size={chunk_size}"
-                    )
+                    self.assertEqual(_float_bits(batch), expected_bits, f"chunk_size={chunk_size}")
         self.assertEqual(judged, 5, f"judged {judged} odd perm counts, want 5 (table truncated?)")
 
     def test_batch_bit_identical_at_packed_minimum_perm(self):
@@ -796,12 +798,16 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         # hashvalues guard): both lanes, exactly one lane, the other
         # lane, then neither.
         self.assertEqual(_float_bits(expected), _float_bits([1.0, 0.5, 0.5, 0.0]))
+        # ``expected`` never changes across chunk sizes; pack its bits
+        # once instead of once per chunk comparison (the signed-zero/
+        # short-batch guards below do the same).
+        expected_bits = _float_bits(expected)
         judged = 0
         for chunk_size in (3, 50_000):
             judged += 1
             batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
             self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
-            self.assertEqual(_float_bits(batch), _float_bits(expected), f"chunk_size={chunk_size}")
+            self.assertEqual(_float_bits(batch), expected_bits, f"chunk_size={chunk_size}")
         self.assertEqual(judged, 2, f"judged {judged} chunk sizes, want 2 (table truncated?)")
 
     def test_batch_bit_parity_signed_zero_and_short_batch(self):
