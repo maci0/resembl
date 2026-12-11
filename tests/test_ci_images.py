@@ -64,8 +64,21 @@ _WIDE_LEVEL_RE = re.compile(
     # (``v8`` / ``v8.00`` parse shipped too).  Negative lookahead for
     # the shipped spelling, then any ``v<digits>[.<digits>]`` value:
     # a wider/future level fires without enumerating majors.
-    r"GOAMD64\s*[:=]=?\s*[\"']?v(?!1(?:\.0+)?(?![\d.]))\d+(?:\.\d+)?\b"
-    r"|GOARM64\s*[:=]=?\s*[\"']?v(?!8(?:\.0+)?(?![\d.]))\d+(?:\.\d+)?\b"
+    # No trailing ``\b``: a suffixed token (``v3_x``, ``v1_x``) is still
+    # a recorded level buildinfo names not-shipped (``parseLevel``
+    # requires end-of-string after the digits), so ``_`` where ``\b``
+    # needs a non-word char must not read it as the shipped pin.
+    r"GOAMD64\s*[:=]=?\s*[\"']?(?:[&*][\w-]+[ \t]*)?\[?[ \t]*v(?!1(?:\.0+)?(?![\w.]))\d+(?:\.\d+)?"
+    r"|GOARM64\s*[:=]=?\s*[\"']?(?:[&*][\w-]+[ \t]*)?\[?[ \t]*v(?!8(?:\.0+)?(?![\w.]))\d+(?:\.\d+)?"
+    # YAML block scalars and anchors/aliases name a value without a
+    # literal ``KEY: v<N>`` on one line (``GOAMD64: |`` then ``v3`` on
+    # the next line, ``GOAMD64: &lvl v3``, ``GOEXPERIMENT: *lvl``):
+    # the anchor/alias step above covers the inline form, and this arm
+    # fires on the block header itself -- any ``KEY: |``/``KEY: >`` in
+    # a scanned file is a non-literal level arriving at build time,
+    # while the shipped pins are literal one-line values beside it.
+    r"|(?:GOAMD64|GOARM64|GOEXPERIMENT)\s*:[ \t]*[|>]"
+    r"|(?:GOAMD64|GOARM64|GOEXPERIMENT)\s*:[ \t]*\*"
     # ``GOEXPERIMENT=simd`` (any recorded experiment): shipped builds
     # record none (``service/internal/buildinfo`` names any recorded
     # value not-shipped), and simd autovectorization is a wider codegen
@@ -113,9 +126,12 @@ _WIDE_LEVEL_RE = re.compile(
     # No trailing ``\b`` on the native arm: ``native_x`` (a suffixed
     # native spelling) put an underscore where ``\b`` needs a
     # non-word char, so the whole march arm missed it and read the
-    # host level as shipped. The ``x86-64-v<N>``/``armv8.x`` arms keep
-    # ``\b`` -- their values end at a word boundary by construction.
-    r"(?:[a-z0-9_]*native|x86-64-v(?:[2-9]|\d{2,})\b|armv8(?:\.[1-9])\b)"
+    # host level as shipped. The ``x86-64-v<N>``/``armv8.x`` arms
+    # likewise drop the trailing ``\b``: a suffixed token
+    # (``x86-64-v3_x``) is a widened level plus a suffix, not the
+    # baseline spelling, and ``v1``/``v8.0`` shipped values still
+    # never reach these arms.
+    r"(?:[a-z0-9_]*native|x86-64-v(?:[2-9]|\d{2,})|armv8(?:\.[1-9]))"
 )
 _RESOLVING_RUN_RE = re.compile(r"uv run\b[^`\n]*--locked\b")
 # Compiled once at import instead of re-parsed per call, like the patterns
@@ -636,6 +652,25 @@ class CiImagePinTests(unittest.TestCase):
             # still takes ``simd`` as the value.
             "GOEXPERIMENT= simd\n",
             "GOEXPERIMENT=\tsimd\n",
+            # A suffixed token is still a recorded level buildinfo
+            # names not-shipped (``parseLevel`` needs end-of-string):
+            # the trailing ``\b`` read ``v3_x``/``v1_x`` as the
+            # shipped pin plus a suffix, and ``native_x`` already
+            # proved that hole on the march arm.
+            "GOAMD64=v3_x\n",
+            "GOAMD64=v1_x\n",
+            "GOAMD64=v3foo\n",
+            "GOARM64=v8.0_x\n",
+            "-march=x86-64-v3_x\n",
+            # YAML wrappers name the value off the literal line: a
+            # flow sequence, an anchor/alias, or a block scalar
+            # header whose ``v3`` sits on the next line.
+            "GOAMD64: [v3]\n",
+            "GOAMD64: &lvl v3\n",
+            "GOEXPERIMENT: *lvl\n",
+            "GOAMD64: |\n",
+            "GOAMD64: >\n",
+            "GOEXPERIMENT: |\n",
         ):
             stripped_widened = widened.strip()
             with self.subTest(widened=stripped_widened):
