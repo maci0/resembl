@@ -479,7 +479,11 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// of it.
 		req.Header["Cookie"] = append([]string(nil), event.Cookies...)
 	}
-	w := &response{header: make(http.Header)}
+	// Zero-value recorder: header stays nil until the latch clone
+	// (snapLiveLocked) or never (Header never called) -- both are
+	// only ranged over, so pre-allocating an empty map here paid one
+	// allocation per invocation for a map the clone always replaces.
+	w := &response{}
 	h.ServeHTTP(w, req)
 	// Seal under mu: a handler that spawned a writer goroutine
 	// and returned without joining it (a contract violation, but
