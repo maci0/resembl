@@ -288,8 +288,12 @@ class TestSafeFilenameSurrogates(unittest.TestCase):
         self.assertEqual(_export_safe_filename("caf\U0001f600"), "caf\U0001f600")
 
     def test_the_byte_bound_still_holds_for_surrogate_names(self):
+        # Exact stem, not just the bound: 界 is 3 bytes, so the
+        # maximal whole-grapheme stem is floor(MAX/3) copies. A
+        # bound-only check also passes at half that (or empty), so
+        # a truncation that wastes the budget goes unseen.
         stem = _export_safe_filename("界" * 300)
-        self.assertLessEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
+        self.assertEqual(stem, "界" * (_EXPORT_STEM_MAX_BYTES // 3))
 
     def test_truncation_does_not_split_a_decomposed_grapheme(self):
         """The cut must land inside the cluster, not before it.
@@ -320,14 +324,14 @@ class TestSafeFilenameSurrogates(unittest.TestCase):
             "a" * (_EXPORT_STEM_MAX_BYTES - 7) + "\U0001f468\u200d\U0001f469"
         )
         self.assertFalse(stem.endswith("\u200d"))
-        self.assertLessEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
+        self.assertEqual(stem, "a" * (_EXPORT_STEM_MAX_BYTES - 7))
 
     def test_truncation_does_not_leave_a_lone_regional_indicator(self):
         # A flag pair is 8 bytes; at MAX-4 it overflows whole and is
         # dropped, never split between the two indicators.
         stem = _export_safe_filename("a" * (_EXPORT_STEM_MAX_BYTES - 4) + "\U0001f1fa\U0001f1f8")
         self.assertFalse(stem.endswith("\U0001f1fa"))
-        self.assertLessEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
+        self.assertEqual(stem, "a" * (_EXPORT_STEM_MAX_BYTES - 4))
 
     def test_a_grapheme_that_fits_is_kept_whole(self):
         stem = _export_safe_filename("a" * (_EXPORT_STEM_MAX_BYTES - 8) + "\U0001f1fa\U0001f1f8")

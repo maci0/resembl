@@ -830,6 +830,14 @@ class TestDBMerge(BaseDBTest):
         self.assertEqual(result["added"], 10)
         self.assertEqual(result["updated"], 120)
         # 120 overlaps resolved via ~1 chunked IN fetch, not 120 SELECTs.
+        # The floor is the listener-fires check: a <=6 bound alone also
+        # passes at 0, so a listener that never attached (or a merge
+        # that skipped the lookups and still reported 120 updates
+        # from elsewhere) would pass having timed no work. Require
+        # the chunked fetches actually happened: 3 today (the probe
+        # count printed by this test), bounded above by 6 so a
+        # per-overlap regression (120) still fails.
+        self.assertGreaterEqual(counts["select"], 1)
         self.assertLessEqual(counts["select"], 6)
 
     def test_merge_heals_corrupt_source_blob_from_code(self):

@@ -931,11 +931,21 @@ class CiImagePinTests(unittest.TestCase):
                 self.assertIn("group: ", text.split("jobs:", 1)[0])
                 self.assertIn("${{ github.sha }}", text.split("jobs:", 1)[0])
                 self.assertNotIn("${{ github.ref }}", text.split("jobs:", 1)[0])
-                for name in re.findall(r"(?m)^\s+name: (\S+)\s*$", text):
+                # \S+ can never match these names: the ${{ ... }}
+                # expressions contain spaces, so the old pattern
+                # collected zero names and the loop below decided
+                # nothing (a sha-only artifact name, or one dropped
+                # entirely, passed). Match the whole remainder of
+                # the line and require at least one sha-named
+                # artifact per workflow was actually checked.
+                checked = 0
+                for name in re.findall(r"(?m)^\s+name: (.+?)\s*$", text):
                     if "${{ github.sha }}" in name:
+                        checked += 1
                         with self.subTest(artifact=name):
                             self.assertIn("${{ github.run_id }}", name)
                             self.assertIn("${{ github.run_attempt }}", name)
+                self.assertGreater(checked, 0, f"no sha-named artifact in {rel} to check")
 
 
 if __name__ == "__main__":

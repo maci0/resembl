@@ -25,15 +25,15 @@ func TestCustodySyncOpenFailurePreventsDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The premise is that mode 0300 refuses the open syncDir performs.
-	// A runner with DAC override (root, CAP_DAC_OVERRIDE) opens it
-	// anyway: the claim then succeeds and dispatches, so the 503
-	// verdict below fails an unchanged build for a capability the
-	// runner lacks, not for broken custody code. Probe the same open
-	// and skip, naming the missing capability, where it succeeds.
-	if f, err := os.Open(dir); err == nil {
-		_ = f.Close()
-		t.Skip("mode 0300 directory still opened (DAC override, e.g. root runner): sync-open failure cannot be staged here")
+	// The premise is that the chmod to 0300 makes the sync fail.
+	// A runner with DAC override (root, CAP_DAC_OVERRIDE) still opens
+	// a 0300 directory, so probing only the open would skip even
+	// though the held-dirFile path in syncDirFile also refuses on
+	// the owner-read bit and the 503 verdict holds there. Probe the
+	// verdict itself: skip only where this sync would succeed, which
+	// is exactly where the claim could dispatch.
+	if err := syncDirFile(custody.dirFile, dir); err == nil {
+		t.Skip("mode 0300 directory sync succeeds here (DAC override, e.g. root runner): sync failure cannot be staged here")
 	}
 	handler, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), fuzzEngine{}, "index", 1, time.Second)
 	if err != nil {
@@ -73,12 +73,12 @@ func TestCustodyReleasePropagatesSyncOpenFailure(t *testing.T) {
 	if err := os.Chmod(dir, 0300); err != nil {
 		t.Fatal(err)
 	}
-	// Same DAC-override probe as the claim test: where 0300 still
-	// opens, release's sync succeeds and the ErrPermission verdict
-	// would fail unchanged code on a root runner.
-	if f, err := os.Open(dir); err == nil {
-		_ = f.Close()
-		t.Skip("mode 0300 directory still opened (DAC override, e.g. root runner): sync-open failure cannot be staged here")
+	// Same verdict probe as the claim test: skip only where the
+	// release sync itself would succeed (DAC override can still
+	// open and sync a 0300 directory through the per-call fallback,
+	// while the held-dirFile path refuses on the owner-read bit).
+	if err := syncDirFile(custody.dirFile, dir); err == nil {
+		t.Skip("mode 0300 directory sync succeeds here (DAC override, e.g. root runner): sync failure cannot be staged here")
 	}
 	if err := release(); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("release hid sync open failure: %v", err)

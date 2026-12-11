@@ -66,11 +66,13 @@ class TestDuckDBIntegration(unittest.TestCase):
         num_candidates, matches = snippet_find_matches(
             self.session, "push ebx\nmov eax, 5\npop ebx\nret", top_n=5
         )
-        # Exact count, not a bare >0: every one of the 50 snippets
-        # shares push/pop/ret bands with the query, so the candidate
-        # set is the whole corpus. A >0 check passed a query path
-        # that returned a single candidate (or double-counted past
-        # the corpus) while len(matches)==5 still held.
+        # Exact count, not a bare >0: every one of the 50 seeded snippets
+        # shares push/pop/ret bands (the query's band buckets) with the
+        # query, so the candidate set is the whole corpus / seed size.
+        # A >0 check passed a query path that returned a single candidate
+        # (or double-counted past the corpus) while len(matches)==5 still
+        # held, and passes a search that scans one row and still finds a
+        # match by luck; pin the count the seeded fixture determines.
         self.assertEqual(num_candidates, 50)
         self.assertEqual(len(matches), 5)
         self.assertIsNotNone(lsh_meta_get(self.session))
@@ -81,6 +83,7 @@ class TestDuckDBIntegration(unittest.TestCase):
         num_candidates, matches = snippet_find_matches(
             self.session, "push ebx\nmov eax, 5\npop ebx\nret", top_n=5
         )
+        self.assertEqual(num_candidates, 50)
         self.assertEqual(len(matches), 5)
 
         stats = db_stats(self.session)
