@@ -157,6 +157,7 @@ class MakefileShellTests(unittest.TestCase):
             for target, extra in (
                 (["service-check"], []),
                 (["service-test-one", "TEST=TestFoo"], []),
+                (["service-bench", "BENCH=BenchmarkFoo"], []),
                 (["service-fuzz", "FUZZ_SECONDS=1"], []),
             ):
                 with self.subTest(target=target[0]):
@@ -631,6 +632,157 @@ class MakefileShellTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("matched no test", result.stdout + result.stderr)
+
+    def test_service_test_one_refuses_benchmark_name(self) -> None:
+        """A Benchmark* TEST fails here instead of passing with nothing timed.
+
+        `go test -run` never executes a benchmark; before this refusal a
+        `TEST=BenchmarkServeFind` run relied on the generic no-tests
+        check downstream, and the same name through GO_TEST_ARGS timed
+        a figure this step must never report.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        result = subprocess.run(
+            [make, "service-test-one", "TEST=BenchmarkServeFind"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("names a benchmark", result.stdout + result.stderr)
+        self.assertIn("service-bench", result.stdout + result.stderr)
+
+    def test_service_test_one_refuses_timing_flags(self) -> None:
+        """GO_TEST_ARGS timing flags fail here; service-bench owns figures."""
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        result = subprocess.run(
+            [
+                make,
+                "service-test-one",
+                "TEST=TestBoundaryAndLocalAdapter",
+                "GO_TEST_ARGS=-bench=BenchmarkServeFind -benchtime=10x",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("carries a timing flag", result.stdout + result.stderr)
+        self.assertIn("service-bench", result.stdout + result.stderr)
+
+    def test_service_bench_names_missing_bench(self) -> None:
+        """Without BENCH, service-bench names it instead of timing every bench."""
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        result = subprocess.run(
+            [make, "service-bench"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("make service-bench needs BENCH=", result.stdout + result.stderr)
+
+    def test_service_bench_dry_run_is_shipped_mode(self) -> None:
+        """The bench step times one named benchmark, plain, never -race."""
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        result = subprocess.run(
+            [make, "-n", "service-bench", "BENCH=BenchmarkServeFind"],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("-bench 'BenchmarkServeFind'", result.stdout)
+        self.assertIn("-run '^$'", result.stdout)
+        # The go test invocation itself carries no instrumented mode;
+        # the refusal branches above name those spellings to reject them.
+        invocation = result.stdout.split("go test", 1)[-1]
+        self.assertNotIn("-race", invocation)
+        self.assertNotIn("-cover", invocation)
+        self.assertNotIn("-bench=. ", invocation)
+
+    def test_service_bench_refuses_nonshipped_modes(self) -> None:
+        """-race/-cover/-gcflags spellings refuse before any figure prints."""
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        for args in ("-race", "-cover", "-gcflags=all=-N", "-gcflags=all=-l"):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [
+                        make,
+                        "service-bench",
+                        "BENCH=BenchmarkServeFind",
+                        f"GO_TEST_ARGS={args}",
+                    ],
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                out = result.stdout + result.stderr
+                self.assertIn("only the shipped mode is timed here", out)
+                self.assertNotIn("ns/op", out)
+
+    def test_service_bench_no_match_fails(self) -> None:
+        """A BENCH matching nothing fails instead of passing untimed."""
+        go = _which("go")
+        make = _which("make")
+        if make is None or go is None:
+            self.skipTest("make and go are required")
+        root = _ROOT
+        result = subprocess.run(
+            [make, "service-bench", "BENCH=BenchmarkNoSuchAnywhere"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("nothing timed", result.stdout + result.stderr)
+
+    def test_service_bench_times_in_shipped_mode(self) -> None:
+        """A real bench run reports a figure and no non-shipped verdict."""
+        go = _which("go")
+        make = _which("make")
+        if make is None or go is None:
+            self.skipTest("make and go are required")
+        root = _ROOT
+        result = subprocess.run(
+            [
+                make,
+                "service-bench",
+                "BENCH=BenchmarkServeFind",
+                "BENCHTIME=10x",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("BenchmarkServeFind", result.stdout)
+        self.assertIn("ns/op", result.stdout)
+        self.assertNotIn("not the shipped mode", result.stdout + result.stderr)
 
     def test_service_fuzz_dry_run_returns_to_module_root(self) -> None:
         """Each fuzz iteration cds in a subshell, so the second target still resolves."""

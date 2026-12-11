@@ -84,7 +84,7 @@ GO_CHECK = if ! command -v go >/dev/null 2>&1; then \
 
 .DEFAULT_GOAL := help
 
-.PHONY: help sync install format lint types hygiene test test-one bench benchmarks coverage db-test service-check service-test-one service-fuzz fuzz check dist dist-verify sbom backup backup-drill backup-restore-drill
+.PHONY: help sync install format lint types hygiene test test-one bench benchmarks coverage db-test service-check service-test-one service-bench service-fuzz fuzz check dist dist-verify sbom backup backup-drill backup-restore-drill
 
 PYTEST_ARGS ?=
 
@@ -424,6 +424,22 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 #   make service-test-one TEST=TestShutdownSIGTERMNonNil PKG=./cmd/resembl-service/
 # PKG defaults to the module root package (service/). Extra flags pass
 # through as GO_TEST_ARGS. Nothing is installed anywhere.
+#
+# A TEST naming a Benchmark* is refused, with the same refusal a benchmark
+# limit gets in the Python `test-one`: `go test -run` never executes a
+# benchmark (it reports "no tests to run" and this recipe already fails on
+# that), and naming one here would read as a timed pass that timed nothing.
+# `make service-bench BENCH=<name>` below is the timed step.
+#
+# GO_TEST_ARGS carrying a timing flag (-bench/-benchtime/-benchmem/-cpuprofile/
+# -memprofile) is refused for the same reason: this target exists to run one
+# test in the plain (unoptimized-instrumentation) edit-loop mode, and a
+# figure taken through it — with -race, -cover or -gcflags=-N smuggled in
+# GO_TEST_ARGS, or with a -bench= pattern matching nothing — exits 0 under
+# a comparable-looking Benchmark* line while timing a different build (or
+# nothing). The bench log line names the mode, but a gate or record reading
+# only the ns/op figure cannot tell; `service-bench` refuses every mode
+# buildinfo would not call shipped before any figure is printed.
 TEST ?=
 PKG ?= ./
 GO_TEST_ARGS ?=
@@ -434,10 +450,86 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 		echo "'make service-check' for the full race-detector gate."; \
 		exit 1; \
 	fi
+	@case " $(TEST) " in \
+	*" Benchmark"*) echo "make service-test-one: TEST='$(TEST)' names a benchmark; -run never runs one (nothing timed)." ; \
+		echo "Use 'make service-bench BENCH=<name>' for a shipped-mode figure."; exit 1 ;; \
+	esac
+	@case " $(GO_TEST_ARGS) " in \
+	*" -bench "*|*" -bench="*|*" -benchtime"*|*" -benchmem"*|*" -cpuprofile"*|*" -memprofile"*) \
+		echo "make service-test-one: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries a timing flag; this step times nothing by design."; \
+		echo "Use 'make service-bench BENCH=<name>' (shipped mode only) for a figure."; exit 1 ;; \
+	esac
 	@$(GO_CHECK)
 	@out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -count=1 -run '$(TEST)' -v $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
 	echo "$$out"; \
 	case "$$out" in *"no tests to run"*) echo "service-test-one: TEST='$(TEST)' matched no test in PKG='$(PKG)' (nothing ran)"; exit 1 ;; esac
+
+# Shipped-mode benchmark step for the Go service: the Go counterpart of
+# `bench` above, and the only wired spelling that times anything here.
+# `go test -bench` with no mode named inherits whatever the caller smuggles
+# in GOFLAGS/GO_TEST_ARGS — a -race, -cover or -gcflags=-N build prints the
+# same Benchmark* line at a different (often several-fold) ns/op, and only
+# the bench's own log line (buildinfo) names the mode; a record reading the
+# figure alone cannot tell. So this target refuses, before running, every
+# spelling buildinfo would not call shipped: -race/-asan/-msan (any
+# GO_TEST_ARGS form, valued or not), -cover (valued or =false — the go tool
+# never records -cover=false, so a recorded one is enabled; fail closed as
+# buildinfo does), -gcflags carrying -N/-l/-B/-spectre or -d checkptr/
+# disablenil (the same fail-closed rule as buildinfo.optimizationDisabled,
+# applied to the flag text because a refused run produces no binary to
+# read build settings from), -tags, and a GOAMD64/GOARM64 above the shipped
+# v1/v8.0 or any GOEXPERIMENT. It then refuses the two vacuous shapes:
+# BENCH unset (a default -bench=. would time every benchmark in the
+# package, including ones nobody asked for) and a BENCH matching no
+# benchmark (go test exits 0 having timed nothing). GO_TEST_ARGS still
+# passes through for -run/-count style flags, but a second -bench in it is
+# refused rather than silently overriding this target's.
+#   make service-bench BENCH=BenchmarkServeFind
+#   make service-bench BENCH=BenchmarkServeFind GO_TEST_ARGS='-benchtime=2s'
+BENCH ?=
+service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENCH=BenchmarkServeFind)
+	@if [ -z "$(BENCH)" ]; then \
+		echo "make service-bench needs BENCH=<benchmark-name-or-regexp> (e.g. BENCH=BenchmarkServeFind)"; \
+		echo "Refusing the default -bench=. so an unnamed run cannot time every benchmark."; \
+		exit 1; \
+	fi
+	@case " $(BENCH) " in \
+	*" Benchmark"*) ;; \
+	*) echo "make service-bench: BENCH='$(BENCH)' names no benchmark (want Benchmark*); refusing to time a test or nothing."; exit 1 ;; \
+	esac
+	@case " $(GO_TEST_ARGS) " in \
+	*" -bench "*|*" -bench="*|*" -race"*|*" -asan"*|*" -msan"*|*" -cover"*|*" -tags "*|*" -tags="*) \
+		echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries -bench/-race/-asan/-msan/-cover/-tags; only the shipped mode is timed here."; \
+		echo "Drop the flag (see 'make service-check' for the race gate); a figure from any other mode is not comparable."; exit 1 ;; \
+	esac
+	@case " $(GO_TEST_ARGS) " in \
+	*"gcflags"*) \
+		case " $(GO_TEST_ARGS) " in \
+		*"-N"*|*" -l"*|*"=-l"*|*" -B"*|*"=-B"*|*"=-N"*|*"spectre"*|*"checkptr"*|*"disablenil"*) \
+			echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries an unoptimized -gcflags spelling; only the shipped mode is timed here."; \
+			exit 1 ;; \
+		esac ;; \
+	esac
+	@if [ -n "$${GOAMD64:-}" ] && [ "$${GOAMD64}" != "v1" ]; then \
+		echo "make service-bench: GOAMD64=$${GOAMD64} is above the shipped level (v1); refusing to time different code."; exit 1; \
+	fi
+	@if [ -n "$${GOARM64:-}" ] && [ "$${GOARM64}" != "v8.0" ]; then \
+		echo "make service-bench: GOARM64=$${GOARM64} is above the shipped level (v8.0); refusing to time different code."; exit 1; \
+	fi
+	@if [ -n "$${GOEXPERIMENT:-}" ]; then \
+		echo "make service-bench: GOEXPERIMENT=$${GOEXPERIMENT} is set; shipped builds record none, so refusing to time different code."; exit 1; \
+	fi
+	@$(GO_CHECK)
+	@out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -count=1 -run '^$$' -bench '$(BENCH)' -benchtime=$(if $(BENCHTIME),$(BENCHTIME),1s) $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
+	echo "$$out"; \
+	case "$$out" in \
+	*"no tests to run"*) echo "service-bench: BENCH='$(BENCH)' matched no benchmark in PKG='$(PKG)' (nothing timed)"; exit 1 ;; \
+	*"not the shipped mode"*) echo "service-bench: figure timed in a non-shipped build (see bench log above); refusing to report it as shipped"; exit 1 ;; \
+	esac; \
+	case "$$out" in \
+	*"Benchmark"*"ns/op"*) ;; \
+	*) echo "service-bench: BENCH='$(BENCH)' produced no ns/op figure in PKG='$(PKG)' (nothing timed)"; exit 1 ;; \
+	esac
 
 # Go fuzz targets (service/fuzz_service_test.go, service/internal/lambdaproxy).
 # `go test -fuzz` is the native tool; the Python `fuzz` target below is the

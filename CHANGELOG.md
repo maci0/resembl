@@ -6,6 +6,16 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `make service-bench BENCH=<name>` times one Go service benchmark in the
+  shipped mode only, refusing `-race`/`-cover`/unoptimized `-gcflags`
+  spellings, `-tags`, a widened instruction-set level or experiment, and a
+  `BENCH` matching nothing, before any figure prints. `make
+  service-test-one` likewise refuses a `Benchmark*` name and timing flags
+  in `GO_TEST_ARGS`, so a comparable-looking `ns/op` can no longer come
+  from a race, coverage or unoptimized build through the edit-loop step.
+
 ### Changed
 
 - **Breaking:** the database schema now enforces its own invariants. Deleting
