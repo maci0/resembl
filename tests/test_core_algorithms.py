@@ -722,10 +722,11 @@ class TestBatchJaccardBitParity(unittest.TestCase):
         from resembl.scoring import MINHASH_MAGIC
 
         def pack(values: list[int]) -> bytes:
+            n_values = len(values)
             return (
                 MINHASH_MAGIC
-                + struct.pack(">I", len(values))
-                + struct.pack(">" + "I" * len(values), *values)
+                + struct.pack(">I", n_values)
+                + struct.pack(">" + "I" * n_values, *values)
             )
 
         rng = random.Random(20261211)
@@ -797,10 +798,11 @@ class TestBatchJaccardBitParity(unittest.TestCase):
         from resembl.scoring import MINHASH_MAGIC, code_create_minhash_batch
 
         def pack(values: list[int]) -> bytes:
+            n_values = len(values)
             return (
                 MINHASH_MAGIC
-                + struct.pack(">I", len(values))
-                + struct.pack(">" + "I" * len(values), *values)
+                + struct.pack(">I", n_values)
+                + struct.pack(">" + "I" * n_values, *values)
             )
 
         def bits(values: list[float]) -> list[bytes]:
@@ -1331,7 +1333,8 @@ class TestCfgDuplicateEdge(unittest.TestCase):
 
 def _packed_lanes(values: list[int]) -> bytes:
     """Pack integer lanes in the compact ``RMLH`` format the batch reads."""
-    return b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
+    n_values = len(values)
+    return b"RMLH" + struct.pack(">I", n_values) + struct.pack(f">{n_values}I", *values)
 
 
 class TestBandedReindexExactness(unittest.TestCase):
@@ -1647,16 +1650,18 @@ class TestSimilarityEstimateLanes(unittest.TestCase):
             [0] * 33 + [3] * 67,
             [1] * 17 + [2] * 83,
         ]
+        n_rows = len(rows)
         pair_counts = [
             sum(1 for a, b in zip(rows[i], rows[j], strict=True) if a == b)
-            for i in range(len(rows))
-            for j in range(i + 1, len(rows))
+            for i in range(n_rows)
+            for j in range(i + 1, n_rows)
         ]
+        n_pairs = len(pair_counts)
         self.assertTrue(any(0 < count < perm for count in pair_counts))
         self.assertTrue(any(count == 0 for count in pair_counts))
-        expected = float(Fraction(sum(pair_counts), perm * len(pair_counts)))
+        expected = float(Fraction(sum(pair_counts), perm * n_pairs))
         self.assertTrue(0.0 < expected < 1.0)
-        naive = sum(count / perm for count in pair_counts) / len(pair_counts)
+        naive = sum(count / perm for count in pair_counts) / n_pairs
         self.assertNotEqual(struct.pack(">d", naive), struct.pack(">d", expected))
         engine = create_engine("sqlite:///:memory:")
         SQLModel.metadata.create_all(engine)

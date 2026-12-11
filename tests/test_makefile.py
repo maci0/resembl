@@ -1156,7 +1156,9 @@ class MakefileShellTests(unittest.TestCase):
             # construction; nothing else in the snapshot differs from
             # HEAD, so the clean run names exactly it, no source path.
             listed = clean_out.split("These paths differ from HEAD")[1].splitlines()
-            listed = [line.strip() for line in listed if line.strip().startswith("Makefile")]
+            listed = [
+                stripped for line in listed if (stripped := line.strip()).startswith("Makefile")
+            ]
             self.assertEqual(listed, ["Makefile"], clean_out)
             self.assertNotIn("pyproject.toml", clean_out)
             (export / "pyproject.toml").write_text(
@@ -1895,9 +1897,9 @@ class MakefileShellTests(unittest.TestCase):
         # identical `make -n service-check`.
         assert service_check_stdout is not None
         invocations = [
-            line.strip()
+            stripped
             for line in service_check_stdout.splitlines()
-            if not line.strip().startswith("#")
+            if not (stripped := line.strip()).startswith("#")
             and _GO_INVOCATION_RE.search(line)
             and ("GOFLAGS=" in line or "CGO_ENABLED=" in line or "GOOS=" in line)
         ]
