@@ -3539,6 +3539,40 @@ class TestStatelessServe(unittest.TestCase):
         self.assertIn("--stateless", str(caught.exception))
         self.assertFalse(os.path.exists(os.path.dirname(self._db)))
 
+    def test_serve_token_check_accepts_boundary_lengths(self):
+        """``serve_token_check`` in isolation: 32 and 256 pass, 31/257 fail.
+
+        The subprocess startup tests above only feed ``short``/31/257
+        refusals and one 40-char accept, so a min/max drift to 33/255
+        (or ``<`` vs ``<=`` flip) passed: the boundary values are the
+        contract, and ``=`` padding counts toward the length while a
+        mid-token ``=`` is not a b64token.  Driven directly here so
+        each boundary asserts without a subprocess per case; the wire
+        path (401 without / 200 with the token) stays covered above.
+        """
+        from resembl.server import serve_token_check
+
+        self.assertIsNone(serve_token_check(None, stateless=True))
+        for token in ("a" * 32, "a" * 256, "a" * 255 + "=", "a" * 31 + "=", "A0._~+/-" + "b" * 24):
+            with self.subTest(kind="valid", token=token[:12], length=len(token)):
+                self.assertIsNone(serve_token_check(token, stateless=True))
+        for token in (
+            "a" * 31,
+            "a" * 257,
+            "a" * 256 + "=",
+            "a" * 10 + "=" + "b" * 25,
+            "a" * 31 + " ",
+            "a" * 31 + "é",
+        ):
+            with self.subTest(kind="invalid", token=token[:12], length=len(token)):
+                with self.assertRaises(ValueError) as caught:
+                    serve_token_check(token, stateless=True)
+                self.assertIn("RESEMBL_SERVE_TOKEN", str(caught.exception))
+                self.assertNotIn(token, str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            serve_token_check("a" * 32, stateless=False)
+        self.assertIn("--stateless", str(caught.exception))
+
 
 class TestServerObservability(_ServeTestCase):
     """Health, metrics and the per-request trail a served query leaves."""
@@ -3870,14 +3904,25 @@ class TestServerObservability(_ServeTestCase):
         verdict — the same refusal ``record_request`` applies to the
         latency histogram.
         """
+        import math
+
         from resembl.clock import monotonic_now
         from resembl.server import _health_latency_ms
 
         now = monotonic_now()
-        self.assertGreaterEqual(_health_latency_ms(now), 0.0)
+        # Exact pin, not ``>= 0``: a reading taken at ``now`` has run for
+        # (near) zero ms, so a constant >0 or a negative elapsed both
+        # fail here instead of passing a sign check. 187 ms leaves
+        # generous headroom for a loaded CI host between the two reads
+        # while still refusing a figure unrelated to the elapsed time.
+        latency = _health_latency_ms(now)
+        self.assertTrue(math.isfinite(latency), latency)
+        self.assertGreaterEqual(latency, 0.0)
+        self.assertLess(latency, 187.0, latency)
         self.assertEqual(_health_latency_ms(now + 60.0), 0.0)
         self.assertEqual(_health_latency_ms(float("inf")), 0.0)
         self.assertEqual(_health_latency_ms(float("nan")), 0.0)
+        self.assertEqual(_health_latency_ms(float("-inf")), 0.0)
 
 
 class TestResultCacheCoherence(unittest.TestCase):

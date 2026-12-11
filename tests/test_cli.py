@@ -180,11 +180,21 @@ class TestCLICommands(BaseCLITest):
         self.assertIn("Usage", result.stdout)
 
     def test_stats_command(self):
-        """Test the stats command."""
+        """Test the stats command.
+
+        Pin the snippet count on its own row: a bare ``"1"`` substring
+        also matches ``10`` chars, ``1.00`` similarity or any other ``1``
+        in the table, so a ``num_snippets`` rendering 0/10/100 passed.
+        """
         result = self.run_command("stats")
         self.assertEqual(result.returncode, 0)
         self.assertIn("Database Statistics", result.stdout)
-        self.assertIn("1", result.stdout)
+        count_row = next(
+            (line for line in result.stdout.splitlines() if "Number of snippets" in line),
+            None,
+        )
+        self.assertIsNotNone(count_row, result.stdout)
+        self.assertRegex(count_row or "", r"\b1\b")
 
     def test_find_command(self):
         """Test the find command."""
@@ -732,7 +742,9 @@ class TestCLIConfig(BaseCLITest):
             }
             result = self.run_command("config get top_n", extra_env=env)
             self.assertEqual(result.returncode, 0)
-            self.assertIn("5", result.stdout)  # Default value
+            # Exact default, not substring: "5" also matches 15/50/5.x,
+            # so a default drifting to 15 passed as "5".
+            self.assertEqual(result.stdout.strip(), "5")
 
     def test_config_unset(self):
         """`config unset` should remove a key from the config file."""
@@ -1415,10 +1427,27 @@ class TestSessionLifecycle(unittest.TestCase):
         self.assertIs(cli.state.session, second)
 
     def test_the_exit_hook_registers_once_per_process(self):
+        """Callbacks never register; the one import-time hook closes the session.
+
+        ``register.assert_not_called()`` alone passed if the import-time
+        ``atexit.register(_close_active_session)`` line were deleted:
+        nothing would close the active session at exit, which is the
+        whole point of the single stable callable.  Drive that callable
+        itself and pin both halves.
+        """
         with patch("atexit.register") as register:
             self._run_callback()
             self._run_callback()
         register.assert_not_called()
+        session = self._run_callback()
+        self.assertIs(cli.state.session, session)
+        cli._close_active_session()
+        self.assertTrue(session.closed, "the exit hook did not close the active session")
+        # The closer clears its own tracker (``_active_session``), so a
+        # second call cannot close the same session twice; ``state.session``
+        # is rebound by the next callback, not cleared here.
+        self.assertIsNone(cli._active_session)
+        cli._close_active_session()  # second call is a no-op, never raises
 
 
 class TestDisplaySanitization(unittest.TestCase):

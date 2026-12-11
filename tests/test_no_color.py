@@ -65,7 +65,13 @@ class TestNoColorOutput(BaseCLITest):
         result = self.run_command("--no-color stats")
         self.assertEqual(result.returncode, 0)
         self.assertIn("Database Statistics", result.stdout)
-        self.assertIn("1", result.stdout)
+        # Count on its own row, not a bare "1" anywhere in the table.
+        count_row = next(
+            (line for line in result.stdout.splitlines() if "Number of snippets" in line),
+            None,
+        )
+        self.assertIsNotNone(count_row, result.stdout)
+        self.assertRegex(count_row or "", r"\b1\b")
         self._assert_no_ansi(result.stdout, "stdout")
         self._assert_no_ansi(result.stderr, "stderr")
 
