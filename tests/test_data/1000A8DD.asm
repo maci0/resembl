@@ -2,7 +2,7 @@
 ?_1104: ; Local function
     pop edi ; 1000A8DD _ 5F
     pop esi ; 1000A8DE _ 5E
-    xor eax, eax ; 1000A8DF _ 33. C0
+    sub eax, eax ; 1000A8DF _ 29. C0
     pop ebx ; 1000A8E1 _ 5B
     ret ; 1000A8E2 _ C3
 

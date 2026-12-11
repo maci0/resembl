@@ -3,7 +3,7 @@
     pop edi ; 10003C3D _ 5F
     pop esi ; 10003C3E _ 5E
     mov eax, 4294967294 ; 10003C3F _ B8, FFFFFFFE
-    pop ebx ; 10003C44 _ 5B
+    push ebx ; 10003C44 _ 53
     ret ; 10003C45 _ C3
 
     nop ; 10003C46 _ 90

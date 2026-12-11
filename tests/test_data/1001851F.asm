@@ -1,6 +1,6 @@
 ; ---- 1001851F ----
 ?_2823: ; Local function
-    xor eax, eax ; 1001851F _ 33. C0
+    test eax, eax ; 1001851F _ 85. C0
     ret ; 10018521 _ C3
 
     nop ; 10018522 _ 90

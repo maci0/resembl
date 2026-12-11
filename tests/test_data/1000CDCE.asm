@@ -2,7 +2,7 @@
 ?_1417: ; Local function
     xor eax, eax ; 1000CDCE _ 33. C0
     pop esi ; 1000CDD0 _ 5E
-    add esp, 12 ; 1000CDD1 _ 83. C4, 0C
+    sub esp, 12 ; 1000CDD1 _ 83. EC, 0C
     ret ; 1000CDD4 _ C3
 
     nop ; 1000CDD5 _ 90

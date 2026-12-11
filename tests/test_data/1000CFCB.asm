@@ -1,7 +1,7 @@
 ; ---- 1000CFCB ----
 ?_1436: ; Local function
     xor eax, eax ; 1000CFCB _ 33. C0
-    pop esi ; 1000CFCD _ 5E
+    push esi ; 1000CFCD _ 56
     add esp, 8 ; 1000CFCE _ 83. C4, 08
     ret ; 1000CFD1 _ C3
 

@@ -1,6 +1,6 @@
 ; ---- 10017F23 ----
 ?_2751: ; Local function
-    xor eax, eax ; 10017F23 _ 33. C0
+    sub eax, eax ; 10017F23 _ 29. C0
     ret ; 10017F25 _ C3
 
     nop ; 10017F26 _ 90

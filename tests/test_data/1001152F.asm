@@ -3,7 +3,7 @@
     pop edi ; 1001152F _ 5F
     or eax, 0FFFFFFFFH ; 10011530 _ 83. C8, FF
     pop esi ; 10011533 _ 5E
-    pop ecx ; 10011534 _ 59
+    leave ; 10011534 _ C9
     ret ; 10011535 _ C3
 
     nop ; 10011536 _ 90

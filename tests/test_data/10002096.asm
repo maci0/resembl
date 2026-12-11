@@ -4,7 +4,7 @@
     pop esi ; 10002097 _ 5E
     xor eax, eax ; 10002098 _ 33. C0
     pop ebp ; 1000209A _ 5D
-    pop ecx ; 1000209B _ 59
+    push ecx ; 1000209B _ 51
     ret ; 1000209C _ C3
 
     nop ; 1000209D _ 90
