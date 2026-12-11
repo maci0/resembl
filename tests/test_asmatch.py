@@ -602,6 +602,19 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                 cleaned.set()
 
         key = os.path.realpath(os.path.join(tmp_dir, "clean.db"))
+        worker: threading.Thread | None = None
+
+        def _join_worker() -> None:
+            # Join before the dispose/rmtree cleanups (registered above,
+            # run LIFO after this one): a failed probe wait above must
+            # not orphan the worker onto a disposed engine and a removed
+            # directory, where it would keep cleaning concurrently with
+            # the next test. Bounded so a stuck clean fails, not hangs.
+            if worker is not None:
+                worker.join(timeout=30)
+                self.assertFalse(worker.is_alive(), "clean worker never finished")
+
+        self.addCleanup(_join_worker)
         with index_build_lock(session):
             probe = ReachedLock(lsh_module._BUILD_LOCKS[key])
             with patch.dict(lsh_module._BUILD_LOCKS, {key: probe}):
@@ -612,8 +625,7 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                 self.assertTrue(probe.reached.wait(timeout=30))
                 self.assertFalse(cleaned.is_set())
         self.assertTrue(cleaned.wait(timeout=30))
-        worker.join(timeout=30)
-        self.assertFalse(worker.is_alive(), "clean worker never finished")
+        _join_worker()
         self.assertEqual(errors, [])
         # The index really was wiped, once the rebuild slot was free.
         self.assertEqual(
@@ -646,6 +658,7 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                         finally:
                             completed.set()
 
+                    worker: threading.Thread | None = None
                     try:
                         SQLModel.metadata.create_all(builder)
                         with Session(builder) as session:
@@ -682,6 +695,11 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                                 "clean dropped rows while another engine held the rebuild fence",
                             )
                     finally:
+                        # Join before dispose (see the first clean-waits
+                        # test): a failed probe wait must not orphan the
+                        # worker onto disposed engines / a removed dir.
+                        if worker is not None:
+                            worker.join(timeout=30)
                         cleaner.dispose()
                         builder.dispose()
 
@@ -721,6 +739,7 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                         finally:
                             completed.set()
 
+                    worker: threading.Thread | None = None
                     try:
                         for candidate in ((builder,) if shared_memory else (builder, cleaner)):
                             SQLModel.metadata.create_all(candidate)
@@ -787,6 +806,11 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                                 0,
                             )
                     finally:
+                        # Join before dispose (see the first clean-waits
+                        # test): a failed started/probe wait must not
+                        # orphan the worker onto disposed engines.
+                        if worker is not None:
+                            worker.join(timeout=30)
                         cleaner.dispose()
                         builder.dispose()
 
