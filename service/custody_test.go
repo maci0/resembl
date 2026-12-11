@@ -625,6 +625,82 @@ func TestPinnedBatchFirstWaveFatalStopsLaterWaves(t *testing.T) {
 	}
 }
 
+// TestPinnedBatchShortSingleWaveMatchesSerialFindBytes pins the
+// short-batch shape of the banded fan-out against the one-thread
+// (serial) reference: one and two distinct queries (a single short
+// wave, fewer rows than bands) must produce the same envelope bytes
+// as joining the serial Find entries in query order. A short-wave
+// fault (a spare wave slot appended from a stale entry, the sole
+// entry dropped, or entries assembled in completion order inside
+// the only wave) passes the full-wave pins above, whose faults are
+// wave-boundary shaped, and the duplicate-occurrence pin in
+// service_test.go, whose batch spans a full wave plus a tail.
+// Expected entries come from the scalar Find path, never from
+// FindBatch, with the envelope built independently in query order.
+func TestPinnedBatchShortSingleWaveMatchesSerialFindBytes(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		quoted, _ := json.Marshal(body.Query)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	for _, queries := range [][]string{{"only-one"}, {"short-a", "short-b"}} {
+		entries := make([]json.RawMessage, 0, len(queries))
+		for _, q := range queries {
+			quoted, mErr := json.Marshal(q)
+			if mErr != nil {
+				t.Fatal(mErr)
+			}
+			single, mErr := engine.Find(context.Background(), json.RawMessage(`{"query":`+string(quoted)+`}`))
+			if mErr != nil {
+				t.Fatalf("serial Find for %q: %v", q, mErr)
+			}
+			var result map[string]json.RawMessage
+			if mErr := json.Unmarshal(single, &result); mErr != nil {
+				t.Fatalf("serial Find result for %q: %v", q, mErr)
+			}
+			if string(result["echo"]) != string(quoted) {
+				t.Fatalf("serial reference for %q returned %s (fixture does not echo)", q, single)
+			}
+			result["query"] = quoted
+			entry, mErr := json.Marshal(result)
+			if mErr != nil {
+				t.Fatal(mErr)
+			}
+			entries = append(entries, entry)
+		}
+		want, err := json.Marshal(map[string]any{"results": entries})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawQueries, err := json.Marshal(queries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+		if err != nil {
+			t.Fatalf("short batch %v: %v", queries, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("short batch %v bytes differ from serial Find order:\n got %s\nwant %s", queries, got, want)
+		}
+	}
+}
+
 // A nil or zero-value TokenAuthority has no credential: it must deny
 // (never panic per handler goroutine, never allow the all-zero token
 // against an empty resource).

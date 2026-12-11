@@ -3035,13 +3035,34 @@ class TestScoreEndpoints(_ServeTestCase):
         self.assertEqual(reply["keys"], [band_buckets(snippet.minhash, 128, 16, 8)])
 
     def test_band_keys_answer_one_key_list_per_text_in_order(self):
+        """One key list per text, in request order, byte-for-byte.
+
+        Shape-only asserts (``[4, 4]``, lists differ, first key is
+        lowercase hex) pass a reversed or otherwise permuted reply, so
+        a fan-out that answered in completion order would read as
+        in-order delivery.  Pin every key against the scalar oracle
+        for its own text -- stored fingerprint for the first text,
+        ``code_create_minhash`` for the second -- in both directions,
+        so a swapped pair fails.
+        """
+        from resembl.lsh import band_buckets
+        from resembl.scoring import code_create_minhash, minhash_pack
+
         port = self._start_server()
-        texts = [self._stored(1).code, "xor ecx, ecx\nleave\nret 8"]
+        stored = self._stored(1)
+        other_text = "xor ecx, ecx\nleave\nret 8"
+        texts = [stored.code, other_text]
         reply = _post_json(port, "/band-keys", {"texts": texts, "bands": 4, "rows": 2})
-        self.assertEqual([len(k) for k in reply["keys"]], [4, 4])
-        self.assertNotEqual(reply["keys"][0], reply["keys"][1])
-        self.assertEqual(reply["keys"][0][0], reply["keys"][0][0].lower())
-        self.assertEqual(len(reply["keys"][0][0]), 16)
+        expected = [
+            band_buckets(stored.minhash, 128, 4, 2),
+            band_buckets(minhash_pack(code_create_minhash(other_text)), 128, 4, 2),
+        ]
+        self.assertNotEqual(expected[0], expected[1])
+        self.assertEqual(reply["keys"], expected)
+        reversed_reply = _post_json(
+            port, "/band-keys", {"texts": texts[::-1], "bands": 4, "rows": 2}
+        )
+        self.assertEqual(reversed_reply["keys"], expected[::-1])
 
     def test_band_keys_refuse_malformed_requests(self):
         port = self._start_server()
