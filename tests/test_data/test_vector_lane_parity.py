@@ -1574,17 +1574,44 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             levenshtein = float(fuzz.ratio(source, text))
             want = score_hybrid(jaccard, levenshtein, weight)
             expected.append(want)
-            regrouped = min(
-                100.0,
-                max(0.0, (jaccard * (100 * weight)) + (levenshtein * (1 - weight))),
-            )
+            # Fault model only: the regrouped sum, with the same endpoint
+            # snap and clamp ``score_hybrid`` applies.  Without the snap a
+            # perfect-match lane at a snap-sensitive weight (0.00011:
+            # regrouped 99.99999999999999 vs snapped 100.0) sets
+            # ``regrouped_differs`` for the snap, not the regrouping, and
+            # the interior guard below passes while grading nothing.
+            regrouped_raw = (jaccard * (100 * weight)) + (levenshtein * (1 - weight))
+            if jaccard == 1 and levenshtein == 100:
+                regrouped = 100.0
+            elif jaccard == 0 and levenshtein == 0:
+                regrouped = 0.0
+            else:
+                regrouped = min(100.0, max(0.0, regrouped_raw))
             if pack_lane(regrouped) != pack_lane(want):
                 regrouped_differs = True
 
         # Scores land in [0.0, 100.0], outside ``_float_bits``' Jaccard
-        # bound, so lanes pack bare here and compare as raw bits.
+        # bound, so they need their own validating packer here.  A bare
+        # pack passes two NaN lanes (canonical bits), two infinite lanes,
+        # an ``int``/``bool`` lane against the float lane it packs to
+        # (``pack(100) == pack(100.0)``, ``pack(True) == pack(1.0)``), and
+        # two lanes wrong the same way outside the domain -- the same
+        # defects ``_float_bits`` refuses for Jaccard lanes.
         def _score_bits(values: list[float]) -> list[bytes]:
-            return [pack_lane(value) for value in values]
+            bits: list[bytes] = []
+            for value in values:
+                if isinstance(value, bool) or not isinstance(value, float):
+                    raise ValueError(f"non-float score lane: {value!r}")
+                if not math.isfinite(value):
+                    raise ValueError(f"non-finite score lane: {value!r}")
+                if (
+                    value < 0.0
+                    or value > 100.0
+                    or (value == 0.0 and math.copysign(1.0, value) < 0.0)
+                ):
+                    raise ValueError(f"score lane outside [0.0, 100.0]: {value!r}")
+                bits.append(pack_lane(value))
+            return bits
 
         self.assertTrue(
             regrouped_differs,
@@ -1596,8 +1623,8 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             "no interior expected lane; /score bit check would be vacuous",
         )
         self.assertEqual(
-            expected[-2],
-            100.0,
+            _score_bits([expected[-2]]),
+            _score_bits([100.0]),
             "perfect-match corpus lane must stay exact; fixture would be vacuous",
         )
         payload = _score_payload(
