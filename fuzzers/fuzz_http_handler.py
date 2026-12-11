@@ -66,8 +66,10 @@ bytes.  Seeds come from the documented API shape, not from captured
 traffic.
 """
 
+import atexit
 import io
 import json
+import os
 import socket
 import sys
 import threading
@@ -315,16 +317,36 @@ def _build_body(fdp: atheris.FuzzedDataProvider) -> bytes:
 
 
 _SERVER: _FindServer | None = None
+_SERVER_THREAD: threading.Thread | None = None
 _PORT = 0
+_PID = -1
 _LOCK = threading.Lock()
 
 
 def _ensure_server() -> tuple[_FindServer, int]:
-    """Bind the stateless server once; the port is discovered, never chosen."""
-    global _SERVER, _PORT
+    """Bind the stateless server once per process; the port is discovered.
+
+    The pid is re-checked on every call: libFuzzer's ``-fork`` pool
+    forks workers after the first inputs, and a forked child inherits
+    the parent's server object and listening socket but not its
+    ``serve_forever`` thread (only the calling thread survives a
+    fork).  Reusing the inherited server would send this worker's
+    requests to the parent's thread, and an inherited listener with
+    no acceptor takes the port with it when the parent exits.  A
+    changed pid forgets the inherited server (closing the child's
+    copy of its fd; the parent's stays open) and binds a fresh one.
+    """
+    global _SERVER, _SERVER_THREAD, _PORT, _PID
     with _LOCK:
-        if _SERVER is not None:
+        pid = os.getpid()
+        if _SERVER is not None and pid == _PID:
             return _SERVER, _PORT
+        if _SERVER is not None:
+            try:
+                _SERVER.server_close()
+            except OSError:
+                pass
+            _SERVER = None
         server = _FindServer(("127.0.0.1", 0), _FindHandler)
         server.engine = None
         server.daemon_threads = True
@@ -334,8 +356,44 @@ def _ensure_server() -> tuple[_FindServer, int]:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         _SERVER = server
+        _SERVER_THREAD = thread
         _PORT = int(server.server_address[1])
+        _PID = pid
+        atexit.register(_shutdown_server)
         return server, _PORT
+
+
+def _shutdown_server() -> None:
+    """Stop accepting, drain in-flight requests, then join the serve thread.
+
+    Runs at interpreter exit so a finished fuzz run leaks no bound
+    listener and no thread outlives its server.  ``shutdown`` must be
+    called from a thread other than the serve thread; ``drain`` waits
+    (bounded) for handler threads already answering, and ``join``
+    reaps the serve thread itself.  A forked child that never rebound
+    holds none of this state and exits without touching the parent's
+    server through its inherited copy alone.
+    """
+    global _SERVER, _SERVER_THREAD
+    with _LOCK:
+        server, thread = _SERVER, _SERVER_THREAD
+        _SERVER, _SERVER_THREAD = None, None
+    if server is None:
+        return
+    try:
+        server.shutdown()
+    except OSError, RuntimeError:
+        pass
+    try:
+        server.drain(timeout=5)
+    except OSError, RuntimeError:
+        pass
+    try:
+        server.server_close()
+    except OSError:
+        pass
+    if thread is not None:
+        thread.join(timeout=5)
 
 
 def test_one_input(data):

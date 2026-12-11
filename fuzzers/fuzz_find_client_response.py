@@ -297,20 +297,41 @@ def _build_document(fdp: atheris.FuzzedDataProvider) -> bytes:
     return f"k = {opener * depth}{closer * depth}\n".encode()
 
 
-#: One scratch config file reused by every input: creating a
-#: temporary directory per input spent the run on mkdir/rmdir
-#: instead of on the reader.  The harness overwrites the file
-#: before each read, so no state carries between inputs.
-_TMPDIR = tempfile.mkdtemp()
-_CONFIG_PATH = os.path.join(_TMPDIR, "config.toml")
+#: One scratch config file reused by every input in this process:
+#: creating a temporary directory per input spent the run on
+#: mkdir/rmdir instead of on the reader.  The harness overwrites the
+#: file before each read, so no state carries between inputs.  The
+#: path is resolved per process (see :func:`_config_path`) because
+#: libFuzzer's ``-fork`` pool forks workers after import: a path
+#: fixed at import would be shared by every worker, and concurrent
+#: writes would read back torn bytes as a spurious crash.
+_CONFIG_PATH: str | None = None
+_CONFIG_PID = -1
+
+
+def _config_path() -> str:
+    """Return this process's scratch config path, creating it on first use.
+
+    A forked worker inherits the parent's cached path, so the pid is
+    re-checked on every call and a changed pid mints a fresh
+    directory: workers never share a file.
+    """
+    global _CONFIG_PATH, _CONFIG_PID  # pylint: disable=global-statement
+    pid = os.getpid()
+    if _CONFIG_PATH is None or pid != _CONFIG_PID:
+        tmpdir = tempfile.mkdtemp(prefix=f"resembl-fuzz-{pid}-")
+        _CONFIG_PATH = os.path.join(tmpdir, "config.toml")
+        _CONFIG_PID = pid
+    return _CONFIG_PATH
 
 
 def _test_config_file(fdp: atheris.FuzzedDataProvider) -> None:
     """Drive ``_load_config`` over one fuzzed file."""
     data = _build_document(fdp)
-    with open(_CONFIG_PATH, "wb") as fh:
+    config_path = _config_path()
+    with open(config_path, "wb") as fh:
         fh.write(data)
-    with mock.patch.object(_find_client_module, "config_path_get", return_value=_CONFIG_PATH):
+    with mock.patch.object(_find_client_module, "config_path_get", return_value=config_path):
         config = _load_config()
         # The same file read twice yields the same table, compared
         # through JSON below so a NaN the TOML decoder produced

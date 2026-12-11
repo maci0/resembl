@@ -170,12 +170,32 @@ def _check_config(cfg: ResemblConfig) -> None:
             assert value < bounds.high, f"{name} above range: {value!r}"
 
 
-#: One scratch config file reused by every input: creating a
-#: temporary directory per input spent the run on mkdir/rmdir
-#: instead of on the reader.  The harness overwrites the file
-#: before each read, so no state carries between inputs.
-_TMPDIR = tempfile.mkdtemp()
-_CONFIG_PATH = os.path.join(_TMPDIR, "config.toml")
+#: One scratch config file reused by every input in this process:
+#: creating a temporary directory per input spent the run on
+#: mkdir/rmdir instead of on the reader.  The harness overwrites the
+#: file before each read, so no state carries between inputs.  The
+#: path is resolved per process (see :func:`_config_path`) because
+#: libFuzzer's ``-fork`` pool forks workers after import: a path
+#: fixed at import would be shared by every worker, and concurrent
+#: writes would read back torn bytes as a spurious crash.
+_CONFIG_PATH: str | None = None
+_CONFIG_PID = -1
+
+
+def _config_path() -> str:
+    """Return this process's scratch config path, creating it on first use.
+
+    A forked worker inherits the parent's cached path, so the pid is
+    re-checked on every call and a changed pid mints a fresh
+    directory: workers never share a file.
+    """
+    global _CONFIG_PATH, _CONFIG_PID  # pylint: disable=global-statement
+    pid = os.getpid()
+    if _CONFIG_PATH is None or pid != _CONFIG_PID:
+        tmpdir = tempfile.mkdtemp(prefix=f"resembl-fuzz-{pid}-")
+        _CONFIG_PATH = os.path.join(tmpdir, "config.toml")
+        _CONFIG_PID = pid
+    return _CONFIG_PATH
 
 
 def _test_bytes(data: bytes) -> None:
@@ -183,9 +203,10 @@ def _test_bytes(data: bytes) -> None:
     # ``_read_config_file`` resolves its path through
     # ``config_path_get``; point it at a scratch file holding the
     # fuzzed bytes so the real reader sees them.
-    with open(_CONFIG_PATH, "wb") as fh:
+    config_path = _config_path()
+    with open(config_path, "wb") as fh:
         fh.write(data)
-    with mock.patch.object(_config_module, "config_path_get", return_value=_CONFIG_PATH):
+    with mock.patch.object(_config_module, "config_path_get", return_value=config_path):
         config, error = _read_config_file()
     assert isinstance(config, dict), f"reader returned non-dict: {config!r}"
     assert error is None or isinstance(error, Exception)
