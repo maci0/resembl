@@ -19,14 +19,28 @@ RESEMBL_TEST_MYSQL_URL = os.environ.get("RESEMBL_TEST_MYSQL_URL")
 class TestMySQLIntegration(unittest.TestCase):
     """Full cycle against a real MySQL/MariaDB database."""
 
+    # Precompiled DELETE statements (child tables first, by reverse
+    # dependency order), built once in setUpClass instead of
+    # rebuilding a TextClause per table per test in setUp -- the same
+    # _DELETE_REVERSED pattern BaseDBTest in test_unicode_text /
+    # test_idempotency / test_asmatch already uses for this suite's
+    # hottest path. Table names are fixed by the ORM metadata, never
+    # user input, so interpolating them stays sound here.
+    _DELETE_REVERSED = None
+
     @classmethod
     def setUpClass(cls) -> None:
+        from sqlalchemy import text as sql_text
         from sqlmodel import Session, SQLModel, create_engine
 
         assert RESEMBL_TEST_MYSQL_URL is not None
         cls.engine = create_engine(RESEMBL_TEST_MYSQL_URL)
         SQLModel.metadata.create_all(cls.engine)
         cls.session = Session(cls.engine)
+        cls._DELETE_REVERSED = [
+            sql_text(f"DELETE FROM {table.name}")
+            for table in reversed(SQLModel.metadata.sorted_tables)
+        ]
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -48,14 +62,13 @@ class TestMySQLIntegration(unittest.TestCase):
         # mirroring ``BaseDBTest`` in ``test_unicode_text``, so each
         # cycle starts from the created schema.  A fresh session per
         # test also drops the identity map test one populated.
-        from sqlalchemy import text as sql_text
         from sqlalchemy.orm import Session as OrmSession
-        from sqlmodel import Session, SQLModel
+        from sqlmodel import Session
 
         self.session.close()
         with Session(self.engine) as session:
-            for table in reversed(SQLModel.metadata.sorted_tables):
-                OrmSession.execute(session, sql_text(f"DELETE FROM {table.name}"))
+            for statement in type(self)._DELETE_REVERSED:
+                OrmSession.execute(session, statement)
             session.commit()
         type(self).session = Session(self.engine)
 

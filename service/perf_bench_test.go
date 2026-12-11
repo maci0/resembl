@@ -562,15 +562,34 @@ func BenchmarkFindPinnedBatch(b *testing.B) {
 	b.Log("bench level: " + benchLevel())
 	benchMode(b)
 	pin := strings.Repeat("a", 64)
+	const batchSize = 8
+	// Pre-marshal one reply per echo query before the timer, as
+	// BenchmarkFindPinnedSingle already does for its single reply:
+	// the old handler re-marshalled req.Query and re-concatenated
+	// the envelope on every hit (8 hits per batch iteration),
+	// charging stub echo-building to the fan-out figure this bench
+	// prices. The map is read-only after construction, so handler
+	// goroutines need no lock; an unlisted query falls back to the
+	// old on-the-fly build so a substituted query still fails the
+	// byte-exact wantBatch check below.
+	replies := make(map[string][]byte, batchSize)
+	for i := 0; i < batchSize; i++ {
+		q := fmt.Sprintf("q%d", i)
+		replies[q] = []byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"gen","result":{"echo":` + strconv.Quote(q) + `}}`)
+	}
 	var hits atomic.Int64
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Query string `json:"query"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		quoted, _ := json.Marshal(req.Query)
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		if reply, ok := replies[req.Query]; ok {
+			_, _ = w.Write(reply)
+			return
+		}
+		quoted, _ := json.Marshal(req.Query)
 		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"gen","result":{"echo":` + string(quoted) + `}}`))
 	}))
 	defer backend.Close()
@@ -579,13 +598,13 @@ func BenchmarkFindPinnedBatch(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer pinned.CloseIdleConnections()
-	const batchSize = 8
 	queries := make([]json.RawMessage, batchSize)
 	entries := make([]json.RawMessage, batchSize)
 	for i := 0; i < batchSize; i++ {
 		q := fmt.Sprintf("q%d", i)
-		queries[i] = json.RawMessage(strconv.Quote(q))
-		entries[i] = json.RawMessage(`{"echo":` + strconv.Quote(q) + `,"query":` + strconv.Quote(q) + `}`)
+		quoted := strconv.Quote(q)
+		queries[i] = json.RawMessage(quoted)
+		entries[i] = json.RawMessage(`{"echo":` + quoted + `,"query":` + quoted + `}`)
 	}
 	batchBody, err := json.Marshal(map[string]any{"queries": queries})
 	if err != nil {

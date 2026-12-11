@@ -89,15 +89,21 @@ func newLocalEngine(endpoint string, timeout time.Duration) (*LocalEngine, error
 	// three times (parse, ASCII scan, fold) and URL.Hostname() is a
 	// pure function of u, so one call gives the same bits to each.
 	hostname := u.Hostname()
-	ip := net.ParseIP(hostname)
 	// ASCII-only fold: "LOCALHOST" is the same name, but a Unicode spelling
 	// that folds into ASCII (long s) must not pass as the loopback name
 	// — the same rule the Python side applies to its host comparisons.
 	// asciiEqualFold discharges the isASCII gate and the case fold in
 	// one scan, exactly as isASCII(hostname) && strings.EqualFold
 	// (hostname, "localhost") -- including the exact-lowercase fast
-	// path the old pair took first.
+	// path the old pair took first. ParseIP runs only on the
+	// non-localhost arm: it is the gate's most expensive scan
+	// (IPv6 parse + canonicalisation), and the common loopback
+	// spellings ("localhost" case variants, 127.0.0.1 as arrived
+	// from httptest URLs) previously paid it even when the fold
+	// already admitted them -- construction is cold, but
+	// service-bench and test suites construct engines per case.
 	if !asciiEqualFold(hostname, "localhost") {
+		ip := net.ParseIP(hostname)
 		if ip == nil || !ip.IsLoopback() {
 			return nil, errors.New("engine must be loopback")
 		}
@@ -191,13 +197,13 @@ func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage
 		// reusable. Surface its detail: callers and operators relay
 		// this error, and a generic message hides bad-request reasons
 		// the engine already sent.
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
+		data, branchAtEOF, err := readCappedBody(resp.Body, 1<<20, resp.ContentLength)
 		if err != nil {
 			return nil, err
 		}
-		// Under the cap the LimitReader hit EOF, not its limit:
+		// Under the cap the read hit EOF, not its limit:
 		// nothing remains for the deferred drain.
-		atEOF = len(data) <= 1<<20
+		atEOF = branchAtEOF
 		if len(data) > 1<<20 {
 			return nil, errors.New("invalid engine response")
 		}
@@ -221,11 +227,11 @@ func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage
 	// without allocating unboundedly; the deferred drain above then
 	// discards the remainder so the connection can be reused (exactly
 	// one bounded discard, not two).
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxEngineResponseBytes+1))
-	// Under the success cap ReadAll reached EOF (len <= cap with
+	data, successAtEOF, err := readCappedBody(resp.Body, maxEngineResponseBytes, resp.ContentLength)
+	// Under the success cap the read reached EOF (len <= cap with
 	// err == nil implies EOF; len == cap+1 means the cap stopped it,
 	// and err != nil means it stopped early — both still drain).
-	atEOF = err == nil && len(data) <= maxEngineResponseBytes
+	atEOF = err == nil && successAtEOF
 	if err == nil && len(data) > maxEngineResponseBytes {
 		err = errors.New("invalid engine response")
 	}
@@ -233,4 +239,43 @@ func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage
 		return nil, err
 	}
 	return data, nil
+}
+
+// readCappedBody reads up to cap+1 bytes from r -- the same bytes
+// io.ReadAll(io.LimitReader(r, cap+1)) would return -- but sizes the
+// allocation from the transport's ContentLength when it fits under
+// the cap instead of growth-doubling from 512 B. Engine replies are
+// ContentLength-framed on this hop (the Python server sets it; Go
+// httptest does too), so the common success reply (<=8 MiB) lands in
+// one exact allocation with no copy chain, and an oversized or
+// chunked/unknown-length body keeps the old bounded ReadAll tail:
+// read only cap+1, never more, so allocation stays bounded by cap.
+// atEOF reports the read consumed the underlying EOF (len <= cap with
+// err == nil on the ReadAll tail, or the exact-fit read completing);
+// a capped (cap+1) or failed read returns false so the caller's
+// deferred drain still runs. A lying ContentLength that
+// over-states the body surfaces as a short read: ReadFull's
+// ErrUnexpectedEOF is returned verbatim (the transport failure
+// verdict the former ReadAll tail produced on the same truncated
+// framed reader), never folded to a seemingly-complete reply.
+func readCappedBody(r io.Reader, cap int, contentLength int64) (data []byte, atEOF bool, err error) {
+	if contentLength >= 0 && contentLength <= int64(cap) {
+		buf := make([]byte, contentLength)
+		n, readErr := io.ReadFull(r, buf)
+		if readErr != nil {
+			// io.EOF (0 bytes read) and ErrUnexpectedEOF (short)
+			// are both incomplete against the promised length:
+			// surface them as the transport failure they are.
+			return buf[:n], false, readErr
+		}
+		return buf[:n], true, nil
+	}
+	// Unknown (chunked, -1), over-cap, or zero-length-with-cap:
+	// bounded ReadAll tail, identical verdicts to the former
+	// io.ReadAll(io.LimitReader(r, cap+1)) calls.
+	data, err = io.ReadAll(io.LimitReader(r, int64(cap)+1))
+	if err != nil {
+		return data, false, err
+	}
+	return data, len(data) <= cap, nil
 }
