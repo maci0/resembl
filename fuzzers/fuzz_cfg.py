@@ -110,11 +110,15 @@ def _check_graph(graph: dict) -> None:
     # per block -- together exactly ``range(num_blocks)`` without
     # building a second set of the same indices.
     assert len(adj) == num_blocks, "adj keys are not range(num_blocks)"
+    # One pass counts edges as it validates them: a second walk over
+    # ``adj.values()`` to sum successor lengths re-read every list.
+    edge_total = 0
     for index, successors in adj.items():
         assert isinstance(index, int) and 0 <= index < num_blocks
+        edge_total += len(successors)
         for successor in successors:
             assert 0 <= successor < num_blocks, f"edge to non-existent block {successor}"
-    assert num_edges == sum(len(s) for s in adj.values()), "num_edges disagrees with adj"
+    assert num_edges == edge_total, "num_edges disagrees with adj"
 
 
 #: Pid of the process that has proved the fixed control (a forked child

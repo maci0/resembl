@@ -229,13 +229,17 @@ def _check_tree(value: object) -> None:
         ), f"nested formula survived: {out!r}"
 
 
+#: Tab/newline, the only C0 controls either display check lets survive.
+_ALLOWED_CONTROLS = frozenset({0x09, 0x0A})
+
+
 def _check_display(text: str) -> None:
     """Assert display output cannot inject ANSI or rich markup."""
     stripped = terminal_text_clean(text)
     assert isinstance(stripped, str)
     for ch in stripped:
         code = ord(ch)
-        assert code in {0x09, 0x0A} or not (
+        assert code in _ALLOWED_CONTROLS or not (
             code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F
         ), f"control survived terminal_text_clean: {text!r} -> {stripped!r}"
     assert "\x1b" not in stripped, f"ESC survived: {text!r}"
@@ -250,7 +254,7 @@ def _check_display(text: str) -> None:
     assert not _rendered.spans, f"rich markup survived _display: {text!r} -> {displayed!r}"
     for ch in displayed:
         code = ord(ch)
-        assert code in {0x09, 0x0A} or not (
+        assert code in _ALLOWED_CONTROLS or not (
             code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F
         ), f"control survived _display: {text!r} -> {displayed!r}"
 

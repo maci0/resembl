@@ -552,8 +552,8 @@ def _check_tied_lanes(query_lanes: tuple[int, ...], candidates: list[tuple[int, 
         # ``count / width`` here is the exact rational rounded once to
         # float64; comparing bits (not ``==``) also pins -0.0 vs 0.0,
         # which ``==`` conflates while their serializations differ.
-        assert struct.pack(">d", value) == struct.pack(
-            ">d", count / width
+        assert _DOUBLE_PACK(value) == _DOUBLE_PACK(
+            count / width
         ), f"lane {value!r}: scalar reference is not the exact rational count/perm"
     float32_lanes = [float(np.float32(count) / np.float32(width)) for count in counts]
     assert [
@@ -807,10 +807,9 @@ def _check_nonpacked_batch_refusal() -> None:
         _refusal(lambda: minhash_jaccard_batch(nonpacked, [genuine])) == want_query
     ), "non-packed query batch refusal differs from scalar"
     # The genuine lane beside every refusal stays bit-exact.
-    expected_genuine = struct.pack(">d", minhash_jaccard(query, genuine))
+    expected_genuine = _DOUBLE_PACK(minhash_jaccard(query, genuine))
     assert (
-        struct.pack(">d", minhash_jaccard_batch(query, [genuine], chunk_size=1)[0])
-        == expected_genuine
+        _DOUBLE_PACK(minhash_jaccard_batch(query, [genuine], chunk_size=1)[0]) == expected_genuine
     ), "genuine lane beside a non-packed refusal diverged from scalar bits"
 
 
