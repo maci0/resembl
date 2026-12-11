@@ -2405,11 +2405,19 @@ def stats() -> None:
         _echo_format(result)
     else:
         _similarity = result["avg_jaccard_similarity"]
+        _avg_size = result["avg_snippet_size"]
         _echo_kv_table(
             "Database Statistics",
             [
                 ("Number of snippets", str(result["num_snippets"])),
-                ("Avg snippet size", f"{result['avg_snippet_size']:.2f} chars"),
+                (
+                    "Avg snippet size",
+                    # ``None`` (empty corpus / no usable rows) decides
+                    # nothing: render it as not measured, never 0.00
+                    # chars beside a genuine figure, and never crash
+                    # formatting ``None`` with ``:.2f``.
+                    "not measured (no snippets)" if _avg_size is None else f"{_avg_size:.2f} chars",
+                ),
                 (
                     "Vocabulary size",
                     (

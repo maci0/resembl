@@ -322,15 +322,16 @@ def db_stats(session: Session) -> dict:
     whole-corpus figure from a 2,000-row sample, or a 100-row similarity
     sample from the full corpus, and two runs' figures compare as if they
     measured the same units.  An empty database (or a similarity sample
-    with fewer than two usable rows) has no average at all:
-    ``avg_jaccard_similarity`` is ``None`` deciding nothing, where 0.0
-    read as a measured zero similarity.
+    with fewer than two usable rows) has no average at all: both averages
+    are ``None`` deciding nothing, where 0/0.0 read as a measured zero
+    (``avg_snippet_size`` 0 on an empty corpus was indistinguishable from
+    a genuine corpus of empty snippets averaging 0.0 chars).
     """
     num_snippets = session.exec(select(func.count(col(Snippet.checksum)))).one()
     if num_snippets == 0:
         return {
             "num_snippets": 0,
-            "avg_snippet_size": 0,
+            "avg_snippet_size": None,
             "vocabulary_size": 0,
             "vocabulary_sampled": 0,
             "avg_jaccard_similarity": None,
@@ -339,7 +340,11 @@ def db_stats(session: Session) -> dict:
 
     # Aggregate the average snippet size in SQL instead of loading every row.
     avg_size = session.exec(select(func.avg(func.length(Snippet.code)))).one()
-    avg_snippet_size = float(avg_size or 0.0)
+    # ``avg`` is NULL only when no row contributes; on a non-empty corpus
+    # that means every ``code`` is NULL, so there is no average to report
+    # (``None``, not 0.0) -- a genuine all-empty corpus averages 0.0 and
+    # must stay distinguishable from it.
+    avg_snippet_size = None if avg_size is None else float(avg_size)
 
     # Vocabulary: tokenize a bounded random sample so the command stays
     # constant-time at scale (tokenizing every code took ~1 min at 500k).
