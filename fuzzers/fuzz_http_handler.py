@@ -780,7 +780,11 @@ def test_one_input(data):
             # request the handler answered on a keep-alive connection
             # must keep that connection reusable: a dropped probe there
             # is a drain/desync fault, not transport, so it fails.
-            if complete and method != "HEAD":
+            # HEAD takes no exemption: an exactly framed HEAD drains
+            # like any complete request (its answer carries no body
+            # bytes, which ``_read_response`` already frames), so a
+            # close after one is the same drain fault, not transport.
+            if complete:
                 raise AssertionError(
                     f"keep-alive probe dropped after complete request: {method} {path!r}"
                 )
