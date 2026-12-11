@@ -55,6 +55,8 @@ from benchmarks.generate_data import (
     _held_dirs,
     _held_lock,
     _unseeded_rng,
+    generate_arithmetic_block,
+    generate_bitwise_block,
     generate_files,
     get_random_operand,
 )
@@ -877,6 +879,72 @@ class TestGenerateFilesCountValidation(unittest.TestCase):
                     break
             self.assertTrue(seen_register, f"size={size} never drew its registers")
             self.assertTrue(seen_memory, f"size={size} never drew a {prefix} memory operand")
+
+    def test_default_rng_blocks_are_atomic_across_threads(self):
+        """Concurrent default-rng blocks split no seeded draw sequence.
+
+        The ``rng=None`` block generators drew the module RNG with no
+        lock, so two threads building blocks at once interleaved their
+        draws: seeded once, the concurrent pair matched neither serial
+        block -- content depended on scheduling instead of on the seed.
+        A large block plus a tiny switch interval forces the
+        interleaving deterministically; each concurrent block must be
+        one whole serial block, in some order, on every trial.
+        """
+        import random as _random
+        import sys
+
+        for generate_block, label in (
+            (generate_arithmetic_block, "arithmetic"),
+            (generate_bitwise_block, "bitwise"),
+        ):
+            with self.subTest(block=label):
+                _random.seed(1234)
+                serial = sorted([generate_block(20000), generate_block(20000)])
+                previous_interval = sys.getswitchinterval()
+                sys.setswitchinterval(1e-7)
+                try:
+                    for _trial in range(3):
+                        _random.seed(1234)
+                        results: list[list[str] | None] = [None, None]
+                        barrier = threading.Barrier(2)
+
+                        def run(
+                            index: int,
+                            block,
+                            slots: list[list[str] | None],
+                            sync_barrier: threading.Barrier,
+                        ) -> None:
+                            sync_barrier.wait()
+                            slots[index] = block(20000)
+
+                        threads = [
+                            threading.Thread(
+                                target=run,
+                                args=(
+                                    index,
+                                    generate_block,
+                                    results,
+                                    barrier,
+                                ),
+                            )
+                            for index in range(2)
+                        ]
+                        for thread in threads:
+                            thread.start()
+                        for thread in threads:
+                            thread.join(timeout=30)
+                        self.assertFalse(
+                            any(thread.is_alive() for thread in threads),
+                            f"{label} block thread did not finish",
+                        )
+                        self.assertEqual(
+                            sorted(results),  # ty: ignore[invalid-argument-type]
+                            serial,
+                            f"concurrent {label} blocks interleaved module-RNG draws",
+                        )
+                finally:
+                    sys.setswitchinterval(previous_interval)
 
 
 class TestGenerateFilesPooledParity(unittest.TestCase):

@@ -43,6 +43,31 @@ _held_dirs: dict[threading.Thread, dict[str, int]] = {}
 # reproducibility promise, and seeded files never touch this).
 _unseeded_local = threading.local()
 
+# Lock for the module RNG (``random._inst``).  The default (``rng=None``)
+# block generators draw a whole block's worth of values from it; unlocked,
+# two threads interleave those draws and seeded output becomes a function
+# of scheduling -- two builders, one seed, files no replay reproduces.
+# Holding this lock for one whole default-rng call makes each block (or
+# operand) one atomic run of draws: concurrent callers queue, and the
+# pair of blocks equals the serial pair in some order.  Seeded callers
+# pass their own per-file stream and never touch it, so generation
+# throughput on the seeded path -- the path every timed run takes -- is
+# unaffected.  A plain ``Lock`` (not ``RLock``): no default-rng call path
+# re-enters another while holding it -- ``generate_control_flow_block``
+# delegates with the caller's *rng* resolved, see ``_default_rng``.
+_module_rng_lock = threading.Lock()
+
+
+def _default_rng() -> random.Random:
+    """Return the process-wide module RNG instance.
+
+    Every ``rng=None`` entry point resolves its stream through here so
+    the lock decision lives with the lookup: callers that got the module
+    RNG hold ``_module_rng_lock`` for their whole draw run; callers that
+    passed their own ``random.Random`` never do.
+    """
+    return random._inst  # pylint: disable=protected-access
+
 
 def _unseeded_rng() -> random.Random:
     """Return this thread's reused unseeded generator, built on first use."""
@@ -147,7 +172,16 @@ def get_random_operand(size: int = 32, rng: random.Random | None = None) -> str:
     if rng is None:
         # Unseeded direct callers keep the historical module-RNG stream;
         # _generate_one always passes its per-file stream explicitly.
-        rng = random._inst  # pylint: disable=protected-access
+        # The draw run is atomic under _module_rng_lock (see its note):
+        # one operand's kind draw plus its index draws are one unit, so a
+        # concurrent default-rng caller cannot split them.
+        with _module_rng_lock:
+            return _get_random_operand(size, _default_rng())
+    return _get_random_operand(size, rng)
+
+
+def _get_random_operand(size: int, rng: random.Random) -> str:
+    """Draw one operand from an already-resolved *rng* (no locking here)."""
     # One ``random()`` draw decides the operand kind, and ``_randbelow``
     # indexing is exactly what ``choice``/``randint`` do internally
     # (``choice`` is ``seq[self._randbelow(len(seq))]``; ``randint(a, b)``
@@ -172,7 +206,12 @@ def get_random_operand(size: int = 32, rng: random.Random | None = None) -> str:
 def generate_arithmetic_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random arithmetic operations."""
     if rng is None:
-        rng = random._inst  # pylint: disable=protected-access
+        # Default-rng blocks run as one atomic draw sequence under
+        # _module_rng_lock: without it two threads split the module
+        # RNG's draws between their blocks and seeded output depends on
+        # scheduling.  Seeded callers pass their own stream (unlocked).
+        with _module_rng_lock:
+            return generate_arithmetic_block(num_instructions, rng=_default_rng())
     lines = ["; --- Arithmetic Block ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
@@ -195,7 +234,8 @@ def generate_arithmetic_block(num_instructions: int, rng: random.Random | None =
 def generate_bitwise_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random bitwise shift/rotate operations."""
     if rng is None:
-        rng = random._inst  # pylint: disable=protected-access
+        with _module_rng_lock:
+            return generate_bitwise_block(num_instructions, rng=_default_rng())
     lines = ["; --- Bitwise Block ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
@@ -222,7 +262,8 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
 def generate_stack_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random stack operations."""
     if rng is None:
-        rng = random._inst  # pylint: disable=protected-access
+        with _module_rng_lock:
+            return generate_stack_block(num_instructions, rng=_default_rng())
     lines = ["; --- Stack Manipulation ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
@@ -237,7 +278,8 @@ def generate_stack_block(num_instructions: int, rng: random.Random | None = None
 def generate_data_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random data movement operations."""
     if rng is None:
-        rng = random._inst  # pylint: disable=protected-access
+        with _module_rng_lock:
+            return generate_data_block(num_instructions, rng=_default_rng())
     lines = ["; --- Data Movement ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
@@ -254,7 +296,8 @@ def generate_control_flow_block(
 ) -> list[str]:
     """Generates a conditional jump block."""
     if rng is None:
-        rng = random._inst  # pylint: disable=protected-access
+        with _module_rng_lock:
+            return generate_control_flow_block(label_id, function_names, rng=_default_rng())
     lines = ["; --- Control Flow Block ---"]
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     rand = rng.random

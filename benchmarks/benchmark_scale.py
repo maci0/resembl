@@ -823,13 +823,21 @@ def main() -> None:
         # TimeoutExpired from the kill-wait is not swallowed: the
         # child is unkillable then, and masking it would report a
         # clean finish over a still-running serve.
-        serve_proc.terminate()
+        # ``serve_err`` closes in its own finally: a kill-wait timeout
+        # below raises out of this block, and closing only on the clean
+        # path leaked the temp file (and its fd) on exactly the
+        # unkillable-serve failure the kill exists to surface.  The
+        # child is reaped first -- it holds its own fd -- so the parent
+        # file closes after the join on every path that reaches it.
         try:
-            serve_proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            serve_proc.kill()
-            serve_proc.wait(timeout=5)
-        serve_err.close()
+            serve_proc.terminate()
+            try:
+                serve_proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                serve_proc.kill()
+                serve_proc.wait(timeout=5)
+        finally:
+            serve_err.close()
 
     print("\n--- Reindex ---")
     # Timed JSON run: its own ``num_reindexed`` is the count proof for
