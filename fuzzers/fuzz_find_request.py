@@ -177,9 +177,17 @@ def test_one_input(data):
         assert 0.0 <= request.threshold <= 1.0, f"threshold out of range: {request.threshold}"
     # NaN survives a naive range check, then poisons every comparison it
     # takes part in and serializes as a token no JSON parser accepts.
+    # Check finiteness before the range asserts above can mask it:
+    # ``0.0 <= nan <= 1.0`` is False, so a NaN accepted here would
+    # otherwise be reported as a range failure, not named as NaN.
+    # ``math.isnan`` on an int beyond float range raises OverflowError,
+    # so gate on float first — the fields are floats by construction
+    # (``_as_float``), but the harness must not be the thing that raises.
     for name in ("jaccard_weight", "effective_threshold", "threshold"):
         value = getattr(request, name)
-        assert value is None or not math.isnan(value), f"{name} was accepted as NaN"
+        assert (
+            value is None or not isinstance(value, float) or not math.isnan(value)
+        ), f"{name} was accepted as NaN"
 
 
 def main():

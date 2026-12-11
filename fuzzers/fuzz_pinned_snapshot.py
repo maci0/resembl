@@ -308,7 +308,16 @@ def _check_encoded(value, encoded) -> None:
     # The digest serializes the encoding with allow_nan=False: an
     # accepted value must survive exactly that call.
     raw = json.dumps(encoded, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
-    assert json.loads(raw) == encoded, "encoding does not round-trip"
+    # ``==`` conflates -0.0 with 0.0, but the digest serializes both
+    # spellings (``-0.0`` vs ``0.0``) to different bytes, so a round
+    # trip that lost the sign would move the digest while passing
+    # ``==``.  Compare the serialized form — the exact bytes the
+    # digest hashes — instead: re-dumping the round-tripped value
+    # must reproduce ``raw`` byte for byte.
+    round_tripped = json.loads(raw)
+    assert (
+        json.dumps(round_tripped, ensure_ascii=True, separators=(",", ":"), allow_nan=False) == raw
+    ), "encoding does not round-trip"
     if tag == "real":
         assert isinstance(payload, float) and math.isfinite(
             payload
@@ -328,7 +337,14 @@ def _check_encoded(value, encoded) -> None:
     elif isinstance(value, int):
         assert (tag, payload) == ("integer", value), f"int encoded as {encoded!r}"
     elif isinstance(value, float):
-        assert tag == "real" and payload == value, f"float encoded as {encoded!r}"
+        # Sign matters: ``-0.0 == 0.0`` yet they serialize to different
+        # digest bytes (see the round-trip check above), so equality
+        # alone would let an encoder that dropped the sign pass.
+        assert (
+            tag == "real"
+            and payload == value
+            and math.copysign(1.0, payload) == math.copysign(1.0, value)
+        ), f"float encoded as {encoded!r}"
     elif isinstance(value, str):
         assert (tag, payload) == ("text", value), f"text encoded as {encoded!r}"
     elif isinstance(value, (bytes, memoryview)):

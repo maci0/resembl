@@ -87,7 +87,12 @@ def _build_candidate(fdp: atheris.FuzzedDataProvider) -> bytes:
         delta = fdp.ConsumeIntInRange(-8, 8)
         return MINHASH_MAGIC + struct.pack(">I", num_perm) + payload[: max(0, len(payload) + delta)]
     # Valid header, a real blob's hash values, near-miss magic or count.
-    return MINHASH_MAGIC + struct.pack(">I", num_perm) + _CONTROL[8:][-4 * num_perm :]
+    # Slice by the payload length the count names, not ``[-4 * n:]``:
+    # at n == 0 that is ``[0:]`` — the whole payload under a zero
+    # header, the opposite of the empty payload the count describes —
+    # and past the payload's end it silently stops growing.  Naming
+    # the length keeps every count's shape what its header claims.
+    return MINHASH_MAGIC + struct.pack(">I", num_perm) + _CONTROL[8:][: 4 * num_perm]
 
 
 def test_one_input(data):

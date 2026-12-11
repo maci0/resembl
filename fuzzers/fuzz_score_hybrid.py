@@ -86,7 +86,13 @@ def test_one_input(data):
 
     assert math.isfinite(score), f"accepted a non-finite score: {score!r}"
     assert 0.0 <= score <= 100.0, f"score out of range: {score!r}"
-    expected = (jaccard * 100 * weight) + (levenshtein * (1 - weight))
+    # The documented weighted sum, clamped to [0, 100] exactly as
+    # ``score_hybrid`` clamps it: the unclamped sum a hair past 100 in
+    # binary floating point (jaccard=levenshtein perfect match,
+    # weight=1e-07 gives 100.00000000000001) is the corner the clamp
+    # exists for, so asserting equality with the raw sum reports the
+    # documented clamp as a mis-wired weight.
+    expected = min(100.0, max(0.0, (jaccard * 100 * weight) + (levenshtein * (1 - weight))))
     assert score == expected, f"score {score!r} is not the documented weighted sum"
 
     # The documented endpoints: weight 0.0 is pure Levenshtein, 1.0 pure Jaccard.
