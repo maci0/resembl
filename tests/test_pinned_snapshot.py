@@ -39,6 +39,7 @@ def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monke
         entered = threading.Event()
         release = threading.Event()
         result = []
+        errors = []
 
         def fake_find(_session, _query, _request):
             entered.set()
@@ -58,8 +59,11 @@ def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monke
                 ).encode(),
                 headers={"Content-Type": "application/json"},
             )
-            with urllib.request.urlopen(request, timeout=10) as response:
-                result.append(json.load(response))
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    result.append(json.load(response))
+            except Exception as exc:  # surfaced in the main thread below
+                errors.append(exc)
 
         with patch.object(server, "_find_uncached", fake_find):
             client = threading.Thread(target=post, daemon=True)
@@ -85,6 +89,12 @@ def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monke
                 # for it, nor leave the client thread in urlopen().
                 release.set()
                 client.join(5)
+                # join() returning on timeout leaves the client still
+                # appending to `result` (its urlopen allows 10s); assert it
+                # finished before reading the list it races, and surface
+                # a client failure here instead of a masked IndexError.
+                assert not client.is_alive(), "pinned query client never finished"
+                assert not errors, errors
             write()
             writer.dispose()
             assert result[0]["index_sha256"] == expected
