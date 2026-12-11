@@ -21,8 +21,9 @@ invariants the callers rely on, not just the absence of a crash:
 
 * ``_read_bounded_response`` raises ``ValueError`` only, and only for
   an oversize body — a body of exactly ``limit`` bytes is returned
-  verbatim, and the returned bytes are exactly what the stream
-  delivered, reassembled in order;
+  verbatim, a body that fits the limit is never refused, and the
+  returned bytes are exactly what the stream delivered, reassembled
+  in order (compared byte-for-byte, not just by length);
 * ``_load_config`` never raises for any file bytes: a missing,
   unreadable, or malformed file answers ``{}``;
 * ``_cfg_number`` never raises for any TOML-typed value, and an
@@ -144,12 +145,22 @@ class _ChunkedResponse:
 
     def __init__(self, chunks: list[bytes]) -> None:
         self._chunks = list(chunks)
+        #: Every byte this stub will deliver, in delivery order.
+        self.delivered = b"".join(chunks)
 
     def read(self, _size: int = -1) -> bytes:
-        """Return the next chunk, or empty once exhausted."""
-        if not self._chunks:
-            return b""
-        return self._chunks.pop(0)
+        """Return the next non-empty chunk, or empty once exhausted.
+
+        A real stream never returns ``b""`` except at EOF, so empty
+        chunks (a fuzzed cut can produce them) are skipped here
+        rather than ending the read early — that empty-means-EOF
+        case is the transport, not the reader under test.
+        """
+        while self._chunks:
+            chunk = self._chunks.pop(0)
+            if chunk:
+                return chunk
+        return b""
 
 
 class _LyingResponse:
@@ -158,6 +169,8 @@ class _LyingResponse:
     def __init__(self, chunk: bytes, count: int) -> None:
         self._chunk = chunk
         self._remaining = count
+        #: Every byte this stub will deliver, in delivery order.
+        self.delivered = chunk * count
 
     def read(self, _size: int = -1) -> bytes:
         """Return the chunk until the fuzzer-chosen count runs out."""
@@ -202,21 +215,36 @@ def _build_response(fdp: atheris.FuzzedDataProvider) -> tuple[Any, int]:
         limit = fdp.ConsumeIntInRange(1, 512)
         size = limit if fdp.ConsumeBool() else limit + 1
         return _ChunkedResponse([b"y" * size]), limit
-    return io.BytesIO(fdp.ConsumeBytes(fdp.remaining_bytes())), fdp.ConsumeIntInRange(0, 512)
+    payload = fdp.ConsumeBytes(fdp.remaining_bytes())
+    stream = io.BytesIO(payload)
+    stream.delivered = payload  # type: ignore[attr-defined]
+    return stream, fdp.ConsumeIntInRange(0, 512)
 
 
 def _test_response(fdp: atheris.FuzzedDataProvider) -> None:
     """Drive ``_read_bounded_response`` with one fuzzed stream."""
     response, limit = _build_response(fdp)
+    delivered = response.delivered
     try:
         body = _read_bounded_response(response, limit)
     except ValueError:
+        # The only documented refusal is an oversize body: a stream
+        # that fits the limit must never be refused.
+        assert (
+            len(delivered) > limit
+        ), f"refused a body that fits the limit: {len(delivered)} bytes, limit {limit}"
         return
     assert isinstance(body, bytes), f"reader returned non-bytes: {type(body)}"
     assert len(body) <= limit, "returned a body over the limit"
-    # Truncation and concatenation never lose or reorder a byte: the
-    # bounded read of the same stream through a second identical
-    # stub returns the same bytes.
+    # The returned bytes are exactly what the stream delivered, in
+    # order: truncation, duplication or reordering all fail here.
+    # (The delivered count is compared, not just the length, so a
+    # reader that invents bytes within the limit is also caught.)
+    assert body == delivered, (
+        f"bounded read changed the delivered bytes: {len(body)} returned of "
+        f"{len(delivered)} delivered"
+    )
+    # A second identical stub reads the same bytes (fixed point).
     first = _ChunkedResponse([b"x" * 10, b"y" * 10])
     second = _ChunkedResponse([b"x" * 10, b"y" * 10])
     assert (

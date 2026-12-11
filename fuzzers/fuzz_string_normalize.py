@@ -1,6 +1,22 @@
 #!/usr/bin/env python3
 # pylint: disable=import-error
-"""A fuzzer for the string_normalize function."""
+"""A fuzzer for the string_normalize function.
+
+``string_normalize`` is the canonical form every checksum is taken
+over, so beyond crash-freedom its output must be a string and a
+fixed point: normalizing an already-normalized value changes
+nothing, or two spellings of the same snippet would store different
+checksums depending on which path wrote them.  The earlier harness
+discarded the result, passing empty input and a non-string answer
+without a verdict; the asserts below hold on the documented
+behavior for every string, including the empty one, so no accepted
+input is skipped.  Tokenizer disagreement is covered by
+``fuzz_code_tokenize.py`` and ``fuzz_minhash_params.py``.
+
+Only ``UnicodeDecodeError`` from ``ConsumeUnicode`` is expected
+(non-UTF-8 input); any other exception escaping the normalizer
+itself is a bug the fuzzer can see.
+"""
 
 import sys
 
@@ -15,7 +31,11 @@ def test_one_input(data):
     try:
         fdp = atheris.FuzzedDataProvider(data)
         string_data = fdp.ConsumeUnicode(fdp.remaining_bytes())
-        string_normalize(string_data)
+        normalized = string_normalize(string_data)
+        assert isinstance(normalized, str), f"string_normalize returned non-str: {type(normalized)}"
+        # Fixed point: a value already in canonical form is unchanged,
+        # so the write path and the query path agree on one spelling.
+        assert string_normalize(normalized) == normalized, "string_normalize is not a fixed point"
     except UnicodeDecodeError:
         # Expected on non-UTF-8 input; not a finding.
         pass

@@ -28,9 +28,14 @@ the handler relies on, not just the absence of a crash:
 * an accepted manifest is a fixed point: verifying the same bytes
   twice yields the same answer, so a flaky read cannot flip a
   pinned query between verified and refused;
-* a tampered file (one byte changed after the digest was pinned)
-  is refused, so the digest check cannot be bypassed by a
-  near-miss manifest.
+* a tampered covered file (bytes changed after the manifest was
+  pinned) is refused, a manifest missing a covered file is refused,
+  and a wrong pinned digest is refused, so the check cannot be
+  bypassed by a near-miss manifest.  These refusal proofs run on
+  every accepted well-formed input, against the covered files the
+  harness built (interpreter, warm modules, scratch module); the
+  interpreter hash is the expensive part, so each proof hashes it
+  once per accepted shape, not per fuzzed byte.
 
 Inputs are generated structure-aware: well-formed manifests built
 from the real interpreter path and a scratch module file (the shape
@@ -46,6 +51,7 @@ import json
 import os
 import sys
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -61,25 +67,55 @@ _DIGEST_SPELLINGS = ("real", "wrong", "short", "nonhex", "empty")
 #: The interpreter digest, computed once per process (see ``_real_digests``).
 _INTERPRETER_DIGEST: str | None = None
 
+#: Modules imported before the cleared ``sys.modules`` mapping is
+#: installed, and kept inside it, so a lazy import during verification
+#: finds them instead of looking up the cleared mapping itself.
+#: Their files join the required set, so ``_real_digests`` covers
+#: them too.
+_WARM_MODULES = (
+    "codecs",
+    "collections",
+    "collections.abc",
+    "encodings",
+    "encodings.aliases",
+    "encodings.utf_8",
+    "encodings.utf_16",
+    "io",
+    "importlib",
+    "importlib.util",
+    "json",
+    "json.decoder",
+    "json.encoder",
+    "json.scanner",
+)
+
 
 def _real_digests(tmp: str) -> dict[str, str]:
-    """Return digests for the interpreter and a scratch module file."""
-    import sys as _sys
-    from pathlib import Path
-
+    """Return digests for the interpreter, warm modules, scratch module."""
     module = os.path.join(tmp, "module.py")
     with open(module, "w", encoding="utf-8") as fh:
         fh.write("value = 1\n")
-    interpreter = str(Path(_sys.executable).resolve())
+    interpreter = str(Path(sys.executable).resolve())
     # Hashing the interpreter (~34 MB) per input dominated every run;
     # its digest cannot change within a process, so compute it once.
     global _INTERPRETER_DIGEST  # pylint: disable=global-statement
     if _INTERPRETER_DIGEST is None:
         _INTERPRETER_DIGEST = hashlib.sha256(Path(interpreter).read_bytes()).hexdigest()
-    files = {interpreter: _INTERPRETER_DIGEST}
-    module_path = str(Path(module).resolve())
-    files[module_path] = hashlib.sha256(Path(module_path).read_bytes()).hexdigest()
-    return files
+    files = [str(Path(module).resolve())]
+    # The warm modules kept inside the cleared mapping are part of
+    # the required set verify_runtime walks, so the well-formed
+    # manifest must cover them as well (deduped, order-stable).
+    for name in _WARM_MODULES:
+        filename = getattr(sys.modules.get(name), "__file__", None)
+        if isinstance(filename, str):
+            files.append(str(Path(filename).resolve()))
+    digests = {interpreter: _INTERPRETER_DIGEST}
+    for path in dict.fromkeys(files):
+        # A warm module may be the interpreter binary itself on some
+        # builds; the cached digest already covers that path.
+        if path not in digests:
+            digests[path] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return digests
 
 
 def _build_document(fdp: atheris.FuzzedDataProvider, digests: dict[str, str]) -> bytes:
@@ -134,28 +170,136 @@ def _expected_digest(fdp: atheris.FuzzedDataProvider, raw: bytes) -> str:
     return ""
 
 
+def _warm_imports() -> None:
+    """Import every module verify_runtime may lazily import.
+
+    Clearing ``sys.modules`` makes the first lazy import (``json``
+    decoder modules on a valid document, ``collections`` on any
+    import) look up the cleared mapping itself and die with a
+    harness artifact.  Warming first keeps those imports already
+    loaded; :data:`_WARM_MODULES` then keeps them inside the
+    cleared mapping.
+    """
+    import codecs  # noqa: F401
+    import collections.abc  # noqa: F401
+    import encodings.aliases
+    import encodings.utf_8
+    import encodings.utf_16  # noqa: F401
+    import importlib.util  # noqa: F401
+    import io  # noqa: F401
+    import json.decoder
+    import json.encoder
+    import json.scanner
+
+    # Exercise the exact lazy path json.loads takes on bytes.
+    json.loads(b'{"warm": true}')
+
+
+def _looks_well_formed(raw: bytes) -> bool:
+    """Return whether *raw* parses as a JSON object keyed by paths."""
+    try:
+        document = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(document, dict) and all(
+        isinstance(key, str) and key.startswith(os.sep) for key in document
+    )
+
+
 def _drive(fdp: atheris.FuzzedDataProvider, tmp: str, path: str, raw: bytes) -> None:
-    """Drive ``verify_runtime`` over *raw* written to *path*."""
+    """Drive ``verify_runtime`` over *raw* written to *path*.
+
+    The module set is patched down to the fixture plus the warm
+    modules, and the well-formed manifest the harness builds covers
+    exactly that set (interpreter, warm module files, scratch
+    module), so it is accepted.  The earlier harness only *added* the fixture
+    (``clear=False``), so the required set stayed the whole running
+    interpreter, no generated manifest could ever cover it, and the
+    accepted path -- coverage, fixed point, tamper refusal -- was
+    unreachable: every fuzzed input took the ``ValueError`` return.
+    Clearing breaks modules that import lazily mid-verify
+    (``collections`` on first use), so the modules the interpreter
+    needs are imported beforehand and the mapping is restored in
+    ``finally``; nothing under test may import while cleared.
+    """
+    _warm_imports()
+
     with open(path, "wb") as fh:
         fh.write(raw)
     expected = _expected_digest(fdp, raw)
-    # The harness patches sys.modules to a single scratch module so
-    # the required set stays small and the file hashes stay fast.
-    # ``clear=False`` (the default) only adds the fixture entry:
-    # clearing the whole mapping breaks the interpreter itself
-    # (``collections`` imports ``sys.modules`` mid-run), which is a
-    # harness artifact, not a finding.
     module = os.path.join(tmp, "module.py")
-    with mock.patch.dict(sys.modules, {"fuzz_fixture": SimpleNamespace(__file__=module)}):
+    saved_modules = dict(sys.modules)
+    warm = {name: saved_modules[name] for name in _WARM_MODULES if name in saved_modules}
+    try:
+        with mock.patch.dict(
+            sys.modules,
+            {"fuzz_fixture": SimpleNamespace(__file__=module), **warm},
+            clear=True,
+        ):
+            try:
+                verify_runtime(path, expected)
+            except ValueError:
+                return
+            # An accepted manifest must name a real pinned digest...
+            assert len(expected) == 64, f"accepted with non-digest expected: {expected!r}"
+            # The refusal proofs below re-hash the interpreter per
+            # verify (hundreds of MiB); run them only on the
+            # well-formed shape the harness builds (a JSON object
+            # whose keys are absolute paths), not on every accepted
+            # mutation the fuzzer stitches together.
+            if not _looks_well_formed(raw):
+                return
+            # ...cover the runtime (a manifest missing a covered
+            # file is refused)...
+            _refuse_uncovered(path, tmp)
+            # ...be a fixed point (same bytes verify again)...
+            verify_runtime(path, expected)
+            # ...and refuse a tampered covered file and a wrong
+            # pinned digest.
+            _refuse_tampered(path, tmp, expected)
+            try:
+                verify_runtime(path, "0" * 64)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("wrong pinned digest was accepted")
+    finally:
+        sys.modules.clear()
+        sys.modules.update(saved_modules)
+
+
+def _refuse_uncovered(path: str, tmp: str) -> None:
+    """Assert a manifest missing the scratch module is refused; restore it."""
+    with open(path, encoding="utf-8") as fh:
+        document = json.load(fh)
+    original = Path(path).read_bytes()
+    key = str(Path(os.path.join(tmp, "module.py")).resolve())
+    assert key in document, "accepted manifest did not cover the scratch module"
+    document.pop(key)
+    try:
+        Path(path).write_text(json.dumps(document), encoding="utf-8")
+        try:
+            verify_runtime(path, hashlib.sha256(Path(path).read_bytes()).hexdigest())
+        except ValueError:
+            return
+        raise AssertionError("manifest missing a covered file was accepted")
+    finally:
+        Path(path).write_bytes(original)
+
+
+def _refuse_tampered(path: str, tmp: str, expected: str) -> None:
+    """Assert changing a covered file after pinning is refused; restore it."""
+    module = Path(tmp) / "module.py"
+    original = module.read_bytes()
+    try:
+        module.write_bytes(original + b"# tampered\n")
         try:
             verify_runtime(path, expected)
         except ValueError:
             return
-        # An accepted manifest must have covered the runtime and
-        # must be deterministic: the same bytes verify again, and
-        # a one-byte tamper is refused.
-        verify_runtime(path, expected)
-        assert len(expected) == 64, f"accepted with non-digest expected: {expected!r}"
+        raise AssertionError("tampered covered file was accepted")
+    finally:
+        module.write_bytes(original)
 
 
 def test_one_input(data):

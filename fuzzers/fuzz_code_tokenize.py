@@ -1,6 +1,23 @@
 #!/usr/bin/env python3
 # pylint: disable=import-error
-"""A fuzzer for the code_tokenize function."""
+"""A fuzzer for the code_tokenize function.
+
+``code_tokenize`` is the lexer-facing entry point every fingerprint
+and checksum is built on, so its output contract matters beyond
+crash-freedom: both normalization branches must answer a list of
+string tokens, the normalized branch must be the default, and the
+same text must tokenize identically twice (a reindex must never
+change a stored fingerprint by re-lexing differently).  The earlier
+harness discarded every result, so it passed empty input, a branch
+that never ran, and a result of the wrong type without a verdict;
+the asserts below close those holes by construction — they hold on
+the documented behavior for every string, including token-empty
+ones, so no accepted input is skipped.
+
+Only ``UnicodeDecodeError`` from ``ConsumeUnicode`` is expected
+(non-UTF-8 input); any other exception escaping the tokenizer
+itself is a bug the fuzzer can see.
+"""
 
 import sys
 
@@ -15,7 +32,20 @@ def test_one_input(data):
     try:
         fdp = atheris.FuzzedDataProvider(data)
         string_data = fdp.ConsumeUnicode(fdp.remaining_bytes())
-        code_tokenize(string_data)
+        normalized = code_tokenize(string_data, normalize=True)
+        plain = code_tokenize(string_data, normalize=False)
+        # The documented default is the normalized branch.
+        assert code_tokenize(string_data) == normalized, "default branch is not normalize=True"
+        # Tokenizing the same text twice is a fixed point, so a
+        # reindex cannot change a stored fingerprint.
+        assert (
+            code_tokenize(string_data, normalize=True) == normalized
+        ), "tokenize is not deterministic"
+        assert code_tokenize(string_data, normalize=False) == plain, "tokenize is not deterministic"
+        for tokens in (normalized, plain):
+            assert isinstance(tokens, list), f"code_tokenize returned non-list: {type(tokens)}"
+            for token in tokens:
+                assert isinstance(token, str), f"non-string token: {token!r}"
     except UnicodeDecodeError:
         # Expected on non-UTF-8 input; not a finding.
         pass

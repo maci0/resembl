@@ -17,10 +17,15 @@ the callers rely on, not just the absence of a crash:
 * ``_read_config_file`` never raises for any byte input: a missing
   file, a malformed document, and an unreadable file all answer
   ``({}, error)`` or ``({}, None)``;
-* the returned dict is always a plain ``dict`` whose keys are strings
-  and whose values are TOML-typed scalars or tables — never a
-  datetime, a ``Decimal``, or an arbitrary object leaking into
-  ``ResemblConfig.update``;
+* the returned dict is always a plain ``dict`` whose keys are
+  strings, and every value it carries is one ``ResemblConfig.update``
+  accepts (``int``/``float``/``str``/``bool``) or a table/array of
+  those — so a TOML date such as ``1979-05-27`` (``tomllib`` turns it
+  into a ``datetime.date``) may appear in the raw dict, but it is
+  refused by ``update`` with a warning, never applied.  (The reader
+  itself does not filter datetimes; the filter is ``update``'s type
+  check.  The harness proves both halves: update never raises and
+  every applied field stays inside ``VALUE_BOUNDS``.)
 * anything the reader *does* return as a config is a fixed point:
   ``ResemblConfig().update`` on it never raises and leaves the
   config inside ``VALUE_BOUNDS``;

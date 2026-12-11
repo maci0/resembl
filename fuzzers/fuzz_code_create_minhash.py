@@ -1,13 +1,29 @@
 #!/usr/bin/env python3
 # pylint: disable=import-error
-"""A fuzzer for the code_create_minhash function."""
+"""A fuzzer for the code_create_minhash function.
+
+``code_create_minhash`` is the fingerprint entry point, so beyond
+crash-freedom each normalization branch must answer a digest of
+exactly ``NUM_PERMUTATIONS`` entries (the count every caller sizes
+bands from), deterministically, and the default branch must
+be ``normalize=True``.  The earlier harness discarded both digests,
+passing empty input and a wrong-length fingerprint without a
+verdict; the asserts below hold on the documented behavior for
+every string, including the empty one (whose fingerprint is the
+documented joined-token fallback digest).  Parameter edges live in
+``fuzz_minhash_params.py``.
+
+Only ``UnicodeDecodeError`` from ``ConsumeUnicode`` is expected
+(non-UTF-8 input); any other exception escaping the construction
+itself is a bug the fuzzer can see.
+"""
 
 import sys
 
 import atheris
 
 with atheris.instrument_imports():
-    from resembl.scoring import code_create_minhash
+    from resembl.scoring import NUM_PERMUTATIONS, code_create_minhash
 
 
 def test_one_input(data):
@@ -15,9 +31,24 @@ def test_one_input(data):
     try:
         fdp = atheris.FuzzedDataProvider(data)
         string_data = fdp.ConsumeUnicode(fdp.remaining_bytes())
-        # Both normalization branches must accept arbitrary input.
-        code_create_minhash(string_data, normalize=True)
-        code_create_minhash(string_data, normalize=False)
+        # Both normalization branches must accept arbitrary input and
+        # answer a full-size, deterministic digest.
+        normalized = code_create_minhash(string_data, normalize=True).digest()
+        plain = code_create_minhash(string_data, normalize=False).digest()
+        for digest in (normalized, plain):
+            assert (
+                len(digest) == NUM_PERMUTATIONS
+            ), f"digest length {len(digest)} disagrees with NUM_PERMUTATIONS {NUM_PERMUTATIONS}"
+        assert (
+            code_create_minhash(string_data, normalize=True).digest() == normalized
+        ).all(), "minhash is not deterministic"
+        assert (
+            code_create_minhash(string_data, normalize=False).digest() == plain
+        ).all(), "minhash is not deterministic"
+        # The default branch is the normalized one.
+        assert (
+            code_create_minhash(string_data).digest() == normalized
+        ).all(), "default branch is not normalize=True"
     except UnicodeDecodeError:
         # Expected on non-UTF-8 input; not a finding.
         pass

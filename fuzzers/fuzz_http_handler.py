@@ -161,6 +161,44 @@ def _request_bytes(
     return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body
 
 
+def _request_is_complete(
+    method: str,
+    path: str,
+    content_type: str,
+    host: str,
+    request_id: str,
+    body: bytes,
+    length_override: str | None,
+) -> bool:
+    """Return whether the rendered request is well-formed enough to demand an answer.
+
+    Mirrors the harness's own render: a parseable request line, no
+    control characters in the head fields that would end the head
+    early, and a declared ``Content-Length`` that is a non-negative
+    integer covering exactly the bytes sent.  Anything else is a
+    request the stdlib may drop before dispatch (transport), which
+    the harness still skips; a complete request that gets no answer
+    is a handler hang and must fail, not skip.
+    """
+    if not _is_parseable_request(method, path):
+        return False
+    # HEAD answers carry no body by definition, so the harness's
+    # Content-Length read would stall waiting for bytes that never
+    # come; a HEAD is not demanded an answer through that path.
+    if method == "HEAD":
+        return False
+    for field in (content_type, host, request_id):
+        if any(ch in field for ch in "\r\n\x00"):
+            return False
+    if length_override is None:
+        return True
+    try:
+        declared = int(length_override)
+    except ValueError:
+        return False
+    return declared == len(body)
+
+
 def _read_response(sock: socket.socket) -> tuple[int, dict, str] | None:
     """Read one HTTP response; None when the connection drops or stalls."""
     sock.settimeout(5)
@@ -309,6 +347,9 @@ def test_one_input(data):
         # before the handler runs; that is transport, not the
         # envelope, so skip instead of asserting on it.
         return
+    complete = _request_is_complete(
+        method, path, content_type, host, request_id, body, length_override
+    )
     probe = _request_bytes(
         "POST",
         "/score",
@@ -335,6 +376,10 @@ def test_one_input(data):
         sock.sendall(raw)
         first = _read_response(sock)
         if first is None:
+            if complete:
+                # A complete request got no answer: a handler hang,
+                # not transport.  Fail loudly instead of skipping.
+                raise AssertionError(f"no answer to a complete request: {method} {path!r}")
             # The stdlib drops a connection it cannot parse (an
             # empty request line, a host header it refuses, a body
             # the declared length does not cover) before the handler

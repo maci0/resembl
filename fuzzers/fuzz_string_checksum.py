@@ -1,13 +1,30 @@
 #!/usr/bin/env python3
 # pylint: disable=import-error
-"""A fuzzer for the string_checksum function."""
+"""A fuzzer for the string_checksum function.
 
+``string_checksum`` is the identity every stored snippet is keyed
+by, so beyond crash-freedom its output must be the documented
+64-character lowercase hex SHA-256 of the normalized string, and
+the same text must checksum identically twice — or a reindex would
+re-key rows, and a query would miss its own snippet.  The earlier
+harness discarded the result, passing empty input and a malformed
+digest without a verdict; the asserts below are the documented
+definition checked against the real entry point (the normalized
+form is recomputed through ``string_normalize``, the documented
+input), so they hold for every string, including the empty one.
+
+Only ``UnicodeDecodeError`` from ``ConsumeUnicode`` is expected
+(non-UTF-8 input); any other exception escaping the checksum
+itself is a bug the fuzzer can see.
+"""
+
+import hashlib
 import sys
 
 import atheris
 
 with atheris.instrument_imports():
-    from resembl.scoring import string_checksum
+    from resembl.scoring import string_checksum, string_normalize
 
 
 def test_one_input(data):
@@ -15,7 +32,20 @@ def test_one_input(data):
     try:
         fdp = atheris.FuzzedDataProvider(data)
         string_data = fdp.ConsumeUnicode(fdp.remaining_bytes())
-        string_checksum(string_data)
+        digest = string_checksum(string_data)
+        assert isinstance(digest, str), f"string_checksum returned non-str: {type(digest)}"
+        assert len(digest) == 64 and all(
+            ch in "0123456789abcdef" for ch in digest
+        ), f"checksum is not a lowercase hex digest: {digest!r}"
+        # The documented definition, recomputed from the real
+        # normalizer: SHA-256 of the normalized string's UTF-8
+        # (surrogatepass, so a lone surrogate key survives).
+        expected = hashlib.sha256(
+            string_normalize(string_data).encode("utf-8", errors="surrogatepass")
+        ).hexdigest()
+        assert digest == expected, "checksum is not the SHA-256 of the normalized string"
+        # Determinism: the same text twice keys identically.
+        assert string_checksum(string_data) == digest, "string_checksum is not deterministic"
     except UnicodeDecodeError:
         # Expected on non-UTF-8 input; not a finding.
         pass
