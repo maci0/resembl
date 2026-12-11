@@ -22,6 +22,7 @@ module-RNG path the per-file stream exists to avoid.
 """
 
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -34,6 +35,8 @@ from benchmarks.benchmark import (
     require_reindexed_count,
 )
 from benchmarks.generate_data import _data_dir_lock, _generate_one, generate_files
+
+_LABEL_SUFFIX_RE = re.compile(r"\.(label|end)_\d+_")
 
 
 class TestBenchmarkVerdictGuards(unittest.TestCase):
@@ -164,10 +167,14 @@ class _CountingExecutor:
 
 def _read_all(directory: str) -> dict[str, bytes]:
     """Return ``{filename: bytes}`` for every file in *directory*."""
-    return {
-        name: open(os.path.join(directory, name), "rb").read()
-        for name in sorted(os.listdir(directory))
-    }
+    # ``with`` per file: the bare ``open(...).read()`` left fd closure to
+    # CPython refcounting, holding every file open until the dict-comp
+    # frame released it one by one under load.
+    result: dict[str, bytes] = {}
+    for name in sorted(os.listdir(directory)):
+        with open(os.path.join(directory, name), "rb") as handle:
+            result[name] = handle.read()
+    return result
 
 
 class TestGenerateFilesPooledParity(unittest.TestCase):
@@ -241,7 +248,6 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
         same ``Random``, so those two corpora were identical modulo the
         embedded function name and labels.  Require the streams apart.
         """
-        import re
 
         def normalized(name: str, index: int, seed: int) -> str:
             with tempfile.TemporaryDirectory() as work:
@@ -249,7 +255,7 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                 with open(os.path.join(work, f"{name}.asm"), encoding="utf-8") as fh:
                     text = fh.read()
             text = text.replace(name, "X")
-            return re.sub(r"\.(label|end)_\d+_", r".\1_X_", text)
+            return _LABEL_SUFFIX_RE.sub(r".\1_X_", text)
 
         self.assertNotEqual(
             normalized("generated_func_0001", 1, -1),

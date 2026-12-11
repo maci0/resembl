@@ -88,6 +88,12 @@ def run_command(command: list[str], extra_env: dict | None = None) -> float:
     return elapsed
 
 
+# One no-proxy opener for every health probe: build_opener wires a full
+# handler chain, so rebuilding it per poll (doubling interval, up to
+# 120 polls) re-paid that setup on every retry.
+_health_opener = None  # pylint: disable=invalid-name  # mutable module state, built once
+
+
 def _serve_health_ok(port: int) -> bool:
     """Return whether *port* answers as a resembl ``serve`` health endpoint.
 
@@ -102,13 +108,15 @@ def _serve_health_ok(port: int) -> bool:
     import json as _json
     import urllib.request as _urllib_request
 
+    global _health_opener
+    if _health_opener is None:
+        _health_opener = _urllib_request.build_opener(_urllib_request.ProxyHandler({}))
     try:
         health = _urllib_request.Request(
             f"http://127.0.0.1:{port}/health",
             headers={"Host": f"127.0.0.1:{port}"},
         )
-        opener = _urllib_request.build_opener(_urllib_request.ProxyHandler({}))
-        with opener.open(health, timeout=1) as response:
+        with _health_opener.open(health, timeout=1) as response:
             payload = _json.loads(response.read(4096).decode("utf-8"))
     except Exception:  # any probe failure means not ours (yet)
         return False

@@ -241,7 +241,12 @@ class TestPostgresIntegration(unittest.TestCase):
         ):
             with self.subTest(num_rows=num_rows, batch_size=batch_size, jobs=jobs):
                 shape_codes = codes[:num_rows]
-                shape_prepared = [p for p in prepared if p[2] in shape_codes]
+                # ``prepared`` is already in ``codes`` order (built by
+                # enumerating it), so the prefix slice is those rows:
+                # ``p[2] in shape_codes`` was a linear scan per row over
+                # the same list, O(n^2) on the shape loop.
+                shape_prepared = prepared[:num_rows]
+                self.assertEqual([p[2] for p in shape_prepared], shape_codes)
                 self.assertEqual(len(shape_prepared), num_rows)
                 _OrmSession.execute(self.session, _text("DELETE FROM snippet"))
                 self.session.commit()
