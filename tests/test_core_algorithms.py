@@ -1502,5 +1502,226 @@ class TestSimilarityEstimateLanes(unittest.TestCase):
         self.assertEqual(struct.pack(">d", result), struct.pack(">d", expected))
 
 
+class TestBandedImportExactness(unittest.TestCase):
+    """Banded ``import --jobs > 0`` bytes equal ``--jobs 0``, every job once.
+
+    The process-pool form prepares files in workers and must consume
+    results in submission order (never completion order), submit
+    every file exactly once, and store byte-identical rows to the
+    one-thread run -- row order drives later score ties and the
+    alias merge of a duplicate pair.  A recording fake pool finishes
+    the latest pending future first (completion order reversed in
+    each window, refills included) while running the real
+    ``_import_prepare_file`` worker, so consuming completions, a
+    refill that skipped/repeated a file, or a silent sequential
+    fallback (nothing submitted) fails instead of comparing the
+    one-thread code with itself.  The duplicate pair straddles the
+    in-flight window (``max(jobs * 4, 16)`` = 16 at jobs=4): the twin
+    of file 0 sits at index 16, so a reversed consumer would record
+    the merged names twin-first.
+    """
+
+    def test_banded_import_matches_one_thread_bytes_every_job_once(self):
+        """Drive real ``import_cmd`` at jobs=0 vs jobs=4 through a fake pool."""
+        import json  # pylint: disable=import-outside-toplevel
+        import os as _os
+        import tempfile  # pylint: disable=import-outside-toplevel
+        from collections import deque  # pylint: disable=import-outside-toplevel
+        from concurrent.futures import FIRST_COMPLETED, Future
+        from typing import Self
+        from unittest.mock import patch  # pylint: disable=import-outside-toplevel
+
+        from sqlalchemy.orm import Session as _OrmSession  # pylint: disable=import-outside-toplevel
+        from sqlmodel import Session as _Session  # pylint: disable=import-outside-toplevel
+        from sqlmodel import create_engine as _create_engine
+        from sqlmodel import text as _text  # pylint: disable=import-outside-toplevel
+
+        from resembl import cli as cli_module  # pylint: disable=import-outside-toplevel
+        from resembl import database as database_module  # pylint: disable=import-outside-toplevel
+        from resembl.cli import _import_prepare_file  # pylint: disable=import-outside-toplevel
+
+        class _LatestFirstPool:
+            """Holds work pending; the patched ``wait`` finishes newest first."""
+
+            def __init__(self) -> None:
+                self.pending: deque = deque()
+                self.submitted: list = []
+
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(self, fn, arg):  # type: ignore[no-untyped-def]
+                future: Future = Future()
+                self.pending.append((future, fn, arg))
+                self.submitted.append(arg)
+                return future
+
+        pools: list[_LatestFirstPool] = []
+        finished: list[str] = []
+
+        def make_pool(*_args: object, **_kwargs: object) -> _LatestFirstPool:
+            pools.append(_LatestFirstPool())
+            return pools[-1]
+
+        def wait_latest(futures, return_when):  # type: ignore[no-untyped-def]
+            self.assertEqual(return_when, FIRST_COMPLETED)
+            self.assertEqual(len(pools), 1, "import must open exactly one pool")
+            waiting = [entry for entry in pools[0].pending if entry[0] in futures]
+            self.assertTrue(waiting, "import waited with nothing in flight")
+            entry = next(e for e in reversed(waiting) if not e[0].done())
+            future, fn, arg = entry
+            future.set_result(fn(arg))
+            finished.append(_os.path.basename(arg[0]))
+            done = {e[0] for e in waiting if e[0].done()}
+            return done, {e[0] for e in waiting} - done
+
+        def snapshot(db_path: str) -> list:
+            engine = _create_engine(f"sqlite:///{db_path}")
+            try:
+                with _Session(engine) as session:
+                    rows = _OrmSession.execute(
+                        session,
+                        _text("SELECT checksum, names, code, minhash FROM snippet ORDER BY rowid"),
+                    ).all()
+            finally:
+                engine.dispose()
+            return [(r[0], tuple(json.loads(r[1])), r[2], bytes(r[3])) for r in rows]
+
+        def run_import(db_path: str, jobs: int, src: str, *, parallel: bool) -> None:
+            patches = [
+                patch.object(database_module, "_engine", None),
+                patch.object(cli_module, "state", cli_module.State()),
+                patch.object(cli_module, "_active_session", None),
+            ]
+            if parallel:
+                patches.extend(
+                    [
+                        patch.object(cli_module, "ProcessPoolExecutor", make_pool),
+                        patch.object(cli_module, "wait", wait_latest),
+                    ]
+                )
+            else:
+
+                def forbidden_pool(*_args: object, **_kwargs: object) -> object:
+                    raise AssertionError("sequential import must not open a pool")
+
+                patches.append(patch.object(cli_module, "ProcessPoolExecutor", forbidden_pool))
+            for patcher in patches:
+                patcher.start()
+            try:
+                with patch.dict(_os.environ, {"DATABASE_URL": f"sqlite:///{db_path}"}):
+                    cli_module._db_open()  # pylint: disable=protected-access
+                    cli_module.import_cmd(src, force=True, jobs=jobs)
+            finally:
+                cli_module._close_active_session()  # pylint: disable=protected-access
+                engine = database_module._engine  # pylint: disable=protected-access
+                if engine is not None:
+                    engine.dispose()
+                    database_module._engine = None  # pylint: disable=protected-access
+                for patcher in reversed(patches):
+                    patcher.stop()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = _os.path.join(tmp, "src")
+            _os.makedirs(src)
+            num_files = 21  # window is 16 at jobs=4: forces refills
+            bodies = [
+                f"MOV EAX, {i}\nPUSH EBX\nADD EAX, EBX\nMOV ECX, {i % 5}\nRET\n"
+                for i in range(num_files)
+            ]
+            bodies[0] = "MOV EAX, 700001\nPUSH EBX\nADD EAX, 1\nRET\n"
+            bodies[16] = bodies[0] + "; pad\n" * 64
+            paths: list[str] = []
+            for index, body in enumerate(bodies):
+                path = _os.path.join(src, f"s{index:02d}.asm")
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(body)
+                paths.append(path)
+            prepared = [_import_prepare_file((path, 3, 128)) for path in paths]
+            self.assertTrue(all(item is not None for item in prepared), "fixture rejected")
+            checksums = [item[0] for item in prepared if item is not None]
+            self.assertEqual(checksums[16], checksums[0], "twin must alias file 0")
+            self.assertEqual(len(set(checksums)), num_files - 1, "checksums collapsed")
+
+            seq_db = _os.path.join(tmp, "seq.db")
+            run_import(seq_db, 0, src, parallel=False)
+            expected = snapshot(seq_db)
+            self.assertEqual(len(expected), num_files - 1)
+
+            par_db = _os.path.join(tmp, "par.db")
+            run_import(par_db, 4, src, parallel=True)
+
+            self.assertEqual(len(pools), 1, "banded import must open exactly one pool")
+            submitted_paths = [arg[0] for arg in pools[0].submitted]
+            self.assertEqual(
+                submitted_paths,
+                sorted(paths),
+                "banded import submitted files other than exactly once in order",
+            )
+            self.assertTrue(finished, "fake pool never finished a job")
+            self.assertNotEqual(
+                finished,
+                sorted(_os.path.basename(p) for p in paths),
+                "fake pool never reordered completions; ordering check vacuous",
+            )
+            stored = snapshot(par_db)
+            self.assertEqual(stored, expected, "banded import bytes diverged from one-thread run")
+            twin_names = next(names for _c, names, _code, _mh in stored if "s00" in names)
+            self.assertEqual(twin_names, ("s00", "s16"), "alias merge order flipped")
+
+
+class TestWorkerBandSizing(unittest.TestCase):
+    """Worker-band sizing caps at affinity CPUs, never below 1.
+
+    Every pooled form sizes its pool from ``available_cpu_count``;
+    a machine-wide ``cpu_count`` sizing would pass the banded-byte
+    pins (which inject their own job counts) while a pinned process
+    (``taskset -c 0-1``) spawned far more bands than cores.
+    """
+
+    def test_available_cpu_count_fallback_chain_and_adaptive_cap(self):
+        """Affinity first, None/raising/empty fall through, floor at 1."""
+        from unittest.mock import patch  # pylint: disable=import-outside-toplevel
+
+        from resembl.core import adaptive_worker_count, available_cpu_count
+
+        with patch("resembl.core.os.process_cpu_count", return_value=0, create=True):
+            self.assertEqual(available_cpu_count(), 1)
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value={0, 1, 2}, create=True),
+            patch("resembl.core.os.cpu_count", return_value=64),
+        ):
+            self.assertEqual(available_cpu_count(), 3)
+        with (
+            patch("resembl.core.os.process_cpu_count", return_value=None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value={0, 1, 2, 3}, create=True),
+            patch("resembl.core.os.cpu_count", return_value=64),
+        ):
+            self.assertEqual(available_cpu_count(), 4)
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch(
+                "resembl.core.os.sched_getaffinity", side_effect=OSError("no affinity"), create=True
+            ),
+            patch("resembl.core.os.cpu_count", return_value=9),
+        ):
+            self.assertEqual(available_cpu_count(), 9)
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value=set(), create=True),
+            patch("resembl.core.os.cpu_count", return_value=0),
+        ):
+            self.assertEqual(available_cpu_count(), 1)
+        self.assertEqual(adaptive_worker_count(10_000, 3), 3)
+        self.assertEqual(adaptive_worker_count(99, 8), 1)
+        self.assertEqual(adaptive_worker_count(100, 8), 2)
+        self.assertEqual(adaptive_worker_count(0, 8), 1)
+        self.assertEqual(adaptive_worker_count(10_000, 0), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
