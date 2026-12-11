@@ -1071,38 +1071,83 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         asserts below require distinct picked blobs and interior,
         zero and edge expected values, so a degenerate corpus fails
         instead of reporting parity over no work.
+
+        The same pick at 97 permutations is a second shape: 128 is a
+        power of two, so every ``count / 128`` here is exactly
+        representable and a float32 or reassociated batch division
+        would land on the same bits as the scalar float64 division.
+        At 97 the interior lanes are non-dyadic, and the float32
+        non-vacuity assert below (the synthetic pin's guard, applied
+        to these real lanes) proves at least one of them would change
+        bits under a float32 lane, so this corpus check cannot pass
+        over a cheaper division on the dyadic width alone.
         """
         files = _corpus_files()
         self.assertGreater(len(files), 0, "test corpus is missing")
         _assert_corpus_pinned(self, files)
-        picked = files[::9]
-        blobs = _corpus_blobs(picked)
-        query = blobs[0]
-        # Edge lanes: self-match, empty-code sentinel, exact duplicate.
-        candidates = [query, *blobs, _blob_for_text(""), query]
-        expected = [minhash_jaccard(query, blob) for blob in candidates]
-        self.assertEqual(expected[0], 1.0)
-        self.assertEqual(expected[-1], 1.0)
-        self.assertEqual(
-            len(set(blobs)),
-            len(blobs),
-            "picked corpus blobs are not distinct; batch parity would be vacuous",
-        )
-        self.assertTrue(
-            any(0.0 < value < 1.0 for value in expected),
-            "no interior expected lane; batch parity would be vacuous",
-        )
-        self.assertTrue(
-            any(value == 0.0 for value in expected),
-            "no zero expected lane (incl. the empty-code sentinel candidate)",
-        )
-        self.assertEqual(expected[-2], 0.0, "query vs empty-code sentinel must score 0.0")
-        expected_bits = _float_bits(expected)
-        for chunk_size in (1, 2, 3, 50_000):
-            with self.subTest(chunk_size=chunk_size):
-                batch = minhash_jaccard_batch(query, candidates, chunk_size=chunk_size)
-                self.assertEqual(len(batch), len(candidates))
-                self.assertEqual(_float_bits(batch), expected_bits)
+        # (permutation count, needs a float32-differing interior lane):
+        # the dyadic default keeps its interior/zero/edge asserts; the
+        # non-dyadic width adds the float32 guard only.
+        for num_perm, float32_guard in ((128, False), (97, True)):
+            with self.subTest(num_perm=num_perm):
+                picked = files[::9]
+                blobs = _corpus_blobs(picked, num_perm=num_perm)
+                query = blobs[0]
+                # Edge lanes: self-match, empty-code sentinel, exact duplicate.
+                candidates = [query, *blobs, _blob_for_text("", num_perm=num_perm), query]
+                expected = [minhash_jaccard(query, blob) for blob in candidates]
+                self.assertEqual(expected[0], 1.0)
+                self.assertEqual(expected[-1], 1.0)
+                self.assertEqual(
+                    len(set(blobs)),
+                    len(blobs),
+                    "picked corpus blobs are not distinct; batch parity would be vacuous",
+                )
+                self.assertTrue(
+                    any(0.0 < value < 1.0 for value in expected),
+                    "no interior expected lane; batch parity would be vacuous",
+                )
+                self.assertTrue(
+                    any(value == 0.0 for value in expected),
+                    "no zero expected lane (incl. the empty-code sentinel candidate)",
+                )
+                self.assertEqual(expected[-2], 0.0, "query vs empty-code sentinel must score 0.0")
+                if float32_guard:
+                    # Counts re-derived from the lanes themselves, so
+                    # the guard reads the same integers the scalar
+                    # division divided, never a re-scored ratio.
+                    lanes = [
+                        struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm])
+                        for blob in candidates
+                    ]
+                    query_lanes = lanes[0]
+                    counts = [
+                        sum(1 for a, b in zip(query_lanes, lane, strict=True) if a == b)
+                        for lane in lanes
+                    ]
+                    self.assertEqual(
+                        [count / num_perm for count in counts],
+                        expected,
+                        "re-derived counts do not match the scalar lanes; "
+                        "float32 guard would grade nothing",
+                    )
+                    import numpy as np
+
+                    float32_lanes = [
+                        float(np.float32(count) / np.float32(num_perm)) for count in counts
+                    ]
+                    self.assertNotEqual(
+                        _float_bits(float32_lanes),
+                        _float_bits(expected),
+                        "float32 lanes already match scalar bits at this width; "
+                        "bit check would not catch a float32 batch lane",
+                    )
+                expected_bits = _float_bits(expected)
+                for chunk_size in (1, 2, 3, 50_000):
+                    with self.subTest(num_perm=num_perm, chunk_size=chunk_size):
+                        batch = minhash_jaccard_batch(query, candidates, chunk_size=chunk_size)
+                        self.assertEqual(len(batch), len(candidates))
+                        self.assertEqual(_float_bits(batch), expected_bits)
 
     def test_object_jaccard_matches_scalar_bits_on_corpus(self):
         """``MinHash.jaccard`` (count_nonzero lane) equals the scalar ratio.
