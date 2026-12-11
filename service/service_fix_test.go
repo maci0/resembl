@@ -574,6 +574,85 @@ func TestCustodyConcurrentDoubleRelease(t *testing.T) {
 		t.Fatalf("second claim while held: %v, want ErrCapacity", err)
 	}
 	_ = again()
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("second Close: %v, want nil (idempotent)", err)
+	}
+	// Claim/release stay usable after Close via syncDirFile's
+	// per-call open fallback (dirFile is nil from here on).
+	rel2, err := c.Claim()
+	if err != nil {
+		t.Fatalf("claim after Close: %v, want per-call fallback", err)
+	}
+	if err := rel2(); err != nil {
+		t.Fatalf("release after Close: %v", err)
+	}
+}
+
+// TestCustodyConcurrentCloseWithClaim pins Close racing Claim and
+// release: dirMu serializes the held-descriptor Stat+Sync against
+// Close, so no claim surfaces a closed-file error from a descriptor
+// closed mid-sync (and no fd is leaked past Close). Without the
+// mutex, a Close landing between Claim's dirFile snapshot and its
+// Sync would race the descriptor close (fd reuse could sync an
+// unrelated file); the fallback path must keep every verdict nil.
+func TestCustodyConcurrentCloseWithClaim(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewFileCustody(dir, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 25 {
+				rel, err := c.Claim()
+				if err != nil {
+					if errors.Is(err, ErrCapacity) {
+						continue
+					}
+					t.Errorf("concurrent claim: %v", err)
+					return
+				}
+				if err := rel(); err != nil {
+					t.Errorf("concurrent release: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	var closeWg sync.WaitGroup
+	for range 4 {
+		closeWg.Add(1)
+		go func() {
+			defer closeWg.Done()
+			if err := c.Close(); err != nil {
+				t.Errorf("concurrent Close: %v", err)
+			}
+		}()
+	}
+	closeWg.Wait()
+	wg.Wait()
+	c.dirMu.Lock()
+	held := c.dirFile
+	c.dirMu.Unlock()
+	if held != nil {
+		t.Fatalf("dirFile still held after Close, want nil (fd released)")
+	}
+	rel, err := c.Claim()
+	if err != nil {
+		t.Fatalf("claim after concurrent Close: %v", err)
+	}
+	if err := rel(); err != nil {
+		t.Fatalf("release after concurrent Close: %v", err)
+	}
 }
 
 // TestHintTargetsPinsWrapBoundaries pins the exact advance

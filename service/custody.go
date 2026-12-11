@@ -33,6 +33,15 @@ type FileCustody struct {
 	// (e.g. a 0300 directory): Claim then falls back to opening per
 	// call, preserving that failure surfacing at Claim, not here.
 	dirFile *os.File
+	// dirMu serializes Close against Claim/syncDirFile on dirFile:
+	// os.File Sync/Stat are concurrent-safe with each other, but a
+	// Sync racing Close would surface a spurious closed-file error
+	// (and, after fd reuse, could sync an unrelated file). Claim
+	// snapshots dirFile under dirMu and syncs while holding it;
+	// Close takes dirMu, closes once, and nils dirFile so later
+	// claims take syncDirFile's per-call open fallback. The mutex
+	// is held only across the Stat+Sync pair, never across Mkdir.
+	dirMu sync.Mutex
 	// slots holds the precomputed slot-%02d paths, one per capacity
 	// index, so Claim does not re-Join and re-format the same strings
 	// on every request (capacity is fixed at construction). Its length
@@ -169,13 +178,37 @@ func syncDirFile(file *os.File, dir string) error {
 	return errors.Join(syncErr, closeErr)
 }
 
+// Close releases the held directory file descriptor. Claim and
+// release remain usable afterwards: syncDirFile falls back to a
+// per-call open when dirFile is nil, so Close only trades the
+// held-descriptor fast path for that fallback. Safe to call
+// concurrently with Claim and with itself (later calls are no-ops).
+func (f *FileCustody) Close() error {
+	f.dirMu.Lock()
+	defer f.dirMu.Unlock()
+	if f.dirFile == nil {
+		return nil
+	}
+	err := f.dirFile.Close()
+	f.dirFile = nil
+	return err
+}
+
+// syncHeldDir syncs the held directory under dirMu, or takes
+// syncDirFile's per-call open fallback when Close already ran.
+// Holding dirMu across Stat+Sync keeps Close from closing the
+// descriptor (and the fd being reused) mid-sync.
+func (f *FileCustody) syncHeldDir() error {
+	f.dirMu.Lock()
+	defer f.dirMu.Unlock()
+	return syncDirFile(f.dirFile, f.directory)
+}
+
 func (f *FileCustody) Claim() (func() error, error) {
 	// Verbatim hoists: capacity, the slot paths and the directory are
 	// fixed at construction and never mutated, so copying them to
 	// locals keeps the loop and the release closure off repeated
 	// field loads through f.
-	directory := f.directory
-	dirFile := f.dirFile
 	slots := f.slots
 	n := uint64(len(slots))
 	// A zero-value FileCustody (never built via NewFileCustody, which
@@ -213,7 +246,7 @@ func (f *FileCustody) Claim() (func() error, error) {
 			return nil, err
 		}
 		advance, hintOK := hintTargets(start, k)
-		if err := syncDirFile(dirFile, directory); err != nil {
+		if err := f.syncHeldDir(); err != nil {
 			// The mkdir already published the slot durably enough
 			// that a later Claim must see it as occupied (same
 			// retention the sequential scan had); point the hint
@@ -234,7 +267,7 @@ func (f *FileCustody) Claim() (func() error, error) {
 					releaseErr = err
 					return
 				}
-				releaseErr = syncDirFile(dirFile, directory)
+				releaseErr = f.syncHeldDir()
 				// No hint advance on release: advanceHint never
 				// moves backwards, and the hint already sits
 				// past this claim's landed probe (the claim-time
