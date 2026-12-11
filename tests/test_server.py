@@ -3308,6 +3308,27 @@ class TestScoreEndpoints(_ServeTestCase):
             (3, 3),
             "score budget judged before three timed rounds completed",
         )
+        # Refuse a dead-clock round before judging a median: a NaN,
+        # zero or negative round sorts beside real rounds (NaN last,
+        # a pinned/zero round first) and the median of the survivors
+        # passes a budget the dead round never measured -- the same
+        # dead-clock shape tests/test_bench.py's finite-positive
+        # round count refuses. A round is one finite, strictly
+        # positive duration on each clock; anything else decides
+        # nothing and fails here by name instead of reading as work.
+        for _round_wall, _round_cpu in zip(wall_rounds, cpu_rounds, strict=True):
+            self.assertTrue(
+                math.isfinite(_round_wall) and _round_wall > 0,
+                f"score budget round took {_round_wall!r} wall seconds: "
+                "a non-finite or non-positive round is a dead clock, "
+                "not a measured round and decides nothing",
+            )
+            self.assertTrue(
+                math.isfinite(_round_cpu) and _round_cpu > 0,
+                f"score budget round took {_round_cpu!r} CPU seconds: "
+                "a non-finite or non-positive round is a dead clock, "
+                "not a measured round and decides nothing",
+            )
         wall_rounds.sort()
         cpu_rounds.sort()
         self.assertLess(

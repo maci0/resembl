@@ -988,6 +988,48 @@ def _check_harness_pins() -> None:
     floor = _FakeBenchmark(_MIN_ROUNDS)
     _check_enabled(floor)
     assert floor.extra_info["rounds_timed"] == str(_MIN_ROUNDS)
+    # ``--benchmark-only`` is a timed ask under xdist too: the
+    # session clears skip for it, but xdist still disables every
+    # benchmark, so conftest must refuse that pair by name (an
+    # only-asked ``-n`` run otherwise passes untimed green).
+    from tests.conftest import _benchmark_refusal as _conftest_refusal
+
+    class _FakeConfig:
+        """Minimal config double for the conftest refusal pins."""
+
+        def __init__(self, args, opts):
+            self.invocation_params = types.SimpleNamespace(args=args)
+            self._opts = opts
+
+        def getoption(self, name, default=None):
+            return self._opts.get(name, default)
+
+    _only_opts = {
+        "benchmark_enable": False,
+        "benchmark_disable": True,
+        "benchmark_skip": False,
+        "benchmark_only": True,
+        "dist": "loadscope",
+    }
+    with _mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("PYTEST_XDIST_WORKER", None)
+        _refusal = _conftest_refusal(
+            _FakeConfig(
+                ["pytest", "tests/test_bench.py", "--benchmark-only"], dict(_only_opts)
+            )  # ty: ignore[invalid-argument-type]: config double
+        )
+    assert (
+        _refusal is not None and "xdist is active" in _refusal
+    ), f"--benchmark-only under xdist must refuse by name, got {_refusal!r}"
+    assert (
+        _conftest_refusal(
+            _FakeConfig(  # ty: ignore[invalid-argument-type]: config double
+                ["pytest", "tests/test_bench.py", "--benchmark-only"],
+                {**_only_opts, "dist": "no"},
+            )
+        )
+        is None
+    ), "--benchmark-only without xdist times and must not refuse"
     # A reshaped stats chain (no ``.stats``/``.data``) has zero
     # rounds behind it and must refuse by name, not raise a bare
     # AttributeError that reads as a harness crash beside a figure

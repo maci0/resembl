@@ -170,7 +170,13 @@ def _benchmark_refusal(config: pytest.Config) -> str | None:
     except Exception:  # pylint: disable=broad-exception-caught
         dist_mode = "no"
     xdist_active = dist_mode != "no" or bool(os.environ.get("PYTEST_XDIST_WORKER"))
-    if (enable_asked or enable_parsed) and xdist_active:
+    # ``--benchmark-only`` is its own timed ask (the session clears
+    # skip and times only benchmarks), so it must refuse under xdist
+    # exactly like ``--benchmark-enable``: an only-asked run under
+    # ``-n`` read as ``benchmark-disable`` in test_bench.py and passed
+    # untimed under a timed name.
+    only_asked = bool(config.getoption("benchmark_only", False))
+    if (enable_asked or enable_parsed or only_asked) and xdist_active:
         return (
             "xdist is active (-n/--dist or PYTEST_XDIST_WORKER), so "
             "pytest-benchmark disables every benchmark and this timed "
