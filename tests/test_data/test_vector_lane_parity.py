@@ -38,23 +38,42 @@ from resembl.scoring import _shingle_weight_tokens, minhash_from_tokens
 
 _TEST_DATA = os.path.dirname(__file__)
 
-#: Corpus contents never change during a run, so the directory scan and
-#: the pin digest run once; every later lookup reuses them.
+#: Corpus contents are treated as fixed for a run, so the directory scan
+#: and the pin digest are kept -- but keyed on a stat snapshot, not kept
+#: blindly: ``_read`` re-reads disk on every call, so a cache keyed only
+#: by name would pair a fresh corpus with the old pin and token counts
+#: and pass a verdict over changed files under the pinned name.  Every
+#: lookup re-stats its file and recomputes when ``(size, mtime_ns)``
+#: moved; an unchanged corpus pays one ``os.stat`` per file instead of
+#: a re-read.
 _CORPUS_FILES: list[str] | None = None
-_CORPUS_SHA256_OF: str | None = None
+_CORPUS_SHA256_OF: tuple[tuple[tuple[str, int, int], ...], str] | None = None
 
-#: Token counts keyed by file name, computed once per file.  The multi-pass
-#: picks and the token assertions below re-read the same corpus files; a
-#: fresh ``code_tokenize`` per call re-lexes all 689 files for work whose
-#: answer cannot change mid-run.
-_TOKEN_COUNTS: dict[str, int] = {}
+#: Token counts keyed by file name, computed once per file version.  The
+#: multi-pass picks and the token assertions below re-read the same
+#: corpus files; a fresh ``code_tokenize`` per call re-lexes all 689
+#: files for work whose answer cannot change unless the file does.
+_TOKEN_COUNTS: dict[str, tuple[tuple[int, int], int]] = {}
+
+
+def _stat_key(name: str) -> tuple[int, int]:
+    """``(size, mtime_ns)`` stamp validating one corpus file's cache entry."""
+    stat = os.stat(os.path.join(_TEST_DATA, name))
+    return (stat.st_size, stat.st_mtime_ns)
 
 
 def _corpus_files() -> list[str]:
-    """The committed ``.asm`` corpus in this directory, sorted."""
+    """The committed ``.asm`` corpus in this directory, sorted.
+
+    The listing is re-read on every call and the cached list object is
+    replaced only when it changed, so identity checks against the
+    canonical listing stay valid while a file added or removed mid-run
+    is picked up instead of judged from the stale listing.
+    """
     global _CORPUS_FILES
-    if _CORPUS_FILES is None:
-        _CORPUS_FILES = sorted(name for name in os.listdir(_TEST_DATA) if name.endswith(".asm"))
+    names = sorted(name for name in os.listdir(_TEST_DATA) if name.endswith(".asm"))
+    if names != _CORPUS_FILES:
+        _CORPUS_FILES = names
     return _CORPUS_FILES
 
 
@@ -65,12 +84,18 @@ def _read(name: str) -> str:
 
 
 def _token_count(name: str) -> int:
-    """Exact token count for one corpus file, computed once and kept."""
-    count = _TOKEN_COUNTS.get(name)
-    if count is None:
+    """Exact token count for one corpus file, computed once per version.
+
+    The cache entry carries the file's stat stamp; a rewritten file is
+    re-tokenized instead of answered from the count of its predecessor.
+    """
+    stamp = _stat_key(name)
+    cached = _TOKEN_COUNTS.get(name)
+    if cached is None or cached[0] != stamp:
         count = len(code_tokenize(_read(name)))
-        _TOKEN_COUNTS[name] = count
-    return count
+        _TOKEN_COUNTS[name] = (stamp, count)
+        return count
+    return cached[1]
 
 
 def _largest_by_tokens(files: list[str]) -> str:
@@ -108,21 +133,29 @@ _CORPUS_COUNT = 689
 def _corpus_sha256(files: list[str]) -> str:
     """Digest of ``name + bytes`` over *files*, in the given (sorted) order.
 
-    The corpus is pinned, so the digest is computed once over the
-    canonical listing and kept; a different *files* argument still
-    digests in the given order, byte for byte as before.
+    The canonical listing's digest is kept against a stat snapshot of
+    every file: an unchanged corpus is hashed once, but a file rewritten
+    (or a name swapped for a same-size one with a new mtime) mid-run is
+    re-hashed, so the pin below judges the bytes actually read -- never
+    a digest of a predecessor corpus.  A different *files* argument is
+    not the canonical listing and always digests fresh, byte for byte
+    as before.
     """
     global _CORPUS_SHA256_OF
-    if files is _corpus_files() and _CORPUS_SHA256_OF is not None:
-        return _CORPUS_SHA256_OF
+    canonical = files is _corpus_files()
+    snapshot: tuple[tuple[str, int, int], ...] | None = None
+    if canonical:
+        snapshot = tuple((name, *_stat_key(name)) for name in files)
+        if _CORPUS_SHA256_OF is not None and _CORPUS_SHA256_OF[0] == snapshot:
+            return _CORPUS_SHA256_OF[1]
     digest = hashlib.sha256()
     for name in files:
         digest.update(name.encode("utf-8"))
         with open(os.path.join(_TEST_DATA, name), "rb") as handle:
             digest.update(handle.read())
     result = digest.hexdigest()
-    if files is _corpus_files():
-        _CORPUS_SHA256_OF = result
+    if canonical and snapshot is not None:
+        _CORPUS_SHA256_OF = (snapshot, result)
     return result
 
 
@@ -410,6 +443,25 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                             f"{name} expands to {len(forms['reference'])} inputs, inside one "
                             f"_BATCH_PASS ({_BATCH_PASS}); multi-pass shingle fold untested",
                         )
+                        # Length past one pass alone does not pin
+                        # accumulation (the raw-token test above guards
+                        # the same fault on its own path): a tail
+                        # repeating earlier inputs folds to the first
+                        # pass alone, and a whole-pass repeat folds to
+                        # any single pass, so a prefix-only or
+                        # reset-between-passes ``update_batch`` would
+                        # still match the reference over such a stream.
+                        # Require the full fold to differ from every
+                        # single pass of this expansion, exactly as the
+                        # raw-token guard does.
+                        for start in range(0, len(forms["reference"]), _BATCH_PASS):
+                            self.assertNotEqual(
+                                reference,
+                                folded(forms["reference"][start : start + _BATCH_PASS]),
+                                f"{name} at ngram {ngram_size}: reference equals its "
+                                f"pass at input {start} alone; multi-pass shingle "
+                                "accumulation is vacuous over this token stream",
+                            )
                     for fault in ("unweighted", "k_plus_one", "repeated"):
                         self.assertNotEqual(
                             reference,
@@ -439,7 +491,14 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         Non-vacuity: the picked codes must pack to distinct blobs, so
         a worker that replayed its first lane (or reversed its batch)
         cannot pass; the distinctness assert is what makes the
-        positional comparison a real one.
+        positional comparison a real one.  The single-code shapes are
+        the exception that proves the length half only: with one row,
+        distinctness, replay and reversal are all vacuous (one blob is
+        always "distinct"), so those subTests pin only that the worker
+        returns exactly that code's blob -- neither dropped nor
+        duplicated into a second lane.  Order and replay faults are
+        pinned by the multi-code shapes, whose distinctness assert is
+        not vacuous.
         """
         files = _corpus_files()
         self.assertGreater(len(files), 0, "test corpus is missing")
