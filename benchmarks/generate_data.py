@@ -38,9 +38,10 @@ TEST_OPS = ["test", "cmp"]
 
 ALL_REGISTERS = REGISTERS_32 + REGISTERS_8
 
-#: Arithmetic ops taking no second operand.  A tuple keeps the per-instruction
-#: membership test off a list built for ``random.choice``.
-_UNARY_OPS = ("inc", "dec", "neg")
+#: Arithmetic ops taking no second operand.  A frozenset keeps the
+#: per-instruction membership test off a list built for ``random.choice``
+#: and off the tuple's linear scan on the common (binary) miss.
+_UNARY_OPS = frozenset(("inc", "dec", "neg"))
 
 #: Block generators ``_generate_one`` chooses from per block; assigned after
 #: the generator definitions below so the list is built once, not per file.
@@ -63,16 +64,23 @@ def get_random_operand(size: int = 32, rng: random.Random | None = None) -> str:
         # Unseeded direct callers keep the historical module-RNG stream;
         # _generate_one always passes its per-file stream explicitly.
         rng = _module_rng()
+    # One ``random()`` draw decides the operand kind, and ``_randbelow``
+    # indexing is exactly what ``choice``/``randint`` do internally
+    # (``choice`` is ``seq[self._randbelow(len(seq))]``; ``randint(a, b)``
+    # is ``a + self._randbelow(b - a + 1)``), so seeded output is
+    # byte-identical without the method-call layers per operand.  The
+    # operand is the hottest per-instruction call in generation.
+    randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     rand = rng.random()
     if rand < 0.6:  # 60% chance of a register
-        return rng.choice(REGISTERS_32 if size == 32 else REGISTERS_8)
+        registers = REGISTERS_32 if size == 32 else REGISTERS_8
+        return registers[randbelow(len(registers))]
     if rand < 0.9:  # 30% chance of a memory operand
-        base_reg = rng.choice(REGISTERS_32)
-        offset = rng.randint(4, 256)
+        base_reg = REGISTERS_32[randbelow(len(REGISTERS_32))]
         prefix = "dword" if size == 32 else "byte"
-        return f"{prefix} [{base_reg}+{offset:#x}]"
+        return f"{prefix} [{base_reg}+{4 + randbelow(253):#x}]"
     # 10% chance of an immediate value
-    return f"{rng.randint(0, 0xFFFF):#x}"
+    return f"{randbelow(0x10000):#x}"
 
 
 def _module_rng() -> random.Random:
@@ -89,10 +97,12 @@ def generate_arithmetic_block(num_instructions: int, rng: random.Random | None =
         rng = _module_rng()
     lines = ["; --- Arithmetic Block ---"]
     append = lines.append
-    choice = rng.choice
+    randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     operand = functools.partial(get_random_operand, rng=rng)
     for _ in range(num_instructions):
-        op = choice(ARITHMETIC_OPS)
+        # ``choice(seq)`` is ``seq[self._randbelow(len(seq))]``; indexing
+        # directly spends the same draw without the call layer.
+        op = ARITHMETIC_OPS[randbelow(len(ARITHMETIC_OPS))]
         if op in _UNARY_OPS:
             append(f"    {op} {operand()}")
         else:
@@ -106,11 +116,10 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
         rng = _module_rng()
     lines = ["; --- Bitwise Block ---"]
     append = lines.append
-    choice = rng.choice
-    randint = rng.randint
+    randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     operand = functools.partial(get_random_operand, rng=rng)
     for _ in range(num_instructions):
-        op = choice(BITWISE_OPS)
+        op = BITWISE_OPS[randbelow(len(BITWISE_OPS))]
         reg = operand()
         # Draw the number unconditionally (as the ``choice([...])`` form
         # did: the list was built, so its element was drawn, on every
@@ -121,8 +130,8 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
         # allocating a two-element list (and its ``str``) per
         # instruction.  ``randint`` precedes the coin, as it preceded
         # the ``choice`` in the list literal.
-        shift = str(randint(1, 7))
-        amount = shift if choice((0, 1)) == 0 else "cl"
+        shift = str(1 + randbelow(7))
+        amount = shift if randbelow(2) == 0 else "cl"
         append(f"    {op} {reg}, {amount}")
     return lines
 
@@ -133,10 +142,10 @@ def generate_stack_block(num_instructions: int, rng: random.Random | None = None
         rng = _module_rng()
     lines = ["; --- Stack Manipulation ---"]
     append = lines.append
-    choice = rng.choice
+    randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     operand = functools.partial(get_random_operand, rng=rng)
     for _ in range(num_instructions):
-        op = choice(STACK_OPS)
+        op = STACK_OPS[randbelow(len(STACK_OPS))]
         append(f"    {op} {operand()}")
     return lines
 
@@ -147,10 +156,10 @@ def generate_data_block(num_instructions: int, rng: random.Random | None = None)
         rng = _module_rng()
     lines = ["; --- Data Movement ---"]
     append = lines.append
-    choice = rng.choice
+    randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     operand = functools.partial(get_random_operand, rng=rng)
     for _ in range(num_instructions):
-        op = choice(DATA_OPS)
+        op = DATA_OPS[randbelow(len(DATA_OPS))]
         append(f"    {op} {operand()}, {operand()}")
     return lines
 
@@ -162,15 +171,16 @@ def generate_control_flow_block(
     if rng is None:
         rng = _module_rng()
     lines = ["; --- Control Flow Block ---"]
-    op = rng.choice(TEST_OPS)
+    randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
+    op = TEST_OPS[randbelow(len(TEST_OPS))]
     lines.append(f"    {op} {get_random_operand(rng=rng)}, {get_random_operand(rng=rng)}")
-    jump_op = rng.choice(CONDITIONAL_JUMPS)
+    jump_op = CONDITIONAL_JUMPS[randbelow(len(CONDITIONAL_JUMPS))]
     lines.append(f"    {jump_op} .label_{label_id}")
 
-    lines.extend(generate_arithmetic_block(rng.randint(1, 2), rng))
+    lines.extend(generate_arithmetic_block(1 + randbelow(2), rng))
 
     if rng.random() < 0.5 and function_names:
-        lines.append(f"    call {rng.choice(function_names)}")
+        lines.append(f"    call {function_names[randbelow(len(function_names))]}")
     else:
         lines.append(f"    jmp .end_{label_id}")
 
@@ -226,21 +236,24 @@ def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, dat
     :func:`generate_files` passes over corrupt content.  The rename
     publishes complete content or none.
     """
-    function_names_sample = [f"generated_func_{rng.randrange(num_files):04d}" for _ in range(20)]
+    # ``randrange(n)`` is ``self._randbelow(n)`` and ``randint(a, b)`` is
+    # ``a + self._randbelow(b - a + 1)``; indexing directly spends the
+    # same draws (byte-identical seeded output) without the call layers.
+    randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
+    function_names_sample = [f"generated_func_{randbelow(num_files):04d}" for _ in range(20)]
 
     # --- Build the function body ---
     body = []
     append = body.append
     extend = body.extend
-    choice = rng.choice
-    num_blocks = rng.randint(3, 8)
+    num_blocks = 3 + randbelow(6)
 
     for j in range(num_blocks):
         if rng.random() < 0.3:  # 30% chance of a control flow block
             extend(generate_control_flow_block(f"{i}_{j}", function_names_sample, rng))
         else:
-            generator = choice(_block_generators)
-            extend(generator(rng.randint(1, 3), rng))
+            generator = _block_generators[randbelow(len(_block_generators))]
+            extend(generator(1 + randbelow(3), rng))
         append("")
 
     # --- Assemble the final file content ---
@@ -252,7 +265,7 @@ def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, dat
         f"{name}:",
         "    push    ebp",
         "    mov     ebp, esp",
-        f"    sub     esp, {rng.randint(4, 64)} ; Allocate stack space",
+        f"    sub     esp, {4 + randbelow(61)} ; Allocate stack space",
         *body,
         "    mov     esp, ebp",
         "    pop     ebp",

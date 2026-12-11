@@ -88,9 +88,13 @@ def run_command(command: list[str], extra_env: dict | None = None) -> float:
     return elapsed
 
 
-# One no-proxy opener for every health probe: build_opener wires a full
-# handler chain, so rebuilding it per poll (doubling interval, up to
-# 120 polls) re-paid that setup on every retry.
+# One no-proxy opener for every health poll: ``build_opener`` installs the
+# default handler chain (~0.5 ms of handler construction) and the poll loop
+# below re-probes on a doubling interval (up to 120 polls) until serve
+# answers, so rebuilding it per poll re-paid that setup on every wait.  An
+# ``OpenerDirector`` carries no per-request state between ``open`` calls (the
+# handlers here are stateless), so reusing one sends byte-identical requests;
+# the per-poll ``Request`` stays fresh (urllib mutates it as the request runs).
 _health_opener = None  # pylint: disable=invalid-name  # mutable module state, built once
 
 
@@ -105,10 +109,10 @@ def _serve_health_ok(port: int) -> bool:
     non-JSON, non-ok) is ``False``: the caller keeps waiting. Loopback
     must not go through a proxy, as in ``resembl.find_client``.
     """
+    global _health_opener
     import json as _json
     import urllib.request as _urllib_request
 
-    global _health_opener
     if _health_opener is None:
         _health_opener = _urllib_request.build_opener(_urllib_request.ProxyHandler({}))
     try:
