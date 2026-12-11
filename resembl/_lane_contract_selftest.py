@@ -1838,8 +1838,13 @@ def test_no_work_producers_ship_no_duration_verdict() -> None:
         empty_export = snippet_export(session, work + "/out")
         assert empty_export["num_exported"] == 0
         assert empty_export["time_elapsed"] is None, "empty export must ship no elapsed figure"
-        # The raw average is the 0.0 division guard; the CLI nulls it
-        # beside the ``None`` elapsed, so no shipped document passes it.
+        # The direct-API average itself is ``None``, not the 0.0 division
+        # guard: a library caller never passes through the CLI's
+        # ``_verdictless_averages`` nulling, so 0.0 would pass a
+        # field-only budget on zero exported items.
+        assert (
+            empty_export["avg_time_per_snippet"] is None
+        ), "empty export must ship no average figure to a direct caller"
         from resembl.cli import _verdictless_averages
 
         shipped_export = _verdictless_averages(empty_export)
@@ -1849,6 +1854,9 @@ def test_no_work_producers_ship_no_duration_verdict() -> None:
         empty_yara = snippet_export_yara(session, work + "/rules.yar")
         assert empty_yara["num_exported"] == 0
         assert empty_yara["time_elapsed"] is None, "empty YARA export must ship no elapsed"
+        assert (
+            empty_yara["avg_time_per_snippet"] is None
+        ), "empty YARA export must ship no average figure to a direct caller"
         shipped_yara = _verdictless_averages(empty_yara)
         assert isinstance(shipped_yara, dict)
         assert shipped_yara["avg_time_per_snippet"] is None
@@ -1865,6 +1873,34 @@ def test_no_work_producers_ship_no_duration_verdict() -> None:
         assert one_export["num_exported"] == 1
         assert isinstance(one_export["time_elapsed"], float)
         assert one_export["avg_time_per_snippet"] == one_export["time_elapsed"]
+        # Average similarity over fewer than two usable fingerprints is
+        # ``None`` deciding nothing, never the old 1.0 perfect-similarity
+        # guard: this helper returns a bare number with no compared-count
+        # beside it, so a direct caller cannot tell "no pairs" from a
+        # genuinely perfect sample.  A genuine pair stays exact beside it.
+        from resembl.diagnostics import db_calculate_average_similarity
+
+        assert (
+            db_calculate_average_similarity(session) is None
+        ), "one snippet has no pair to average, not perfect similarity"
+        # A genuine pair with real fingerprints stays exact beside the
+        # refusal (via ``snippet_add``, which computes a packed blob);
+        # delete the corrupt-fingerprint stub row first so both usable
+        # rows pair.
+        from resembl.core import snippet_add
+        from sqlmodel import select as _select
+
+        from resembl.models import Snippet as _Snippet
+
+        for _row in session.exec(_select(_Snippet)).all():
+            session.delete(_row)
+        session.commit()
+        snippet_add(session, "first", "MOV EAX, 1")
+        snippet_add(session, "second", "MOV EAX, 2")
+        paired = db_calculate_average_similarity(session)
+        assert (
+            isinstance(paired, float) and 0.0 <= paired <= 1.0
+        ), "two snippets must yield a measured mean beside the refusal"
 
 
 def test_stored_counts_are_never_truncated_to_identity() -> None:

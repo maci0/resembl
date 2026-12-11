@@ -273,7 +273,7 @@ def _similarity_estimate(
     return total_count / (num_perm * num_pairs), num_snippets
 
 
-def db_calculate_average_similarity(session: Session, sample_size: int = 100) -> float:
+def db_calculate_average_similarity(session: Session, sample_size: int = 100) -> float | None:
     """Estimate average Jaccard similarity from a random sample.
 
     Raises ``ValueError`` for a *sample_size* below 1: a zero size samples
@@ -284,17 +284,16 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
     SQL ``LIMIT`` and a NaN compares false against every count, taking
     the whole-corpus branch while asking for a sample.
 
-    With fewer than two usable fingerprints there is no pair to average;
-    this numeric helper keeps its historical 1.0 guard for direct callers.
-    Verdict-shaped callers (``db_stats`` / the CLI) must use
-    :func:`_similarity_estimate`, which carries ``None`` plus the compared
-    count instead of a perfect-similarity verdict on no pairs.  Direct
-    callers of this helper must do the same discrimination themselves:
-    1.0 here means "no pairs or a genuinely perfect sample", and only
-    ``_similarity_estimate``'s count tells the two apart.
+    With fewer than two usable fingerprints there is no pair to average,
+    so this returns ``None`` deciding nothing — never 1.0.  The old 1.0
+    guard read as a measured perfect similarity over zero pairs to any
+    direct caller, and this helper's return carries no compared-count
+    beside it for the caller to discriminate with (``db_stats`` gets
+    that count from :func:`_similarity_estimate` directly).  A genuine
+    perfect sample still returns 1.0.
     """
     result, _sampled = _similarity_estimate(session, sample_size)
-    return 1.0 if result is None else result
+    return result
 
 
 _VOCABULARY_SAMPLE_SIZE = 2000

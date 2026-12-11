@@ -2083,12 +2083,12 @@ def snippet_export_yara(session: Session, output_file: str) -> dict:
     time_elapsed = end_time - start_time
     # No work ran, so no duration verdict exists (see ``_db_reindex`` on an
     # empty store): a measured elapsed over zero rules reads as a fast
-    # export to a field-only reader.  The average field keeps the 0.0
-    # division guard here; the CLI nulls it beside the ``None`` elapsed
-    # (``_verdictless_averages`` counts it unusable-derived), so no
-    # shipped document passes the guard as a verdict.
+    # export to a field-only reader.  Both fields ship ``None`` here, not
+    # the 0.0 division guard: a direct API reader never passes through the
+    # CLI's ``_verdictless_averages`` nulling, so a 0.0 average would pass
+    # a field-only budget on work that never ran.
     if num_exported == 0:
-        return {"num_exported": 0, "time_elapsed": None, "avg_time_per_snippet": 0.0}
+        return {"num_exported": 0, "time_elapsed": None, "avg_time_per_snippet": None}
 
     return {
         "num_exported": num_exported,
@@ -2978,16 +2978,17 @@ def snippet_export(session: Session, export_dir: str) -> dict:
     time_elapsed = end_time - start_time
     # No work ran, so no duration verdict exists (see ``_db_reindex`` on an
     # empty store): a measured elapsed over zero snippets reads as a fast
-    # export to a field-only reader.  The average field keeps the 0.0
-    # division guard here; the CLI nulls it beside the ``None`` elapsed
-    # (``_verdictless_averages``), so no shipped document passes it.
+    # export to a field-only reader.  Both fields ship ``None`` here, not
+    # the 0.0 division guard: a direct API reader never passes through the
+    # CLI's ``_verdictless_averages`` nulling, so a 0.0 average would pass
+    # a field-only budget on work that never ran.
     # Stale-file pruning/manifest bookkeeping still ran above; it is not
     # per-snippet work a duration figure may claim.
     if num_exported == 0:
         result: dict[str, object] = {
             "num_exported": 0,
             "time_elapsed": None,
-            "avg_time_per_snippet": 0.0,
+            "avg_time_per_snippet": None,
             "manifest_written": manifest_written,
         }
         if num_removed:
