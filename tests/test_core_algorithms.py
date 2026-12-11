@@ -171,6 +171,11 @@ class TestScoreHybrid(unittest.TestCase):
             ((float("nan"), 50.0), {}),
             ((0.5, float("inf")), {}),
             ((0.5, 50.0), {"jaccard_weight": float("nan")}),
+            # ``10**400`` overflows the float conversion inside
+            # ``math.isfinite``; it is out of range, not finite-and-usable.
+            ((10**400, 50.0), {}),
+            ((0.5, 10**400), {}),
+            ((0.5, 50.0), {"jaccard_weight": 10**400}),
         ]:
             with self.assertRaises(ValueError):
                 cast("Any", score_hybrid)(*args, **kwargs)

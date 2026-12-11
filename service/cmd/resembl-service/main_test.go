@@ -106,6 +106,7 @@ func TestNewServerRejectsBadConfiguration(t *testing.T) {
 		"bad index":            {"index-sha256": "xyz"},
 		"zero concurrency":     {"concurrency": "0"},
 		"negative concurrency": {"concurrency": "-1"},
+		"concurrency over max": {"concurrency": "65"},
 		"zero timeout":         {"timeout": "0s"},
 		"negative timeout":     {"timeout": "-1s"},
 		"missing custody":      {"custody": "/nonexistent-custody"},

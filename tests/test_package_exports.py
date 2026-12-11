@@ -139,6 +139,11 @@ class TestFindClientDefaults(unittest.TestCase):
                     self.assertFalse(_within_bounds(key, math.nextafter(bounds.high, math.inf)))
                 self.assertFalse(_within_bounds(key, float("nan")))
                 self.assertFalse(_within_bounds(key, float("inf")))
+                # A huge int overflows float conversion; except the one
+                # unbounded-above key (``top_n``), it must read outside.
+                if bounds.high != float("inf"):
+                    self.assertFalse(_within_bounds(key, 10**400))
+                    self.assertFalse(_within_bounds(key, -(10**400)))
 
 
 if __name__ == "__main__":
