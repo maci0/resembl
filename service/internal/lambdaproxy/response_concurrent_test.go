@@ -14,12 +14,16 @@ import (
 // synchronizes its own use of w) cannot tear the recorder: under
 // -race the unlocked recorder raced on wroteHeader/status/overflow
 // and on the bytes.Buffer backing array, and could lose the
-// overflow latch. The handler joins its writers, so the only
-// concurrency is the writers against each other and against Flush.
+// overflow latch. The handler joins its writers and serializes its
+// own Header() map writes (net/http gives the handler that duty,
+// as with httptest.ResponseRecorder), so the only recorder-internal
+// concurrency left is the writers against each other and Flush.
 func TestResponseConcurrentWriters(t *testing.T) {
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fl, _ := w.(http.Flusher)
 		var wg sync.WaitGroup
+		var headerMu sync.Mutex
+		hdr := w.Header()
 		for i := 0; i < 16; i++ {
 			wg.Add(1)
 			go func(n int) {
@@ -27,7 +31,9 @@ func TestResponseConcurrentWriters(t *testing.T) {
 				if fl != nil {
 					fl.Flush()
 				}
-				w.Header().Set(fmt.Sprintf("X-%d", n), "v")
+				headerMu.Lock()
+				hdr.Set(fmt.Sprintf("X-%d", n), "v")
+				headerMu.Unlock()
 				_, _ = w.Write([]byte("x"))
 			}(i)
 		}
@@ -45,6 +51,40 @@ func TestResponseConcurrentWriters(t *testing.T) {
 	// base64 of 16 'x' bytes is 24 chars ending '=='; just count via decode in caller would hide a lost byte as corrupt length, so check encoded length.
 	if len(body) != 24 {
 		t.Fatalf("encoded body len=%d want 24 (16 bytes lost or duplicated)", len(body))
+	}
+}
+
+// TestResponseOrphanWriterAfterReturn pins the seal: a handler that
+// spawns a writer goroutine and returns without joining it must not
+// race Handle's snapshot when the orphan later calls Header or Write.
+// The orphan is joined by the test after Handle returns, so under
+// -race the only way this passes is Handle freezing the header map
+// and the orphan's late Header landing on a throwaway.
+func TestResponseOrphanWriterAfterReturn(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Line", "early")
+		_, _ = w.Write([]byte("x"))
+		go func() {
+			defer wg.Done()
+			w.Header().Set("X-Late", "late")
+			_, _ = w.Write([]byte("x"))
+		}()
+	})
+	out, err := Handle(context.Background(), h, event(http.MethodGet, "/x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if _, late := out.Headers["X-Late"]; late {
+		t.Fatalf("orphan header leaked into response: %v", out.Headers)
+	}
+	if got := out.Headers["X-Line"]; got != "early" {
+		t.Fatalf("X-Line=%q want early (headers=%v)", got, out.Headers)
+	}
+	if len(out.Body) != 4 {
+		t.Fatalf("encoded body len=%d want 4 (one x byte)", len(out.Body))
 	}
 }
 

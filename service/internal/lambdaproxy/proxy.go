@@ -53,12 +53,19 @@ var (
 // are called on one goroutine, but a handler may itself write from
 // helper goroutines (e.g. fan-out writes drained before returning)
 // and may probe optional interfaces (Flusher) concurrently with a
-// write. mu serializes status/body/Header-map mutation so such a
-// handler cannot tear the recorder under -race or lose the overflow
-// flag; it is held only for the in-memory append, never across
-// handler code (Handle calls ServeHTTP outside mu). Flush is a
-// no-op (headers cannot be sent early in API Gateway), and Unwrap
-// is deliberately absent: there is no underlying writer to flush.
+// write. mu serializes status/body writes so such a handler cannot
+// tear the recorder under -race or lose the overflow flag; it is
+// held only for the in-memory append, never across handler code
+// (Handle calls ServeHTTP outside mu). The header map, by contrast,
+// is the live map net/http requires Header() to return: concurrent
+// map mutation from helper goroutines is the caller's
+// synchronization duty (as with httptest.ResponseRecorder), so
+// Handle seals the map when ServeHTTP returns — a handler that
+// spawns a writer and returns without joining it, then touches
+// Header(), mutates a frozen copy whose writes land nowhere and
+// cannot tear Handle's snapshot under -race. Flush is a no-op
+// (headers cannot be sent early in API Gateway), and Unwrap is
+// deliberately absent: there is no underlying writer to flush.
 type response struct {
 	mu          sync.Mutex
 	header      http.Header
@@ -66,6 +73,7 @@ type response struct {
 	body        bytes.Buffer
 	overflow    bool
 	wroteHeader bool
+	sealed      bool
 }
 
 // errResponseOverflow is the sentinel Write returns once a response
@@ -77,10 +85,20 @@ var errResponseOverflow = errors.New("response too large")
 
 // Header returns the live header map, as net/http requires: handlers
 // mutate it directly between WriteHeader calls, without going through
-// Write. Callers must not retain it past ServeHTTP. Concurrent Header()
-// mutation from helper goroutines (see mu above) is serialized by the
-// handler contract, not by this accessor; snapshot in Handle copies it.
-func (r *response) Header() http.Header { return r.header }
+// Write. Callers must not retain it past ServeHTTP. While ServeHTTP
+// runs, concurrent Header() mutation from helper goroutines is the
+// handler's own synchronization duty (httptest.ResponseRecorder has
+// the same contract); after ServeHTTP returns, Handle seals the
+// recorder and Header() returns a throwaway map, so a goroutine the
+// handler forgot to join can neither tear the snapshot nor race it.
+func (r *response) Header() http.Header {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sealed {
+		return make(http.Header)
+	}
+	return r.header
+}
 
 // Flush implements http.Flusher as a no-op so a handler that probes
 // `w.(http.Flusher)` and flushes (retry loops, streaming helpers)
@@ -297,6 +315,7 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// no snapshot copy is made for it; a HEAD invocation still needs
 	// its body length, but encodes nothing (below).
 	w.mu.Lock()
+	w.sealed = true
 	if !w.wroteHeader {
 		w.wroteHeader = true
 		w.status = http.StatusOK

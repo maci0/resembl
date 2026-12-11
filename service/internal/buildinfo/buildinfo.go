@@ -10,8 +10,9 @@
 //
 // Naming is fail-closed: any recorded setting that makes code run
 // slower than the shipped build (race, address sanitizer, coverage
-// instrumentation, -gcflags -N/-l/-B/…, a non-exe -buildmode such as
-// pie) or on a different
+// instrumentation, -gcflags -N/-l/-B/…, any -gcflags spelling whose
+// recorded name is not a known diagnostic-only flag, a non-exe
+// -buildmode such as pie) or on a different
 // instruction-set level (GOAMD64/GOARM64 or any other arch's
 // recorded level key — GO386, GOARM, GORISCV64, GOPPC64,
 // GOMIPS/GOMIPS64 — not exactly that arch's shipped default:
@@ -178,25 +179,39 @@ func buildString() string {
 		runtime.Version(), runtime.GOOS, runtime.GOARCH, mode, raceEnabled, version)
 }
 
-// optimizationDisabled reports whether a recorded -gcflags value turns
-// off optimization (-N), inlining (-l) or bounds checking (-B), or
-// otherwise changes the code that runs (-spectre mitigations, and the
-// -d subflags checkptr/disablenil that instrument unsafe.Pointer
-// conversions or drop nil checks), for any package pattern
-// ("all=-N -l", "-N", "example.com/pkg=-l"). All
-// change the code that runs, so a timing from such a build is not a
-// timing of the shipped build. The compiler also accepts a value on
-// each flag ("-l=1" caps the inline budget, "-l=-1" disables inlining,
-// "-N=true" disables optimization): the flag name is the field up to
-// its first "=", so a valued form is judged by the same name. Only the
-// package-pattern prefix is stripped, once: a valued flag's own "="
-// must survive to be split off. A "=false" spelling still names the
-// flag — fail-closed, as with -asan: whether the compiler reads it as
-// off is toolchain wording the shipped builds never use. A -d field
+// optimizationDisabled reports whether a recorded -gcflags value
+// changes the code that runs versus the shipped build, for any
+// package pattern ("all=-N -l", "-N", "example.com/pkg=-l"). All
+// such values change the code that runs, so a timing from such a
+// build is not a timing of the shipped build. The rule is
+// allow-list, fail-closed: a flag name is clean only when it is a
+// known diagnostic-only spelling (a dump/debug print, or the
+// toolchain's own off-spelling of a -d check) or a benign
+// concurrency setting (-c); any other name — -N/-l/-B/-spectre,
+// -wb, -smallframes, -clobberdead/-clobberdeadreg, -e, or a -d
+// subflag that alters codegen (softfloat, loopvar, tailcall,
+// escapealiascheck, rangefunccheck, libfuzzer, …) — fails closed.
+// The compiler also accepts a value on each flag ("-l=1" caps the
+// inline budget, "-l=-1" disables inlining, "-N=true" disables
+// optimization): the flag name is the field up to its first "=", so
+// a valued form is judged by the same name. Only the package-pattern
+// prefix is stripped, once: a valued flag's own "=" must survive to
+// be split off. A "=false" spelling still names the flag —
+// fail-closed, as with -asan: whether the compiler reads it as off
+// is toolchain wording the shipped builds never use. A -d field
 // carries a comma-separated subflag list ("-d=checkptr,disablenil"),
 // each entry optionally "name=value": checkptr at any level but 0
 // instruments and disablenil at any spelling enables, so both fail
-// closed above; a pure dump subflag (-d=astdump) stays clean.
+// closed; a pure dump subflag (-d=astdump) stays clean. Verified
+// go1.27.4: "-d=softfloat", "-wb=false", "-d=loopvar=0",
+// "-smallframes", "-d=gcstart=64" and "-clobberdead" all build and
+// record verbatim, and softfloat/wb/loopvar/smallframes/clobberdead
+// change emitted code, so each must fail closed; gcstart is a heap
+// knob, not codegen, and its "-d=gcstart=64" spelling stays clean
+// only because it carries an explicit numeric value (see
+// gcflagClean). A future -d subflag this list does not know fails
+// closed until it is classified — the cost is a false "not shipped"
+// on a new diagnostic flag, never a shipped claim on new codegen.
 func optimizationDisabled(gcflags string) bool {
 	for _, field := range strings.Fields(gcflags) {
 		// A field that does not lead with "-" carries a package
@@ -204,29 +219,158 @@ func optimizationDisabled(gcflags string) bool {
 		// first "=" only, so a valued flag's own "=" survives. A
 		// dash-led field ("-l=1") has no pattern to drop.
 		if !strings.HasPrefix(field, "-") {
-			if _, flag, found := strings.Cut(field, "="); found {
+			if _, flag, ok := strings.Cut(field, "="); ok {
 				field = flag
 			}
 		}
-		name, value, _ := strings.Cut(field, "=")
-		if name == "-N" || name == "-l" || name == "-B" || name == "-spectre" {
+		if !gcflagClean(field) {
 			return true
 		}
-		if name == "-d" {
-			for _, sub := range strings.Split(value, ",") {
-				subName, subValue, hasValue := strings.Cut(sub, "=")
-				switch subName {
-				case "checkptr":
-					// "checkptr=0" is the toolchain's own spelling
-					// for the instrumentation off; every other
-					// recorded form instruments.
-					if !hasValue || subValue != "0" {
-						return true
-					}
-				case "disablenil":
+	}
+	return false
+}
+
+// gcflagClean reports whether one recorded -gcflags field (package
+// pattern already stripped) is a known diagnostic-only spelling.
+// The allow-list is the fail-closed half of optimizationDisabled:
+// any name not listed here — including a future compiler flag —
+// is judged codegen-changing. -c is build concurrency, not codegen.
+// A -d subflag is clean only when listed below as dump-only, or
+// when it is checkptr=0 (the toolchain's off-spelling) or gcstart
+// with an explicit numeric value (a heap-size knob, verified
+// go1.27.4); every other -d subflag fails closed.
+func gcflagClean(field string) bool {
+	name, value, hasValue := strings.Cut(field, "=")
+	switch name {
+	case "-c":
+		return hasValue
+	case "-d":
+		if !hasValue || value == "" {
+			return false
+		}
+		for _, sub := range strings.Split(value, ",") {
+			if !debugSubflagClean(sub) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// debugSubflagClean classifies one comma-separated -d entry. Dump /
+// print-only subflags (verified against go1.27.4 `go tool compile
+// -d help`: astdump, and the *hash/*dump print family that only
+// reports) stay clean; checkptr=0 stays clean; gcstart with a
+// value stays clean (heap knob). Everything else — softfloat,
+// loopvar, tailcall, escapealiascheck, rangefunccheck, libfuzzer,
+// pgodevirtualize/pgoinline/alignhot, wrapglobalmapctl, fipshash,
+// converthash, fmahash, and any unknown subflag — fails closed.
+func debugSubflagClean(sub string) bool {
+	subName, subValue, hasValue := strings.Cut(sub, "=")
+	switch subName {
+	case "checkptr":
+		// "checkptr=0" is the toolchain's own spelling for the
+		// instrumentation off; every other form instruments.
+		return hasValue && subValue == "0"
+	case "gcstart":
+		return hasValue && subValue != ""
+	}
+	if diagnosticDebugSubflags[subName] {
+		return true
+	}
+	return false
+}
+
+// diagnosticDebugSubflags are the -d subflags that only print or
+// dump compiler state, classified against go1.27.4 `go tool compile
+// -d help` (each entry's help text is a print/dump/hash/debug
+// report, not a codegen switch): they do not change emitted code.
+// A subflag not in this set fails closed in debugSubflagClean until
+// it is classified here. checkptr/gcstart are handled in
+// debugSubflagClean itself (off-spelling / heap knob), so they are
+// not repeated here.
+var diagnosticDebugSubflags = map[string]bool{
+	"abiwrap":               true,
+	"append":                true,
+	"astdump":               true,
+	"closure":               true,
+	"converthash":           true,
+	"defer":                 true,
+	"dumpinlcallsitescores": true,
+	"dumpinlfuncprops":      true,
+	"dumpptrs":              true,
+	"dwarfinl":              true,
+	"escapealias":           true,
+	"escapedebug":           true,
+	"escapemutationscalls":  true,
+	"export":                true,
+	"fipshash":              true,
+	"fmahash":               true,
+	"gcadjust":              true,
+	"gccheck":               true,
+	"gcprog":                true,
+	"gossahash":             true,
+	"inlbudgetslack":        true,
+	"inlfuncswithclosures":  true,
+	"inlscoreadj":           true,
+	"inlstaticinit":         true,
+	"interfacecycles":       true,
+	"literalallochash":      true,
+	"locationlists":         true,
+	"loopvarhash":           true,
+	"maxshapelen":           true,
+	"mergelocalsdumpfunc":   true,
+	"mergelocalshtrace":     true,
+	"mergelocalstrace":      true,
+	"nil":                   true,
+	"panic":                 true,
+	"pctab":                 true,
+	"pgodebug":              true,
+	"pgohash":               true,
+	"reshape":               true,
+	"shapify":               true,
+	"simd":                  true,
+	"slice":                 true,
+	"staticcopy":            true,
+	"syncframes":            true,
+	"typeassert":            true,
+	"variablemakehash":      true,
+	"variablemakethreshold": true,
+	"wb":                    true,
+	"wrapglobalmapdbg":      true,
+}
+
+// externalLink reports whether a recorded -ldflags value names an
+// external link. Shipped builds pass only "-s -w" (and an -X value
+// changes a string, not codegen), so those stay clean; any
+// -linkmode other than the internal default, or an -extld*
+// spelling, is a different link whose timings are not comparable.
+// The check is by flag name (up to "="), matching gcflagClean, so a
+// valued "-linkmode=external" and a space-separated "-linkmode
+// external" are both caught; a value merely containing those bytes
+// inside an -X payload is not a linker flag.
+func externalLink(ldflags string) bool {
+	fields := strings.Fields(ldflags)
+	for i, field := range fields {
+		name := field
+		if n, _, ok := strings.Cut(field, "="); ok {
+			name = n
+		}
+		switch name {
+		case "-linkmode":
+			if _, v, hasEq := strings.Cut(field, "="); hasEq {
+				if v != "" && v != "internal" {
 					return true
 				}
+				continue
 			}
+			if i+1 < len(fields) && fields[i+1] != "internal" {
+				return true
+			}
+			return true
+		case "-extld", "-extldflags":
+			return true
 		}
 	}
 	return false
@@ -268,8 +412,11 @@ func optimizationDisabled(gcflags string) bool {
 // builds pin CGO_ENABLED=0 (Makefile and Dockerfile), so a
 // dynamically linked cgo build runs the cgo resolver/net paths the
 // shipped static build never takes and its timings are not
-// comparable. Every other setting (-trimpath, -ldflags, …) leaves
-// codegen unchanged and is ignored.
+// comparable. A recorded -compiler other than "gc" is a different
+// compiler. A recorded -ldflags naming an external link
+// (-linkmode=external, -extld/…) is a different link; a shipped
+// "-s -w" / -X value is not. Every other setting (-trimpath, …)
+// leaves codegen unchanged and is ignored.
 func nonShippedReason(key, value string) (string, bool) {
 	switch key {
 	case "-gcflags":
@@ -334,6 +481,17 @@ func nonShippedReason(key, value string) (string, bool) {
 	case "CGO_ENABLED":
 		if value == "1" {
 			return "cgo-enabled build (CGO_ENABLED=1; shipped builds pin CGO_ENABLED=0)", true
+		}
+	case "-compiler":
+		// A default build records "-compiler"="gc" (verified
+		// go1.27.4); anything else (gccgo, …) is a different
+		// compiler, so its figures are not comparable.
+		if value != "gc" {
+			return fmt.Sprintf("compiler build (-compiler %s; shipped builds use gc)", value), true
+		}
+	case "-ldflags":
+		if externalLink(value) {
+			return fmt.Sprintf("external-link build (-ldflags %s)", value), true
 		}
 	}
 	return "", false
