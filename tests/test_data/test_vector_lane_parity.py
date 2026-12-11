@@ -3970,35 +3970,58 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
         # Each weight below is one where the regrouped lane form
         # differs from the scalar corner on this fixture's lanes
         # (asserted in the non-vacuity block): 0.0646 on the interior
-        # lane 0.203125, 0.1234 on the exact-match endpoint, and
-        # 0.00011 -- the one-ulp endpoint undershoot the snap exists
-        # to lift -- on that same endpoint.  The shipped default 0.4
-        # is deliberately absent: on these dyadic-over-128 lanes the
+        # lane 0.203125 and 0.0696 on the interior lane 0.1875, both
+        # after the bound's own endpoint snap and clamp, so the
+        # divergence survives every step a regrouped copy of the
+        # bound would keep.  0.00011 -- the one-ulp endpoint
+        # undershoot the snap exists to lift -- carries no such
+        # interior divergence and pins the snap itself only (the
+        # ``assertEqual`` below).  The shipped default 0.4 is
+        # deliberately absent: on these dyadic-over-128 lanes the
         # regrouped form agrees with the scalar corner at 0.4, so a
         # pin there could not catch the regrouping it guards against.
-        for weight in (0.0646, 0.1234, 0.00011):
+        for weight in (0.0646, 0.0696, 0.00011):
             self.assertEqual(
                 _hybrid_upper_bound(1.0, weight),
                 100.0,
                 f"perfect-match bound at weight {weight} must snap to 100.0",
             )
+
             # Non-vacuity: the regrouped lane must diverge from the
             # scalar corner (``score_hybrid`` at lev=100) somewhere on
             # this weight's corpus lanes, or the bit compare below
-            # cannot catch that regrouping.  At 0.00011 the divergence
-            # is the endpoint lane itself.  The oracle is the scalar
-            # corner, not the bound under test, so a planted regrouping
-            # in the bound fails the bit compare below -- at the
-            # diverging lane -- instead of this guard.
-            self.assertTrue(
-                any(
-                    (value * (100 * weight) + 100 * (1 - weight))
-                    != score_hybrid(value, 100.0, weight)
-                    for value in scalar_values
-                ),
-                f"regrouped bound agrees everywhere at weight {weight}; "
-                "parity pin would be vacuous there",
-            )
+            # cannot catch that regrouping.  The fault model keeps
+            # the bound's own endpoint snap and clamp -- only the
+            # product association changes -- so a divergence found
+            # only by omitting the snap (the raw form undershoots or
+            # overshoots 100.0 at jaccard=1.0 at weights like 0.1234
+            # and 0.00011, where the snapped copies still agree
+            # everywhere on these lanes) cannot pass this guard for a
+            # regrouping the snap would erase.  0.00011 is exempt: it
+            # pins the snap, and its raw endpoint undershoot is the
+            # fault the snap lifts, so it is graded by the
+            # ``assertEqual`` above, not by this divergence.  The
+            # oracle is the scalar corner, not the bound under test,
+            # so a planted regrouping in the bound fails the bit
+            # compare below -- at the diverging lane -- instead of
+            # this guard.
+            def _regrouped_bound(value: float, bound_weight: float) -> float:
+                if value == 1.0:
+                    return 100.0
+                return min(
+                    100.0,
+                    max(0.0, value * (100 * bound_weight) + 100 * (1 - bound_weight)),
+                )
+
+            if weight != 0.00011:
+                self.assertTrue(
+                    any(
+                        _regrouped_bound(value, weight) != score_hybrid(value, 100.0, weight)
+                        for value in scalar_values
+                    ),
+                    f"regrouped bound agrees everywhere at weight {weight}; "
+                    "parity pin would be vacuous there",
+                )
 
             for name, source_lanes in lanes:
                 for index, jaccard in enumerate(source_lanes):
