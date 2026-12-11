@@ -277,7 +277,7 @@ class TestDuckDBIntegration(unittest.TestCase):
         # every code a second time here.
         expected = {cs: mh for cs, _n, _code, mh in prepared}
 
-        submitted: list[int] = []
+        submitted: list[tuple[str, ...]] = []
 
         class _CountingExecutor:
             """Runs each submitted batch in-process, deterministically.
@@ -297,7 +297,12 @@ class TestDuckDBIntegration(unittest.TestCase):
                 return None
 
             def submit(self, fn, arg):
-                submitted.append(1)
+                # Record the batch's identities, not only its count:
+                # ``db_reindex`` submits ``_reindex_prepare`` with one
+                # ``(codes, ngram, perm)`` tuple, so a duplicated band
+                # beside a dropped tail keeps the count at 4 while
+                # a row runs twice and another never runs.
+                submitted.append(tuple(arg[0]))
                 future: Future = Future()
                 future.set_result(fn(arg))
                 return future
@@ -315,6 +320,22 @@ class TestDuckDBIntegration(unittest.TestCase):
         # dropped the tail and let the sequential retry in db_reindex
         # hide it, comparing one-thread code with itself.
         self.assertEqual(len(submitted), 4, "parallel path must submit every batch")
+        # Every job exactly once, by identity: the submitted bands
+        # must partition the 31 codes (10, 10, 10, 1 in submission
+        # order), so a replayed band can no longer hide behind the
+        # count above, matching the PostgreSQL twin's partition check.
+        self.assertEqual(
+            [len(band) for band in submitted],
+            [10, 10, 10, 1],
+            "parallel path submitted band sizes differ from batch_size=10 over 31 rows",
+        )
+        flat_submitted = [code for band in submitted for code in band]
+        # Bands partition the corpus; iteration is keyset-ordered by
+        # checksum, so compare as a set (sorted), not seeding order.
+        self.assertEqual(
+            sorted(flat_submitted), sorted(codes), "parallel path bands do not cover every row once"
+        )
+        self.assertEqual(len(flat_submitted), len(set(flat_submitted)), "a row ran in two bands")
         self.assertEqual(result["num_reindexed"], 31)
         self.session.expire_all()
         stored = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
