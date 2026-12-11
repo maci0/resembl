@@ -151,6 +151,15 @@ Contracts pinned here (all stated exact in the package docstrings and
   verified against independent re-packing of the unpacked lanes), so a
   pass-boundary fold fault or a band stride fault that only surfaces
   past one pass / at a non-default banding ships silently from a wheel.
+- ``code_create_minhash_batch`` (the per-snippet batch the raw find
+  path and reindex fold through) equals scalar ``code_create_minhash``
+  lane-for-lane as packed bytes, positionally, over empty/duplicate/
+  short snippets and weight-1/2/3 shingles at a non-dyadic width, so a
+  dropped, duplicated or reordered batch row ships silently from a
+  wheel, where the ``tests/`` parity suite that pins this fold is
+  absent. (The shingle-weight expansion itself is shared with the
+  scalar path, so a fault there moves both sides equally and is
+  pinned by the golden-lane checks above, not by this parity pin.)
 - The server latency figures never render ``inf``: a finite elapsed
   above ~1.8e305 s overflows the seconds-to-milliseconds conversion
   (``resembl.server._health_latency_ms`` / ``_health_latency``), and two
@@ -1156,6 +1165,100 @@ def test_banded_reindex_at_cap_applies_bands_in_submission_order() -> None:
             "(completions applied instead of submission order, or noise left)"
         )
         assert noise not in stored.values(), "noise survived: a row was never written"
+
+
+def test_minhash_batch_fold_matches_scalar_packed_bytes() -> None:
+    """Batch fold equals scalar ``code_create_minhash`` packed bytes.
+
+    ``code_create_minhash_batch`` is the batch the raw find path and
+    reindex fold snippets through; its docstring promises exactly the
+    scalar fingerprints.  The ``tests/`` parity suite pins that fold,
+    but this shipped check -- the one verifiable from an installed
+    wheel, where ``tests/`` is absent -- pinned only single-snippet
+    folds and ``update_batch`` passes, so a batch row dropped,
+    duplicated or reordered in the batch loop passed every shipped
+    pin while the raw scores diverged from the scalar ones.  Packed
+    bytes are compared
+    lane-for-lane (never through a reducing Jaccard), positionally:
+    a duplicate snippet must land on both of its rows and the empty
+    snippet on the sentinel lanes.  Shapes cover the empty batch,
+    the empty snippet, a sub-ngram short snippet, and weight-1
+    (``nop``), weight-2 (unknown mnemonics) and weight-3 (``cpuid``)
+    shingles at a non-dyadic width (97) and the default 128.
+    Non-vacuity: distinct rows stay distinct, reversing the batch
+    moves a lane, and each weighted snippet differs from its
+    weight-1 twin, so the weighted rows are live lanes beside the
+    weight-1 rows (the weight expansion is shared with the scalar
+    path; a fault there moves both sides equally and is pinned by
+    the golden lanes, not here).
+    """
+    from resembl.scoring import (
+        _shingle_weight_tokens,
+        code_create_minhash,
+        code_create_minhash_batch,
+        code_tokenize,
+        minhash_pack,
+    )
+
+    snippets = [
+        "",
+        "MOV EAX, 1",
+        "nop nop nop",
+        "cpuid cpuid cpuid",
+        "foo bar baz",
+        "mov eax, ebx\nmov ecx, edx\nadd eax, 1",
+        "x",
+        "MOV EAX, 1",
+        "push eax\npop ebx\ncpuid\nnop nop nop\nfoo bar baz\nmov eax, 1",
+    ]
+    # Every shingle weight is present in the fixture, or a weighted
+    # row would silently collapse onto a weight-1 lane.
+    weights = {
+        _shingle_weight_tokens(tuple(tokens[i : i + 3]))
+        for snippet in snippets
+        for tokens in (code_tokenize(snippet, True),)
+        for i in range(len(tokens) - 2)
+    }
+    assert weights == {1, 2, 3}, f"fixture lost a shingle weight lane: {sorted(weights)}"
+    assert not code_create_minhash_batch(
+        [], normalize=True, ngram_size=3, num_perm=97
+    ), "empty batch must fold to no rows"
+
+    for normalize in (True, False):
+        for num_perm in (97, 128):
+            expected = [
+                minhash_pack(
+                    code_create_minhash(snippet, normalize, ngram_size=3, num_perm=num_perm)
+                )
+                for snippet in snippets
+            ]
+            assert len(set(expected)) == len(expected) - 1, (
+                f"normalize={normalize} num_perm={num_perm}: fixture rows collapsed "
+                "beyond the one intentional duplicate; check would be vacuous"
+            )
+            assert expected[1] == expected[7], "intentional duplicate row lost its twin lane"
+            got = [
+                minhash_pack(obj)
+                for obj in code_create_minhash_batch(
+                    snippets, normalize=normalize, ngram_size=3, num_perm=num_perm
+                )
+            ]
+            assert got == expected, (
+                f"normalize={normalize} num_perm={num_perm}: batch packed lanes "
+                "diverged from scalar code_create_minhash (dropped, duplicated, "
+                "reordered row in the batch loop)"
+            )
+            assert got[::-1] != got, (
+                f"normalize={normalize} num_perm={num_perm}: reversed batch still "
+                "matches; positional check would be vacuous"
+            )
+    # Weighted lanes are not weight-1 lanes in disguise: each weighted
+    # snippet differs from the all-common twin at the same width.
+    common = minhash_pack(code_create_minhash("nop nop nop", True, ngram_size=3, num_perm=97))
+    for weighted in ("foo bar baz", "cpuid cpuid cpuid"):
+        assert (
+            minhash_pack(code_create_minhash(weighted, True, ngram_size=3, num_perm=97)) != common
+        ), f"weighted fixture {weighted!r} collapsed onto its weight-1 twin"
 
 
 def _packed_lanes(values: list[int]) -> bytes:
@@ -3690,6 +3793,7 @@ _CHECKS = (
     test_normalized_find_jaccards_chunk_independent_and_bit_exact,
     test_banded_reindex_matches_one_thread_bytes_every_job_once,
     test_banded_reindex_at_cap_applies_bands_in_submission_order,
+    test_minhash_batch_fold_matches_scalar_packed_bytes,
     test_banded_import_matches_one_thread_bytes_every_job_once,
     test_raw_find_jaccards_chunk_independent_and_bit_exact,
     test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes,
