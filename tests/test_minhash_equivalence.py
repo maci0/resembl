@@ -267,8 +267,10 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
         rng = random.Random(20261211)
         items = [rng.randbytes(rng.randint(0, 40)) for _ in range(6)]
         items.extend([b"", b"\xff" * 32, items[0]])
+        judged = 0
         for seed in (0, 2, 7):
             for num_perm in (3, 128):
+                judged += 1
                 with self.subTest(seed=seed, num_perm=num_perm):
                     scalar = MinHash(num_perm=num_perm, seed=seed)
                     batched = MinHash(num_perm=num_perm, seed=seed)
@@ -300,6 +302,7 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
                     # whose undrawn lanes differ.
                     np.testing.assert_array_equal(scalar.permutations[0], oracle.permutations[0])
                     np.testing.assert_array_equal(scalar.permutations[1], oracle.permutations[1])
+        self.assertEqual(judged, 6, f"judged {judged} seed/perm cases, want 6 (table truncated?)")
 
     def test_optimal_param_edges_match_datasketch(self):
         """Vectorized banding search keeps exact (b, r) at threshold edges.
@@ -403,7 +406,9 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
             return struct.pack(">d", value)
 
         rng = random.Random(20261211)
+        judged = 0
         for num_perm in (3, 7, 127):
+            judged += 1
             with self.subTest(num_perm=num_perm):
                 ours_a = MinHash(hashvalues=[rng.randrange(1 << 32) for _ in range(num_perm)])
                 ours_b = MinHash(hashvalues=[rng.randrange(1 << 32) for _ in range(num_perm)])
@@ -430,6 +435,7 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
                     bits(ours_a.jaccard(ours_a)),
                     bits(minhash_jaccard(packed_a, packed_a)),
                 )
+        self.assertEqual(judged, 3, f"judged {judged} num_perm values, want 3 (table truncated?)")
 
     def test_batch_jaccard_lanes_match_packed_scalar_bits(self):
         """NumPy batch lanes keep packed scalar float bits on tied lanes.
@@ -467,7 +473,10 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
             return [struct.pack(">d", value) for value in values]
 
         rng = random.Random(20261211)
+        judged = 0
+        judged_chunks = 0
         for num_perm in (3, 7, 127):
+            judged += 1
             with self.subTest(num_perm=num_perm):
                 query_values = [rng.randrange(4) for _ in range(num_perm)]
                 query = pack(query_values)
@@ -512,10 +521,15 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
                 )
                 expected_bits = bits(expected)
                 for chunk_size in (1, 2, 50_000):
+                    judged_chunks += 1
                     with self.subTest(num_perm=num_perm, chunk_size=chunk_size):
                         batch = minhash_jaccard_batch(query, candidates, chunk_size=chunk_size)
                         self.assertEqual(len(batch), len(candidates))
                         self.assertEqual(bits(batch), expected_bits)
+        self.assertEqual(judged, 3, f"judged {judged} num_perm values, want 3 (table truncated?)")
+        self.assertEqual(
+            judged_chunks, 9, f"judged {judged_chunks} chunk cases, want 9 (table truncated?)"
+        )
 
     def test_mismatch_errors_match_datasketch_messages(self):
         from datasketch import MinHash as DSMinHash

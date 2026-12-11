@@ -285,7 +285,9 @@ class TestPropertyMinHashTemplate(unittest.TestCase):
         from resembl.scoring import MINHASH_SEED, minhash_new
 
         items = [b"", b"\xff" * 32, b"MOV EAX, 1", b"cpuid", b"MOV EAX, 1"]
+        judged = 0
         for num_perm in (2, 3, 97, 128, 4096):
+            judged += 1
             with self.subTest(num_perm=num_perm):
                 template_clone = minhash_new(num_perm)
                 fresh = MinHash(num_perm=num_perm, seed=MINHASH_SEED)
@@ -418,6 +420,7 @@ class TestPropertyMinHashTemplate(unittest.TestCase):
                     sequential.digest().tolist(),
                     f"num_perm={num_perm}: concurrent folds diverged from sequential",
                 )
+        self.assertEqual(judged, 5, f"judged {judged} num_perm values, want 5 (table truncated?)")
 
 
 class TestPropertyUpdateBatch(unittest.TestCase):
@@ -446,7 +449,9 @@ class TestPropertyUpdateBatch(unittest.TestCase):
         """
         from resembl.minhash import _BATCH_PASS
 
+        judged = 0
         for perm in (128, 97):
+            judged += 1
             with self.subTest(perm=perm):
                 scalar = MinHash(num_perm=perm, seed=1)
                 batched = MinHash(num_perm=perm, seed=1)
@@ -486,6 +491,7 @@ class TestPropertyUpdateBatch(unittest.TestCase):
                 dropped2 = MinHash(num_perm=perm, seed=1)
                 dropped2.update_batch(tail_items[:-1])
                 self.assertNotEqual(dropped2.digest().tolist(), scalar2_lanes)
+        self.assertEqual(judged, 2, f"judged {judged} perm widths, want 2 (table truncated?)")
 
     @given(
         n=st.integers(min_value=0, max_value=200),
@@ -672,12 +678,15 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         # Raw float64 bits, not ``==``: the 0.0 lane above must not
         # hide a ``-0.0`` batch lane (``0.0 == -0.0``).
         expected_bits = _float_bits(expected)
+        judged = 0
         for chunk_size in (1, 2, 3, 50_000):
+            judged += 1
             self.assertEqual(
                 _float_bits(minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)),
                 expected_bits,
                 f"chunk_size={chunk_size}",
             )
+        self.assertEqual(judged, 4, f"judged {judged} chunk sizes, want 4 (table truncated?)")
 
     def test_batch_bit_identical_at_permutation_extremes(self):
         """Bit-identical at the smallest and largest accepted perm counts.
@@ -695,7 +704,9 @@ class TestPropertyJaccardBatch(unittest.TestCase):
 
         from resembl.models import minhash_jaccard, minhash_jaccard_batch
 
+        judged = 0
         for perm in (3, 4096):
+            judged += 1
             rng = _random.Random(perm)
             query = _packed([rng.randrange(2**32) for _ in range(perm)])
             blobs = [_packed([rng.randrange(2**32) for _ in range(perm)]) for _ in range(9)]
@@ -706,6 +717,7 @@ class TestPropertyJaccardBatch(unittest.TestCase):
                 _float_bits(expected),
                 f"perm={perm}",
             )
+        self.assertEqual(judged, 2, f"judged {judged} perm widths, want 2 (table truncated?)")
 
     def test_batch_bit_parity_at_odd_perm_counts(self):
         """Bit-identical at odd perm counts (5, 7, 33, 127, 129).
@@ -724,7 +736,9 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         """
         from resembl.models import minhash_jaccard, minhash_jaccard_batch
 
+        judged = 0
         for perm in (5, 7, 33, 127, 129):
+            judged += 1
             with self.subTest(perm=perm):
                 query = _packed(list(range(perm)))
                 blobs = [
@@ -742,6 +756,7 @@ class TestPropertyJaccardBatch(unittest.TestCase):
                     self.assertEqual(
                         _float_bits(batch), _float_bits(expected), f"chunk_size={chunk_size}"
                     )
+        self.assertEqual(judged, 5, f"judged {judged} odd perm counts, want 5 (table truncated?)")
 
     def test_batch_bit_identical_at_packed_minimum_perm(self):
         """Bit-identical at perm 2, the smallest count the packed form accepts.
@@ -780,10 +795,13 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         # hashvalues guard): both lanes, exactly one lane, the other
         # lane, then neither.
         self.assertEqual(_float_bits(expected), _float_bits([1.0, 0.5, 0.5, 0.0]))
+        judged = 0
         for chunk_size in (3, 50_000):
+            judged += 1
             batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
             self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
             self.assertEqual(_float_bits(batch), _float_bits(expected), f"chunk_size={chunk_size}")
+        self.assertEqual(judged, 2, f"judged {judged} chunk sizes, want 2 (table truncated?)")
 
     def test_batch_bit_parity_signed_zero_and_short_batch(self):
         """Every lane bit-identical to scalar, including a -0.0 lane.
@@ -812,10 +830,13 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         # ``expected`` never changes across chunk sizes; pack its bits
         # once instead of once per chunk comparison.
         expected_bits = _float_bits(expected)
+        judged = 0
         for chunk_size in (2, 50_000):
+            judged += 1
             batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
             self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
             self.assertEqual(_float_bits(batch), expected_bits, f"chunk_size={chunk_size}")
+        self.assertEqual(judged, 2, f"judged {judged} chunk sizes, want 2 (table truncated?)")
 
     def test_batch_default_chunk_boundary_keeps_short_tail_lane(self):
         """Default 50_000 chunk: 50_001st lane kept, bit-identical to scalar.

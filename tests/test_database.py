@@ -516,7 +516,9 @@ class TestLSHMetaChecks(unittest.TestCase):
         from resembl.database import create_db_engine, ensure_schema
         from resembl.models import LSHMeta
 
+        judged = 0
         for legacy in (False, True):
+            judged += 1
             with tempfile.TemporaryDirectory() as tmp:
                 path = os.path.join(tmp, "meta.db")
                 eng = create_db_engine(f"sqlite:///{path}")
@@ -558,6 +560,7 @@ class TestLSHMetaChecks(unittest.TestCase):
                         session.commit()
                 finally:
                     eng.dispose()
+        self.assertEqual(judged, 2, f"judged {judged} legacy modes, want 2 (table truncated?)")
 
 
 class TestLSHBucketChecks(unittest.TestCase):
@@ -575,13 +578,18 @@ class TestLSHBucketChecks(unittest.TestCase):
         with Session(engine) as session:
             session.add(Snippet(checksum="a" * 64, names="[]", code="ret", minhash=b"x", tags="[]"))
             session.commit()
+            judged = 0
             for band, bucket in ((-1, "ab"), (0, "")):
+                judged += 1
                 session.add(LSHBucket(band=band, bucket=bucket, checksum="a" * 64))
                 with self.assertRaises(IntegrityError):
                     session.commit()
                 session.rollback()
             session.add(LSHBucket(band=0, bucket="ab", checksum="a" * 64))
             session.commit()
+            self.assertEqual(
+                judged, 2, f"judged {judged} corrupt bucket rows, want 2 (table truncated?)"
+            )
         engine.dispose()
 
 
@@ -615,16 +623,19 @@ class TestPoolRecycle(unittest.TestCase):
 
         from resembl.database import create_db_engine
 
+        judged = 0
         for url in (
             "sqlite://",
             "sqlite:///:memory:?cache=shared",
             "sqlite:///file.db?mode=memory&uri=true",
         ):
+            judged += 1
             engine = create_db_engine(url)
             try:
                 self.assertEqual(type(engine.pool).__name__, "SingletonThreadPool", url)
             finally:
                 engine.dispose()
+        self.assertEqual(judged, 3, f"judged {judged} memory URLs, want 3 (table truncated?)")
         with tempfile.TemporaryDirectory() as tmp:
             engine = create_db_engine(f"sqlite:///{tmp}/pool.db", pool_size=7, max_overflow=9)
             try:
@@ -645,11 +656,16 @@ class TestPoolRecycle(unittest.TestCase):
         engine = create_db_engine("sqlite:///:memory:")
         SQLModel.metadata.create_all(engine)
         with Session(engine) as session:
+            judged = 0
             for num_perm in (4097, 10**9):
+                judged += 1
                 session.add(LSHMeta(id=1, threshold=0.5, num_perm=num_perm))
                 with self.assertRaises(IntegrityError, msg=f"num_perm={num_perm}"):
                     session.commit()
                 session.rollback()
+            self.assertEqual(
+                judged, 2, f"judged {judged} oversize num_perm values, want 2 (table truncated?)"
+            )
             session.add(LSHMeta(id=1, threshold=0.5, num_perm=4096))
             session.commit()
             session.add(AppMeta(key="k", value=""))
@@ -696,7 +712,9 @@ class TestEmptyCodeChecks(unittest.TestCase):
                 )
             )
             session.commit()
+            judged = 0
             for code in ("", "   ", "\n\t"):
+                judged += 1
                 session.add(
                     Snippet(checksum="b" * 64, names="[]", code=code, minhash=b"x", tags="[]")
                 )
@@ -715,6 +733,7 @@ class TestEmptyCodeChecks(unittest.TestCase):
                 with self.assertRaises(IntegrityError, msg=f"version code={code!r}"):
                     session.commit()
                 session.rollback()
+            self.assertEqual(judged, 3, f"judged {judged} blank codes, want 3 (table truncated?)")
         engine.dispose()
 
 
@@ -736,7 +755,9 @@ class TestEmptyKeyChecks(unittest.TestCase):
             lambda: AppMeta(key="", value="x"),
         )
         with Session(engine) as session:
+            judged = 0
             for write in corrupt_writes:
+                judged += 1
                 session.add(write())
                 with self.assertRaises(IntegrityError):
                     session.commit()
@@ -746,6 +767,9 @@ class TestEmptyKeyChecks(unittest.TestCase):
             session.add(AppMeta(key="stamp", value="v"))
             session.add(Snippet(checksum="a" * 64, names="[]", code="ret", minhash=b"x", tags="[]"))
             session.commit()
+            self.assertEqual(
+                judged, 3, f"judged {judged} corrupt writes, want 3 (table truncated?)"
+            )
         engine.dispose()
 
     def test_empty_snippet_collection_is_rejected_but_null_lands(self):
@@ -815,10 +839,12 @@ class TestEmptyKeyChecks(unittest.TestCase):
             session.commit()
         with engine.begin() as conn:
             conn.execute(text("PRAGMA foreign_keys=OFF"))
+            judged = 0
             for stmt in (
                 "INSERT INTO snippetversion VALUES (1, '', 'ret', x'01', '2024-01-01T00:00:00Z')",
                 "INSERT INTO lsh_bucket VALUES (0, 'ab', '')",
             ):
+                judged += 1
                 with self.assertRaises(IntegrityError, msg=stmt):
                     with conn.begin_nested():
                         conn.execute(text(stmt))
@@ -830,6 +856,9 @@ class TestEmptyKeyChecks(unittest.TestCase):
                 {"c": "a" * 64},
             )
             conn.execute(text("INSERT INTO lsh_bucket VALUES (0, 'ab', :c)"), {"c": "a" * 64})
+            self.assertEqual(
+                judged, 2, f"judged {judged} child-checksum inserts, want 2 (table truncated?)"
+            )
         engine.dispose()
 
     def test_legacy_database_gains_checks_and_version_index(self):

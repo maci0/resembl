@@ -50,6 +50,7 @@ class TestCache(unittest.TestCase):
         or a path under the wrong directory, and a 0.75-only probe misses
         ``f"{threshold:.2f}"`` drifting (0.5 -> ``lsh_0.5.pkl``).
         """
+        judged = 0
         for threshold, basename in (
             (0.75, "lsh_0.75.pkl"),
             (0.5, "lsh_0.50.pkl"),
@@ -76,10 +77,12 @@ class TestCache(unittest.TestCase):
             (0.015, "lsh_0.01.pkl"),
             (2.675, "lsh_2.67.pkl"),
         ):
+            judged += 1
             with self.subTest(threshold=threshold):
                 path = lsh_cache_path_get(threshold)
                 self.assertEqual(os.path.basename(path), basename)
                 self.assertEqual(os.path.dirname(path), os.path.normpath(cache_dir_get()))
+        self.assertEqual(judged, 13, f"judged {judged} cache paths, want 13 (table truncated?)")
         self.assertEqual(lsh_cache_path_get(0.751), lsh_cache_path_get(0.754))
         self.assertNotEqual(lsh_cache_path_get(0.75), lsh_cache_path_get(0.76))
         # -0.0 compares equal to 0.0 but formats distinctly; NaN (which
