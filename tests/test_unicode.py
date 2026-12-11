@@ -13,6 +13,7 @@ Covers:
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -81,8 +82,6 @@ def _cli_run(*args: str, env: dict[str, str] | None = None) -> subprocess.Comple
             timeout=60,
         )
     finally:
-        import shutil
-
         shutil.rmtree(scratch, ignore_errors=True)
 
 

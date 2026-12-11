@@ -77,16 +77,32 @@ func RaceEnabled() bool {
 // pair paid the settings scan (and the per-setting classification)
 // twice. One computation now serves both.
 func Shipped() bool {
-	buildOnce.Do(func() {
-		info, ok := readBuildInfo()
-		var settings []debug.BuildSetting
-		if info != nil {
-			settings = info.Settings
-		}
-		shippedAtomic.Store(shippedVerdict(raceEnabled, ok, settings))
-		stringAtomic.Store(buildStringWith(info, ok, shippedAtomic.Load()))
-	})
+	buildOnce.Do(computeBuildMode)
 	return shippedAtomic.Load()
+}
+
+// computeBuildMode is the one buildOnce body behind both Shipped and
+// String: it scans the recorded settings once, publishes the verdict,
+// and renders the line from that same scan's first non-shipped reason
+// (previously the verdict scan and the line's reason scan each walked
+// the settings list and re-classified every setting).
+func computeBuildMode() {
+	info, ok := readBuildInfo()
+	var settings []debug.BuildSetting
+	if info != nil {
+		settings = info.Settings
+	}
+	// One scan: the first bad setting's reason both decides the
+	// verdict (shipped only when readable, non-empty and reason-free,
+	// race aside) and names a non-shipped line, so neither the verdict
+	// nor the line re-walks the settings list.
+	reason := ""
+	if !raceEnabled && ok && info != nil {
+		reason = firstNonShippedReason(settings)
+	}
+	shipped := !raceEnabled && ok && len(settings) > 0 && reason == ""
+	shippedAtomic.Store(shipped)
+	stringAtomic.Store(buildStringWith(info, ok, shipped, reason))
 }
 
 var buildOnce sync.Once
@@ -130,12 +146,20 @@ func shippedVerdict(race, readable bool, settings []debug.BuildSetting) bool {
 	if race || !readable || len(settings) == 0 {
 		return false
 	}
+	return firstNonShippedReason(settings) == ""
+}
+
+// firstNonShippedReason returns the name of the first recorded setting
+// that makes this build not the shipped mode, or "" when none does
+// (every bad verdict in nonShippedReason names a non-empty reason, so
+// the empty string is exactly "no bad setting").
+func firstNonShippedReason(settings []debug.BuildSetting) string {
 	for _, setting := range settings {
-		if _, bad := nonShippedReason(setting.Key, setting.Value); bad {
-			return false
+		if reason, bad := nonShippedReason(setting.Key, setting.Value); bad {
+			return reason
 		}
 	}
-	return true
+	return ""
 }
 
 // String returns one line naming the toolchain and build mode, for a
@@ -151,19 +175,10 @@ func shippedVerdict(race, readable bool, settings []debug.BuildSetting) bool {
 // change after process start, so re-reading them was pure repeat work.
 func String() string {
 	// Settings scan + line build happen once in buildOnce (shared
-	// with Shipped): the verdict this line branches on is the same
-	// shippedAtomic value Shipped() returns, so the line and the
-	// metrics label can never disagree -- and neither pays a second
-	// scan of the settings list.
-	buildOnce.Do(func() {
-		info, ok := readBuildInfo()
-		var settings []debug.BuildSetting
-		if info != nil {
-			settings = info.Settings
-		}
-		shippedAtomic.Store(shippedVerdict(raceEnabled, ok, settings))
-		stringAtomic.Store(buildStringWith(info, ok, shippedAtomic.Load()))
-	})
+	// with Shipped, via computeBuildMode): the verdict this line
+	// branches on is the same shippedAtomic value Shipped() returns,
+	// so the line and the metrics label can never disagree.
+	buildOnce.Do(computeBuildMode)
 	if v := stringAtomic.Load(); v != nil {
 		return v.(string)
 	}
@@ -173,12 +188,11 @@ func String() string {
 var stringAtomic atomic.Value // holds string
 
 // buildStringWith renders the one startup line from an already-read
-// build info and the already-computed shipped verdict. The reason
-// text is recovered with a single nonShippedReason scan (first
-// reason wins, as before); the verdict itself is never recomputed
-// here, so a non-shipped build still names its first reason while
-// the boolean comes from the shared computation.
-func buildStringWith(info *debug.BuildInfo, ok bool, shipped bool) string {
+// build info, the already-computed shipped verdict, and that same
+// computation's first non-shipped reason ("" for a shipped build);
+// the verdict and reason are never recomputed here, so the boolean
+// and the named reason cannot disagree.
+func buildStringWith(info *debug.BuildInfo, ok bool, shipped bool, reason string) string {
 	version := "devel"
 	if ok && info != nil && info.Main.Version != "" {
 		version = info.Main.Version
@@ -194,13 +208,11 @@ func buildStringWith(info *debug.BuildInfo, ok bool, shipped bool) string {
 	default:
 		// Not shipped with readable settings: name the first
 		// recorded reason ("-cover" included -- nonShippedReason
-		// owns it, so no second rule here can drift from it).
+		// owns it, so no second rule here can drift from it), as
+		// recovered by the shared verdict scan.
 		mode = "optimized (shipped mode: no race detector)"
-		for _, setting := range info.Settings {
-			if reason, bad := nonShippedReason(setting.Key, setting.Value); bad {
-				mode = fmt.Sprintf("%s (not the shipped mode; timings are not comparable)", reason)
-				break
-			}
+		if reason != "" {
+			mode = fmt.Sprintf("%s (not the shipped mode; timings are not comparable)", reason)
 		}
 	}
 	return fmt.Sprintf("resembl-service build: go %s %s/%s %s; race=%v; module %s",
@@ -384,14 +396,14 @@ var diagnosticDebugSubflags = map[string]bool{
 func externalLink(ldflags string) bool {
 	fields := strings.Fields(ldflags)
 	for i, field := range fields {
-		name := field
-		if n, _, ok := strings.Cut(field, "="); ok {
-			name = n
+		name, value, hasEq := strings.Cut(field, "=")
+		if !hasEq {
+			name = field
 		}
 		switch name {
 		case "-linkmode":
-			if _, v, hasEq := strings.Cut(field, "="); hasEq {
-				if v != "" && v != "internal" {
+			if hasEq {
+				if value != "" && value != "internal" {
 					return true
 				}
 				continue

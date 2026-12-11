@@ -397,7 +397,10 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		out.IsBase64Encoded = true
 	}
 	for key, values := range headerCopy {
-		if strings.EqualFold(key, "Set-Cookie") {
+		// Exact match first: Header.Set stores "Set-Cookie" canonically,
+		// so the common key needs no fold; EqualFold still catches a
+		// handler that wrote the map key directly in another case.
+		if key == "Set-Cookie" || strings.EqualFold(key, "Set-Cookie") {
 			out.Cookies = append(out.Cookies, values...)
 			continue
 		}
