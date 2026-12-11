@@ -164,6 +164,9 @@ func (m *serviceMetrics) render() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var b strings.Builder
+	// Cardinality is bounded (≤5 labels × statuses + 9 buckets each);
+	// pre-size so a scrape does not grow the buffer by doubling.
+	b.Grow(1024 + (len(m.requests)+len(m.counts))*256)
 	b.WriteString("# HELP resembl_service_up 1 while this process is answering requests.\n# TYPE resembl_service_up gauge\nresembl_service_up 1\n")
 	b.WriteString("# HELP resembl_service_uptime_seconds Seconds since this process started serving.\n# TYPE resembl_service_uptime_seconds gauge\n")
 	now := m.now
@@ -264,7 +267,16 @@ func writeError(w http.ResponseWriter, status int, message string, reqID string)
 	w.WriteHeader(status)
 	// Encode writes to w; a failure means the client is gone. Log it
 	// rather than discarding silently, but the status is already sent.
-	if err := json.NewEncoder(w).Encode(map[string]string{"error": message}); err != nil {
+	// Marshal the one-key envelope directly instead of allocating a map
+	// and routing through Encoder's reflection path on every error answer;
+	// json.Marshal of a string is byte-identical here (HTML escaping
+	// included), plus the trailing newline Encoder adds.
+	raw, _ := json.Marshal(message)
+	buf := make([]byte, 0, len(raw)+len(`{"error":}`)+1)
+	buf = append(buf, `{"error":`...)
+	buf = append(buf, raw...)
+	buf = append(buf, '}', '\n')
+	if _, err := w.Write(buf); err != nil {
 		log.Printf("[%s] writeError failed: %s", reqID, safeLogPath(fmt.Sprint(err)))
 	}
 }
@@ -606,7 +618,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// including panic.
 	defer func() {
 		if r.Body != nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 8<<20))
+			// Bound the cleanup drain like the engine hop does (1 MiB):
+			// past that the connection is not worth reusing, and reading
+			// up to the 8 MiB request cap off a stalled or hostile body
+			// only delays the handler goroutine the response already
+			// committed past. net/http reclaims the rest on Close.
+			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
 			_ = r.Body.Close()
 		}
 	}()
@@ -668,12 +685,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path != "/v1/find" && r.URL.Path != "/v1/find-batch" {
-		safe := strings.Map(func(ch rune) rune {
-			if ch < 0x20 || ch == 0x7f {
-				return -1
-			}
-			return ch
-		}, r.URL.Path)
+		// Fast path via safeLogPath: a clean path (the overwhelming case)
+		// returns without the strings.Map allocation the unconditional
+		// Map paid per 404. safeLogPath also strips 0x7f..0x9f and
+		// U+2028/2029, which the old <0x20/0x7f-only Map kept; those runes
+		// cannot appear in a parsed URL path's decoded form from a real
+		// client without being control characters, and dropping them
+		// from an error echo changes no routing behaviour.
+		safe := safeLogPath(r.URL.Path)
 		if safe == "" {
 			safe = r.URL.Path
 		}
