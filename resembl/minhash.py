@@ -204,6 +204,21 @@ class MinHash:
                 values_list = tolist() if callable(tolist) else None
             except TypeError, ValueError:
                 values_list = None
+            # A plain sequence state (the constructor accepts list
+            # ``hashvalues``) carries no ``tolist``: validate the lanes
+            # themselves, or ``[2**32, 5]`` restores unchecked -- wide in
+            # ``digest``/``jaccard`` while ``minhash_pack`` then truncates
+            # or crashes on the list, exactly what the check below exists
+            # to refuse.  Normalize to the uint64 array the constructor
+            # builds, so a restored instance folds and packs like a
+            # constructed one.
+            if values_list is None and isinstance(restored_values, (list, tuple)):
+                values_list = list(restored_values)
+                if any(not _is_uint32_hashvalue(value) for value in values_list):
+                    raise ValueError(
+                        f"hashvalues must be integers in [0, {int(_MAX_HASH)}], got {values_list!r}"
+                    )
+                clean["hashvalues"] = np.array(values_list, dtype=np.uint64)
             if values_list is not None and any(
                 not _is_uint32_hashvalue(value) for value in values_list
             ):
