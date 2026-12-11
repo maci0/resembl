@@ -1833,7 +1833,11 @@ def import_cmd(
         "num_imported": added_total,
         "aliased": aliased_total,
         "time_elapsed": time_elapsed,
-        "avg_time_per_snippet": avg_time_per_item(time_elapsed, added_total),
+        # Per file processed, not per newly added row: preparation and the
+        # dedupe/alias flush run for every file, so dividing by added_total
+        # alone reported 0.0 for a pure re-import (added_total == 0) and
+        # inflated the figure by the known-file share otherwise.
+        "avg_time_per_snippet": avg_time_per_item(time_elapsed, len(file_paths)),
     }
     if rejects:
         stats["skipped"] = rejects
@@ -1847,7 +1851,7 @@ def import_cmd(
         if rejects:
             rows.append(("Files skipped", f"{rejects} (empty or unreadable)"))
         rows.append(("Time elapsed", f"{stats['time_elapsed']:.4f}s"))
-        if stats["num_imported"] > 0:
+        if file_paths:
             rows.append(("Avg per snippet", f"{stats['avg_time_per_snippet'] * 1000:.4f}ms"))
         _echo_kv_table("Import Complete", rows)
 

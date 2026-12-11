@@ -1398,6 +1398,13 @@ class _FindHandler(BaseHTTPRequestHandler):
             cast("_FindServer", self.server).request_started()
         if not super().parse_request():
             return False
+        # Start the latency clock here, once the request line is read, not
+        # in handle_one_request before that read: on a keep-alive connection
+        # the stdlib blocks in readline waiting for the next request, so a
+        # clock started there charges the idle gap between requests (up to
+        # the 30s timeout) to the next request's latency, histogram and
+        # slow-request warning.
+        self._request_start = monotonic_now()
         # HTTP/0.9 supplies an empty mapping, with no framing fields to inspect.
         if self.headers and (
             len(self.headers.get_all("Content-Length", [])) > 1
@@ -1429,7 +1436,9 @@ class _FindHandler(BaseHTTPRequestHandler):
         if hasattr(self, "headers"):
             del self.headers
         self.path = ""
-        self._request_start = monotonic_now()
+        # _request_start is set in parse_request, after the request line is
+        # read; resetting it here would charge the keep-alive idle wait.
+        self._request_start = None
         self._body_read = False
         self._in_flight = False
         try:
