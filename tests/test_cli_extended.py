@@ -656,13 +656,16 @@ class TestCLIEmptyResults(BaseCLITest):
 
     def setUp(self):
         super().setUp()
-        from sqlmodel import select
+        from sqlalchemy import delete as _delete
 
         from resembl.models import Snippet
 
         with Session(self.engine) as session:
-            for snippet in session.exec(select(Snippet)).all():
-                session.delete(snippet)
+            # One bulk DELETE clears the template row, instead of
+            # materializing every full Snippet entity (code + minhash
+            # bodies) to delete them one by one. Same pattern as the
+            # subTest cleanup in test_coverage_full.py.
+            session.exec(_delete(Snippet))
             session.commit()
 
     def test_list_on_empty_database_says_so(self):

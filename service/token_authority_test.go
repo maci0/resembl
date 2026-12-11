@@ -62,8 +62,13 @@ func TestTokenAuthorityRequiresExactCredentialAndScope(t *testing.T) {
 }
 
 func TestTokenAuthorityProtectsHTTPQueries(t *testing.T) {
+	// Hoisted out of the case loop below: the wrong-token credential
+	// and the request body are loop-invariant, so building them per
+	// case re-paid the Repeat allocation / body packaging 11 times.
 	path := filepath.Join(t.TempDir(), "token")
 	token := strings.Repeat("ab", 32)
+	wrongToken := "Bearer " + strings.ToUpper(token)
+	const queryBody = `{"query":"ret"}`
 	if err := os.WriteFile(path, []byte(token), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -93,14 +98,14 @@ func TestTokenAuthorityProtectsHTTPQueries(t *testing.T) {
 		{"bearer " + token, 200},
 		{"BEARER " + token, 200},
 		{"bEaReR " + token, 200},
-		{"Bearer " + strings.ToUpper(token), 403},
+		{wrongToken, 403},
 		{"Basic " + token, 403},
 		{"Bеarer " + token, 403},
 		{"Bearer  " + token, 403},
 		{"Bearer\t" + token, 403},
 		{" Bearer " + token, 403},
 	} {
-		req := httptest.NewRequest("POST", "/v1/find", strings.NewReader(`{"query":"ret"}`))
+		req := httptest.NewRequest("POST", "/v1/find", strings.NewReader(queryBody))
 		req.Header.Set("Authorization", tc.credential)
 		result := httptest.NewRecorder()
 		handler.ServeHTTP(result, req)

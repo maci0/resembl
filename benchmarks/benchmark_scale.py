@@ -69,6 +69,62 @@ DEFAULT_DATA_DIR = "scale_data"
 DEFAULT_DB = "scale_benchmark.db"
 
 
+def _lex_kth_generated_index(rank: int, num_files: int) -> int:
+    """Return the index at position *rank* in lexicographic corpus-name order.
+
+    Corpus names are ``generated_func_{i:04d}`` for ``i`` in
+    ``range(num_files)``. Below 10000 the zero-padding makes that order
+    numeric; at 10000+ padding overflows (``10000`` sorts by first
+    digit, not by value), so the pick used to materialize and sort
+    every name -- O(n) strings held only to read one element. This
+    walks the implicit decimal trie of the formatted names, counting
+    completions below *num_files* per prefix, and returns the
+    *rank*-th index without building the list. Draw-for-draw it is
+    the old pick: ``random.choice`` spends one ``_randbelow`` draw,
+    the rank here, and mapping that rank through lexicographic order
+    reproduces the ``sorted(...)`` pick exactly at every size.
+    """
+    max_len = max(4, len(str(num_files - 1)))
+
+    def count_prefix(prefix: str) -> int:
+        total = 0
+        for length in range(max(len(prefix), 4), max_len + 1):
+            base = int(prefix) if prefix else 0
+            span = 10 ** (length - len(prefix))
+            lo = base * span
+            hi = min(lo + span - 1, 9999 if length == 4 else num_files - 1)
+            if length > 4:
+                if prefix.startswith("0"):
+                    continue
+                lo = max(lo, 10 ** (length - 1))
+            if hi >= lo:
+                total += hi - lo + 1
+        return total
+
+    prefix = ""
+    while True:
+        # A terminal at this prefix (length >= 4, value < num_files)
+        # sorts before every extension of it, as in string order.
+        if len(prefix) >= 4:
+            value = int(prefix)
+            is_terminal = value < num_files and (
+                value < 10000 if len(prefix) == 4 else prefix[0] != "0"
+            )
+            if is_terminal:
+                if rank == 0:
+                    return value
+                rank -= 1
+        for digit in "0123456789":
+            child = prefix + digit
+            count = count_prefix(child)
+            if rank < count:
+                prefix = child
+                break
+            rank -= count
+        else:  # pragma: no cover - rank is drawn in range by the caller
+            raise IndexError(rank)
+
+
 def run_command(command: list[str], extra_env: dict | None = None) -> float:
     """Run a CLI command and return the elapsed wall time in seconds.
 
@@ -336,10 +392,12 @@ def main() -> None:
     # figure-vs-figure. --seed picks another named workload, still
     # reproducibly.
     random.seed(args.seed)
-    if num_files < 10_000:
-        query_name = f"generated_func_{random.randrange(num_files):04d}.asm"
-    else:
-        query_name = random.choice(sorted(f"generated_func_{i:04d}.asm" for i in range(num_files)))
+    # One ``_randbelow`` draw (``random.choice``/``randrange`` spend
+    # the same) mapped through lexicographic order at every size:
+    # below 10000 that order is numeric, above it the trie walk
+    # replaces the old materialize-and-sort of every corpus name.
+    pick = _lex_kth_generated_index(random.randrange(num_files), num_files)
+    query_name = f"generated_func_{pick:04d}.asm"
     query_file = os.path.join(args.data_dir, query_name)
 
     # Untimed cold proof: over a pre-indexed database (a --db-url
