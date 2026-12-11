@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -69,5 +70,143 @@ func TestEngineErrorsCannotForgeLogRecords(t *testing.T) {
 	}
 	if !strings.Contains(text, "workerforged[31m") {
 		t.Fatalf("engine detail missing from log: %q", text)
+	}
+}
+
+// TestSafeLogPathLanesMatchScalarMapOracle pins every safeLogPath lane
+// to the strings.Map spelling its docstring calls byte-identical:
+// the clean fast path returns p unchanged, the valid-UTF-8 byte arm
+// strips controls without decoding, and invalid UTF-8 routes to Map
+// (whose U+FFFD replacement sizes differ from the valid arm). Exact
+// output contract: a stripped control reaching a log line forges a
+// record, and a clean id reaching the keep path must round-trip
+// verbatim. Inputs mix dirty valid text (C0, DEL, C1 as C2 80..9F,
+// U+2028/2029), clean text, invalid bytes alone and beside controls,
+// and every single byte plus lead-byte pairs, so a byte-arm fault
+// (a dropped C1 upper bound, a U+2028 tail misread, an invalid byte
+// copied verbatim) fails here rather than shipping behind the
+// spot checks above. The dirty count is asserted nonzero per shape
+// class the lanes branch on, so the pin cannot pass by refusing
+// every input or by never taking the valid-strip arm.
+func TestSafeLogPathLanesMatchScalarMapOracle(t *testing.T) {
+	mapOracle := func(p string) string {
+		return strings.Map(func(ch rune) rune {
+			if ch < 0x20 || (ch >= 0x7f && ch <= 0x9f) || ch == '\u2028' || ch == '\u2029' {
+				return -1
+			}
+			return ch
+		}, p)
+	}
+	inputs := []string{
+		"", "abc", "a\x00b", "a\x1fb", "a\x7fb", "a\rb\nc\td",
+		"é", "aéb", "\u0080", "\u009f", "a\u0085b", "\u2028", "\u2029", "x\u2028y",
+		"\xff", "a\xffb", "\xc2\x80", "\xc2\x9f", "\xc2\xa0", "\xe2\x80\xa8", "\xe2\x80\xa9", "\xe2\x80\xaa",
+		"\xc2", "\xe2\x80", "ok\xc2\x80mid\xfftail\u2028end\x01",
+		"\xed\xa0\x80", "\xf0\x9f\x98\x80", "mix\u0080\xff\u2029\x7f\x1fend",
+	}
+	for b := 0; b < 256; b++ {
+		inputs = append(inputs, string([]byte{byte(b)}), "a"+string([]byte{byte(b)})+"z")
+	}
+	for _, lead := range []byte{0xc2, 0xe2, 0xff, 0x80} {
+		for b := 0; b < 256; b++ {
+			inputs = append(inputs, string([]byte{lead, byte(b)}))
+			inputs = append(inputs, string([]byte{lead, byte(b), 'x'}))
+		}
+	}
+	cleanCount, validStrip, invalidCount := 0, 0, 0
+	for _, in := range inputs {
+		want := mapOracle(in)
+		if got := safeLogPath(in); got != want {
+			t.Fatalf("safeLogPath(%q) = %q, want Map oracle %q", in, got, want)
+		}
+		clean, valid := classifyLogPath(in)
+		switch {
+		case clean:
+			if !valid || !safeLogPathClean(in) {
+				t.Fatalf("classifyLogPath(%q) = clean,valid=%v,%v but safeLogPathClean disagrees", in, clean, valid)
+			}
+			cleanCount++
+		case valid:
+			if got := safeLogPath(in); got == in {
+				t.Fatalf("safeLogPath(%q) left a control rune in place on the valid-strip arm", in)
+			}
+			validStrip++
+		default:
+			invalidCount++
+		}
+		if safeLogPathClean(in) != (safeLogPath(in) == in) {
+			t.Fatalf("safeLogPathClean(%q)=%v but safeLogPath changed=%v", in, safeLogPathClean(in), safeLogPath(in) != in)
+		}
+	}
+	if cleanCount == 0 || validStrip == 0 || invalidCount == 0 {
+		t.Fatalf("lane coverage vacuous: clean=%d validStrip=%d invalid=%d", cleanCount, validStrip, invalidCount)
+	}
+	// asciiEqualFold is the fused gate+fold every protocol-token
+	// comparison (bearer, localhost, application/json) now runs: its
+	// oracle is the gate it replaced, isASCII(s) && EqualFold(s,want)
+	// for the lower-case ASCII literals callers pass. Unicode folds
+	// into ASCII (long s, Kelvin sign) must reject exactly as the
+	// gate rejected them; a byte-arm that only folded case would
+	// admit them. The expected verdict is computed from the oracle,
+	// never from the fold itself.
+	for _, want := range []string{"bearer", "application/json", "localhost"} {
+		candidates := []string{want, strings.ToUpper(want), want + " ", " " + want, "", "\xff" + want}
+		for b := 0; b < 256; b++ {
+			candidates = append(candidates, string([]byte{byte(b)})+want[1:])
+		}
+		candidates = append(candidates, "bearſ", "K", "K", "ſ", "bearer\x7f")
+		for _, s := range candidates {
+			oracle := isASCII(s) && strings.EqualFold(s, want)
+			if got := asciiEqualFold(s, want); got != oracle {
+				t.Fatalf("asciiEqualFold(%q, %q) = %v, want gate oracle %v", s, want, got, oracle)
+			}
+		}
+	}
+	// appendJSONString's contract is Marshal's spelling (HTML
+	// escaping included); writeError's envelope pin only sampled
+	// four messages. Drive every byte lane: printable runs, the
+	// escaped controls and quote/backslash, HTML metacharacters,
+	// DEL, valid multibyte (kept verbatim), U+2028/2029 (escaped),
+	// and invalid bytes (U+FFFD) alone and beside escapes, so a
+	// lane fault in the run-copy bounds ships here first.
+	jsonInputs := []string{"", "abc", "a<b>&c", "quote \" backslash \\", "nl\n cr\r tab\t bs\b ff\f", "é\u2028\u2029", "\x00\x01\x1f\x7f", "\xff\xfe invalid", "emoji \xf0\x9f\x98\x80", "<script>", "&amp;"}
+	for b := 0; b < 256; b++ {
+		jsonInputs = append(jsonInputs, string([]byte{byte(b)}))
+	}
+	for _, lead := range []byte{0xc2, 0xe2, 0xff} {
+		for b := 0; b < 256; b++ {
+			jsonInputs = append(jsonInputs, string([]byte{lead, byte(b)}))
+		}
+	}
+	for _, in := range jsonInputs {
+		want, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := appendJSONString(nil, in); string(got) != string(want) {
+			t.Fatalf("appendJSONString(%q) = %q, want Marshal %q", in, got, want)
+		}
+	}
+	// appendQuoted and the pre-quoted label tables: the fast copy
+	// lane is valid only for printable ASCII without quote or
+	// backslash, and quotedLabelsOf's table lane must spell exactly
+	// what the strconv.Quote fallback spells for the same pair.
+	for _, s := range []string{"", "/v1/find", "2xx", "other", "a\"b", "a\\b", "tab\t", "é", "\x7f", "plain-._~"} {
+		want := strconv.Quote(s)
+		if got := string(appendQuoted(nil, s)); got != want {
+			t.Fatalf("appendQuoted(%q) = %q, want Quote %q", s, got, want)
+		}
+	}
+	for li, label := range latencyLabels {
+		for ci, class := range latencyClasses {
+			qLabel, qClass := quotedLabelsOf(label, class, li, ci)
+			if qLabel != strconv.Quote(label) || qClass != strconv.Quote(class) {
+				t.Fatalf("quotedLabelsOf(%q,%q,%d,%d) = (%q,%q), want Quote spellings", label, class, li, ci, qLabel, qClass)
+			}
+			fLabel, fClass := quotedLabelsOf("foreign\"label", "5xx", li, ci)
+			if fLabel != strconv.Quote("foreign\"label") || fClass != strconv.Quote("5xx") {
+				t.Fatalf("quotedLabelsOf fallback at (%d,%d) = (%q,%q)", li, ci, fLabel, fClass)
+			}
+		}
 	}
 }
