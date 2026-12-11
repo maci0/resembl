@@ -78,13 +78,15 @@ _TEXT_CACHE_LOCK = threading.Lock()
 
 def _cached_text(path: Path) -> str:
     """``path.read_text(encoding="utf-8")``, memoized per path for this run."""
-    text = _TEXT_CACHE.get(path)
-    if text is None:
-        with _TEXT_CACHE_LOCK:
-            text = _TEXT_CACHE.get(path)
-            if text is None:
-                text = Path(path).read_text(encoding="utf-8")
-                _TEXT_CACHE[path] = text
+    # Every cache access under the lock: an unlocked fast-path ``get``
+    # races a concurrent insert's dict resize on a free-threaded build
+    # (and needlessly re-reads on a GIL build); the lock is uncontended
+    # on a hit, so there is no fast path worth the race.
+    with _TEXT_CACHE_LOCK:
+        text = _TEXT_CACHE.get(path)
+        if text is None:
+            text = Path(path).read_text(encoding="utf-8")
+            _TEXT_CACHE[path] = text
     return text
 
 

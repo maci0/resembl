@@ -65,20 +65,21 @@ def _shared_memory_engine():
     not make the shared engine thread-safe.
     """
     global _SHARED_MEMORY_ENGINE
-    if _SHARED_MEMORY_ENGINE is None:
-        with _SHARED_MEMORY_ENGINE_LOCK:
-            if _SHARED_MEMORY_ENGINE is None:  # double-checked under lock
-                from sqlalchemy.pool import StaticPool
-                from sqlmodel import SQLModel, create_engine
+    # The read stays under the lock too: an unlocked ``is None`` check
+    # races the locked publication below on a free-threaded build.
+    with _SHARED_MEMORY_ENGINE_LOCK:
+        if _SHARED_MEMORY_ENGINE is None:
+            from sqlalchemy.pool import StaticPool
+            from sqlmodel import SQLModel, create_engine
 
-                engine = create_engine(
-                    "sqlite:///:memory:",
-                    connect_args={"check_same_thread": False},
-                    poolclass=StaticPool,
-                )
-                SQLModel.metadata.create_all(engine)
-                _SHARED_MEMORY_ENGINE = engine
-    return _SHARED_MEMORY_ENGINE
+            engine = create_engine(
+                "sqlite:///:memory:",
+                connect_args={"check_same_thread": False},
+                poolclass=StaticPool,
+            )
+            SQLModel.metadata.create_all(engine)
+            _SHARED_MEMORY_ENGINE = engine
+        return _SHARED_MEMORY_ENGINE
 
 
 class TestPropertyTokenize(unittest.TestCase):
