@@ -6,6 +6,7 @@ This script measures the performance of two key operations:
 2. `find`: How long it takes to search for a snippet in a large database.
 """
 
+import json
 import os
 import random
 import subprocess
@@ -28,6 +29,28 @@ NUM_FILES = 1000
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def interpreter_mode_args() -> list[str]:
+    """Return argv flags that put a child interpreter in this process's mode.
+
+    ``sys.flags.optimize``/``dev_mode`` describe how *this* interpreter
+    was launched; a plain ``[sys.executable, "-m", ...]`` child does not
+    inherit argv-based modes (``-O``, ``-OO``, ``-X dev``), so without
+    forwarding the timed subprocess runs in the default mode while
+    :func:`benchmark_mode_line` names the parent's -- a run under
+    ``-O`` timed an unoptimized child and read as the optimized one's
+    figure. Forward the two modes that change what a timing means so
+    the named mode is the timed mode. Env-based modes
+    (``PYTHONOPTIMIZE`` etc.) already inherit through ``os.environ``.
+    """
+    flags = sys.flags
+    args: list[str] = []
+    if flags.optimize:
+        args.append("-" + "O" * flags.optimize)
+    if flags.dev_mode:
+        args += ["-X", "dev"]
+    return args
+
+
 def benchmark_mode_line() -> str:
     """Name the interpreter mode the timed subprocesses run in.
 
@@ -36,6 +59,8 @@ def benchmark_mode_line() -> str:
     asserts, dev mode and a debug build slow the interpreter, and a
     free-threaded build drops the GIL. Naming them beside the figures
     keeps a figure from one interpreter from passing as another's.
+    The timed children run with :func:`interpreter_mode_args`, so the
+    named mode is the mode actually timed.
     A pinned ``RESEMBL_NOW`` is named too: the subprocess's own
     ``time_elapsed`` figures then read 0.0 (only the outer wall time
     here stays real), so they must not be compared with an unpinned
@@ -72,7 +97,7 @@ def run_command(command, extra_env=None):
 
     start_time = time.monotonic()
     result = subprocess.run(
-        [sys.executable, "-m", "resembl.cli", *command],
+        [sys.executable, *interpreter_mode_args(), "-m", "resembl.cli", *command],
         shell=False,
         capture_output=True,
         text=True,
@@ -88,6 +113,87 @@ def run_command(command, extra_env=None):
     return end_time - start_time
 
 
+def run_json_command(command, extra_env=None):
+    """Run one ``resembl`` command untimed; return its JSON stdout.
+
+    Work-count checks run through here, never through the timed
+    :func:`run_command`: verifying the corpus landed (``stats`` after
+    ``import``, ``find`` reaching scoring) must not be charged to the
+    figure it verifies. A non-zero exit or non-JSON stdout raises, as
+    a timed failure does.
+    """
+    env = {
+        **os.environ,
+        "PYTHONPATH": REPO_ROOT,
+    }
+    if extra_env:
+        env.update(extra_env)
+    result = subprocess.run(
+        [sys.executable, *interpreter_mode_args(), "-m", "resembl.cli", *command],
+        shell=False,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"'resembl {' '.join(command)}' exited with {result.returncode}\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        )
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"'resembl {' '.join(command)}' printed no JSON:\n{result.stdout}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"'resembl {' '.join(command)}' JSON is not an object: {payload!r}")
+    return payload
+
+
+def require_imported_count(extra_env, expected: int) -> None:
+    """Refuse a run that stored fewer snippets than files presented.
+
+    The timed ``import`` exits 0 even when every file is skipped
+    (empty/unreadable) or dedupes to fewer rows, so its figure alone
+    cannot distinguish timing 1,000 files from timing 0. ``stats``
+    counts stored rows over any backend; a mismatch refuses the whole
+    run before any figure is printed.
+    """
+    stored = run_json_command(["-o", "json", "stats"], extra_env=extra_env).get("num_snippets")
+    if stored != expected:
+        raise RuntimeError(
+            f"benchmark import stored {stored!r} snippets, expected {expected}: "
+            "the timed figure covered a smaller corpus than it names"
+        )
+
+
+def require_find_work(payload: dict, label: str, *, self_match: bool = True) -> None:
+    """Refuse a find figure whose query reached no scoring work.
+
+    ``find`` exits 0 with zero candidates (a stale/empty index, a
+    query the lexer emptied), and that zero-work path is far cheaper
+    than a real find -- printing it as the find figure passes a dead
+    path as a fast one. The timed query is a file from the imported
+    corpus, so it must return candidates and matches. With
+    ``self_match`` (the bare corpus query) its own row must score
+    100. The scale benchmark's per-run queries append a ``; bench
+    run N`` comment: tokens and fingerprint are unchanged but the
+    raw-text score component reads the comment, so the self-match
+    scores just under 100 there -- pass ``self_match=False`` and
+    only candidates+matches prove the work.
+    """
+    candidates = payload.get("lsh_candidates")
+    matches = payload.get("matches")
+    if not isinstance(candidates, int) or isinstance(candidates, bool) or candidates <= 0:
+        raise RuntimeError(f"{label} reached zero LSH candidates: {payload!r}")
+    if not isinstance(matches, list) or not matches:
+        raise RuntimeError(f"{label} returned no matches: {payload!r}")
+    if self_match and not any(m.get("score") == 100.0 for m in matches if isinstance(m, dict)):
+        raise RuntimeError(f"{label} did not self-match its corpus query at 100: {payload!r}")
+
+
 def main():
     print(benchmark_mode_line())
     # A fresh directory holds the generated files and the database, so a run
@@ -100,12 +206,21 @@ def main():
 
         # --- 1. Generate test data ---
         print(f"Generating {NUM_FILES} assembly files for the benchmark in {work}...")
-        generate_files(data_dir=data_dir, num_files=NUM_FILES)
+        # Seeded corpus, matching the seeded query pick below: an
+        # unseeded corpus makes the same named query file hold
+        # different bytes (and a different LSH-candidate count) on
+        # every run, so two runs never time the same workload.
+        generate_files(data_dir=data_dir, num_files=NUM_FILES, seed=0)
         print("Generation complete.")
 
         # --- 2. Benchmark `import` command ---
         print(f"\n--- Benchmarking 'import' on {NUM_FILES} files ---")
         import_time = run_command(["import", "--force", data_dir], extra_env=extra_env)
+        # Untimed work-count check after the timed import: fewer
+        # stored rows than files means the figure timed less work
+        # than it names. Checked before printing so a refused run
+        # prints no import figure at all.
+        require_imported_count(extra_env, NUM_FILES)
         print(f"Import took: {import_time:.4f} seconds")
 
         # --- 3. Benchmark `find` command ---
@@ -116,6 +231,13 @@ def main():
         random.seed(0)
         query_file_path = os.path.join(data_dir, random.choice(sorted(os.listdir(data_dir))))
         find_time = run_command(["find", "--file", query_file_path], extra_env=extra_env)
+        # Untimed: the same query through JSON must reach scoring and
+        # self-match (it is a corpus file), or the timed figure above
+        # was a zero-candidate path. Checked before printing.
+        require_find_work(
+            run_json_command(["-o", "json", "find", "--file", query_file_path], extra_env),
+            "find",
+        )
         print(f"Find took: {find_time:.4f} seconds")
 
         print("\nCleaning up generated files and database...")

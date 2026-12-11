@@ -24,7 +24,45 @@ import unittest
 from concurrent.futures import Future
 from unittest.mock import patch
 
+from benchmarks.benchmark import require_find_work, require_imported_count
 from benchmarks.generate_data import _generate_one, generate_files
+
+
+class TestBenchmarkVerdictGuards(unittest.TestCase):
+    """A figure over less work than it names must be refused.
+
+    ``import`` exits 0 when files are skipped/deduped and ``find``
+    exits 0 with zero candidates, so exit code alone let a dead path
+    print a fast figure. These pins fail on each planted shape:
+    stored-count mismatch, zero candidates, empty matches, and a
+    bare corpus query that does not self-match.
+    """
+
+    def test_stored_count_mismatch_is_refused(self):
+        with patch(
+            "benchmarks.benchmark.run_json_command",
+            return_value={"num_snippets": 3},
+        ):
+            with self.assertRaisesRegex(RuntimeError, "stored 3"):
+                require_imported_count({}, 5)
+
+    def test_find_work_refuses_dead_paths(self):
+        dead = (
+            {"lsh_candidates": 0, "matches": []},
+            {"lsh_candidates": 2, "matches": []},
+            {"lsh_candidates": 2, "matches": [{"score": 42.0}]},
+            {"matches": [{"score": 100.0}]},
+        )
+        for payload in dead:
+            with self.subTest(payload=payload):
+                with self.assertRaises(RuntimeError):
+                    require_find_work(payload, "find")
+        # Suffixed bench queries score just under 100 (raw-text
+        # component reads the comment): candidates+matches suffice.
+        require_find_work(
+            {"lsh_candidates": 1, "matches": [{"score": 99.4}]}, "run", self_match=False
+        )
+        require_find_work({"lsh_candidates": 1, "matches": [{"score": 100.0}]}, "find")
 
 
 class _CountingExecutor:
@@ -141,9 +179,7 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
         submitted_fns: list[object] = []
 
         class _FnRecordingExecutor(_CountingExecutor):
-            def map(
-                self, fn, iterable, *iterables, timeout=None, chunksize=1
-            ):
+            def map(self, fn, iterable, *iterables, timeout=None, chunksize=1):
                 submitted_fns.append(fn)
                 return super().map(fn, iterable, *iterables, timeout=timeout, chunksize=chunksize)
 

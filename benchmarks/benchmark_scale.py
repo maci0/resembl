@@ -27,6 +27,7 @@ Optional flags:
 """
 
 import argparse
+import json
 import os
 import random
 import shutil
@@ -40,7 +41,13 @@ import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from benchmarks.benchmark import benchmark_mode_line
+from benchmarks.benchmark import (
+    benchmark_mode_line,
+    interpreter_mode_args,
+    require_find_work,
+    require_imported_count,
+    run_json_command,
+)
 from benchmarks.generate_data import generate_files
 from resembl.paths import DB_URL_ENV_VARS
 
@@ -65,7 +72,7 @@ def run_command(command: list[str], extra_env: dict | None = None) -> float:
         env.update(extra_env)
     start = time.monotonic()
     result = subprocess.run(
-        [sys.executable, "-m", "resembl.cli", *command],
+        [sys.executable, *interpreter_mode_args(), "-m", "resembl.cli", *command],
         capture_output=True,
         text=True,
         env=env,
@@ -150,9 +157,10 @@ def main() -> None:
     parser.add_argument(
         "--seed",
         type=int,
-        default=None,
+        default=0,
         help="RNG seed for reproducible data + query selection "
-        "(default: unseeded data, query seed 0 over a sorted listing).",
+        "(default: 0, so corpus and timed query are one named workload; "
+        "pass another seed for a different named workload).",
     )
     args = parser.parse_args()
 
@@ -231,6 +239,9 @@ def main() -> None:
     # after the import already happened (or worse, print inf files/s).
     if t <= 0:
         raise RuntimeError(f"import timing is not measurable: elapsed {t!r}s")
+    # Untimed work-count check: stored rows must equal files timed,
+    # or files/s names a corpus the import never stored.
+    require_imported_count(env, num_files)
     print(f"Import took: {t:.3f}s  ({num_files / t:,.0f} files/s)")
     if is_sqlite:
         print(f"DB size: {db_size_mib(args.db):.2f} MiB")
@@ -238,21 +249,32 @@ def main() -> None:
     else:
         print("DB size / MinHash footprint: n/a (non-SQLite backend)")
 
-    # Seeded and sorted, as in benchmark.py: an unseeded pick (the default,
-    # no --seed) times a different query — different LSH-candidate count —
-    # on every run, and a pick over unsorted os.listdir order depends on
-    # the filesystem, so two runs are never the same workload. A fixed
-    # default seed keeps the timed query one named workload; --seed picks
-    # another, still reproducibly.
-    random.seed(args.seed if args.seed is not None else 0)
+    # Seeded and sorted, as in benchmark.py: an unseeded pick times a
+    # different query — different LSH-candidate count — on every run,
+    # and a pick over unsorted os.listdir order depends on the
+    # filesystem, so two runs are never the same workload. The corpus
+    # is seeded too (default 0): seeding only the pick over an unseeded
+    # corpus still times a different query's bytes on every run under
+    # the same file name, so two default runs compared different
+    # workloads as figure-vs-figure. --seed picks another named
+    # workload, still reproducibly.
+    random.seed(args.seed)
     query_file = os.path.join(args.data_dir, random.choice(sorted(os.listdir(args.data_dir))))
 
     print("\n--- Find (cold cache: LSH rebuild + save) ---")
     t_cold = run_command(["--quiet", "find", "--file", query_file], env)
+    # Untimed: the query is a corpus file, so it must self-match;
+    # zero candidates would time an empty index, not a cold build.
+    require_find_work(
+        run_json_command(["-o", "json", "find", "--file", query_file], env), "cold find"
+    )
     print(f"Cold find took: {t_cold:.3f}s")
 
     print("\n--- Find (warm cache) ---")
     t_warm = run_command(["--quiet", "find", "--file", query_file], env)
+    require_find_work(
+        run_json_command(["-o", "json", "find", "--file", query_file], env), "warm find"
+    )
     print(f"Warm find took: {t_warm:.3f}s")
 
     # Warm find through a `serve` process, measured with the stdlib-only thin
@@ -275,7 +297,7 @@ def main() -> None:
 
     serve_err = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     serve_proc = subprocess.Popen(
-        [sys.executable, "-m", "resembl.cli", "--quiet", "serve"],
+        [sys.executable, *interpreter_mode_args(), "-m", "resembl.cli", "--quiet", "serve"],
         env=serve_env,
         stdout=subprocess.DEVNULL,
         stderr=serve_err,
@@ -345,12 +367,20 @@ def main() -> None:
         # timed texts differ, tokenize alike, fingerprint alike and score
         # alike (see tests/test_scaling.py::TestBenchmarkWorkload). A
         # failed client is refused, as run_command refuses one: timing an
-        # error path as a warm find understates it. The figure amortizes
+        # error path as a warm find understates it. Each timed run's
+        # JSON must also prove scoring work happened (candidates and
+        # a self-match for this corpus query). The figure amortizes
         # client startup over the loop: label it that, not a per-run cost.
+        # -o json: each timed run must prove its work from its own
+        # result document (see the per-run check below), which the
+        # text rendering cannot carry.
         run_client = [
             sys.executable,
+            *interpreter_mode_args(),
             "-m",
             "resembl.find_client",
+            "-o",
+            "json",
         ]
         subprocess.run(
             [*run_client, "--query", query_text],
@@ -374,6 +404,23 @@ def main() -> None:
                     "thin client exited with "
                     f"{result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
                 )
+            # Exit 0 is not work: the client prints its JSON result
+            # document; a run that reached no scoring (zero
+            # candidates, no self-match for this corpus query) times
+            # an empty path. Checked inside the timed loop so a
+            # refused run prints no amortized figure; the parse is
+            # microseconds against a subprocess round trip.
+            try:
+                client_payload = json.loads(result.stdout)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    f"thin client printed no JSON on run {run}: {result.stdout!r}"
+                ) from exc
+            if not isinstance(client_payload, dict):
+                raise RuntimeError(
+                    f"thin client run {run} JSON is not an object: {client_payload!r}"
+                )
+            require_find_work(client_payload, f"thin-client run {run}", self_match=False)
         avg_ms = (time.monotonic() - t0) / n_runs * 1000
         print(
             f"Thin-client warm find via serve: {avg_ms:.1f} ms amortized "

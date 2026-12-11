@@ -28,6 +28,7 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		"2024-06-01T12:00:00-05",
 		"2024-06-01T12:00:00+00:00:00.5",
 		"2024-06-01T12:00:00-00:00:00.5",
+		"2024-06-01T12:00:00-00:00:00.123",
 		// Boundary seconds: 59 is the last valid offset second in both
 		// spellings (colon and compact); 60 is in invalid below. A
 		// non-zero offset second must not be folded into the unknown
@@ -66,6 +67,14 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		// an out-of-range field instead of rejecting it.
 		"2024-02-30T12:00:00Z",
 		"2024-13-01T12:00:00Z",
+	}
+	// -000000: Python accepts, Go rejects -- asserted separately so
+	// the known divergence names itself instead of hiding in a list.
+	for _, v := range []string{"2024-06-01T12:00:00-000000"} {
+		t.Setenv("RESEMBL_NOW", v)
+		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err == nil {
+			t.Errorf("RESEMBL_NOW=%q accepted; Python accepts unknown offset in this spelling -- update the parity note", v)
+		}
 	}
 	for _, v := range valid {
 		t.Setenv("RESEMBL_NOW", v)
