@@ -118,23 +118,19 @@ def _numpy_simd_extensions() -> str:
         or not isinstance(__cpu_features__, dict)
     ):
         return _unavailable_simd_level()
-    # numpy accepts comma- and space-separated feature lists, so
+    # numpy accepts comma- and whitespace-separated feature lists, so
     # ``AVX512F,X86_V3`` is two features, not one token a saved
     # figure could be credited to: normalize commas to spaces
     # before splitting, and drop empties from leading/trailing or
-    # doubled separators.
-    disabled = [
-        name
-        for name in os.environ.get("NPY_DISABLE_CPU_FEATURES", "").replace(",", " ").split()
-        if name
-    ]
+    # doubled separators. Any character that is neither an ASCII
+    # letter, digit nor ``_`` separates features the same way (numpy
+    # tokenizes on non-alphanumeric/underscore bytes): ``;``/``:``
+    # joined to a name, or a trailing separator, must not ride as one
+    # garbled feature name no target carries.
+    disabled = _split_cpu_features(os.environ.get("NPY_DISABLE_CPU_FEATURES", ""))
     if disabled:
         text = f"{text} (disabled: {' '.join(disabled)})"
-    enabled = [
-        name
-        for name in os.environ.get("NPY_ENABLE_CPU_FEATURES", "").replace(",", " ").split()
-        if name
-    ]
+    enabled = _split_cpu_features(os.environ.get("NPY_ENABLE_CPU_FEATURES", ""))
     if enabled:
         text = f"{text} (enabled: {' '.join(enabled)})"
     return text
@@ -155,6 +151,25 @@ def _unavailable_simd_level() -> str:
         file=sys.stderr,
     )
     return "unavailable (numpy import failed; decides nothing)"
+
+
+def _split_cpu_features(value: str) -> list[str]:
+    """Split a numpy CPU-feature knob value the way numpy tokenizes it.
+
+    numpy accepts comma- and whitespace-separated lists and tokenizes
+    on any byte that is not an ASCII letter, digit or ``_`` (verified
+    on numpy 2.5.5: a tab separates, while ``;``/``:`` joined to a
+    name disables nothing -- the joined token matches no feature, so
+    the wide loops it names still run and a saved figure must say so
+    by naming the tokens numpy actually read, not one garbled name).
+    Feature names are ``[A-Z0-9_]+`` (``AVX512F``, ``X86_V3``), so
+    splitting on every other character and dropping empties names
+    each token separately; a value with nothing tokenizable names
+    nothing, exactly as an unset knob does.
+    """
+    import re as _re
+
+    return [name for name in _re.split(r"[^A-Za-z0-9_]+", value) if name]
 
 
 def benchmark_mode_line() -> str:

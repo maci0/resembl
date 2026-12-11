@@ -1228,13 +1228,18 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                 super().__init__()
                 worker_counts.append(max_workers)
 
+        # Affinity is pinned wide so the file-count clamp is the only
+        # cap that can bind here; the affinity cap has its own pin below.
         for num_files, jobs, want_workers in ((3, 8, 3), (5, 2, 2), (4, 4, 4)):
             with self.subTest(num_files=num_files, jobs=jobs):
                 worker_counts.clear()
                 with tempfile.TemporaryDirectory() as work:
-                    with patch(
-                        "concurrent.futures.ProcessPoolExecutor",
-                        _WorkerCountingExecutor,
+                    with (
+                        patch(
+                            "concurrent.futures.ProcessPoolExecutor",
+                            _WorkerCountingExecutor,
+                        ),
+                        patch("resembl.core.available_cpu_count", return_value=64),
                     ):
                         generate_files(
                             data_dir=os.path.join(work, "pooled"),
@@ -1243,6 +1248,63 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                             seed=5,
                         )
                 self.assertEqual(worker_counts, [want_workers])
+
+    def test_explicit_jobs_cap_at_affinity_cpus(self) -> None:
+        """``jobs=64`` under a 2-CPU affinity mask opens 2 bands, not 64.
+
+        The default (``jobs=None``) branch sized from
+        ``available_cpu_count`` already; an *explicit* ``jobs`` bypassed
+        it, so a pinned process (``taskset -c 0-1``) spawned one band
+        per requested worker over its cores -- the same oversubscription
+        the CLI import/reindex pools cap (``elif jobs > 0:
+        min(jobs, available_cpu_count())``). Every other pooled pin
+        here injects a small ``jobs`` (2-8) on an unpinned host, so a
+        machine-wide or uncapped explicit request passed them all.
+        Pinned to 2 affinity CPUs against a 64-CPU machine count, a
+        dropped cap opens ``min(64, num_files)`` bands and fails; a
+        genuine request at or below the cap stays exact, ``jobs=1``
+        stays serial, and pooled bytes still equal serial bytes with
+        every job exactly once.
+        """
+        worker_counts: list[object] = []
+
+        class _WorkerCountingExecutor(_CountingExecutor):
+            def __init__(self, max_workers=None, **kwargs):
+                _ = kwargs
+                super().__init__()
+                worker_counts.append(max_workers)
+
+        for num_files, jobs, want_workers in ((10, 64, 2), (10, 2, 2), (10, 3, 2), (3, 8, 2)):
+            with self.subTest(num_files=num_files, jobs=jobs):
+                worker_counts.clear()
+                with tempfile.TemporaryDirectory() as work:
+                    serial_dir = os.path.join(work, "serial")
+                    pooled_dir = os.path.join(work, "pooled")
+                    generate_files(data_dir=serial_dir, num_files=num_files, jobs=1, seed=9)
+                    expected = _read_all(serial_dir)
+                    with (
+                        patch(
+                            "concurrent.futures.ProcessPoolExecutor",
+                            _WorkerCountingExecutor,
+                        ),
+                        patch("resembl.core.available_cpu_count", return_value=2),
+                        patch("resembl.core.os.cpu_count", return_value=64),
+                    ):
+                        generate_files(data_dir=pooled_dir, num_files=num_files, jobs=jobs, seed=9)
+                    self.assertEqual(worker_counts, [want_workers])
+                    self.assertEqual(_read_all(pooled_dir), expected)
+        # jobs=1 under the same mask opens no pool at all.
+        worker_counts.clear()
+        with tempfile.TemporaryDirectory() as work:
+            with (
+                patch(
+                    "concurrent.futures.ProcessPoolExecutor",
+                    _WorkerCountingExecutor,
+                ),
+                patch("resembl.core.available_cpu_count", return_value=2),
+            ):
+                generate_files(data_dir=os.path.join(work, "pooled"), num_files=4, jobs=1, seed=9)
+            self.assertEqual(worker_counts, [])
 
     def test_pooled_worker_is_the_serial_worker(self) -> None:
         """The pooled job is ``_generate_one`` itself, not a reimplementation.

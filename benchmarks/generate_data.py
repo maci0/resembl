@@ -812,6 +812,16 @@ def _generate_files_body(
             jobs = available_cpu_count()
         else:
             jobs = 1
+    # An explicit request still caps at the CPUs this process may run
+    # on, as the CLI import/reindex pools do: ``jobs=64`` under a
+    # 2-CPU affinity mask (``taskset``/cgroup) must not spawn 64
+    # bands. Read only above one band, so a serial explicit ``jobs=1``
+    # (the default below the gate) pays no import for it; the default
+    # branch already sized from the same count.
+    if jobs > 1:
+        from resembl.core import available_cpu_count
+
+        jobs = min(jobs, available_cpu_count())
     jobs = min(jobs, max(1, num_files))
 
     # The serial path (the default below 50k files, i.e. both benchmark

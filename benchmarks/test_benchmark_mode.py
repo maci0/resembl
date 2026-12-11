@@ -302,6 +302,33 @@ class TestBenchmarkModeLine(unittest.TestCase):
                 ",X86_V2,,X86_V3,",
                 "X86_V2+X86_V3+X86_V4 (enabled: X86_V2 X86_V3)",
             ),
+            # numpy tokenizes on every non-[A-Za-z0-9_] byte, not only
+            # commas/whitespace: ``;``/``:``/tab separators name two
+            # features too (verified on numpy 2.5.5), so echoing the
+            # joined token credited a saved figure to a feature name
+            # no target carries while the wide loops kept running.
+            (
+                "NPY_DISABLE_CPU_FEATURES",
+                "AVX512F;X86_V3",
+                "X86_V2+X86_V3+X86_V4 (disabled: AVX512F X86_V3)",
+            ),
+            (
+                "NPY_DISABLE_CPU_FEATURES",
+                "AVX512F:X86_V3",
+                "X86_V2+X86_V3+X86_V4 (disabled: AVX512F X86_V3)",
+            ),
+            (
+                "NPY_DISABLE_CPU_FEATURES",
+                "AVX512F\tX86_V3",
+                "X86_V2+X86_V3+X86_V4 (disabled: AVX512F X86_V3)",
+            ),
+            (
+                "NPY_DISABLE_CPU_FEATURES",
+                " ;AVX512F, X86_V3; ",
+                "X86_V2+X86_V3+X86_V4 (disabled: AVX512F X86_V3)",
+            ),
+            # A separator-only value tokenizes to nothing, like unset.
+            ("NPY_DISABLE_CPU_FEATURES", ";:,", "X86_V2+X86_V3+X86_V4"),
         )
         for var, value, want in cases:
             with self.subTest(var=var, value=value):
