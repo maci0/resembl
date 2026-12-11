@@ -52,3 +52,20 @@ func TestLocalEngineTruncatedRejectionIsTransportFailure(t *testing.T) {
 		t.Fatalf("truncated rejection = %v, want transport failure", err)
 	}
 }
+
+// NewLocalEngineWithTimeout maps a non-positive timeout to the 30s
+// default: http.Client treats Timeout==0 as "no timeout", so passing
+// the caller's 0 through verbatim would unbound the engine call the
+// timeout exists to bound. A negative duration must land on the same
+// bound, never on an immediate timeout masking every query as failed.
+func TestLocalEngineNonPositiveTimeoutDefaultsTo30s(t *testing.T) {
+	for _, timeout := range []time.Duration{0, -time.Second} {
+		e, err := NewLocalEngineWithTimeout("http://127.0.0.1:8081", timeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.client.Timeout != 30*time.Second {
+			t.Fatalf("timeout %v -> client timeout = %v, want 30s", timeout, e.client.Timeout)
+		}
+	}
+}

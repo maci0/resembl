@@ -76,9 +76,20 @@ class TestPostgresIntegration(unittest.TestCase):
         self.assertGreater(num_candidates, 0)
         self.assertEqual(len(matches), 5)
         self.assertEqual(matches[0][0].name_list, ["f5"])
+        # Exact equality is sound only because score_hybrid clamps to
+        # [0, 100] (the perfect-match corner sums a hair past 100 in
+        # binary float for some weights); a near-match scores < 100.
+        # The range check below is chained, so a NaN score makes it
+        # False and fails -- it cannot slip through as all() of a
+        # vacuously-true comparison.
         self.assertEqual(matches[0][1], 100.0)
         self.assertEqual(len({m[0].checksum for m in matches}), 5)
-        self.assertTrue(all(0.0 <= score <= 100.0 for _s, score in matches))
+        import math
+
+        self.assertTrue(
+            all(math.isfinite(score) and 0.0 <= score <= 100.0 for _s, score in matches),
+            f"non-finite or out-of-range score in {matches!r}",
+        )
         self.assertIsNotNone(lsh_meta_get(self.session))
 
     def test_parallel_reindex_matches_sequential(self):

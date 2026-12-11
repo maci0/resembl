@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"math"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -37,8 +38,12 @@ func TestPinnedClockZeroesLatency(t *testing.T) {
 		if n != int64(i+1) {
 			t.Fatalf("/v1/find 2xx count = %d, want %d", n, i+1)
 		}
-		if sum != 0 {
-			t.Fatalf("pinned latency for %v = %v, want 0", key, sum)
+		// == would also pass -0.0 (equal to 0) and fail NaN only by
+		// accident of NaN != everything; require positive zero so a
+		// "-0.000000" sum line cannot render from a negative elapsed
+		// a backwards pinned step produced.
+		if sum != 0 || math.Signbit(sum) {
+			t.Fatalf("pinned latency for %v = %v (signbit=%v), want +0", key, sum, math.Signbit(sum))
 		}
 	}
 	out := s.metrics.render()

@@ -50,6 +50,14 @@ class TestCache(unittest.TestCase):
             (1.0, "lsh_1.00.pkl"),
             (0.751, "lsh_0.75.pkl"),
             (0.756, "lsh_0.76.pkl"),
+            # Exact dyadic ties (0.125 = 1/8) take round-half-even on the
+            # binary value, not decimal half-up: 0.125 -> 0.12 (even) but
+            # 0.375 -> 0.38.  A Decimal half-up reformat would rename the
+            # legacy file to lsh_0.13.pkl and leave lsh_0.12.pkl behind.
+            (0.125, "lsh_0.12.pkl"),
+            (0.375, "lsh_0.38.pkl"),
+            (0.625, "lsh_0.62.pkl"),
+            (0.875, "lsh_0.88.pkl"),
         ):
             with self.subTest(threshold=threshold):
                 path = lsh_cache_path_get(threshold)
@@ -62,6 +70,13 @@ class TestCache(unittest.TestCase):
         self.assertTrue(lsh_cache_path_get(-0.0).endswith("lsh_-0.00.pkl"))
         self.assertNotEqual(lsh_cache_path_get(-0.0), lsh_cache_path_get(0.0))
         self.assertTrue(lsh_cache_path_get(float("nan")).endswith("lsh_nan.pkl"))
+        # -inf formats as a literal too, and a tiny negative that rounds
+        # to zero aliases the -0.0 name, not the +0.0 one: the path is a
+        # legacy filename, never a threshold identity (all are rejected
+        # by lsh_index_build below).
+        self.assertTrue(lsh_cache_path_get(float("-inf")).endswith("lsh_-inf.pkl"))
+        self.assertTrue(lsh_cache_path_get(-0.004).endswith("lsh_-0.00.pkl"))
+        self.assertNotEqual(lsh_cache_path_get(-0.004), lsh_cache_path_get(0.0))
         checksum_path = db_checksum_path_get()
         self.assertEqual(os.path.basename(checksum_path), "db_checksum.txt")
         self.assertEqual(os.path.dirname(checksum_path), os.path.normpath(cache_dir_get()))
@@ -211,7 +226,7 @@ class TestCache(unittest.TestCase):
         False (every NaN comparison is false), so NaN and Inf must be
         rejected here rather than reaching the banding integral.
         """
-        for threshold in (2.0, -1.0, float("nan"), float("inf")):
+        for threshold in (2.0, -1.0, -0.004, float("nan"), float("inf"), float("-inf")):
             with self.subTest(threshold=threshold):
                 with self.assertLogs("resembl", level="ERROR"):
                     self.assertIsNone(lsh_index_build(self.session, threshold, 128))
