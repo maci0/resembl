@@ -4032,9 +4032,13 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
         # regrouped form agrees with the scalar corner at 0.4, so a
         # pin there could not catch the regrouping it guards against.
         for weight in (0.0646, 0.0696, 0.00011):
+            # Raw bits, not ``==``: ``100.0 == 100`` (and ``True``-adjacent
+            # int lanes) would pass a wrong-typed snap, and ``0.0 == -0.0``
+            # hides a sign flip -- the same defects ``_bound_bits`` refuses
+            # for the lanes below.
             self.assertEqual(
-                _hybrid_upper_bound(1.0, weight),
-                100.0,
+                _bound_bits([_hybrid_upper_bound(1.0, weight)]),
+                _bound_bits([100.0]),
                 f"perfect-match bound at weight {weight} must snap to 100.0",
             )
 
@@ -4050,12 +4054,17 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
             # everywhere on these lanes) cannot pass this guard for a
             # regrouping the snap would erase.  0.00011 is exempt: it
             # pins the snap, and its raw endpoint undershoot is the
-            # fault the snap lifts, so it is graded by the
-            # ``assertEqual`` above, not by this divergence.  The
-            # oracle is the scalar corner, not the bound under test,
-            # so a planted regrouping in the bound fails the bit
-            # compare below -- at the diverging lane -- instead of
-            # this guard.
+            # fault the snap lifts, so it is graded by the snap assert
+            # above, not by this divergence.  The oracle is the scalar
+            # corner, not the bound under test, so a planted regrouping
+            # in the bound fails the bit compare below -- at the
+            # diverging lane -- instead of this guard.  Divergence is
+            # compared as raw bits, not ``!=``: two NaN lanes compare
+            # unequal (``!=`` fires) while two ``-0.0``/``0.0`` lanes
+            # compare equal, so ``!=`` would misjudge both a garbage
+            # NaN fault lane and a signed-zero divergence this pin
+            # exists to catch -- the same reason every other lane
+            # compare in this file packs bits.
             def _regrouped_bound(value: float, bound_weight: float) -> float:
                 if value == 1.0:
                     return 100.0
@@ -4067,7 +4076,8 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
             if weight != 0.00011:
                 self.assertTrue(
                     any(
-                        _regrouped_bound(value, weight) != score_hybrid(value, 100.0, weight)
+                        _bound_bits([_regrouped_bound(value, weight)])
+                        != _bound_bits([score_hybrid(value, 100.0, weight)])
                         for value in scalar_values
                     ),
                     f"regrouped bound agrees everywhere at weight {weight}; "
