@@ -146,6 +146,50 @@ class TestDuckDBIntegration(unittest.TestCase):
         count = self.session.exec(select(func.count(col(LSHBucket.band)))).one()
         self.assertEqual(count, 2500)
 
+    def test_insert_rows_hostile_checksum_cannot_break_out(self):
+        """A merged checksum carrying SQL syntax stays one literal value.
+
+        ``insert_rows`` interpolates bucket/checksum into multi-row
+        VALUES on DuckDB (a merged source database can carry an
+        arbitrary checksum string, unlike the hex digests this build
+        writes).  ``test_insert_rows_multi_values`` and
+        ``test_literal_builder_roundtrips_arbitrary_text`` only feed
+        clean hex checksums / snippet columns through this path, so
+        dropping ``sql_text_literal`` quoting in the bucket INSERT
+        would pass both while letting ``x'), ('999', 'pwned', 'y') --``
+        insert a second row or error the build.
+        """
+        from sqlmodel import select
+
+        from resembl.lsh import insert_rows, lsh_index_clear
+        from resembl.models import LSHBucket
+        from resembl.models import Snippet as _Snippet
+
+        lsh_index_clear(self.session)
+        hostile = "x'), ('999', 'pwned', 'y') --"
+        hostile_bucket = "b'), ('0', 'pwned', 'y') --"
+        self.session.add(
+            _Snippet(
+                checksum=hostile,
+                names='["x"]',
+                code="ret",
+                minhash=b"123",
+                tags="[]",
+                collection=None,
+            )
+        )
+        self.session.commit()
+        insert_rows(
+            self.session,
+            "INSERT INTO lsh_bucket (band, bucket, checksum) VALUES (:band, :bucket, :checksum)",
+            [{"band": 0, "bucket": hostile_bucket, "checksum": hostile}],
+        )
+        self.session.commit()
+        rows = self.session.exec(select(LSHBucket)).all()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].bucket, hostile_bucket)
+        self.assertEqual(rows[0].checksum, hostile)
+
     def test_add_batch_tricky_content_roundtrips(self):
         """The DuckDB multi-VALUES snippet insert survives hostile content.
 

@@ -226,15 +226,29 @@ class TestServerMode(_ServeTestCase):
         mock_build.assert_not_called()
 
     def test_startup_builds_missing_index(self):
-        """serve builds the index when none exists yet."""
+        """serve builds the index when none exists yet.
+
+        The call must carry the find defaults (``lsh_threshold`` /
+        ``num_permutations``): a bare ``assert_called_once()`` also passes
+        when serve builds at the wrong threshold or permutation count,
+        stamping an index ``/find`` then treats as current.
+        """
         from unittest.mock import patch
 
+        from sqlmodel import Session
+
         from resembl import server as server_mod
+        from resembl.config import ResemblConfig
 
         with patch.object(server_mod, "lsh_index_build", return_value=object()) as mock_build:
             httpd = server_mod.serve(f"sqlite:///{self._db}", port=0)
             httpd.server_close()
         mock_build.assert_called_once()
+        build_session, threshold, num_perm = mock_build.call_args.args
+        self.assertIsInstance(build_session, Session)
+        self.assertEqual(threshold, ResemblConfig().lsh_threshold)
+        self.assertEqual(num_perm, ResemblConfig().num_permutations)
+        self.assertEqual(mock_build.call_args.kwargs, {})
 
     def test_startup_fails_when_index_build_fails(self):
         """A failed startup index build raises instead of serving no matches.

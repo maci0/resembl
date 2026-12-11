@@ -21,11 +21,14 @@ from resembl.config import (
 from resembl.database import create_db_engine
 from resembl.paths import (
     DEFAULT_DB_URL,
+    ascii_fold_lower,
     config_dir_get,
     config_path_get,
     db_url_get,
     log_level_get,
+    runtime_manifest_path_get,
     serve_allow_unauthenticated_get,
+    serve_token_get,
 )
 from resembl.scoring import MAX_NUM_PERM
 
@@ -728,3 +731,46 @@ class TestServeAndLogEnv(unittest.TestCase):
             level = log_level_get()
             self.assertEqual(level, "\u0131NFO")
             self.assertNotIn(level, ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"))
+
+    def test_ascii_fold_lower_folds_only_ascii(self):
+        """Protocol tokens fold A-Z only; a Unicode fold would widen trust.
+
+        ``ascii_fold_lower`` gates the loopback Host check, the
+        ``Content-Type`` and the ``Bearer`` scheme comparison.  Python's
+        ``str.lower``/``casefold`` map U+212A (KELVIN SIGN) to ``k``, U+017F
+        (long s) to ``s`` under casefold and U+00DF to ``ss``: spelled
+        ``localho\u017ft`` or ``\u212a`` the token would then validate as an
+        ASCII credential/host it is not.  Pinning the helper directly catches
+        a swap to ``lower()``/``casefold()`` that no log-level test reaches.
+        """
+        self.assertEqual(ascii_fold_lower("LOCALHOST"), "localhost")
+        self.assertEqual(ascii_fold_lower("AbC-z09._"), "abc-z09._")
+        for text, folded in (
+            ("localho\u017ft", "localho\u017ft"),
+            ("\u212a", "\u212a"),
+            ("\u017f", "\u017f"),
+            ("\u00df", "\u00df"),
+            ("\u0130", "\u0130"),
+            ("BEARER\u017f", "bearer\u017f"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(ascii_fold_lower(text), folded)
+        self.assertNotEqual(ascii_fold_lower("localho\u017ft"), "localhost")
+
+    def test_serve_token_blank_is_unset_and_value_is_stripped(self):
+        """A blank export mints no credential; surrounding space is not part of it."""
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(serve_token_get())
+        with patch.dict(os.environ, {"RESEMBL_SERVE_TOKEN": "   "}):
+            self.assertIsNone(serve_token_get())
+        with patch.dict(os.environ, {"RESEMBL_SERVE_TOKEN": "  tok-123  "}):
+            self.assertEqual(serve_token_get(), "tok-123")
+
+    def test_runtime_manifest_blank_is_unset_and_value_is_stripped(self):
+        """A blank export selects no manifest; surrounding space is trimmed."""
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(runtime_manifest_path_get())
+        with patch.dict(os.environ, {"RESEMBL_RUNTIME_MANIFEST": "  "}):
+            self.assertIsNone(runtime_manifest_path_get())
+        with patch.dict(os.environ, {"RESEMBL_RUNTIME_MANIFEST": "  /tmp/manifest.json  "}):
+            self.assertEqual(runtime_manifest_path_get(), "/tmp/manifest.json")
