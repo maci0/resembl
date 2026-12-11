@@ -1816,13 +1816,26 @@ class _FindHandler(BaseHTTPRequestHandler):
         before :meth:`parse_request` stamps it) is deliberately not
         0.0: a 0.0 would enter the latency histogram as an instant
         success and read identically to a genuine sub-microsecond
-        request or a pinned-clock reading.  Callers that only log pass
-        it through as unknown; :meth:`_ServerMetrics.record_request`
-        counts such answers outside every duration bucket.
+        request or a pinned-clock reading.  A pinned clock and a
+        backwards/non-finite reading return ``None`` for the same
+        reason: every pinned duration reads 0.0 by construction, so
+        returning it lets the log lines in :meth:`log_request` (and
+        any other caller that formats the figure) print ``0.000s``
+        as a measured instant answer beside genuine measurements —
+        exactly the false verdict :func:`_health_latency` refuses
+        and :meth:`_ServerMetrics.record_request` counts unknown.
+        Callers that only log pass it through as unknown;
+        :meth:`_ServerMetrics.record_request` counts such answers
+        outside every duration bucket.
         """
-        if self._request_start is None:
+        if self._request_start is None or clock_pinned():
             return None
-        return monotonic_now() - self._request_start
+        elapsed = monotonic_now() - self._request_start
+        try:
+            usable = math.isfinite(elapsed) and elapsed >= 0
+        except OverflowError, TypeError, ValueError:
+            usable = False
+        return elapsed if usable else None
 
     server_version = "Resembl"
     sys_version = ""
@@ -2511,10 +2524,27 @@ class _FindHandler(BaseHTTPRequestHandler):
                     except Exception as exc:  # isolate per-query failures
                         # Exception type + truncated message only: the query
                         # text is client-controlled, keep it out of logs.
+                        # No duration figure under a pinned clock (every
+                        # reading is 0.0 by construction) or on a
+                        # backwards/non-finite reading: ``0.000s`` there
+                        # reads as a measured instant failure beside
+                        # genuine timings, the same false verdict
+                        # ``request_seconds`` refuses for the log line.
+                        if clock_pinned():
+                            _failed_after = "duration unknown (pinned clock)"
+                        else:
+                            _elapsed = monotonic_now() - query_started
+                            try:
+                                _usable = math.isfinite(_elapsed) and _elapsed >= 0
+                            except OverflowError, TypeError, ValueError:
+                                _usable = False
+                            _failed_after = (
+                                f"after {_elapsed:.3f}s" if _usable else "duration unknown"
+                            )
                         logger.warning(
-                            "[%s] find-batch query failed after %.3fs: %s: %s",
+                            "[%s] find-batch query failed %s: %s: %s",
                             self.request_id,
-                            monotonic_now() - query_started,
+                            _failed_after,
                             type(exc).__name__,
                             str(exc)[:200],
                         )

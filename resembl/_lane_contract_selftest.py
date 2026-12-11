@@ -2500,6 +2500,48 @@ def test_worker_band_count_respects_affinity_cap() -> None:
     assert adaptive_worker_count(10_000, 0) == 1, "zero-CPU caller must floor at 1 band"
 
 
+def test_request_seconds_decides_nothing_under_pinned_or_poisoned_clock() -> None:
+    """Pinned/backwards request durations ship no figure, genuine stays exact.
+
+    Pre-fix ``request_seconds`` returned ``monotonic_now() - start``
+    unconditionally: under ``RESEMBL_NOW`` that is 0.0 by construction,
+    so ``log_request`` printed ``in 0.000s`` as a measured instant
+    answer (and the find-batch failure log printed ``after 0.000s``)
+    beside genuine measurements — the same false-fast verdict
+    ``_health_latency`` refuses and ``record_request`` counts unknown.
+    A backwards/non-finite reading likewise shipped a negative/``inf``
+    figure to ``%.3fs`` instead of the unknown form.  Each refusal is
+    driven at the real entry point with a genuine reading beside it,
+    so flattening every duration to ``None`` fails here as well.
+    """
+    import os
+
+    from resembl import server as server_module
+    from resembl.server import _FindHandler
+
+    handler = object.__new__(_FindHandler)
+    handler._request_start = 100.0  # pylint: disable=protected-access
+    previous = os.environ.get("RESEMBL_NOW")
+    try:
+        os.environ["RESEMBL_NOW"] = "2024-01-01T00:00:00+00:00"
+        assert handler.request_seconds() is None, "pinned request duration must decide nothing"
+    finally:
+        if previous is None:
+            os.environ.pop("RESEMBL_NOW", None)
+        else:
+            os.environ["RESEMBL_NOW"] = previous
+    for bad_now in (float("nan"), float("inf"), 50.0):
+        with patch.object(server_module, "monotonic_now", return_value=bad_now):
+            assert (
+                handler.request_seconds() is None
+            ), f"unusable request reading {bad_now!r} must decide nothing"
+    with patch.object(server_module, "monotonic_now", return_value=101.5):
+        assert handler.request_seconds() == 1.5, "genuine request duration must stay exact"
+    handler._request_start = None  # pylint: disable=protected-access
+    with patch.object(server_module, "monotonic_now", return_value=101.5):
+        assert handler.request_seconds() is None, "unstarted clock must decide nothing"
+
+
 _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
     test_normalized_find_jaccards_chunk_independent_and_bit_exact,
@@ -2532,6 +2574,7 @@ _CHECKS = (
     test_hybrid_bound_and_find_ranking_match_scalar_bits,
     test_content_length_parse_refuses_only_unusable_lengths,
     test_worker_band_count_respects_affinity_cap,
+    test_request_seconds_decides_nothing_under_pinned_or_poisoned_clock,
 )
 
 
