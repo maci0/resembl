@@ -39,11 +39,14 @@ _DRAIN_LINES = 6_000
 #: Peak traced bytes that test allows: measured 25.7 MB (180.5 MB before passes).
 _BAND_KEYS_PEAK_CEILING = 64 * 1024 * 1024
 
-#: Wall seconds a /score request at MAX_SCORE_WORK may take end to end:
-#: measured 1.5 s of server CPU on the 2026-12-09 probe (a 1 MiB pair was 25 s).
-#: Judge with a clock that covers the server thread where the work runs;
-#: ``process_time()`` only counts this test process (client and socket wait),
-#: so it passed any server regression that moved work off the client thread.
+#: Seconds a /score request at MAX_SCORE_WORK may take: measured 1.5 s of
+#: server CPU on the 2026-12-09 probe (a 1 MiB pair was 25 s). The test
+#: judges the median of three timed rounds on both clocks: wall time
+#: (``perf_counter``), which covers time parked off the client thread,
+#: and process CPU time (``process_time``, summed over this process, so
+#: the in-process server thread counts and preemption does not). A
+#: single wall sample charged a shared runner's preemption to the
+#: verdict, so it could fail an unchanged build.
 _SCORE_CPU_BUDGET_SECONDS = 10.0
 
 
@@ -2957,6 +2960,13 @@ class TestScoreEndpoints(_ServeTestCase):
         # keys of the whole listing (computed untraced, before the clock)
         # so a short-circuit fails here instead of passing on peak alone.
         expected_keys = band_buckets(minhash_pack(code_create_minhash(listing)), 128, 16, 8)
+        # One untraced warm-up request settles lazy imports and scorer
+        # caches, so the traced peak judges the steady per-request
+        # allocation, not whichever first-touch cost the test order
+        # left for this one. The warm reply is checked too, so the
+        # warm-up cannot pass vacuously on a truncated listing.
+        warmed = _post_json(port, "/band-keys", {"texts": [listing], "bands": 16, "rows": 8})
+        self.assertEqual(warmed["keys"], [expected_keys])
         tracemalloc.start()
         self.addCleanup(tracemalloc.stop)
         reply = _post_json(port, "/band-keys", {"texts": [listing], "bands": 16, "rows": 8})
@@ -3001,11 +3011,16 @@ class TestScoreEndpoints(_ServeTestCase):
         A per-text bound alone let one request carry many maximal candidates
         (D-engines10-002). At the bound, two listings that differ on every line
         took 1.5 s of CPU on the 2026-12-09 probe; the budget leaves room for a
-        slower runner. Timed with ``perf_counter`` (wall) because the work
-        runs on the server's request thread, which ``process_time()`` -- the
-        calling client thread's clock -- does not count: the old gate passed
-        a server regression however slow the server thread got, while
-        charging this process only for sending the request and waiting.
+        slower runner. Timed on both clocks because neither alone
+        covers the server thread: wall time (``perf_counter``) sees
+        the request thread however slow or parked it gets, but also
+        charges this process's preemptions on a shared runner to the
+        verdict; process CPU time (``process_time``, the sum over
+        this process's threads, the server's included) excludes
+        preemption and sleep but would pass work moved to a child
+        process. Three rounds judged on their median keep one
+        preempted round from failing an unchanged build while a
+        regression in every round still fails.
         """
         import time
 
@@ -3038,16 +3053,39 @@ class TestScoreEndpoints(_ServeTestCase):
         # it cannot pass vacuously.
         warmed = _post_json(port, "/score", {"source": source, "candidates": [candidate]})
         self.assertEqual(len(warmed["scores"]), 1)
-        start = time.perf_counter()
-        at_bound = _post_json(port, "/score", {"source": source, "candidates": [candidate]})
-        elapsed = time.perf_counter() - start
+        # Each timed round scores a fresh candidate of the same byte
+        # length (three-letter registers alike), so a future memo in
+        # the scorer cannot turn rounds two and three into empty
+        # lookups that pass the budget without doing the work.
+        round_candidates = [listing(register) for register in ("edx", "ebx", "esi")]
+        for round_candidate in round_candidates:
+            self.assertEqual(len(round_candidate), len(candidate))
+        wall_rounds = []
+        cpu_rounds = []
+        for round_candidate in round_candidates:
+            body = {"source": source, "candidates": [round_candidate]}
+            wall_start = time.perf_counter()
+            cpu_start = time.process_time()
+            at_bound = _post_json(port, "/score", body)
+            cpu_rounds.append(time.process_time() - cpu_start)
+            wall_rounds.append(time.perf_counter() - wall_start)
+            self.assertEqual(len(at_bound["scores"]), 1)
+        wall_rounds.sort()
+        cpu_rounds.sort()
         self.assertLess(
-            elapsed,
+            wall_rounds[1],
             _SCORE_CPU_BUDGET_SECONDS,
-            f"/score at MAX_SCORE_WORK took {elapsed:.2f} wall seconds "
-            f"(budget {_SCORE_CPU_BUDGET_SECONDS} s); 1.5 s CPU measured 2026-12-09",
+            f"/score at MAX_SCORE_WORK median of 3 took {wall_rounds[1]:.2f} wall seconds "
+            f"(budget {_SCORE_CPU_BUDGET_SECONDS} s); rounds "
+            f"{[round(r, 2) for r in wall_rounds]}; 1.5 s CPU measured 2026-12-09",
         )
-        self.assertEqual(len(at_bound["scores"]), 1)
+        self.assertLess(
+            cpu_rounds[1],
+            _SCORE_CPU_BUDGET_SECONDS,
+            f"/score at MAX_SCORE_WORK median of 3 took {cpu_rounds[1]:.2f} CPU seconds "
+            f"(budget {_SCORE_CPU_BUDGET_SECONDS} s); rounds "
+            f"{[round(r, 2) for r in cpu_rounds]}; 1.5 s CPU measured 2026-12-09",
+        )
 
     def test_score_and_band_keys_are_post_only_and_counted(self):
         port = self._start_server()
