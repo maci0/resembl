@@ -516,7 +516,7 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 	rm -rf dist
 	rm -rf build/lib build/bdist.* resembl.egg-info
 	umask 022; \
-	SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" LC_ALL=C TZ=UTC PYTHONHASHSEED=0 uv build --out-dir dist
+	SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" LC_ALL=C TZ=UTC PYTHONHASHSEED=0 uv build --python 3.15.2 --build-constraints build-constraints.txt --require-hashes --out-dir dist
 	@set -e; mkdir -p .scratch; for sdist in dist/*.tar.gz; do \
 		unpack=$$(mktemp -d .scratch/sdist-XXXXXX); \
 		tar --extract --file "$$sdist" --directory "$$unpack"; \
@@ -531,7 +531,7 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 	done
 	@set -e; for whl in dist/*.whl; do \
 		tmp=$${whl}.tmp; \
-		$(UV_RUN) python -c "import sys, zipfile; src, dst = sys.argv[1], sys.argv[2]; zi = zipfile.ZipFile(src); zo = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=9); [exec('ni = zipfile.ZipInfo(i.filename, i.date_time)\nni.compress_type = i.compress_type\nni.create_system = i.create_system\nni.create_version = i.create_version\nni.extract_version = i.extract_version\nni.internal_attr = i.internal_attr\nni.external_attr = (0o100644 << 16)\nni.flag_bits = 0\nzo.writestr(ni, zi.read(i.filename))') for i in sorted(zi.infolist(), key=lambda i: i.filename)]; zo.close(); zi.close()" "$$whl" "$$tmp"; \
+		$(UV_RUN) python -c "import sys, zipfile; src, dst = sys.argv[1], sys.argv[2]; zi = zipfile.ZipFile(src); zo = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=9); [exec('ni = zipfile.ZipInfo(i.filename, i.date_time)\nni.compress_type = i.compress_type\nni.create_system = 3\nni.create_version = i.create_version\nni.extract_version = i.extract_version\nni.internal_attr = i.internal_attr\nni.external_attr = (0o100644 << 16)\nni.flag_bits = 0\nzo.writestr(ni, zi.read(i.filename))') for i in sorted(zi.infolist(), key=lambda i: i.filename)]; zo.close(); zi.close()" "$$whl" "$$tmp"; \
 		mv "$$tmp" "$$whl"; \
 	done
 

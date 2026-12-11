@@ -1,0 +1,9 @@
+# Build-backend constraints for `make dist` (`uv build --require-hashes`).
+# pyproject.toml pins setuptools==84.2.1 exactly, but the version pin alone
+# lets the index serve any bytes under that version; these hashes are the
+# publisher's wheel and sdist digests for 84.2.1 (as `uv export` of a
+# setuptools==84.2.1 requirement records them), so the release build either
+# installs those bytes or fails. Bump with the pyproject.toml pin.
+setuptools==84.2.1 \
+    --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2

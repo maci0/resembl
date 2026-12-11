@@ -422,11 +422,28 @@ class CiImagePinTests(unittest.TestCase):
         `--locked`/`--frozen` as their configs state; only `uv run` in the
         contributor docs is held here.
         """
+        # Flags may sit between `uv run` and `--locked` (`--python 3.15.2`
+        # in the fuzz examples), so the ban is a regex over the whole
+        # invocation, not the adjacent substring: the adjacent form passed
+        # while CONTRIBUTING taught exactly the resolving call.
+        resolving_run = re.compile(r"uv run\b[^`\n]*--locked\b")
         for doc in ("README.md", "CONTRIBUTING.md"):
             text = _cached_text(_ROOT / doc)
             with self.subTest(doc=doc):
-                self.assertNotIn("uv run --locked", text, f"{doc} teaches `uv run --locked`")
+                self.assertIsNone(resolving_run.search(text), f"{doc} teaches a resolving `uv run`")
                 self.assertIn("uv run --frozen", text, f"{doc} teaches `uv run --frozen`")
+        # Every documented one-time sync installs exactly uv.lock: a bare
+        # `uv sync --extra duckdb` re-resolves and can rewrite the lockfile
+        # a release is built from, which is why custom_database.md already
+        # carries `--locked` and man.md now matches it.
+        for doc in ("README.md", "CONTRIBUTING.md", "docs/man.md", "docs/custom_database.md"):
+            text = _cached_text(_ROOT / doc)
+            with self.subTest(doc=doc):
+                self.assertNotRegex(
+                    text,
+                    r"uv sync\b(?! --locked\b)[^`\n]*",
+                    f"{doc} teaches a drifting `uv sync`",
+                )
 
     def test_contributor_docs_name_the_uv_version_ci_installs(self) -> None:
         text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")

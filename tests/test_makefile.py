@@ -329,7 +329,42 @@ class MakefileShellTests(unittest.TestCase):
         """
         text = _makefile_text()
         self.assertIn("export PYTHONHASHSEED := 0", text)
-        self.assertIn("PYTHONHASHSEED=0 uv build --out-dir dist", text)
+        self.assertIn("PYTHONHASHSEED=0 uv build", text)
+
+    def test_dist_pins_interpreter_and_verifies_build_backend(self) -> None:
+        """`dist` builds on the pinned interpreter against hashed backend bytes.
+
+        The release build previously named no interpreter, so it used
+        whatever `.python-version`/host default resolved that day, and it
+        fetched setuptools==84.2.1 by version alone: the pin in
+        pyproject.toml stops the version drifting, not the index serving
+        different bytes under it. `dist` now pins `--python 3.15.2` (the
+        `.python-version` the workflows pin) and requires the hashes in
+        build-constraints.txt, whose setuptools line must stay in step
+        with the pyproject.toml pin.
+        """
+        text = _makefile_text()
+        self.assertIn("uv build --python 3.15.2", text)
+        self.assertIn("--build-constraints build-constraints.txt --require-hashes", text)
+        constraints = (_ROOT / "build-constraints.txt").read_text(encoding="utf-8")
+        pyproject = (_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('requires = ["setuptools==84.2.1"]', pyproject)
+        self.assertIn("setuptools==84.2.1", constraints)
+        self.assertRegex(constraints, r"--hash=sha256:[0-9a-f]{64}")
+
+    def test_dist_wheel_rewrite_normalizes_create_system(self) -> None:
+        """The wheel rewrite pins the creating OS, not the build host's.
+
+        setuptools stamps `create_system` from the host that built the
+        wheel (3 on POSIX, 0 on Windows), and the rewrite preserved it, so
+        one commit built on Windows and on Linux produced different wheel
+        bytes despite `dist` promising identical sha256 sums. The rewrite
+        now sets 3 (Unix) unconditionally, as it already did for the
+        permission bits.
+        """
+        text = _makefile_text()
+        self.assertIn(r"ni.create_system = 3\n", text)
+        self.assertNotIn(r"ni.create_system = i.create_system", text)
 
     def test_backup_names_missing_backup_dir(self) -> None:
         """Without BACKUP_DIR, backup fails loud instead of backing up nowhere."""

@@ -24,6 +24,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The release build (`make dist`) is now pinned end to end: it builds on
+  Python 3.15.2 and verifies the pinned setuptools build backend against
+  the hashes in `build-constraints.txt` (`uv build --require-hashes`), so
+  the index cannot serve different bytes under `setuptools==84.2.1`. The
+  wheel normalization also pins the zip creating-OS field instead of
+  preserving the build host's, so one commit built on Windows and on
+  Linux yields the same bytes. Build only.
+
 - The service image build no longer depends on GNU `date`: its mtime
   normalization now uses `touch -d "@$SOURCE_DATE_EPOCH"`, which busybox
   (the `golang:…-alpine` build stage) and GNU `touch` both accept, where

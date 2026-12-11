@@ -132,11 +132,11 @@ resembl is developed test-first.
 
     The qualified wheel is Atheris 3.1.0+relumea.2 for CPython 3.15 normal GIL on Linux x86_64. It needs GLIBC 2.38 and GLIBCXX 3.4.32. Free-threading, PyPy, ARM, macOS, Windows, and Python 3.16 are not qualified and resolve the published sdist instead of that wheel. Python below 3.15 keeps upstream Atheris. Fuzzing uses Python 3.15.2 in its own `.venv-fuzz`, preserving the normal development environment. Atheris is an optional dependency in the `fuzz` extra, and `uv run` brings the environment in line with the lockfile before it runs, so the extra has to be named on the invocation that runs the fuzzer:
     ```bash
-    UV_PROJECT_ENVIRONMENT=.venv-fuzz uv run --python 3.15.2 --locked --extra fuzz ./fuzzers/fuzz_code_tokenize.py
+    UV_PROJECT_ENVIRONMENT=.venv-fuzz uv run --python 3.15.2 --frozen --extra fuzz ./fuzzers/fuzz_code_tokenize.py
     ```
     The fuzzer will run indefinitely until you stop it manually (with `Ctrl+C`) or until it finds a crash. To run it for a fixed duration, use the `-max_total_time` flag:
     ```bash
-    UV_PROJECT_ENVIRONMENT=.venv-fuzz uv run --python 3.15.2 --locked --extra fuzz ./fuzzers/fuzz_code_tokenize.py -max_total_time=60
+    UV_PROJECT_ENVIRONMENT=.venv-fuzz uv run --python 3.15.2 --frozen --extra fuzz ./fuzzers/fuzz_code_tokenize.py -max_total_time=60
     ```
     If a crash is found, the fuzzer will stop and create a `crash-<hash>` file in the root directory containing the input that caused the failure. This file is crucial for debugging and should be included in any bug report.
 
