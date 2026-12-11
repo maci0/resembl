@@ -604,10 +604,14 @@ def _verdictless_averages(data: object) -> object:
     work count that is not a genuine count, and a similarity figure
     outside [0, 1] (or non-finite): each ships ``None``, never a figure
     a budget could pass or fail on.
+    The guard reapplies through nested lists and dicts (a per-query
+    payload inside a batch document, ``{"results": [{...}]}``): a
+    poisoned figure nested one level down shipped beside the nulled
+    top-level ones, so a reader of the nested row passed it.
     Copy-on-write: the caller's dict is never mutated.
     """
     if isinstance(data, dict):
-        out = dict(data)
+        out = {k: _verdictless_averages(v) for k, v in data.items()}
         elapsed_unusable = "time_elapsed" in out and not _usable_duration(out.get("time_elapsed"))
         if elapsed_unusable:
             out["time_elapsed"] = None
@@ -647,14 +651,14 @@ def _verdictless_averages(data: object) -> object:
                 # until the JSON writer raised on them.  A missing count
                 # field keeps the historical default of 2 (covered).
                 sampled = out.get("similarity_sampled", 2)
-                if (
-                    not _usable_count(sampled)
-                    or sampled < 2
-                    or (out.get(field) is not None and not _usable_similarity(out.get(field)))
+                if not _usable_count(sampled) or (
+                    isinstance(sampled, int)
+                    and (
+                        sampled < 2
+                        or (out.get(field) is not None and not _usable_similarity(out.get(field)))
+                    )
                 ):
                     out[field] = None
-            elif out.get("similarity_sampled", 2) < 2:
-                out[field] = None
         return out
     if isinstance(data, list):
         return [_verdictless_averages(row) for row in data]
@@ -765,10 +769,25 @@ def _avg_per_item_row(result: dict, label: str = "Avg per snippet") -> tuple[str
     JSON/CSV output carries the raw figure unchanged, except
     a ``None`` average (no items processed, or an unusable reading)
     carries no figure at all rather than 0.0.
+    The same no-verdict refusal as :func:`_verdictless_averages`
+    applies here, where the text rows are built from the raw result:
+    an average derived from an unusable ``time_elapsed``, or over a
+    present work count of zero (the division guard's 0.0), carries no
+    figure -- shipping ``0.0000ms`` there passed a poisoned or
+    no-work run as the fastest verdict beside the JSON path's ``None``.
+    A missing count keeps the historical covered default, as there.
     """
     average = result["avg_time_per_snippet"]
     if average is None:
         return (label, "not measured (no items)")
+    if "time_elapsed" in result and not _usable_duration(result["time_elapsed"]):
+        return (label, "not measured (unusable reading)")
+    for _count_field in ("num_exported", "num_reindexed", "num_files"):
+        if _count_field in result:
+            _covered = result[_count_field]
+            if not _usable_count(_covered) or _covered == 0:
+                return (label, "not measured (no items)")
+            break
     # A finite average above ~1.8e305 s overflows the seconds-to-
     # milliseconds conversion to ``inf`` (``"infms"``), and a NaN/negative
     # average formats as a verdict-shaped token: both are unusable

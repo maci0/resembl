@@ -131,7 +131,11 @@ Contracts pinned here (all stated exact in the package docstrings and
   and ``cli._avg_per_item_row`` refuse a negative/NaN/``inf`` reading
   (and an average whose seconds-to-milliseconds conversion overflows)
   with no figure, where the JSON path nulls the same readings and a
-  genuine reading stays exact beside each refusal.
+  genuine reading stays exact beside each refusal.  The average row
+  also refuses an average derived from an unusable ``time_elapsed``
+  or a present zero/invalid work count, and
+  ``cli._verdictless_averages`` reapplies through nested payloads, so
+  the two paths cannot disagree on the same run.
 
 Run directly, the module prints one line per check and exits
 non-zero on the first failure; under pytest it is collected as
@@ -957,6 +961,31 @@ def test_text_duration_rows_never_render_non_finite_figures() -> None:
         "Avg per snippet",
         "0.0000ms",
     ), "a zero average is a real figure, not a refusal"
+    # An average derived from an unusable elapsed, or over a present
+    # zero/invalid work count, decides nothing here either: the JSON
+    # path nulls both, so shipping ``0.0000ms``/a figure in the table
+    # passed the same poisoned/no-work run the document refused.  A
+    # genuine elapsed+count pair stays exact beside each refusal, and
+    # a missing count keeps the historical covered default above.
+    for _bad_elapsed in (-1.0, float("nan"), float("inf")):
+        _label, _value = _avg_per_item_row(
+            {"time_elapsed": _bad_elapsed, "avg_time_per_snippet": 0.0, "num_reindexed": 5}
+        )
+        assert (
+            _value == "not measured (unusable reading)"
+        ), f"average from unusable elapsed {_bad_elapsed!r} must carry no figure, got {_value!r}"
+    for _bad_result in (
+        {"avg_time_per_snippet": 0.0, "num_exported": 0},
+        {"avg_time_per_snippet": 0.0, "num_files": "5"},
+        {"avg_time_per_snippet": 0.0, "num_reindexed": -1},
+    ):
+        _label, _value = _avg_per_item_row(_bad_result)
+        assert (
+            _value == "not measured (no items)"
+        ), f"average over unusable count {_bad_result!r} must carry no figure, got {_value!r}"
+    assert _avg_per_item_row(
+        {"time_elapsed": 0.3, "avg_time_per_snippet": 0.0025, "num_exported": 5}
+    ) == ("Avg per snippet", "2.5000ms"), "genuine elapsed+count average must stay exact"
 
 
 def test_backup_refuses_non_integer_keep_before_any_work() -> None:
@@ -1250,6 +1279,24 @@ def test_verdictless_figures_null_every_poisoned_shape() -> None:
         == 0.42
     )
     assert _field({"avg_jaccard_similarity": 0.42}, "avg_jaccard_similarity") == 0.42
+    # Nested payloads (a per-query row inside a batch document) get the
+    # same refusal one level down: pre-fix a poisoned ``time_elapsed``
+    # under ``results`` shipped beside the nulled top-level figures.
+    _nested = _verdictless_averages(
+        {"results": [{"time_elapsed": -1.0, "avg_time_per_snippet": 0.5, "num_files": 5}]}
+    )
+    assert isinstance(_nested, dict)
+    assert _nested["results"][0]["time_elapsed"] is None, "nested poisoned elapsed must null"
+    assert (
+        _nested["results"][0]["avg_time_per_snippet"] is None
+    ), "nested average from a poisoned elapsed must null"
+    _nested_ok = _verdictless_averages(
+        {"results": [{"time_elapsed": 0.3, "avg_time_per_snippet": 0.06, "num_files": 5}]}
+    )
+    assert isinstance(_nested_ok, dict)
+    assert (
+        _nested_ok["results"][0]["avg_time_per_snippet"] == 0.06
+    ), "genuine nested average must stay exact"
 
 
 def test_pinned_uptime_omitted_from_health_and_metrics() -> None:
