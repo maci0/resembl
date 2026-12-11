@@ -825,6 +825,18 @@ class TestDbVerifyBackup(FileDBTest):
             stale = db_verify_backup(self.session, old_path, max_age_days=7)
         self.assertFalse(stale["ok"], stale)
         self.assertIn("exceeds max_age_days", " ".join(stale["issues"]))
+        # Exactly at the bound passes, one second past it fails: the
+        # 9-day probe above cannot tell ``>`` from ``>=``, so a ``>=``
+        # regression would fail a backup aged precisely max_age_days
+        # (2024-06-08T12:00:00 is exactly 7 days after the 06-01 stamp).
+        for rewrite, want_ok in (
+            ("2024-06-08T12:00:00+00:00", True),
+            ("2024-06-08T12:00:01+00:00", False),
+        ):
+            with self.subTest(rewrite=rewrite):
+                with mock.patch.dict(os.environ, {"RESEMBL_NOW": rewrite}):
+                    at_bound = db_verify_backup(self.session, old_path, max_age_days=7)
+                self.assertEqual(at_bound["ok"], want_ok, at_bound)
 
         # Fresh backup at the later instant passes the same bound.  The
         # content is unchanged so db_backup would reuse the old file;

@@ -521,8 +521,24 @@ class TestTimestampNow(unittest.TestCase):
         """
         from resembl.clock import avg_time_per_item
 
+        # Exact values: 9/3 and 1/4 are exact in binary
+        # floating point, so ``==`` is the correct comparison here --
+        # an inexact quotient (1.0/3) would need ``assertAlmostEqual``,
+        # and these two pin the division itself, not an epsilon band.
         self.assertEqual(avg_time_per_item(9.0, 3), 3.0)
         self.assertEqual(avg_time_per_item(1, 4), 0.25)
+        # -0.0 seconds is a real reading (a clock that has not moved):
+        # ``-0.0 < 0`` is false, so it divides to -0.0. Pin the sign
+        # bit: ``assertEqual`` alone cannot tell -0.0 from 0.0, and a
+        # "-0.0" in JSON output is a distinct (wrong) shipped value.
+        import math
+
+        self.assertEqual(math.copysign(1.0, avg_time_per_item(-0.0, 5)), -1.0)
+        # Subnormal depth: the smallest positive double divided by 2
+        # rounds to zero (round-half-even at the subnormal floor) --
+        # pinned so a future switch to decimal division is a visible
+        # behavior change, not a silent drift in printed averages.
+        self.assertEqual(avg_time_per_item(5e-324, 2), 0.0)
         for elapsed, count in (
             (10.0, 0),
             (10.0, -2),
@@ -538,6 +554,9 @@ class TestTimestampNow(unittest.TestCase):
                 result = avg_time_per_item(elapsed, count)
                 self.assertEqual(result, 0.0)
                 self.assertIs(type(result), float)
+                # ``==`` cannot distinguish 0.0 from -0.0: pin the sign
+                # bit so a ``-0.0`` guard value cannot ship as "-0.0".
+                self.assertEqual(math.copysign(1.0, result), 1.0)
 
 
 # DB Merge tests

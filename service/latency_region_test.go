@@ -118,8 +118,14 @@ func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 	if clock.ticks() < 3 {
 		t.Fatalf("step clock advanced only %d ticks; drain advance never landed", clock.ticks())
 	}
-	if sum >= 10 {
-		t.Fatalf("recorded latency %vs includes post-return drain cleanup, want handler-return capture (<10s)", sum)
+	// Bound in the clock's own units, not a hand-inlined 10: the
+	// handler-return capture is started+step (one step), and one
+	// extra step from a drain-charged read makes exactly two steps.
+	// A literal 10 here silently stops testing the exclusion if the
+	// step size above ever changes (step 6s: a drain-charged record
+	// sums 12s and this literal still passes it).
+	if sum < float64(clock.step)/float64(time.Second) || sum >= 2*float64(clock.step)/float64(time.Second) {
+		t.Fatalf("recorded latency %vs includes post-return drain cleanup, want handler-return capture (>=%s, <%s)", sum, clock.step, 2*clock.step)
 	}
 	if n != 1 {
 		t.Fatalf("/healthz count %d, want 1", n)
@@ -191,8 +197,11 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 	m = newMetrics()
 	m.record("/v1/find", 200, math.MaxFloat64)
 	m.record("/v1/find", 200, math.MaxFloat64)
-	if got, _, _ := m.snapshot(key); math.IsInf(got, 0) || math.IsNaN(got) {
-		t.Fatalf("finite overflow sum = %v, want finite saturation", got)
+	// Saturation means exactly the ceiling: a finiteness-only check
+	// also passed a record that saturates to any smaller ceiling (or
+	// reset the sum to 0 on overflow) -- pin the value itself.
+	if got, _, _ := m.snapshot(key); got != math.MaxFloat64 {
+		t.Fatalf("finite overflow sum = %v, want saturation at %v", got, math.MaxFloat64)
 	}
 }
 

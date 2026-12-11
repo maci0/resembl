@@ -40,8 +40,11 @@ func TestEarlyAnswerDrainIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 2 MiB body: above the 1 MiB drain bound, below the 8 MiB cap, so only
-	// the drain bound decides how much is consumed.
-	payload := strings.Repeat("x", 2<<20)
+	// the drain bound decides how much is consumed. Named in bytes, not
+	// 2<<20 hand-inlined: a drain bound that regressed into the read-cap
+	// arithmetic (1 MiB + 1) would be invisible as a bare shift.
+	const drainBound = 1 << 20 // 1 MiB
+	payload := strings.Repeat("x", 2*drainBound)
 	var drained atomic.Int64
 	req := httptest.NewRequest("POST", "/nope", nil)
 	req.Body = &countingBody{r: strings.NewReader(payload), n: &drained}
@@ -50,11 +53,13 @@ func TestEarlyAnswerDrainIsBounded(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("status %d, want 404", w.Code)
 	}
-	if got := drained.Load(); got > 1<<20 {
-		t.Fatalf("cleanup drain consumed %d bytes, want <= %d (1 MiB)", got, 1<<20)
-	}
-	if drained.Load() == 0 {
-		t.Fatal("cleanup drain consumed nothing; small bodies should still be drained for reuse")
+	// Exactly the bound, not merely not above it, not merely nonzero:
+	// a range check (0, bound] passed both a drain that read one byte
+	// (1 MiB bound regressed toward a token read) and one that read
+	// bound-1 (off-by-one in the limit). Over a 2x-bound body the
+	// deferred drain must consume precisely the bound.
+	if got := drained.Load(); got != drainBound {
+		t.Fatalf("cleanup drain consumed %d bytes, want exactly %d (1 MiB)", got, drainBound)
 	}
 }
 
