@@ -27,7 +27,11 @@ absence of a crash:
 * two blobs that differ only in the ignored tail (``b * r < num_perm``)
   yield the same keys, exactly as the packed format documents;
 * a well-formed blob at the caller's own ``(threshold, num_perm)``
-  banding yields keys a second call reproduces byte-for-byte.
+  banding yields keys a second call reproduces byte-for-byte;
+* every accepted key equals an independent scalar slicing of the
+  packed lanes (re-packed big-endian per band), so a changed base,
+  step or byte order in the band slicer fails even though key shape
+  and length still hold — shape checks alone cannot see wrong lanes.
 
 Inputs are generated structure-aware: real packed fingerprints from the
 committed tokenizer (so the accepted path is reached), blobs whose
@@ -149,6 +153,19 @@ def _check_band_buckets(blob: bytes, fdp: atheris.FuzzedDataProvider) -> None:
         assert (
             len(key) == 8 * r_value
         ), f"key length {len(key)} disagrees with r {r_value}: a slice overran the blob"
+    # Exact lanes, not just shape: re-derive every key by unpacking the
+    # stored lanes and re-packing each band big-endian.  A slicer with a
+    # wrong base or step (or little-endian packing) still returns b
+    # lowercase hex keys of length 8*r and still passes the tail and
+    # fixed-point checks below, so only this comparison catches it.
+    lanes = struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm])
+    expected_keys = [
+        struct.pack(f">{r_value}I", *lanes[i * r_value : (i + 1) * r_value]).hex()
+        for i in range(b_value)
+    ]
+    assert (
+        keys == expected_keys
+    ), f"band keys disagree with scalar lane slicing: {keys!r} vs {expected_keys!r}"
     # Fixed point: the same blob and split yield the same keys.
     assert band_buckets(blob, num_perm, b_value, r_value) == keys, "banding is not a fixed point"
 
@@ -179,6 +196,13 @@ def _check_control() -> None:
     assert len(keys) == 4 and all(
         len(key) == 40 for key in keys
     ), f"control banding drifted: {keys!r}"
+    # The control must also pin exact lanes: a base/step fault keeps
+    # this shape check green on every run, including runs whose
+    # fuzzed split is refused before the per-call exact check.
+    control_lanes = struct.unpack(">128I", _CONTROL[8 : 8 + 4 * 128])
+    assert keys == [
+        struct.pack(">5I", *control_lanes[i * 5 : (i + 1) * 5]).hex() for i in range(4)
+    ], f"control band keys disagree with scalar lane slicing: {keys!r}"
 
 
 def test_one_input(data):

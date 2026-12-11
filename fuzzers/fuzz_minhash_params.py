@@ -28,7 +28,14 @@ of a crash:
   it cannot catch a lane fault in that fold);
 * a short input (fewer tokens than ``ngram_size``) is fingerprinted
   from its joined tokens, so it is never the empty digest — the
-  degenerate-fingerprint shape the config bounds exist to refuse.
+  degenerate-fingerprint shape the config bounds exist to refuse;
+* the weighted-shingle expansion ``minhash_from_tokens`` folds through
+  the batch lanes (``base`` for weight 1, ``base|0`` … ``base|w-1`` for
+  weight ``w > 1``) equals an independent scalar fold of that documented
+  expansion, so a fault that drops the weight, numbers from 1, or
+  repeats the same bytes (a no-op under a per-lane minimum) fails here
+  even though the batch and token paths agree with each other — both
+  sides reach the expansion, so their agreement cannot see it.
 
 Parameter values are drawn from an edge set (zero, negatives, the
 ``MAX_NUM_PERM`` bounds, floats, bools, numeric strings, huge ints)
@@ -208,6 +215,80 @@ def test_one_input(data):
     assert (
         lane_batch.digest() == lane_scalar.digest()
     ).all(), "update_batch lanes disagree with repeated scalar update"
+
+    # Weighted expansion must keep the scalar bits too: re-derive the
+    # documented pseudo-elements from the token shingles and fold them
+    # with scalar ``update``, one at a time, then compare every lane.
+    # The token path above folds the production expansion through
+    # ``update_batch``, so a dropped weight, ``k+1`` numbering, or
+    # repeated same bytes would change the stored fingerprint while
+    # passing every comparison whose both sides expand the same way.
+    # Guarded on a weighted shingle actually existing, so the check
+    # cannot pass vacuously over an all-weight-1 stream; the fixed
+    # control below guarantees the weighted branch is exercised even
+    # when the fuzzed text carries none.
+    from resembl.scoring import _shingle_weight_tokens
+
+    def _scalar_expansion_fold(
+        expansion_tokens: list[str], expansion_ngram: int, expansion_num_perm: int
+    ) -> list[int]:
+        """Fold the documented expansion of *expansion_tokens* scalar-wise."""
+        reference = MinHash(num_perm=expansion_num_perm, seed=1)
+        if len(expansion_tokens) < expansion_ngram:
+            reference.update(" ".join(expansion_tokens).encode("utf8", errors="surrogatepass"))
+            return reference.digest().tolist()
+        shingles = {
+            tuple(expansion_tokens[i : i + expansion_ngram])
+            for i in range(len(expansion_tokens) - expansion_ngram + 1)
+        }
+        for shingle in shingles:
+            base = " ".join(shingle).encode("utf8", errors="surrogatepass")
+            weight = _shingle_weight_tokens(shingle)
+            if weight <= 1:
+                reference.update(base)
+            else:
+                for k in range(weight):
+                    reference.update(base + b"|" + str(k).encode("utf8"))
+        return reference.digest().tolist()
+
+    if len(tokens) >= ngram_size:
+        weighted = [
+            shingle
+            for shingle in {
+                tuple(tokens[i : i + ngram_size]) for i in range(len(tokens) - ngram_size + 1)
+            }
+            if _shingle_weight_tokens(shingle) > 1
+        ]
+        if weighted:
+            assert minhash_from_tokens(tokens, ngram_size, num_perm).digest().tolist() == (
+                _scalar_expansion_fold(tokens, ngram_size, num_perm)
+            ), "weighted shingle expansion disagrees with the scalar expansion fold"
+
+    # Fixed weighted control, every accepted run: CPUID is a rare
+    # instruction (weight 3), so the ``base|k`` branch must run, at
+    # every accepted ``ngram_size`` (1..upper edge values).  A short
+    # control would fall into the joined-tokens fallback at
+    # ``ngram_size`` > len(tokens) and never expand, so the control
+    # repeats the weighted sequence just past ``ngram_size`` — capped:
+    # ``ngram_size`` itself is only bounded by the accepted-path guard
+    # above (``num_perm`` up to ``MAX_NUM_PERM`` leaves ``ngram_size``
+    # free to draw the 1<<20 edge), and repeating by an uncapped draw
+    # OOMs the fuzzer (measured: the ``3fdf2101`` corpus unit).  The
+    # cap keeps at least one full shingle whenever the draw is
+    # buildable-sized; beyond it the fallback fold still compares
+    # equal, and the weighted branch is covered by the fuzzed-text
+    # check above.  ``code_tokenize`` upper-cases mnemonics under
+    # both normalization branches, so CPUID weights 3 either way.
+    control_width = min(ngram_size, 32)
+    control_tokens = code_tokenize("cpuid\nmov eax, ebx\nret", normalize) * (control_width + 1)
+    if len(control_tokens) >= ngram_size:
+        assert any(
+            _shingle_weight_tokens(tuple(control_tokens[i : i + ngram_size])) > 1
+            for i in range(len(control_tokens) - ngram_size + 1)
+        ), "weighted-expansion control carries no weighted shingle"
+    assert minhash_from_tokens(control_tokens, ngram_size, num_perm).digest().tolist() == (
+        _scalar_expansion_fold(control_tokens, ngram_size, num_perm)
+    ), "weighted shingle expansion disagrees with the scalar expansion fold (control)"
 
 
 def main():
