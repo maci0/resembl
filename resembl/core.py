@@ -1268,8 +1268,9 @@ def _snippet_add_locked(
         if existing is None:
             raise
         if name:
-            merged = _merge_names(existing.name_list, [name])
-            if len(merged) > len(existing.name_list):
+            existing_names = existing.name_list
+            merged = _merge_names(existing_names, [name])
+            if len(merged) > len(existing_names):
                 existing.names = json.dumps(merged)
                 session.add(existing)
                 session.commit()
@@ -1692,7 +1693,8 @@ def _snippet_delete_locked(session: Session, checksum: str, quiet: bool = False)
 
 def _snippet_primary_name(snippet: Snippet) -> str:
     """Return a snippet's first alias, or a checksum-derived placeholder."""
-    return snippet.name_list[0] if snippet.name_list else f"snippet_{snippet.checksum[:16]}"
+    names = snippet.name_list
+    return names[0] if names else f"snippet_{snippet.checksum[:16]}"
 
 
 #: Characters still needing a ``\\xNN`` escape once ``\\``, ``"``, ``\\r``,
@@ -2062,19 +2064,30 @@ def snippet_compare(
             )
 
     m1 = _minhash_or_recomputed(snippet1)
-    m2 = _minhash_or_recomputed(snippet2)
+    # Same checksum is the same stored row/code: lexing, fuzz.ratio and
+    # CFG extraction are pure functions of ``code``, so repeating them
+    # for the second operand only redoes identical work (and fuzz.ratio
+    # on identical strings is definitionally 100).  Distinct checksums
+    # with identical code (possible only via legacy rows) still take
+    # the full path below.
+    same_row = checksum1 == checksum2
+    if same_row:
+        m2 = m1
+        levenshtein_score = 100.0
+    else:
+        m2 = _minhash_or_recomputed(snippet2)
+        levenshtein_score = fuzz.ratio(snippet1.code, snippet2.code)
     jaccard_similarity = m1.jaccard(m2)
 
-    levenshtein_score = fuzz.ratio(snippet1.code, snippet2.code)
     hybrid = score_hybrid(jaccard_similarity, levenshtein_score, jaccard_weight)
 
     tokens1 = set(code_tokenize(snippet1.code, normalize=True))
-    tokens2 = set(code_tokenize(snippet2.code, normalize=True))
+    tokens2 = tokens1 if same_row else set(code_tokenize(snippet2.code, normalize=True))
     shared_tokens = len(tokens1.intersection(tokens2))
 
     # CFG structural comparison
     cfg1 = cfg_extract(snippet1.code)
-    cfg2 = cfg_extract(snippet2.code)
+    cfg2 = cfg1 if same_row else cfg_extract(snippet2.code)
     cfg_sim = cfg_similarity(cfg1, cfg2)
 
     return {
