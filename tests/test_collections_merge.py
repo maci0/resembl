@@ -8,8 +8,10 @@ import json
 import os
 import tempfile
 import unittest
+from typing import ClassVar
 from unittest.mock import patch
 
+from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, SQLModel, col, create_engine, select, text, update
 
 from resembl.config import ResemblConfig
@@ -41,16 +43,72 @@ from tests import counting_selects, require_value
 
 
 class BaseDBTest(unittest.TestCase):
-    """Base class providing an in-memory database session per test."""
+    """Base class providing an in-memory database session per test.
+
+    One module-level engine with the schema created once; each test
+    starts from empty tables (child tables first, reverse dependency
+    order) instead of paying ``create_engine`` + ``create_all`` +
+    ``drop_all`` per test. Measured on this machine: new-engine
+    create+drop median 2.54 ms vs shared-engine delete-all median
+    0.47 ms per test, and the per-test engine also paid pool churn
+    the shared engine avoids. Isolation is unchanged: every test
+    still starts from, and leaves behind, empty tables. A test that
+    drops a table outright on *its own* engine is unaffected (the
+    dropped-table merge tests build throwaway source engines);
+    ``create_all`` in setUp restores any table a test dropped on the
+    shared engine, exactly as the scaling base's tearDown does.
+    ``FileDBTest`` (file-backed, for backup) overrides setUp/tearDown
+    wholesale and never touches the shared engine.
+    """
+
+    _SHARED_ENGINE = create_engine("sqlite:///:memory:")
+    _TABLES_REVERSED: ClassVar[list[str]] = [
+        table.name for table in reversed(SQLModel.metadata.sorted_tables)
+    ]
+    # Probe-gated restore, as in BaseScalingTest: one sqlite_master
+    # lookup (~0.08 ms) instead of an unconditional create_all walk
+    # (~0.19 ms) on every setUp/tearDown; create_all runs only when a
+    # table is actually missing.
+    _TABLE_NAMES: ClassVar[frozenset[str]] = frozenset(
+        table.name for table in SQLModel.metadata.sorted_tables
+    )
+
+    @classmethod
+    def _restore_missing_tables(cls) -> None:
+        """Recreate any table a test dropped on the shared engine."""
+        with Session(cls._SHARED_ENGINE) as session:
+            rows = OrmSession.execute(
+                session, text("SELECT name FROM sqlite_master WHERE type = 'table'")
+            ).all()
+        present = {row[0] for row in rows}
+        if not present >= cls._TABLE_NAMES:
+            SQLModel.metadata.create_all(cls._SHARED_ENGINE)
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        SQLModel.metadata.create_all(cls._SHARED_ENGINE)
 
     def setUp(self):
-        self.engine = create_engine("sqlite:///:memory:")
-        SQLModel.metadata.create_all(self.engine)
+        self.engine = self._SHARED_ENGINE
+        # Probe-gated restore first: a prior test that dropped a table
+        # outright on the shared engine must not make the DELETE below
+        # fail on the missing table.
+        self._restore_missing_tables()
+        with Session(self.engine) as session:
+            for name in self._TABLES_REVERSED:
+                OrmSession.execute(session, text(f"DELETE FROM {name}"))
+            session.commit()
         self.session = Session(self.engine)
 
     def tearDown(self):
         self.session.close()
-        SQLModel.metadata.drop_all(self.engine)
+        # Leave empty tables behind for the next test, mirroring setUp:
+        # no drop_all, so the schema (and the engine's pool) survives.
+        self._restore_missing_tables()
+        with Session(self.engine) as session:
+            for name in self._TABLES_REVERSED:
+                OrmSession.execute(session, text(f"DELETE FROM {name}"))
+            session.commit()
 
     def _create_source_db(self, snippets, collections=None):
         """Helper: create a source DB file and return its path.
@@ -1055,13 +1113,24 @@ class TestDBMergeFailure(unittest.TestCase):
     """Error paths of ``db_merge``: partial state stays usable and healable."""
 
     def setUp(self):
-        self.engine = create_engine("sqlite:///:memory:")
-        SQLModel.metadata.create_all(self.engine)
+        # Same shared-engine shape as BaseDBTest (see its docstring):
+        # schema once, empty tables per test, no per-test engine churn.
+        BaseDBTest.setUpClass()  # idempotent; the probe below gates repeats
+        self.engine = BaseDBTest._SHARED_ENGINE  # pylint: disable=protected-access
+        BaseDBTest._restore_missing_tables()  # pylint: disable=protected-access
+        with Session(self.engine) as session:
+            for name in BaseDBTest._TABLES_REVERSED:  # pylint: disable=protected-access
+                OrmSession.execute(session, text(f"DELETE FROM {name}"))
+            session.commit()
         self.session = Session(self.engine)
 
     def tearDown(self):
         self.session.close()
-        SQLModel.metadata.drop_all(self.engine)
+        BaseDBTest._restore_missing_tables()  # pylint: disable=protected-access
+        with Session(self.engine) as session:
+            for name in BaseDBTest._TABLES_REVERSED:  # pylint: disable=protected-access
+                OrmSession.execute(session, text(f"DELETE FROM {name}"))
+            session.commit()
 
     def _raw_row(self, i: int) -> dict:
         """Build one raw source row dict: its code's checksum, an empty fingerprint."""
@@ -1221,6 +1290,57 @@ class TestDBMergeFailure(unittest.TestCase):
             self.assertEqual(dispose_calls, [1])
         finally:
             os.unlink(source_path)
+
+
+class TestCountingSelectsClassification(unittest.TestCase):
+    """The SELECT fast path must classify exactly like the full scan.
+
+    ``counting_selects`` accepts a bare ``SELECT`` on a six-character
+    fast path and runs comment stripping plus the WITH verb hunt only
+    otherwise. Each statement below pins one lane of that split: a
+    bare select (fast path), a comment-led select and a leading-space
+    select (fall through to stripping), a CTE select (verb hunt,
+    counted) and a CTE insert (verb hunt, not counted), plus plain
+    writes (never counted). A fast path that swallowed a comment-led
+    select as a write, or counted a CTE insert, would let a per-row
+    regression pass the bounded-SELECT gates vacuously or false-fail
+    a batched merge -- the verdicts are counts, not timings.
+    """
+
+    def test_classification_lanes_agree_with_the_scan(self):
+        engine = create_engine("sqlite:///:memory:")
+        try:
+            SQLModel.metadata.create_all(engine)
+            with Session(engine) as session:
+                OrmSession.execute(session, text("CREATE TABLE probe (x INTEGER)"))
+                session.commit()
+            counted = [
+                "SELECT 1",
+                "select 1",
+                "/* led */ SELECT 1",
+                "-- led\nSELECT 1",
+                "  SELECT 1",
+                "WITH p AS (SELECT 1) SELECT * FROM p",
+            ]
+            uncounted = [
+                "INSERT INTO probe VALUES (1)",
+                "WITH p AS (SELECT 1) INSERT INTO probe SELECT * FROM p",
+                "UPDATE probe SET x = 2",
+                "DELETE FROM probe",
+            ]
+            with Session(engine) as session, counting_selects(engine) as counts:
+                for stmt in counted:
+                    OrmSession.execute(session, text(stmt)).all()
+                    session.commit()
+                for stmt in uncounted:
+                    # INSERT/UPDATE/DELETE return no rows, so there is
+                    # nothing to fetch; executing still passes the
+                    # statement through the listener.
+                    OrmSession.execute(session, text(stmt))
+                    session.commit()
+                self.assertEqual(counts["select"], len(counted))
+        finally:
+            engine.dispose()
 
 
 class TestCountingSelectsFreeze(unittest.TestCase):

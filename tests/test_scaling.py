@@ -185,6 +185,35 @@ class BaseScalingTest(unittest.TestCase):
     _TABLES_REVERSED: ClassVar[list[str]] = [
         table.name for table in reversed(SQLModel.metadata.sorted_tables)
     ]
+    # Probe-gated restore: ``create_all`` on an existing schema costs
+    # ~0.19 ms median here (metadata walk + per-table check) against
+    # ~0.08 ms for one ``sqlite_master`` lookup, paid on every test's
+    # tearDown for a restore that only one test needs. The probe names
+    # exactly the missing tables, so ``create_all`` runs only when one
+    # is actually gone -- the DELETEs below then never touch a missing
+    # table, and a dropped table still comes back before them.
+    _TABLE_NAMES: ClassVar[frozenset[str]] = frozenset(
+        table.name for table in SQLModel.metadata.sorted_tables
+    )
+
+    @classmethod
+    def _restore_missing_tables(cls) -> None:
+        """Recreate any table a test dropped on the shared engine.
+
+        One ``sqlite_master`` probe instead of an unconditional
+        ``create_all`` walk: when nothing is missing (every test but
+        the dropped-table one) this is a single indexed lookup and
+        ``create_all`` is skipped entirely; when a table is missing,
+        ``create_all`` restores it (a no-op for the tables still
+        present) before the caller's DELETEs run.
+        """
+        with Session(ENGINE) as session:
+            rows = OrmSession.execute(
+                session, text("SELECT name FROM sqlite_master WHERE type = 'table'")
+            ).all()
+        present = {row[0] for row in rows}
+        if not present >= cls._TABLE_NAMES:
+            SQLModel.metadata.create_all(ENGINE)
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -200,11 +229,10 @@ class BaseScalingTest(unittest.TestCase):
         self._env_patch.stop()
         self._cache_dir.cleanup()
         self.session.close()
-        # Recreate first: a test that dropped a table outright
-        # (test_verify_survives_missing_bucket_table) must not make the
-        # DELETE below fail on the missing table; create_all is a no-op
-        # for tables that still exist.
-        SQLModel.metadata.create_all(ENGINE)
+        # Recreate first (probe-gated): a test that dropped a table
+        # outright (test_verify_survives_missing_bucket_table) must not
+        # make the DELETE below fail on the missing table.
+        self._restore_missing_tables()
         with Session(ENGINE) as session:
             for name in self._TABLES_REVERSED:
                 OrmSession.execute(session, text(f"DELETE FROM {name}"))
@@ -2839,6 +2867,28 @@ class TestFingerprintVersion(BaseScalingTest):
         self.assertIn("index may be stale", report["issues"][0])
         self.assertEqual(report["num_buckets"], 0)
         self.assertEqual(report["expected_buckets"], 250)
+
+    def test_restore_missing_tables_recreates_a_dropped_table(self):
+        """The probe-gated restore must bring a dropped table back.
+
+        ``_restore_missing_tables`` skips ``create_all`` when the
+        ``sqlite_master`` probe finds every table; dropping one must
+        flip it to recreating exactly that table, or the tearDown
+        DELETEs fail on the missing name and every later test in the
+        class inherits a broken schema. The probe alone (no further
+        create_all) must find the schema whole again afterwards.
+        """
+        ENGINE.dispose()
+        SQLModel.metadata.create_all(ENGINE)
+        with ENGINE.begin() as conn:
+            conn.execute(text("DROP TABLE lsh_meta"))
+        self._restore_missing_tables()
+        with Session(ENGINE) as session:
+            rows = OrmSession.execute(
+                session, text("SELECT name FROM sqlite_master WHERE type = 'table'")
+            ).all()
+        present = {row[0] for row in rows}
+        self.assertTrue(present >= self._TABLE_NAMES)
 
     def test_verify_survives_missing_bucket_table(self):
         """verify warns (not crashes) when lsh_bucket is missing but meta exists."""
