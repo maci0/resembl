@@ -285,7 +285,9 @@ class TestSchemaPortability(unittest.TestCase):
 
             from resembl.models import SnippetVersion
 
-            index = next(iter(inspect(SnippetVersion).local_table.indexes))
+            indexes = inspect(SnippetVersion).local_table.indexes
+            self.assertEqual(len(indexes), 1, "SnippetVersion indexes changed")
+            index = next(iter(indexes))
             text = str(CreateIndex(index).compile(dialect=dialects[dialect]))
             type(self)._INDEX_TEXT_CACHE[dialect] = text
             return text
