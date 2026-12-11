@@ -1621,6 +1621,132 @@ def test_snippet_list_clamps_window_bounds_to_sql_int_range() -> None:
         assert len(snippet_list(session, 1)) == 0, "genuine offset must stay exact"
 
 
+def test_fetch_bounds_refuse_non_integers_and_clamp_huge_ints() -> None:
+    """Model fetches and name search/stream refuses non-integer bounds.
+
+    Pre-fix a float ``limit``/``batch_size`` reached SQL ``LIMIT`` to
+    truncate (``2.5`` read as 2), a ``nan`` limit errored in the DBAPI
+    bind, ``inf``/``10**400`` raised ``OverflowError`` from the bind,
+    ``True`` read as a 0/1 cap, and a string bound raised ``TypeError``
+    from the ``<= 0`` guard — while ``snippet_list`` already refused
+    the same shapes by name beside them.  ``snippet_search_by_name``
+    was worse: ``nan`` answered ``[]`` (``len(...) < nan`` is always
+    false, reading as no match) and ``inf`` removed the bound
+    entirely.  Genuine bounds beside the refusals prove the guards
+    kept the real windows exact, and a huge genuine int clamps (names
+    everything) instead of overflowing.
+    """
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from resembl.core import (
+        snippet_add,
+        snippet_names_stream,
+        snippet_search_by_name,
+        snippet_version_list,
+    )
+    from resembl.models import Snippet, SnippetVersion
+
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        snippet_add(session, "bound_guard", "mov eax, 1\nret")
+        session.commit()
+        from typing import cast
+
+        def get_all(bound: object) -> object:
+            return Snippet.get_all(session, limit=cast("int", bound))
+
+        def by_collection(bound: object) -> object:
+            return Snippet.get_by_collection(session, "c", limit=cast("int", bound))
+
+        def versions(bound: object) -> object:
+            return SnippetVersion.get_by_checksum(session, "x", limit=cast("int", bound))
+
+        def version_list(bound: object) -> object:
+            return snippet_version_list(session, "x", limit=cast("int", bound))
+
+        def search(bound: object) -> object:
+            return snippet_search_by_name(session, "bound", limit=cast("int", bound))
+
+        def iter_batches(bound: object) -> object:
+            return list(Snippet.iter_batches(session, batch_size=cast("int", bound)))
+
+        def stream_all(bound: object) -> object:
+            return list(Snippet.stream_all(session, batch_size=cast("int", bound)))
+
+        def names_stream(bound: object) -> object:
+            return list(snippet_names_stream(session, batch_size=cast("int", bound)))
+
+        bound_cases: tuple[tuple[str, Callable[[object], object]], ...] = (
+            ("Snippet.get_all", get_all),
+            ("Snippet.get_by_collection", by_collection),
+            ("SnippetVersion.get_by_checksum", versions),
+            ("snippet_version_list", version_list),
+            ("snippet_search_by_name", search),
+            ("Snippet.iter_batches", iter_batches),
+            ("Snippet.stream_all", stream_all),
+            ("snippet_names_stream", names_stream),
+        )
+        for bad in (2.5, float("nan"), float("inf"), True, "5"):
+            for label, call in bound_cases:
+                try:
+                    call(bad)
+                except ValueError:
+                    continue
+                raise AssertionError(f"{label} bound={bad!r} must raise ValueError")
+        huge = 10**400
+        assert len(Snippet.get_all(session, limit=huge)) == 1, "huge limit must list every row"
+        assert (
+            len(snippet_search_by_name(session, "bound", limit=huge)) == 1
+        ), "huge search limit must find the row"
+        assert [len(batch) for batch in Snippet.iter_batches(session, batch_size=huge)] == [
+            1
+        ], "huge batch_size must stream the row in one batch"
+        assert (
+            len(snippet_search_by_name(session, "bound", limit=1)) == 1
+        ), "genuine limit=1 must stay exact"
+        assert [len(batch) for batch in snippet_names_stream(session, batch_size=1)] == [
+            1
+        ], "genuine batch_size=1 must stay exact"
+
+
+def test_score_color_refuses_non_numbers_and_find_threshold_exits() -> None:
+    """``score_color`` refuses non-numbers; the find threshold exits cleanly.
+
+    Pre-fix a string score raised ``TypeError`` from the tier
+    comparisons (and ``True`` read as score 1), and a non-numeric
+    threshold value raised ``TypeError`` from the chained comparison
+    instead of the clean usage exit every sibling field takes.
+    Numeric out-of-range scores keep their documented clamp to the
+    nearest tier (``nan``/``-inf`` near miss, ``inf`` strong), which
+    the theme suite pins; genuine tiers and a genuine threshold
+    beside the refusals prove the guards stayed narrow.
+    """
+    import typer
+
+    from resembl.cli import _validate_find_params
+    from resembl.theme import score_color
+
+    for bad_score in (True, "80", None, [80.0]):
+        try:
+            score_color(bad_score)  # ty: ignore[invalid-argument-type]
+        except ValueError:
+            continue
+        raise AssertionError(f"score={bad_score!r} must be refused with ValueError")
+    assert score_color(float("nan")) == "red", "nan must clamp to the near-miss tier"
+    assert score_color(float("inf")) == "green", "inf must clamp to the strong tier"
+    assert score_color(80.0) == "green", "strong tier must stay exact"
+    assert score_color(50.0) == "yellow", "weak tier must stay exact"
+    assert score_color(0.0) == "red", "near-miss tier must stay exact"
+    for bad_threshold in ("0.5", None, [0.5], True):
+        try:
+            _validate_find_params(bad_threshold, 128, 3, 5)  # ty: ignore[invalid-argument-type]
+        except typer.Exit:
+            continue
+        raise AssertionError(f"threshold={bad_threshold!r} must exit as a usage error")
+    _validate_find_params(0.5, 128, 3, 5)
+
+
 def test_update_batch_multipass_matches_scalar_update_bits() -> None:
     """Multipass ``update_batch`` equals repeated scalar ``update``.
 
@@ -2816,6 +2942,8 @@ _CHECKS = (
     test_backup_refuses_non_integer_keep_before_any_work,
     test_add_batch_refuses_unusable_batch_size_and_inserts_genuine_rows,
     test_snippet_list_clamps_window_bounds_to_sql_int_range,
+    test_fetch_bounds_refuse_non_integers_and_clamp_huge_ints,
+    test_score_color_refuses_non_numbers_and_find_threshold_exits,
     test_verdictless_figures_null_every_poisoned_shape,
     test_pinned_uptime_omitted_from_health_and_metrics,
     test_unusable_uptime_and_pinned_text_rows_decide_nothing,

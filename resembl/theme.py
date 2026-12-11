@@ -83,7 +83,18 @@ RICH_STYLES.update(
 
 
 def score_color(score: float) -> str:
-    """Return the status color for a 0-100 hybrid *score*."""
+    """Return the status color for a 0-100 hybrid *score*.
+
+    Production callers feed ``score_hybrid`` output, validated to
+    [0, 100], and a numeric score outside that range clamps to the
+    nearest tier (``nan`` fails both comparisons and reads as the
+    near-miss tier; ``inf`` as strong).  A non-numeric score is refused
+    with ``ValueError`` instead of the ``TypeError`` the tier
+    comparisons would raise: a bool is an int subclass (``True`` would
+    read as 1), so it is refused here too.
+    """
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        raise ValueError(f"score must be a number, got {score!r}")
     if score >= SCORE_STRONG:
         return "green"
     if score >= SCORE_WEAK:

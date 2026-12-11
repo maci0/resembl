@@ -72,6 +72,8 @@ from .models import (
     LSHBucket,
     Snippet,
     SnippetVersion,
+    _usable_batch_size,  # private: same SQL-bound refusal as the model fetches
+    _usable_limit,
     name_list_parse,
     name_normalize,
 )
@@ -2600,8 +2602,7 @@ def _names_stream(
     :func:`snippet_collection_names_stream`; only the two rendered columns
     are read so the ``code`` column never enters memory.
     """
-    if batch_size < 1:
-        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+    batch_size = _usable_batch_size(batch_size)
     last: str | None = None
     while True:
         stmt = select(Snippet.checksum, Snippet.names).order_by(Snippet.checksum).limit(batch_size)
@@ -2678,6 +2679,12 @@ def snippet_search_by_name(session: Session, pattern: str, limit: int = 50) -> l
     so a broad pattern does not drag every match's code through the
     ORM before verification.
     """
+    # Same refusal as ``snippet_list``'s bounds: a float/bool/NaN limit
+    # would otherwise read as a truncated page, a 0/1 cap, or no scan at
+    # all (``len(checksums) < nan`` is always false, so an unlimited
+    # caller bug answered as "no matches").
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ValueError(f"limit must be an integer, got {limit!r}")
     if limit <= 0:
         # ``checksums[:-1]`` would silently drop only the last match, so a
         # non-positive limit must bound the result to zero rows.
@@ -4354,12 +4361,15 @@ def snippet_version_list(
         .order_by(col(SnippetVersion.created_at).desc(), col(SnippetVersion.id).desc())
     )
     if limit is not None:
-        if limit <= 0:
+        # ``_usable_limit`` refuses a non-integer bound here with the
+        # bound named (instead of a driver error at bind time) and
+        # clamps a genuine int to the signed 64-bit bind range, as
+        # ``snippet_list`` does: above it the DBAPI bind overflows
+        # instead of capping the fetch at every row that exists.
+        usable_limit = _usable_limit(limit)
+        if usable_limit is None or usable_limit <= 0:
             return []
-        # Same bind clamp as ``snippet_list``: a limit above the signed
-        # 64-bit range overflows the DBAPI bind instead of capping the
-        # fetch at every row that exists.
-        stmt = stmt.limit(limit if not isinstance(limit, int) else min(limit, _SQL_INT_MAX))
+        stmt = stmt.limit(usable_limit)
     rows = session.exec(stmt).yield_per(1000)
     return [
         {"id": vid, "snippet_checksum": s_checksum, "created_at": created_at}

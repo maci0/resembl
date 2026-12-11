@@ -38,7 +38,6 @@ from .scoring import (  # noqa: F401
 if TYPE_CHECKING:
     from .minhash import MinHash
 
-
 # Re-exported for external backward compatibility only; in-tree code
 # imports these from ``resembl.clock`` directly, so ``models`` is not the
 # clock owner and ``config``/``cache``/``core`` no longer pull the ORM
@@ -53,6 +52,44 @@ from .clock import (  # noqa: F401
     timestamp_normalize,
     timestamp_now,
 )
+
+#: Largest integer every supported backend binds as a LIMIT/OFFSET without
+#: the driver refusing it (SQLite INTEGER is signed 64-bit; the other
+#: dialects accept at least as much).  A larger Python int would reach
+#: SQL only to error there, so :func:`_usable_limit` clamps to this.
+_SQL_INT64_MAX = 2**63 - 1
+
+
+def _usable_limit(limit: int | None) -> int | None:
+    """Return *limit* clamped for SQL, or raise for a non-integer bound.
+
+    A float limit reaches SQL ``LIMIT`` only to error there (or truncate
+    on a backend that casts), a bool silently reads as a 0/1 cap, and a
+    ``NaN``/infinite bound makes the ``<= 0`` guard meaningless rather
+    than empty — so, like ``snippet_list``'s window bounds, anything that
+    is not an ``int`` is refused here with the bound named.  A genuine
+    integer past the widest backend int is clamped, not refused: it
+    names "everything", which is what an over-large LIMIT asked for.
+    """
+    if limit is None:
+        return None
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ValueError(f"limit must be an integer, got {limit!r}")
+    return min(limit, _SQL_INT64_MAX)
+
+
+def _usable_batch_size(batch_size: int) -> int:
+    """Return *batch_size* clamped for SQL, or raise for an unusable size.
+
+    Same refusal as :func:`_usable_limit`, plus the existing ``>= 1``
+    rule: a fractional or non-numeric size would otherwise reach
+    ``LIMIT``/``yield_per`` to error or truncate there.
+    """
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int):
+        raise ValueError(f"batch_size must be an integer, got {batch_size!r}")
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+    return min(batch_size, _SQL_INT64_MAX)
 
 
 def name_normalize(name: str) -> str:
@@ -239,6 +276,7 @@ class Collection(SQLModel, table=True):
 
         *limit* caps the fetch symmetrically with :meth:`Snippet.get_all`.
         """
+        limit = _usable_limit(limit)
         if limit is not None and limit <= 0:
             return []
         stmt = select(cls).order_by(cls.name)
@@ -349,6 +387,7 @@ class SnippetVersion(SQLModel, table=True):
         an unbounded version list into memory; ``None`` (the default) keeps
         the historical unbounded behavior for callers that need every row.
         """
+        limit = _usable_limit(limit)
         if limit is not None and limit <= 0:
             return []
         stmt = (
@@ -530,6 +569,7 @@ class Snippet(SQLModel, table=True):
         (the default) keeps the historical unbounded behavior.  Prefer
         :meth:`stream_all` / :meth:`iter_batches` for full scans.
         """
+        limit = _usable_limit(limit)
         if limit is not None and limit <= 0:
             return []
         stmt = select(cls).order_by(cls.checksum)
@@ -545,14 +585,12 @@ class Snippet(SQLModel, table=True):
         key index, so a streamed scan stays a merge over the b-tree rather
         than a sort of the whole table.
         """
-        if batch_size < 1:
-            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+        batch_size = _usable_batch_size(batch_size)
         yield from session.exec(select(cls).order_by(cls.checksum)).yield_per(batch_size)
 
     @staticmethod
     def _keyset_batches(session: Session, batch_size: int, columns: tuple) -> Iterator[list]:
-        if batch_size < 1:
-            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+        batch_size = _usable_batch_size(batch_size)
         # When the full entity is projected, ``exec`` returns ORM objects
         # (no subscript); a column projection returns ``Row`` tuples.
         # The keyset cursor is always the first column, so index 0 holds
@@ -615,6 +653,7 @@ class Snippet(SQLModel, table=True):
         behavior.  Prefer the streamed ``snippet_collection_names_stream``
         for rendering names without loading the ``code`` column.
         """
+        limit = _usable_limit(limit)
         if limit is not None and limit <= 0:
             return []
         stmt = (

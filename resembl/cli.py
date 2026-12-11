@@ -1477,7 +1477,17 @@ def _validate_find_params(
     silently produces degenerate fingerprints (every shingle is empty), so
     every snippet would match every other one.
     """
-    if not 0.0 <= threshold < 0.99:
+    # A non-numeric threshold (a programmatic caller handing over a
+    # string or ``None``) must take the same clean usage exit as an
+    # out-of-range one, not a ``TypeError`` traceback from the chained
+    # comparison: the integer fields below already refuse their
+    # non-integers this way.  A bool is an int subclass (``True`` reads
+    # as 1.0, past the exclusive cap) and is refused here too.
+    if (
+        isinstance(threshold, bool)
+        or not isinstance(threshold, (int, float))
+        or not 0.0 <= threshold < 0.99
+    ):
         _fail("--threshold must be between 0.0 and 0.99 (exclusive).", code=USAGE_ERROR)
     # Integer fields must be integers, not merely in-range numbers: a
     # fractional count passes every range comparison (``2 <= 128.9``)
