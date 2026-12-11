@@ -838,11 +838,20 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dispatched, completed := false, false
+	// slotUncertain is captured at engine return, not re-decided from
+	// ctx.Err() when the defers unwind: cancellation landing between a
+	// definite engine answer and the error write must not quarantine a
+	// slot whose compute is known to have stopped, or every such
+	// disconnect permanently leaks one concurrency slot (with capacity
+	// 1, the service then 429s forever). Only an engine call that
+	// returned while the context was already cancelled is uncertain:
+	// its work may still be running downstream.
+	slotUncertain := false
 	select {
 	case s.slots <- struct{}{}:
 		defer func() {
 			// A completed response proves compute stopped even after cancellation.
-			if completed || !dispatched || ctx.Err() == nil {
+			if completed || !dispatched || !slotUncertain {
 				<-s.slots
 			}
 		}()
@@ -944,8 +953,17 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result, err = batch.FindBatch(ctx, raw)
 	}
 	if err != nil {
+		// Capture the quarantine verdict now, while the engine outcome
+		// is in hand; the slot defer below must not re-read ctx.Err()
+		// after the error write, where a racing disconnect would flip
+		// a definite answer into a permanent leak.
+		slotUncertain = ctx.Err() != nil
 		var engErr *EngineError
 		if errors.As(err, &engErr) {
+			// A definite engine answer (any status) releases the slot:
+			// compute stopped, whatever the context now reads. The
+			// custody claim is governed separately by completed.
+			slotUncertain = false
 			// Definite refusals: the warm engine answers 400 and 413 only for
 			// validation failures, and 409 only for /find-pinned's index
 			// identity mismatch, before any query runs.

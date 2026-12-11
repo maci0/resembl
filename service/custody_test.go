@@ -47,6 +47,67 @@ func TestCustodySurvivesRestartAfterUnknownOutcome(t *testing.T) {
 		t.Fatalf("unknown execution lost after restart: %v", err)
 	}
 }
+
+// cancelThenFailEngine cancels the request context and then fails, the
+// interleaving a client disconnect racing a completing engine produces:
+// the answer is already decided when the cancellation lands.
+type cancelThenFailEngine struct {
+	cancel context.CancelFunc
+	err    error
+}
+
+func (e cancelThenFailEngine) Find(context.Context, json.RawMessage) (json.RawMessage, error) {
+	e.cancel()
+	return nil, e.err
+}
+
+// TestSlotReleaseIsDecidedAtEngineReturn pins the slot quarantine to the
+// engine outcome, not to whatever ctx.Err() reads when the handler's
+// defers unwind: a definite EngineError answer releases the in-memory
+// slot even when cancellation landed first (the 500 still retains its
+// custody claim, via completed, exactly as a live-context 500 does),
+// while a plain error returned after cancellation is the uncertain case
+// whose slot stays quarantined. Reading ctx.Err() in the defer made the
+// same 500 release or leak the slot forever depending on whether the
+// disconnect beat the error write.
+func TestSlotReleaseIsDecidedAtEngineReturn(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		wantSlots  int
+		wantSecond int
+	}{
+		{"definite 500 after cancel releases slot", &EngineError{Status: 500, Message: "boom"}, 0, http.StatusServiceUnavailable},
+		{"plain error after cancel quarantines slot", errors.New("lost response"), 1, http.StatusTooManyRequests},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			s, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), cancelThenFailEngine{cancel: cancel, err: tc.err}, "index", 1, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetCustody(testCustody{}); err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, httptest.NewRequest("POST", "/v1/find", strings.NewReader(`{"query":"ret"}`)).WithContext(ctx))
+			if w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503", w.Code)
+			}
+			if len(s.slots) != tc.wantSlots {
+				t.Fatalf("in-memory slots held = %d, want %d", len(s.slots), tc.wantSlots)
+			}
+			second := httptest.NewRecorder()
+			s.ServeHTTP(second, httptest.NewRequest("POST", "/v1/find", strings.NewReader(`{"query":"ret"}`)))
+			if second.Code != tc.wantSecond {
+				t.Fatalf("second status = %d, want %d", second.Code, tc.wantSecond)
+			}
+		})
+	}
+}
+
 func TestCustodyDefiniteCompletionReleases(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
