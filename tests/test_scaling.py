@@ -1320,7 +1320,15 @@ class TestIncrementalIndexSync(BaseScalingTest):
 
                 builder = threading.Thread(target=build)
                 builder.start()
-                wait_with_budget(paused, 60, "index build never reached its scan")
+                try:
+                    wait_with_budget(paused, 60, "index build never reached its scan")
+                except BaseException:
+                    # Never orphan the parked builder: releasing it here
+                    # lets it finish (or fail into build_errors) before
+                    # the failure propagates and the temp DB is removed.
+                    resume.set()
+                    builder.join(timeout=60)
+                    raise
 
                 added = threading.Event()
                 add_errors: list[BaseException] = []

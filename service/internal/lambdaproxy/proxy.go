@@ -188,7 +188,12 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 				return bad(http.StatusBadRequest)
 			}
 		}
-		req.Header["Cookie"] = event.Cookies
+		// Clone: the request header must not alias the caller's event
+		// slice. A handler mutating req.Header["Cookie"][0] (or a
+		// concurrent invoker reusing the same event) would otherwise
+		// corrupt the caller's Cookies and race with concurrent reads
+		// of it.
+		req.Header["Cookie"] = append([]string(nil), event.Cookies...)
 	}
 	w := &response{header: make(http.Header)}
 	h.ServeHTTP(w, req)

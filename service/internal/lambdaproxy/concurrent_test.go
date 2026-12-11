@@ -111,3 +111,25 @@ func TestHandleConcurrentThroughService(t *testing.T) {
 		t.Errorf("engine calls = %d, want %d (lost update under concurrency)", got, 64*20)
 	}
 }
+
+// TestHandleDoesNotAliasCallerCookies pins that the Cookie header
+// handed to the handler does not share its backing array with the
+// caller's event: a handler mutating its request header must not
+// corrupt the caller's Cookies, and concurrent Handle calls reusing
+// one event must not race through it.
+func TestHandleDoesNotAliasCallerCookies(t *testing.T) {
+	cookies := []string{"a=b", "c=d"}
+	e := event("GET", "/healthz")
+	e.Cookies = cookies
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if vals := r.Header.Values("Cookie"); len(vals) > 0 {
+			vals[0] = "MUTATED"
+		}
+	})
+	if _, err := Handle(context.Background(), h, e); err != nil {
+		t.Fatal(err)
+	}
+	if cookies[0] != "a=b" || cookies[1] != "c=d" {
+		t.Fatalf("caller cookies aliased handler header: %q", cookies)
+	}
+}
