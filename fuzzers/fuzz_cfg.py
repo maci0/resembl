@@ -117,7 +117,6 @@ def _check_graph(graph: dict) -> None:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     text = _text(fdp)
     other_text = _text(fdp)
@@ -142,7 +141,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

@@ -469,8 +469,6 @@ BRANCH_INSTRUCTIONS = {
 }
 
 
-# Tokenization & Hashing
-
 # Token-type classification bits, cached per Pygments token type.  The
 # tokenizer inner loops ask the same half-dozen prefix questions
 # (``ttype in Comment``, ``ttype in Name.Register``, ...) for every token;

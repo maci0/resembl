@@ -129,7 +129,6 @@ def _build_body(fdp: atheris.FuzzedDataProvider) -> Any:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     body = _build_body(fdp)
     if isinstance(body, str):  # pragma: no cover - _build_body returns bytes
@@ -206,7 +205,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

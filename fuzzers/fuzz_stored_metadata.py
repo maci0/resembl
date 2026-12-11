@@ -144,7 +144,6 @@ def _check_list(raw: str) -> list[str] | None:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     names_raw = _build_document(fdp)
     tags_raw = _build_document(fdp)
@@ -167,7 +166,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

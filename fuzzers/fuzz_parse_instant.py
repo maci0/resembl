@@ -89,7 +89,6 @@ def _build_instant(fdp: atheris.FuzzedDataProvider) -> str:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     first_raw = _build_instant(fdp)
     second_raw = _build_instant(fdp)
@@ -130,7 +129,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

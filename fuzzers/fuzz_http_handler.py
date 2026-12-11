@@ -327,7 +327,6 @@ def _ensure_server() -> tuple[_FindServer, int]:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     method = _pick(fdp, _METHODS)
     path = _pick(fdp, _PATHS)
@@ -456,7 +455,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

@@ -89,7 +89,6 @@ def run_command(command, extra_env=None):
 
 
 def main():
-    """Main function to run the benchmarks."""
     print(benchmark_mode_line())
     # A fresh directory holds the generated files and the database, so a run
     # never replaces or deletes anything that was there before it.

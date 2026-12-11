@@ -99,7 +99,6 @@ def _param(fdp: atheris.FuzzedDataProvider) -> int:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     text = _text(fdp)
     ngram_size = _param(fdp)
@@ -171,7 +170,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

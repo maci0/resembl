@@ -224,7 +224,6 @@ def _answer(body: dict[str, Any]) -> tuple[list[tuple[int, Any]], list[tuple[str
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     body = _build_body(fdp)
     # Round-trip through JSON so the harness sees exactly the types the
@@ -266,7 +265,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

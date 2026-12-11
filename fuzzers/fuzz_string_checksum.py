@@ -28,7 +28,6 @@ with atheris.instrument_imports():
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     try:
         fdp = atheris.FuzzedDataProvider(data)
         string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
@@ -52,7 +51,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

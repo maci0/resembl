@@ -73,7 +73,6 @@ def _value(fdp: atheris.FuzzedDataProvider) -> float:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     jaccard = _value(fdp)
     levenshtein = _value(fdp)
@@ -108,7 +107,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

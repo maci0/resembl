@@ -161,7 +161,6 @@ def _check_scheme(payload: dict[str, Any]) -> None:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     endpoint = "score" if fdp.ConsumeBool() else "band-keys"
     body = _build_body(fdp, endpoint)
@@ -204,7 +203,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

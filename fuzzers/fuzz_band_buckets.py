@@ -132,7 +132,6 @@ def _check_tail_ignored(fdp: atheris.FuzzedDataProvider) -> None:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     blob = _build_blob(fdp)
     _check_band_buckets(blob, fdp)
@@ -140,7 +139,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

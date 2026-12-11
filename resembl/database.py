@@ -14,12 +14,6 @@ from sqlmodel import SQLModel, create_engine
 from . import models  # noqa: F401
 from .paths import db_url_get
 
-# Default to assembly.db, but allow overriding for testing or PostgreSQL use.
-# Examples:
-#   sqlite:///assembly.db        (default, local file)
-#   sqlite:///:memory:           (in-memory, for tests)
-#   postgresql://user:pass@host/db  (PostgreSQL for teams)
-
 
 def create_db_engine(
     url: str | None = None,

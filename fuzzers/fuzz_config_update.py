@@ -130,7 +130,6 @@ def _check_config(cfg: ResemblConfig) -> None:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     body = _build_body(fdp)
     # Round-trip through JSON so the harness sees exactly the types
@@ -155,7 +154,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

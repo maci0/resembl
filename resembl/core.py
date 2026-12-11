@@ -125,8 +125,6 @@ from .diagnostics import (  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
-# Constants
-
 #: Default LSH similarity threshold for candidate filtering.
 LSH_THRESHOLD = 0.5
 
@@ -698,9 +696,6 @@ def snippet_tag_remove(
     session.commit()
     session.refresh(snippet)
     return snippet
-
-
-# Snippet CRUD
 
 
 def _snippet_lex_tokens(code: str) -> tuple[str, list[str], list] | None:
@@ -3731,9 +3726,6 @@ def db_verify_backup(
     return {"ok": not hard_failures, "num_snippets": num_snippets, "issues": issues}
 
 
-# Collection Functions
-
-
 def collection_create(session: Session, name: str, description: str = "") -> Collection:
     """Create a snippet collection, or return the existing one of that name.
 
@@ -3870,9 +3862,6 @@ def collection_remove_snippet(
     return snippet
 
 
-# Version Functions
-
-
 def snippet_version_list(
     session: Session, checksum: str, *, limit: int | None = None
 ) -> list[dict]:
@@ -3905,9 +3894,6 @@ def snippet_version_list(
         {"id": vid, "snippet_checksum": s_checksum, "created_at": created_at}
         for vid, s_checksum, created_at in rows
     ]
-
-
-# Merge Functions
 
 
 def _fingerprint_stamps_clear(session: Session) -> None:

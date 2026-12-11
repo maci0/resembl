@@ -303,7 +303,6 @@ def _refuse_tampered(path: str, tmp: str, expected: str) -> None:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     with tempfile.TemporaryDirectory() as tmp:
         digests = _real_digests(tmp)
@@ -333,7 +332,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

@@ -405,7 +405,6 @@ def _test_digest(fdp: atheris.FuzzedDataProvider) -> None:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     if fdp.ConsumeBool():
         _test_value(fdp)
@@ -419,7 +418,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

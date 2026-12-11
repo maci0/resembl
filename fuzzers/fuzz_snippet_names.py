@@ -147,7 +147,6 @@ def _check_snippet_names(stored: str) -> list[str]:
 
 
 def test_one_input(data):
-    """The entry point for the fuzzer."""
     fdp = atheris.FuzzedDataProvider(data)
     stored = _build_document(fdp)
     names = _check_snippet_names(stored)
@@ -199,7 +198,6 @@ def test_one_input(data):
 
 
 def main():
-    """Main function to run the fuzzer."""
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 

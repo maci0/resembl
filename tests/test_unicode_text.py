@@ -335,34 +335,27 @@ class TestNameNormalization(BaseDBTest):
 
 
 class TestYaraStringEscape(unittest.TestCase):
-    """A control character must not shorten the pattern it sits in."""
+    """A control character must not shorten the pattern it sits in.
 
-    def test_backslash_quote_and_newlines_are_escaped(self):
-        self.assertEqual(_yara_string_escape('a"b\\c\nd\re'), 'a\\"b\\\\c\\nd\\re')
+    YARA reads a string literal as a C string: a raw NUL truncates.
+    C1 controls (U+0080-U+009F) escape as their two UTF-8 bytes, so the
+    pattern still matches the stored text. A surrogate must not render
+    as a four-digit hex escape, which parses as a two-digit escape plus
+    two literal characters.
+    """
 
-    def test_nul_is_escaped(self):
-        """YARA reads a string literal as a C string: a raw NUL truncates."""
-        self.assertEqual(_yara_string_escape("a\x00b"), "a\\x00b")
-
-    def test_other_control_characters_are_escaped(self):
-        self.assertEqual(_yara_string_escape("a\x1b[31m\x07b"), "a\\x1b[31m\\x07b")
-
-    def test_c1_control_characters_are_escaped(self):
-        """C1 controls (U+0080-U+009F) are controls too, not printable text.
-
-        The printable check only excluded DEL, so a C1 control passed
-        through raw and was written to the rule file as its two UTF-8
-        bytes. Escape both bytes so the pattern still matches the stored text.
-        """
-        self.assertEqual(_yara_string_escape("a\x85b\x9fc"), "a\\xc2\\x85b\\xc2\\x9fc")
-
-    def test_tab_is_escaped(self):
-        self.assertEqual(_yara_string_escape("a\tb"), "a\\tb")
-
-    def test_a_lone_surrogate_does_not_become_a_short_escape(self):
-        """A surrogate must not render as a four-digit hex escape, which
-        parses as a two-digit escape plus two literal characters."""
-        self.assertEqual(_yara_string_escape("bad\udcff"), "bad?")
+    def test_control_characters_are_escaped(self):
+        cases = (
+            ('a"b\\c\nd\re', 'a\\"b\\\\c\\nd\\re'),  # backslash, quote, newlines
+            ("a\x00b", "a\\x00b"),  # NUL
+            ("a\x1b[31m\x07b", "a\\x1b[31m\\x07b"),  # other controls
+            ("a\x85b\x9fc", "a\\xc2\\x85b\\xc2\\x9fc"),  # C1 controls
+            ("a\tb", "a\\tb"),  # tab
+            ("bad\udcff", "bad?"),  # lone surrogate
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(_yara_string_escape(text), expected)
 
     def test_printable_text_passes_through_unchanged(self):
         for text in ("mov eax, 1", "café", "日本語", "\U0001f600", ""):
