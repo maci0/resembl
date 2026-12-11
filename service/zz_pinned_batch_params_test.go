@@ -557,7 +557,11 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 		// before the reply is written: recording before the sleep
 		// measured post-gate scheduling noise, and the not-sorted
 		// verdict below passed however the replies were delivered.
-		time.Sleep(time.Duration(n-idx) * 2 * time.Millisecond)
+		// 1 ms per index keeps the strict stagger (adjacent replies
+		// stay 1 ms apart, past goroutine scheduling jitter) while
+		// halving this wave's idle wait -- the stagger total was
+		// n*2 ms of pure sleep.
+		time.Sleep(time.Duration(n-idx) * time.Millisecond)
 		mu.Lock()
 		completionOrder = append(completionOrder, idx)
 		if len(completionOrder) >= maxBatchFanOut {
@@ -890,8 +894,10 @@ func TestPinnedBatchReversedCompletionFatalPicksQueryOrderFirst(t *testing.T) {
 		mu.Unlock()
 		<-gateCh
 		// Earlier queries reply last: the later fatal completes well
-		// before the first fatal, deterministically.
-		time.Sleep(time.Duration(n-idx) * 2 * time.Millisecond)
+		// before the first fatal, deterministically. 1 ms per index
+		// keeps a wide, jitter-proof gap (10 steps between the two
+		// fatals) at half the previous pure-sleep stagger.
+		time.Sleep(time.Duration(n-idx) * time.Millisecond)
 		mu.Lock()
 		completionOrder = append(completionOrder, idx)
 		mu.Unlock()

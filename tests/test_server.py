@@ -2224,6 +2224,11 @@ class TestServerMode(_ServeTestCase):
 
         first_query = "push ebx\nmov eax, 1000\npop ebx\nret"
         find(first_query)
+        # Hoist the cap arithmetic out of the loop's per-iteration key
+        # checks below: the newest query string is the cap+4 entry, so
+        # the loop's last iteration already built it -- capture its
+        # payload instead of re-deriving the string and re-keying.
+        newest_query = f"push ebx\nmov eax, {_RESULT_CACHE_MAX + 4}\npop ebx\nret"
         last_payload = None
         for i in range(_RESULT_CACHE_MAX + 5):
             last_payload = find(f"push ebx\nmov eax, {i}\npop ebx\nret")
@@ -2234,9 +2239,8 @@ class TestServerMode(_ServeTestCase):
             any(k[0] == first_key for k in _RESULT_CACHE),
             "oldest entry must have been evicted",
         )
-        newest = f"push ebx\nmov eax, {_RESULT_CACHE_MAX + 4}\npop ebx\nret"
         self.assertTrue(
-            any(k[0] == _query_cache_key(newest) for k in _RESULT_CACHE),
+            any(k[0] == _query_cache_key(newest_query) for k in _RESULT_CACHE),
             "newest entry must be retained",
         )
         self.assertIsNotNone(last_payload)

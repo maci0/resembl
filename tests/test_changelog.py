@@ -519,7 +519,10 @@ class TestChangelog(unittest.TestCase):
         terminal without it).  Each must carry the Breaking marker so the
         owning release records the break.
         """
-        body = audited_break_notes_read(self.text)
+        # Reuse the section already parsed in setUpClass: re-running the
+        # full parse here re-scanned the whole 178 KiB changelog for a
+        # body that ``cls.sections`` already holds.
+        body = next(b for v, _, b in self.sections if v == "5.0.0")
         for phrase in (
             "resembl-service",
             "/metrics",
