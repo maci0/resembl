@@ -1194,11 +1194,15 @@ def _snippet_add_batch_locked(
             entry[2].append(name)
 
     if not by_checksum:
+        # No work ran, so no duration verdict exists: ``time_elapsed: 0.0``
+        # beside zero added/aliased reads as an instant pass to a
+        # field-only reader (the same refusal as an empty reindex).
+        # ``None`` keeps a genuinely measured fast batch distinguishable.
         return {
             "added": 0,
             "aliased": 0,
             "skipped": len(prepared_items),
-            "time_elapsed": 0.0,
+            "time_elapsed": None,
         }
 
     # Batch-fetch the full rows for every candidate checksum in one pass of
@@ -2055,6 +2059,14 @@ def snippet_export_yara(session: Session, output_file: str) -> dict:
 
     end_time = monotonic_now()
     time_elapsed = end_time - start_time
+    # No work ran, so no duration verdict exists (see ``_db_reindex`` on an
+    # empty store): a measured elapsed over zero rules reads as a fast
+    # export to a field-only reader.  The average field keeps the 0.0
+    # division guard here; the CLI nulls it beside the ``None`` elapsed
+    # (``_verdictless_averages`` counts it unusable-derived), so no
+    # shipped document passes the guard as a verdict.
+    if num_exported == 0:
+        return {"num_exported": 0, "time_elapsed": None, "avg_time_per_snippet": 0.0}
 
     return {
         "num_exported": num_exported,
@@ -2946,6 +2958,23 @@ def snippet_export(session: Session, export_dir: str) -> dict:
 
     end_time = monotonic_now()
     time_elapsed = end_time - start_time
+    # No work ran, so no duration verdict exists (see ``_db_reindex`` on an
+    # empty store): a measured elapsed over zero snippets reads as a fast
+    # export to a field-only reader.  The average field keeps the 0.0
+    # division guard here; the CLI nulls it beside the ``None`` elapsed
+    # (``_verdictless_averages``), so no shipped document passes it.
+    # Stale-file pruning/manifest bookkeeping still ran above; it is not
+    # per-snippet work a duration figure may claim.
+    if num_exported == 0:
+        result: dict[str, object] = {
+            "num_exported": 0,
+            "time_elapsed": None,
+            "avg_time_per_snippet": 0.0,
+            "manifest_written": manifest_written,
+        }
+        if num_removed:
+            result["num_removed"] = num_removed
+        return result
 
     result = {
         "num_exported": num_exported,
@@ -4626,10 +4655,14 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
         source_engine.dispose()
 
     end_time = monotonic_now()
+    total_source = added + updated + skipped
     return {
         "added": added,
         "updated": updated,
         "skipped": skipped,
-        "total_source": added + updated + skipped,
-        "time_elapsed": end_time - start_time,
+        "total_source": total_source,
+        # No work ran, so no duration verdict exists (see ``_db_reindex``
+        # on an empty store): a measured elapsed over an empty source
+        # reads as a fast merge to a field-only reader.
+        "time_elapsed": (end_time - start_time) if total_source else None,
     }

@@ -1804,6 +1804,67 @@ def test_unusable_uptime_and_pinned_text_rows_decide_nothing() -> None:
     ), "no-work elapsed must carry no figure, not 0.0000s"
 
 
+def test_no_work_producers_ship_no_duration_verdict() -> None:
+    """Empty producers ship ``None`` durations, measured runs stay exact.
+
+    Pre-fix an empty ``snippet_add_batch`` shipped ``time_elapsed: 0.0``
+    (an instant pass over zero items), and empty ``snippet_export`` /
+    ``snippet_export_yara`` / ``db_merge`` shipped a genuine small
+    elapsed beside ``num_exported: 0`` / ``total_source: 0`` with the
+    0.0 average guard — a fast verdict for work that never ran, exactly
+    the case ``db_reindex`` on an empty store already refuses.  Each
+    producer is driven for real, empty beside a one-item measured run.
+    """
+    import tempfile as _tempfile
+
+    from sqlmodel import Session, SQLModel, create_engine
+
+    import resembl.models  # noqa: F401  (registers every table)
+    from resembl.core import (
+        db_merge,
+        snippet_add_batch,
+        snippet_export,
+        snippet_export_yara,
+    )
+    from resembl.database import create_db_engine
+
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session, _tempfile.TemporaryDirectory() as work:
+        empty_batch = snippet_add_batch(session, [])
+        assert empty_batch["time_elapsed"] is None, "empty batch must ship no elapsed figure"
+        empty_export = snippet_export(session, work + "/out")
+        assert empty_export["num_exported"] == 0
+        assert empty_export["time_elapsed"] is None, "empty export must ship no elapsed figure"
+        # The raw average is the 0.0 division guard; the CLI nulls it
+        # beside the ``None`` elapsed, so no shipped document passes it.
+        from resembl.cli import _verdictless_averages
+
+        shipped_export = _verdictless_averages(empty_export)
+        assert isinstance(shipped_export, dict)
+        assert shipped_export["avg_time_per_snippet"] is None
+        assert shipped_export["time_elapsed"] is None
+        empty_yara = snippet_export_yara(session, work + "/rules.yar")
+        assert empty_yara["num_exported"] == 0
+        assert empty_yara["time_elapsed"] is None, "empty YARA export must ship no elapsed"
+        shipped_yara = _verdictless_averages(empty_yara)
+        assert isinstance(shipped_yara, dict)
+        assert shipped_yara["avg_time_per_snippet"] is None
+        source_url = f"sqlite:///{work}/source.db"
+        source_engine = create_db_engine(source_url)
+        SQLModel.metadata.create_all(source_engine)
+        source_engine.dispose()
+        empty_merge = db_merge(session, f"{work}/source.db")
+        assert empty_merge.get("total_source") == 0, empty_merge
+        assert empty_merge["time_elapsed"] is None, "empty merge must ship no elapsed figure"
+        one_batch = snippet_add_batch(session, [("abc", "n.asm", "code", b"x" * 8)])
+        assert isinstance(one_batch["time_elapsed"], float) and one_batch["time_elapsed"] >= 0
+        one_export = snippet_export(session, work + "/out2")
+        assert one_export["num_exported"] == 1
+        assert isinstance(one_export["time_elapsed"], float)
+        assert one_export["avg_time_per_snippet"] == one_export["time_elapsed"]
+
+
 def test_stored_counts_are_never_truncated_to_identity() -> None:
     """Fractional stored counts read as corrupt, never truncated.
 
@@ -2328,6 +2389,7 @@ _CHECKS = (
     test_verdictless_figures_null_every_poisoned_shape,
     test_pinned_uptime_omitted_from_health_and_metrics,
     test_unusable_uptime_and_pinned_text_rows_decide_nothing,
+    test_no_work_producers_ship_no_duration_verdict,
     test_stored_counts_are_never_truncated_to_identity,
     test_serve_port_file_out_of_range_reads_as_no_server,
     test_numeric_parsers_refuse_non_decimal_spellings,
