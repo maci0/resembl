@@ -547,8 +547,11 @@ def test_bench_find_matches(benchmark, db_session):
         # floating point (w=0.0007: 99.99999999999999; the clamp in
         # score_hybrid caps only the over-100 side). ``!= 100.0``
         # would record every round as missed under such a weight, so
-        # accept within the same 1e-9 tolerance benchmarks uses.
-        if not _matches or not math.isclose(_matches[0][1], 100.0, rel_tol=0.0, abs_tol=1e-9):
+        # accept within a few ulps, as ``benchmarks.benchmark`` does:
+        # a bare ``abs_tol=1e-9`` admits a score ~70,000 ulps short.
+        if not _matches or not (
+            math.isfinite(_matches[0][1]) and abs(_matches[0][1] - 100.0) <= 4 * math.ulp(100.0)
+        ):
             _missed_rounds.append((_count_missed, len(_matches)))
         return outcome
 
@@ -586,8 +589,8 @@ def test_bench_find_matches(benchmark, db_session):
     # round; this pins the last round's full ordering the same way.
     # Tolerance, not ``== 100.0``: see ``_timed_find`` on the one-ulp
     # shortfall a legal jaccard_weight can produce.
-    assert math.isclose(
-        scores[0], 100.0, rel_tol=0.0, abs_tol=1e-9
+    assert math.isfinite(scores[0]) and abs(scores[0] - 100.0) <= 4 * math.ulp(
+        100.0
     ), "rotated find must return the exact self-match first"
 
 

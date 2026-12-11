@@ -1523,7 +1523,10 @@ class TestIncrementalIndexSync(BaseScalingTest):
         # is admitted as a candidate again.
         num_candidates, matches = snippet_find_matches(self.session, "MOV EAX, 5", top_n=3)
         self.assertEqual(num_candidates, 30)
-        self.assertGreaterEqual(len(matches), 1)
+        # All 30 share one normalized stream, so the lazily rebuilt index
+        # admits every one and top_n bounds the list -- exactly 3, not a
+        # bare >= 1 a half-rebuilt index (1-2 candidates scored) passes.
+        self.assertEqual(len(matches), 3)
 
     def test_reindex_reports_progress(self):
         """db_reindex invokes the progress callback with (done, total)."""
@@ -1537,7 +1540,11 @@ class TestIncrementalIndexSync(BaseScalingTest):
         )
         self.assertTrue(calls)
         self.assertEqual(calls[-1], (30, 30))
-        self.assertTrue(all(done <= total for done, total in calls))
+        # Every call names the same total and advances: a progress that
+        # repeats, regresses, or flips total mid-run still satisfies the
+        # bounds above but breaks the CLI bar callers drive from it.
+        self.assertTrue(all(total == 30 for _, total in calls), calls)
+        self.assertTrue(all(a < b for (a, _), (b, _) in itertools.pairwise(calls)), calls)
 
 
 class TestResemblLSH(BaseScalingTest):

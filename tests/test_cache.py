@@ -284,7 +284,15 @@ class TestCache(unittest.TestCase):
             with self.subTest(weight=weight):
                 score = score_hybrid(1.0, 100.0, weight)
                 self.assertLess(score, 100.0)
-                self.assertGreater(score, 99.999999)
+                # Within a few ulps of 100, the sibling pin in
+                # ``tests/test_cli_extended.py`` (and
+                # ``benchmarks.benchmark._is_perfect_score``): the old
+                # ``> 99.999999`` admitted a score ~70 million ulps
+                # short -- e.g. a reassociated weighted sum losing
+                # 1e-7 -- as a perfect match.
+                import math
+
+                self.assertLessEqual(100.0 - score, 4 * math.ulp(100.0))
         self.assertEqual(score_hybrid(0.0, 0.0, 0.4), 0.0)
 
 

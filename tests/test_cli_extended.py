@@ -793,7 +793,10 @@ class TestCLIFormatFlag(BaseCLITest):
         )
         self.assertEqual(result.returncode, 0)
         data = json.loads(result.stdout)
-        self.assertGreaterEqual(len(data["matches"]), 1)
+        # The only stored snippet is the match, exactly once: a query
+        # truncated at the first ';' would score a partial match here,
+        # and a duplicated row would still pass a >= 1 gate.
+        self.assertEqual(len(data["matches"]), 1)
         self.assertEqual(data["matches"][0]["names"], ["multi"])
 
     def test_find_no_normalization_skips_token_folding(self):
