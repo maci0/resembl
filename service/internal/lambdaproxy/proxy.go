@@ -18,11 +18,25 @@ import (
 const (
 	maxBody     = 8 << 20
 	maxResponse = 4 << 20
+
+	// maxEncodedBody is base64.StdEncoding.EncodedLen(maxBody), written
+	// as its defining expression ((n+2)/3*4 for n>0) so it tracks
+	// maxBody. Computing it per invocation was repeat work for a pair
+	// of constants; a body longer than this cannot decode within
+	// maxBody.
+	maxEncodedBody = (maxBody + 2) / 3 * 4
+
+	contentLengthBadRequest       = "23"
+	contentLengthRequestTooLarge  = "29"
+	contentLengthResponseTooLarge = "30"
 )
 
 // Pre-marshalled error envelopes: the three messages are fixed, so
 // re-marshalling (and re-base64-encoding) them on every rejected
-// request is pure repeat work on the per-invocation path.
+// request is pure repeat work on the per-invocation path. The HEAD
+// Content-Length strings beside them are strconv.Itoa(len(body)) for
+// the same fixed bodies, held as constants so a rejected HEAD never
+// formats the invariant length it already knows.
 var (
 	errBadRequestBody      = []byte(`{"error":"bad request"}`)
 	errRequestTooLarge     = []byte(`{"error":"request too large"}`)
@@ -68,17 +82,17 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// an API Gateway caller parses one shape on every path instead
 		// of an empty body here. A HEAD answer carries the headers but
 		// no body, as HEAD requires (and as the Python server sends it).
-		body, encoded := errBadRequestBody, errBadRequestB64
+		encoded, contentLength := errBadRequestB64, contentLengthBadRequest
 		switch code {
 		case http.StatusRequestEntityTooLarge:
-			body, encoded = errRequestTooLarge, errRequestTooLargeB64
+			encoded, contentLength = errRequestTooLargeB64, contentLengthRequestTooLarge
 		case http.StatusBadGateway:
-			body, encoded = errResponseTooLarge, errResponseTooLargeB64
+			encoded, contentLength = errResponseTooLargeB64, contentLengthResponseTooLarge
 		}
 		if isHead {
 			return events.APIGatewayV2HTTPResponse{
 				StatusCode:      code,
-				Headers:         map[string]string{"Content-Type": "application/json", "Content-Length": strconv.Itoa(len(body))},
+				Headers:         map[string]string{"Content-Type": "application/json", "Content-Length": contentLength},
 				Body:            "",
 				IsBase64Encoded: false,
 			}, nil
@@ -101,7 +115,7 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	if err != nil || parsed.IsAbs() || parsed.Host != "" {
 		return bad(http.StatusBadRequest)
 	}
-	if len(event.Body) > base64.StdEncoding.EncodedLen(maxBody) {
+	if len(event.Body) > maxEncodedBody {
 		return bad(http.StatusRequestEntityTooLarge)
 	}
 	// The encoded branch streams through a base64 decoder over the
@@ -139,6 +153,10 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		}
 		br.reset()
 	}
+	// Frame-invariant fact for the header guards, read once instead
+	// of per header: whether any Cookie entries ride alongside a
+	// Cookie header.
+	hasCookies := len(event.Cookies) != 0
 	seen := make(map[string]bool, len(event.Headers))
 	for name, value := range event.Headers {
 		canonical := http.CanonicalHeaderKey(name)
@@ -146,7 +164,7 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 			return bad(http.StatusBadRequest)
 		}
 		seen[canonical] = true
-		if !validHeader(name, value) || canonical == "Authorization" && strings.Contains(value, ",") || canonical == "Cookie" && len(event.Cookies) != 0 {
+		if !validHeader(name, value) || canonical == "Authorization" && strings.Contains(value, ",") || canonical == "Cookie" && hasCookies {
 			return bad(http.StatusBadRequest)
 		}
 		// Header.Set stores under CanonicalHeaderKey(name) (verified
@@ -157,11 +175,26 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// TestLowercaseHeaderReachesHandlerCanonical.
 		req.Header[canonical] = []string{value}
 	}
-	for _, cookie := range event.Cookies {
-		if !validHeader("Cookie", cookie) {
-			return bad(http.StatusBadRequest)
+	// A lone Cookie entry stores directly, as the header loop above
+	// does for its values, instead of paying Header.Add's canonical
+	// re-lookup. Each entry is validated before it is stored, exactly
+	// as Add-after-validate did; with several entries the Add loop
+	// keeps the order and the single header, byte for byte.
+	if hasCookies {
+		if len(event.Cookies) == 1 {
+			cookie := event.Cookies[0]
+			if !validHeader("Cookie", cookie) {
+				return bad(http.StatusBadRequest)
+			}
+			req.Header["Cookie"] = []string{cookie}
+		} else {
+			for _, cookie := range event.Cookies {
+				if !validHeader("Cookie", cookie) {
+					return bad(http.StatusBadRequest)
+				}
+				req.Header.Add("Cookie", cookie)
+			}
 		}
-		req.Header.Add("Cookie", cookie)
 	}
 	w := &response{header: make(http.Header)}
 	h.ServeHTTP(w, req)
