@@ -51,6 +51,7 @@ runs:
     # macOS the Linux roots are never read by uv at all, so caching them
     # restored a directory the build ignores.
     - name: Restore the uv cache (linux)
+      id: cache-linux
       if: runner.os == 'Linux'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -62,6 +63,7 @@ runs:
           uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
 
     - name: Restore the uv cache (macos)
+      id: cache-macos
       if: runner.os == 'macOS'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -72,6 +74,7 @@ runs:
           uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
 
     - name: Restore the uv cache (windows)
+      id: cache-windows
       if: runner.os == 'Windows'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -79,6 +82,28 @@ runs:
         key: uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}
         restore-keys: |
           uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
+
+    # Name the cache outcome and its key in the job log: `actions/cache`
+    # logs a hit/miss, but a restore-keys prefix hit (partial) or a key
+    # that never matches reads as an ordinary green setup step, so a
+    # cache that stopped saving time is invisible until someone reads
+    # the step's own log. One line per job carries the verdict -- exact
+    # key hit, prefix restore, or cold cache -- and the key that
+    # decided it, the same way the tokenless Codecov upload and the
+    # fuzz smoke job name what they did not do.
+    - name: Name the uv cache outcome (posix)
+      if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        key="uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}"
+        if [ "${{ steps.cache-linux.outputs.cache-hit }}" = "true" ] || [ "${{ steps.cache-macos.outputs.cache-hit }}" = "true" ]; then
+          echo "note: uv cache exact key hit: $key"
+        elif [ "${{ steps.cache-linux.outputs.cache-matched-key }}" != "" ] || [ "${{ steps.cache-macos.outputs.cache-matched-key }}" != "" ]; then
+          echo "note: uv cache prefix restore (no exact key hit): $key"
+        else
+          echo "note: uv cache cold cache (no restore): $key"
+        fi
 
     - name: Install uv (POSIX)
       if: runner.os != 'Windows'
@@ -105,6 +130,19 @@ runs:
         if [ -n "$UV_PYTHON_REQUESTED" ]; then
           echo "UV_PYTHON=$UV_PYTHON_REQUESTED" >> "$GITHUB_ENV"
         fi
+
+    - name: Name the uv cache outcome (windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $key = "uv-0.13.10-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}"
+        if ("${{ steps.cache-windows.outputs.cache-hit }}" -eq "true") {
+          Write-Output "note: uv cache exact key hit: $key"
+        } elseif ("${{ steps.cache-windows.outputs.cache-matched-key }}" -ne "") {
+          Write-Output "note: uv cache prefix restore (no exact key hit): $key"
+        } else {
+          Write-Output "note: uv cache cold cache (no restore): $key"
+        }
 
     - name: Install uv (Windows)
       if: runner.os == 'Windows'

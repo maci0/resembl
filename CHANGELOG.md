@@ -52,7 +52,10 @@ project follows [Semantic Versioning](https://semver.org/).
   PostgreSQL/MySQL and DuckDB integration tests, the Go half of the runtime
   attestation and the microbenchmarks) the way `make check` already did,
   instead of a green run reading as covering them. The CI fuzz job and the
-  tokenless Codecov upload likewise print what they did not do.
+  tokenless Codecov upload likewise print what they did not do. The uv
+  cache setup and the release drafter now do the same: every job prints
+  whether its uv cache hit exactly, restored by prefix, or started cold
+  (with the key), and a fork pull request prints why no draft was made.
 
 ### Added
 

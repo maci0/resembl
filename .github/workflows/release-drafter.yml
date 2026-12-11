@@ -33,7 +33,24 @@ defaults:
   run:
     shell: bash
 
+# A fork pull request skips the job below wholesale (its write scope is
+# read-only there), and a job-level `if:` prints nothing in the run log
+# saying so: a green run reads as drafted-and-commented when nothing
+# ran. The `note_fork_skip` job carries the complementary condition and
+# prints the skip where the run is read; exactly one of the two runs.
 jobs:
+  note_fork_skip:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Name the fork skip
+        run: |
+          echo "note: release draft skipped (fork pull request; GITHUB_TOKEN is read-only there)"
+          echo "note: a same-repository pull request is drafted and commented on as before"
+
   update_release_draft:
     # The drafter writes the draft release and posts the changelog preview as
     # a comment, and both need the write scopes above.  A pull request from a

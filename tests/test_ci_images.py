@@ -619,6 +619,41 @@ class CiImagePinTests(unittest.TestCase):
         self.assertIn("~/Library/Caches/uv", text)
         self.assertIn("~/.cache/uv", text)
 
+    def test_uv_cache_hit_and_key_are_named(self) -> None:
+        """The setup-uv step names its cache hit/miss and key in the job log.
+
+        `actions/cache` prints a hit/miss line, but a restored cache
+        whose restore-keys prefix fired (partial hit) or a key that
+        never matches still reads as an ordinary green setup step, so
+        a cache that stopped saving time is invisible until someone
+        reads the step's own log. Naming the outcome and the key --
+        exact, prefix-restored, or cold -- turns that into one line
+        every job carries, the same way the tokenless Codecov upload
+        and the fuzz smoke job name what they did not do.
+        """
+        text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")
+        self.assertEqual(text.count("id: cache-"), 3, "one cache step per platform")
+        for platform in ("linux", "macos", "windows"):
+            with self.subTest(platform=platform):
+                self.assertIn(f"id: cache-{platform}", text)
+        self.assertIn("cache-hit", text, "cache outcome output is surfaced")
+        self.assertIn("exact key hit", text, "exact-hit line is named")
+        self.assertIn("prefix restore", text, "partial-restore line is named")
+        self.assertIn("cold cache", text, "cold-cache line is named")
+
+    def test_fork_pull_request_skip_is_named(self) -> None:
+        """The release-drafter job names a fork-PR skip it would otherwise hide.
+
+        A job-level `if:` that excludes a fork pull request skips the
+        whole job with no step in its log saying why, so a green
+        workflow reads as drafted-and-commented when nothing ran. The
+        note step carries the complementary `if:` (fork PR only), so
+        exactly one of them runs and the skip is named where the run
+        is read.
+        """
+        text = _cached_text(_ROOT / ".github" / "workflows" / "release-drafter.yml")
+        self.assertIn("github.event.pull_request.head.repo.full_name != github.repository", text)
+
     def test_documented_docker_build_pins_the_epoch(self) -> None:
         """The documented `docker build` passes the commit-clock epoch through.
 
