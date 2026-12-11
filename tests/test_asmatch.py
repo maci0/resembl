@@ -619,19 +619,45 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                             ).scalar()
                             self.assertGreater(require_value(before), 0)
                             session.rollback()
+                            # The barrier key index_build_lock uses for this
+                            # session: the SQLite filename for a file
+                            # database, one shared ("sqlite", None) key for
+                            # filename-less ones (shared-memory included).
+                            # Probing it proves the cleaner reached the
+                            # fence, so the verdict below never rests on a
+                            # timed wait: the shared case waits for arrival,
+                            # the independent case waits for completion.
+                            probe_key = ("sqlite", None)
+                            for _seq, name, filename in (
+                                session.connection().exec_driver_sql("PRAGMA database_list").all()
+                            ):
+                                if name == "main" and filename:
+                                    probe_key = os.path.realpath(filename)
+                                    break
+                            session.rollback()
                             with index_build_lock(session):
-                                worker = threading.Thread(
-                                    target=run_clean,
-                                    args=(cleaner, started, errors, cleaned),
-                                    daemon=True,
-                                )
-                                worker.start()
-                                self.assertTrue(started.wait(timeout=5))
-                                finished_inside = cleaned.wait(timeout=2 if shared_memory else 30)
-                                protected = OrmSession.execute(
-                                    session, text("SELECT COUNT(*) FROM lsh_bucket")
-                                ).scalar()
-                                session.rollback()
+                                probe = ReachedLock(lsh_module._BUILD_LOCKS[probe_key])
+                                with patch.dict(lsh_module._BUILD_LOCKS, {probe_key: probe}):
+                                    worker = threading.Thread(
+                                        target=run_clean,
+                                        args=(cleaner, started, errors, cleaned),
+                                        daemon=True,
+                                    )
+                                    worker.start()
+                                    self.assertTrue(started.wait(timeout=5))
+                                    if shared_memory:
+                                        # The clean has reached the held
+                                        # fence, so it cannot have passed it;
+                                        # a clean that skipped the lock
+                                        # never arrives and fails here.
+                                        self.assertTrue(probe.reached.wait(timeout=30))
+                                        finished_inside = cleaned.is_set()
+                                    else:
+                                        finished_inside = cleaned.wait(timeout=30)
+                                    protected = OrmSession.execute(
+                                        session, text("SELECT COUNT(*) FROM lsh_bucket")
+                                    ).scalar()
+                                    session.rollback()
                             worker.join(timeout=30)
                             self.assertFalse(worker.is_alive())
                             self.assertEqual(errors, [])
