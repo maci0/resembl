@@ -1068,6 +1068,46 @@ func (s *Service) now() time.Time {
 	return time.Now()
 }
 
+// requestIDContext carries one request id for engine hops. ServeHTTP wraps
+// only /v1/find* paths that dispatch to an engine; healthz, metrics, 404
+// and other early answers never read it back (LocalEngine is the sole
+// reader, reached through engine.Find/FindBatch), so they pay no
+// context.WithValue or Request.WithContext clone.
+type requestIDContext struct {
+	context.Context
+	id string
+}
+
+func (c *requestIDContext) Value(key any) any {
+	if _, ok := key.(requestIDContextKey); ok {
+		return c.id
+	}
+	return c.Context.Value(key)
+}
+
+// statusRecorderPool recycles the per-request status recorder. The recorder
+// never escapes a ServeHTTP call: engines receive only ctx, never w.
+var statusRecorderPool = sync.Pool{
+	New: func() any { return &statusRecorder{} },
+}
+
+// trimSpaceASCII trims ASCII space/tab/LF/CR only. net/http already strips
+// leading OWS from header values, and trailing OWS is ASCII, so this covers
+// every header the transport delivers. A raw Unicode space survives here
+// where strings.TrimSpace would strip it; safeLogPathClean does not reject
+// it (not a control rune), so adoption differs only for such a value.
+func trimSpaceASCII(s string) string {
+	start := 0
+	for start < len(s) && (s[start] == ' ' || s[start] == '\t' || s[start] == '\n' || s[start] == '\r') {
+		start++
+	}
+	end := len(s)
+	for end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\n' || s[end-1] == '\r') {
+		end--
+	}
+	return s[start:end]
+}
+
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s == nil {
 		// A nil handler has no authority to fail closed with: answer
@@ -1096,20 +1136,27 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// below, so the seeded stream's per-request draw order is unchanged
 	// for requests without a usable supplied id.
 	reqID := ""
-	if supplied := strings.TrimSpace(r.Header.Get("X-Request-Id")); supplied != "" && len(supplied) <= 64 && safeLogPathClean(supplied) {
+	if supplied := trimSpaceASCII(r.Header.Get("X-Request-Id")); supplied != "" && len(supplied) <= 64 && safeLogPathClean(supplied) {
 		reqID = supplied
 	} else {
 		reqID = newRequestID()
 	}
 	started := s.now()
-	// Carry the id on the request context so the engine hop downstream
-	// can forward it (LocalEngine sets X-Request-Id): one id then names
-	// this request in the service's logs, in the engine's logs, and on
-	// the response the client gets back.
-	r = r.WithContext(context.WithValue(r.Context(), requestIDContextKey{}, reqID))
+	// The request id reaches the engine hop via ctx (see requestIDContext);
+	// it is installed on the /v1/find* dispatch path below, not here, so
+	// healthz/metrics/unknown-path answers pay no context wrapper.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Request-Id", reqID)
-	rec := &statusRecorder{ResponseWriter: w}
+	rec := statusRecorderPool.Get().(*statusRecorder)
+	rec.ResponseWriter = w
+	rec.status = 0
+	rec.wroteHdr = false
+	defer func() {
+		rec.ResponseWriter = nil
+		rec.status = 0
+		rec.wroteHdr = false
+		statusRecorderPool.Put(rec)
+	}()
 	// Elapsed/status are captured by the defer registered after the
 	// body-drain defer below, so LIFO unwinding captures them at
 	// handler return — before the drain runs — and the record defer
@@ -1253,7 +1300,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if sep := strings.IndexByte(ct, ';'); sep >= 0 {
 			mediaEnd = sep
 		}
-		media := strings.TrimSpace(ct[:mediaEnd])
+		media := trimSpaceASCII(ct[:mediaEnd])
 		// ASCII-only fold: EqualFold is the Unicode simple fold, so a
 		// non-ASCII spelling that folds into ASCII (long s U+017F -> s,
 		// Kelvin sign U+212A -> k) would pass as "application/json" here
@@ -1266,7 +1313,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+	// Install the request id for the engine hop only now, on the find*
+	// dispatch path past admission: LocalEngine forwards it as
+	// X-Request-Id, so one id names a request at every hop. Earlier
+	// answers (healthz/metrics/404/405/415, and the authority refusals
+	// below, which dispatch nothing) never install it.
+	ctx, cancel := context.WithTimeout(&requestIDContext{Context: r.Context(), id: reqID}, s.timeout)
 	defer cancel()
 	if authority == nil {
 		log.Printf("[%s] authority unavailable: no authority configured", reqID)
