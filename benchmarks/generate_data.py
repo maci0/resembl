@@ -488,10 +488,16 @@ def _generate_files_body(
     # as a misleading short-write count, and jobs < 1 can only reach the
     # pool as ``max_workers must be greater than 0``, which the fallback
     # below would silently degrade to a serial run.
-    if num_files < 1:
-        raise ValueError(f"num_files must be at least 1, got {num_files}")
-    if jobs is not None and jobs < 1:
-        raise ValueError(f"jobs must be at least 1, got {jobs}")
+    # Strict int, not ``< 1`` alone: ``True`` passes ``< 1`` (``True == 1``)
+    # and generated one file named as ``True``, ``1.5``/NaN passed the
+    # comparison then died in ``range`` with a bare TypeError, and a float
+    # or NaN ``jobs`` was clamped by ``min`` into a silent serial-lookalike
+    # run. Reject every non-int (bool included) by name, like
+    # ``tests/lock_probe._valid_timeout`` rejects non-numbers.
+    if isinstance(num_files, bool) or not isinstance(num_files, int) or num_files < 1:
+        raise ValueError(f"num_files must be at least 1, got {num_files!r}")
+    if jobs is not None and (isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1):
+        raise ValueError(f"jobs must be at least 1, got {jobs!r}")
 
     if not os.path.exists(data_dir):
         os.makedirs(data_dir)

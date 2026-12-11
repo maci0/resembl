@@ -271,10 +271,10 @@ def _is_perfect_score(value) -> bool:
     (w=0.0007: 99.99999999999999) even though the clamp in
     ``score_hybrid`` caps the over-100 side. ``== 100.0`` therefore
     refused a genuine self-match. Accept within a few ulp of 100
-    (``abs_tol=1e-9`` -- far above the ~1e-14 rounding, far below any
-    real score gap), and refuse non-numeric, bool and non-finite
-    values: NaN compares false against everything and must not pass,
-    and ``True``/``"100.0"`` are not scores.
+    (``4 * math.ulp(100.0)`` -- above the ~1e-14 weighted-sum rounding,
+    far below any real score gap), and refuse non-numeric, bool and
+    non-finite values: NaN compares false against everything and must
+    not pass, and ``True``/``"100.0"`` are not scores.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
@@ -283,7 +283,14 @@ def _is_perfect_score(value) -> bool:
             return False
     except OverflowError:
         return False
-    return math.isclose(value, 100.0, rel_tol=0.0, abs_tol=1e-9)
+    # Compare in integer units of the value's own ulp at 100, not an
+    # arbitrary absolute ``1e-9``: a computed score one ulp below 100 is
+    # 99.99999999999999 (gap ~1.4e-14) and must pass, while 99.999999999
+    # (gap 1e-9, ~70,000 ulps below) is a real shortfall that a bare
+    # ``abs_tol=1e-9`` boundary admitted at exactly the edge. A few ulps
+    # of headroom covers the weighted-sum rounding ``score_hybrid``
+    # accumulates without admitting a measurably imperfect score.
+    return abs(value - 100.0) <= 4 * math.ulp(100.0)
 
 
 def require_imported_count(extra_env, expected: int) -> None:

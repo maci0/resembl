@@ -110,6 +110,10 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             {"lsh_candidates": 2, "matches": [{"score": 42.0}]},
             {"matches": [{"score": 100.0}]},
             {"lsh_candidates": 1, "matches": [{"score": 99.99999999999999 - 1e-6}]},
+            # 1e-9 from 100 is a real shortfall (~70,000 ulps), not float
+            # rounding: the old ``abs_tol=1e-9`` admitted it at the edge.
+            {"lsh_candidates": 1, "matches": [{"score": 100.0 - 1e-9}]},
+            {"lsh_candidates": 1, "matches": [{"score": 100.0 + 1e-9}]},
             {"lsh_candidates": 1, "matches": [{"score": "100.0"}]},
             {"lsh_candidates": 1, "matches": [{"score": float("nan")}]},
             {"lsh_candidates": 1, "matches": [{"score": float("inf")}]},
@@ -272,6 +276,43 @@ def _read_all(directory: str) -> dict[str, bytes]:
         with open(os.path.join(directory, name), "rb") as handle:
             result[name] = handle.read()
     return result
+
+
+class TestGenerateFilesCountValidation(unittest.TestCase):
+    """Non-int counts are refused by name, never silently coerced.
+
+    ``num_files=True`` passed the old ``< 1`` floor (``True == 1``) and
+    generated one file named ``True``; ``1.5``/NaN passed the floor then
+    died in ``range`` with a bare ``TypeError`` naming no count; a float
+    or NaN ``jobs`` was clamped by ``min`` into a silent serial run.
+    """
+
+    def test_non_int_num_files_and_jobs_are_refused(self):
+        for bad in (True, False, 1.5, 2.0, float("nan"), float("inf"), "5"):
+            with self.subTest(num_files=bad):
+                with tempfile.TemporaryDirectory() as work:
+                    with self.assertRaisesRegex(ValueError, "num_files must be at least 1"):
+                        generate_files(
+                            data_dir=os.path.join(work, "data"),
+                            num_files=bad,  # ty: ignore[invalid-argument-type]
+                            jobs=1,
+                            seed=0,
+                        )
+        for bad_jobs in (True, 1.5, 2.0, float("nan")):
+            with self.subTest(jobs=bad_jobs):
+                with tempfile.TemporaryDirectory() as work:
+                    with self.assertRaisesRegex(ValueError, "jobs must be at least 1"):
+                        generate_files(
+                            data_dir=os.path.join(work, "data"),
+                            num_files=2,
+                            jobs=bad_jobs,  # ty: ignore[invalid-argument-type]
+                            seed=0,
+                        )
+        # Sanity: the exact-int path still refuses by the same message
+        # for a genuine under-count.
+        with tempfile.TemporaryDirectory() as work:
+            with self.assertRaisesRegex(ValueError, "got 0"):
+                generate_files(data_dir=os.path.join(work, "data"), num_files=0, jobs=1, seed=0)
 
 
 class TestGenerateFilesPooledParity(unittest.TestCase):

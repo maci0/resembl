@@ -826,11 +826,15 @@ class TestCLIFormatFlag(BaseCLITest):
         # Perfect score via score_hybrid(1.0, 100.0, w) lands one ulp
         # below 100 for some weights (w=0.0007: 99.99999999999999);
         # ``== 100.0`` would fail a genuine self-match. Mirrors
-        # benchmarks.benchmark._is_perfect_score tolerance.
+        # benchmarks.benchmark._is_perfect_score (ulp-scaled, not a
+        # bare 1e-9 which admits a real ~70,000-ulp shortfall).
+        import math
+
         self.assertTrue(
             isinstance(top["score"], (int, float))
             and not isinstance(top["score"], bool)
-            and abs(top["score"] - 100.0) <= 1e-9,
+            and math.isfinite(top["score"])
+            and abs(top["score"] - 100.0) <= 4 * math.ulp(100.0),
             top["score"],
         )
 
@@ -851,12 +855,17 @@ class TestCLIFormatFlag(BaseCLITest):
         self.assertEqual(result.returncode, 0, result.stderr)
         matches = json.loads(result.stdout)["matches"]
         self.assertEqual(matches[0]["names"], ["routine"])
-        # Same one-ulp tolerance as above: score_hybrid perfect-match
-        # can round to 99.99999999999999, never assume == 100.0.
+        # Same ulp-scaled tolerance as above: score_hybrid perfect-match
+        # can round to 99.99999999999999, never assume == 100.0. NaN
+        # fails the ``<=`` comparison by accident only; ``isfinite``
+        # refuses it (and inf) by name.
+        import math
+
         self.assertTrue(
             isinstance(matches[0]["score"], (int, float))
             and not isinstance(matches[0]["score"], bool)
-            and abs(matches[0]["score"] - 100.0) <= 1e-9,
+            and math.isfinite(matches[0]["score"])
+            and abs(matches[0]["score"] - 100.0) <= 4 * math.ulp(100.0),
             matches[0]["score"],
         )
 
