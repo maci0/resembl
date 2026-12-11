@@ -170,6 +170,16 @@ type serviceMetrics struct {
 	started time.Time
 	now     func() time.Time
 	busy    int64
+	// pinned reports RESEMBL_NOW pinned the clock at New: every
+	// elapsed is 0 by construction, not measured. Set once at
+	// construction; record() reads it under mu (no race with New).
+	pinned bool
+	// latencyUnknown counts answers whose latency entered no
+	// histogram: pinned-clock readings (and only those here; the
+	// non-finite/negative guards below still count in +Inf with
+	// sum untouched, as latency_numeric_test pins). Mirrors the
+	// Python server's latency_unknown counter.
+	latencyUnknown int64
 }
 
 func (m *serviceMetrics) recordBusy() {
@@ -188,6 +198,16 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	class := statusClassOf(status)
 	key := [2]string{label, class}
 	m.requests[[2]string{label, statusLabelOf(status)}]++
+	if m.pinned {
+		// A pinned clock makes every reading 0 by construction, not
+		// a measured instant success: bucketing it would let a
+		// latency percentile read 0 as the fastest verdict (passes
+		// regressions / fails nothing). Count it unknown so the
+		// figure decides nothing, exactly as the Python server
+		// refuses pinned readings in record_request.
+		m.latencyUnknown++
+		return
+	}
 	// Guard the running sum against non-finite and negative samples:
 	// elapsed is a time.Time difference, so a backwards wall-clock step
 	// between started and capture makes it negative, and a NaN/+Inf
@@ -302,6 +322,14 @@ func (m *serviceMetrics) render() string {
 		}
 		return keys[i][1] < keys[j][1]
 	})
+	b.WriteString("# HELP resembl_service_request_latency_unknown_total Answers whose latency entered no duration bucket, sum, or count (pinned RESEMBL_NOW clock); counted in requests_total only.\n# TYPE resembl_service_request_latency_unknown_total counter\n")
+	fmt.Fprintf(&b, "resembl_service_request_latency_unknown_total %d\n", m.latencyUnknown)
+	if m.pinned {
+		// Durations read 0 by construction under RESEMBL_NOW; without
+		// this line a scraper reads prior/empty histograms as
+		// measurements. Mirrors Python's resembl_clock_pinned.
+		b.WriteString("# HELP resembl_service_clock_pinned 1 while RESEMBL_NOW pins durations to 0.\n# TYPE resembl_service_clock_pinned gauge\nresembl_service_clock_pinned 1\n")
+	}
 	for _, key := range keys {
 		label, class := key[0], key[1]
 		// buckets are stored non-cumulatively; prefix-sum into the
@@ -325,13 +353,15 @@ func New(authority Authorizer, engine Engine, resource string, concurrency int, 
 		return nil, errors.New("invalid service configuration")
 	}
 	now := time.Now
-	if v, pinned := os.LookupEnv("RESEMBL_NOW"); pinned && strings.TrimSpace(v) != "" {
+	pinned := false
+	if v, isPinned := os.LookupEnv("RESEMBL_NOW"); isPinned && strings.TrimSpace(v) != "" {
 		if err := validateNow(v); err != nil {
 			return nil, err
 		}
 		// Pin started to a fixed instant so uptime renders 0.000 under
 		// RESEMBL_NOW, matching Python monotonic_now behaviour.
 		now = m_started_fixed
+		pinned = true
 	}
 	// Validate RESEMBL_SEED at startup (fail-fast): an unparseable seed
 	// must not silently fall back to OS randomness, matching Python's
@@ -342,7 +372,7 @@ func New(authority Authorizer, engine Engine, resource string, concurrency int, 
 			return nil, fmt.Errorf("RESEMBL_SEED=%q is not an integer", seed)
 		}
 	}
-	return &Service{Authority: authority, Engine: engine, Resource: resource, slots: make(chan struct{}, concurrency), timeout: timeout, metrics: &serviceMetrics{requests: make(map[[2]string]int64), buckets: make(map[[3]interface{}]int64), sums: make(map[[2]string]float64), counts: make(map[[2]string]int64), started: now(), now: now}}, nil
+	return &Service{Authority: authority, Engine: engine, Resource: resource, slots: make(chan struct{}, concurrency), timeout: timeout, metrics: &serviceMetrics{requests: make(map[[2]string]int64), buckets: make(map[[3]interface{}]int64), sums: make(map[[2]string]float64), counts: make(map[[2]string]int64), started: now(), now: now, pinned: pinned}}, nil
 }
 
 // SetCustody installs an owner-supplied durable capacity store before serving.

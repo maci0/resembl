@@ -2,14 +2,21 @@ package service
 
 import (
 	"context"
-	"math"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestPinnedClockZeroesLatency(t *testing.T) {
+// TestPinnedClockLatenciesDecideNothing pins the refusal rule the
+// Python server already applies in record_request: under
+// RESEMBL_NOW every elapsed is 0 by construction, so bucketing it
+// would read as measured instant success (a percentile at 0 that
+// passes any regression). Pinned answers count in requests_total
+// and in latency_unknown only — no duration bucket, sum, or count —
+// and the exposition names the pin beside the (absent) figures.
+// Uptime still renders 0.000 (a pinned instant is not a duration).
+func TestPinnedClockLatenciesDecideNothing(t *testing.T) {
 	t.Setenv("RESEMBL_NOW", "2024-06-01T12:00:00+00:00")
 	s, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second)
 	if err != nil {
@@ -24,30 +31,52 @@ func TestPinnedClockZeroesLatency(t *testing.T) {
 		if w.Code != 200 {
 			t.Fatalf("status %d, want 200", w.Code)
 		}
-		// Under RESEMBL_NOW the request latency must be 0, like Python
-		// monotonic_now; a wall-clock elapsed would be >0 and non-reproducible.
-		// Read through snapshot() (the maps are written under mu by
-		// record()) and require a recording: ranging an empty sums map
-		// passes vacuously if the latency record ever vanished, so the
-		// old loop could pass on zero items. Count must grow with i.
-		key := [2]string{"/v1/find", "2xx"}
-		sum, n, recorded := s.metrics.snapshot(key)
-		if !recorded {
-			t.Fatal("no /v1/find 2xx latency recorded: pinned-clock record vanished instead of zeroing")
-		}
-		if n != int64(i+1) {
-			t.Fatalf("/v1/find 2xx count = %d, want %d", n, i+1)
-		}
-		// == would also pass -0.0 (equal to 0) and fail NaN only by
-		// accident of NaN != everything; require positive zero so a
-		// "-0.000000" sum line cannot render from a negative elapsed
-		// a backwards pinned step produced.
-		if sum != 0 || math.Signbit(sum) {
-			t.Fatalf("pinned latency for %v = %v (signbit=%v), want +0", key, sum, math.Signbit(sum))
-		}
+	}
+	key := [2]string{"/v1/find", "2xx"}
+	if sum, n, recorded := s.metrics.snapshot(key); recorded || n != 0 || sum != 0 {
+		t.Fatalf("pinned latency recorded sum=%v count=%d recorded=%v, want no duration series", sum, n, recorded)
 	}
 	out := s.metrics.render()
-	if !strings.Contains(out, "resembl_service_uptime_seconds 0.000") {
-		t.Fatalf("uptime not pinned: %s", out)
+	for _, want := range []string{
+		"resembl_service_request_latency_unknown_total 2\n",
+		"resembl_service_clock_pinned 1\n",
+		"resembl_service_uptime_seconds 0.000",
+		`resembl_service_requests_total{path="/v1/find",status="200"} 2`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("render missing %q:\n%s", want, out)
+		}
+	}
+	for _, absent := range []string{
+		"resembl_service_request_duration_seconds_count{",
+		"resembl_service_request_duration_seconds_sum{",
+		"resembl_service_request_duration_seconds_bucket{",
+	} {
+		if strings.Contains(out, absent) {
+			t.Fatalf("pinned render carries duration series %q (decides as measured):\n%s", absent, out)
+		}
+	}
+	// Planted-fault guard: an unpinned service over the same handler
+	// must still record a duration series, or the assertions above
+	// would pass on a record() that dropped every latency.
+	t.Setenv("RESEMBL_NOW", "")
+	live, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := live.SetCustody(testCustody{}); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	live.ServeHTTP(w, httptest.NewRequest("POST", "/v1/find", strings.NewReader(`{"query":"ret"}`)))
+	if w.Code != 200 {
+		t.Fatalf("live status %d, want 200", w.Code)
+	}
+	if _, n, recorded := live.metrics.snapshot(key); !recorded || n != 1 {
+		t.Fatalf("live latency count=%d recorded=%v, want 1/true", n, recorded)
+	}
+	liveOut := live.metrics.render()
+	if !strings.Contains(liveOut, "resembl_service_request_latency_unknown_total 0\n") || strings.Contains(liveOut, "resembl_service_clock_pinned") {
+		t.Fatalf("live render mislabels pin/unknown:\n%s", liveOut)
 	}
 }
