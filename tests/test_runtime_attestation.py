@@ -130,7 +130,20 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
         )
         found = version.stdout.strip()
         parts = found.split()
-        token = next((part for part in parts if part.startswith("go1.")), "")
+        # Any ``go<major>.<minor>`` token, not only ``go1.``: a ``go2.0``
+        # toolchain carries no ``go1.`` token, so the old prefix search
+        # left ``token`` empty and let the tuple compare below pass on
+        # ``[""]`` by luck.  Compare ``(major, minor)`` as integers so
+        # ``go1.9`` reads older than ``go1.27`` (a lexical compare would
+        # invert them) and ``go10.0`` reads newer than ``go1.27``.
+        token = next(
+            (
+                part
+                for part in parts
+                if len(part) > 3 and part.startswith("go") and part[2].isdigit()
+            ),
+            "",
+        )
 
         # Leading digit run of each component, as the Makefile's sed gate
         # extracts it: ``go1.26rc1`` is 1.26 (too old), not unparseable --

@@ -61,9 +61,12 @@ func TestWriteTimeoutOneNanosecondEachSide(t *testing.T) {
 
 // TestWriteTimeoutSaturatesAtMaxDuration pins the overflow guard:
 // time.Duration is int64 nanoseconds, so timeout+5s at a near-max
-// timeout wraps negative. Max duration is ~2562047h47m16.85s.
+// timeout wraps negative. Max duration is ~2562047h47m16.85s.  The
+// first case is one nanosecond past the exact-fit boundary
+// (MaxInt64-5s+1ns): the smallest timeout whose +5s wraps, so a guard
+// with an off-by-one at the fit edge fails here.
 func TestWriteTimeoutSaturatesAtMaxDuration(t *testing.T) {
-	for _, timeout := range []string{"2562047h47m16.854775807s", "2562047h47m16s"} {
+	for _, timeout := range []string{"2562047h47m11.854775808s", "2562047h47m16.854775807s", "2562047h47m16s"} {
 		server, engine, err := newServer(args(t, map[string]string{
 			"listen": "127.0.0.1:9", "timeout": timeout,
 		}))
