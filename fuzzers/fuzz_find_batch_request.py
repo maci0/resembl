@@ -238,12 +238,18 @@ def test_one_input(data):
     assert isinstance(payload, dict)
     results = payload["results"]
     assert len(results) == len(queries), "a result is missing or extra"
-    for entry, result in zip(queries, results, strict=True):
+    # One ``_query_field_error`` per entry, reused for both asserts: the
+    # rule is pure and ``queries`` does not change within this input, so
+    # the second call recomputed the same reasons only to re-derive the
+    # searched list.  The values compared are unchanged.
+    reasons = [_query_field_error(entry) for entry in queries]
+    for entry, result, reason in zip(queries, results, reasons, strict=True):
         assert result["query"] is entry
         # A rejected entry carries its own error; the rest still run.
-        reason = _query_field_error(entry)
         assert result.get("error") == reason, f"entry {entry!r} answered {result!r}"
-    assert searched == [entry for entry in queries if _query_field_error(entry) is None]
+    assert searched == [
+        entry for entry, reason in zip(queries, reasons, strict=True) if reason is None
+    ]
 
 
 def main():

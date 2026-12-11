@@ -137,6 +137,18 @@ _CONTROL_CHARS = frozenset([*range(0x20), 0x7F])
 
 #: Canonical well-formed request the keep-alive probe re-sends.
 _PROBE_BODY = json.dumps({"source": "mov eax, 1", "candidates": ["mov eax, 1"]}).encode()
+#: ``_PROBE_BODY`` at its declared length, built once: the render below
+#: joins the request line and headers on every input to reach the same
+#: bytes, and only the per-input render must stay per input.
+_PROBE_REQUEST = (
+    b"POST /score HTTP/1.1\r\n"
+    b"Host: 127.0.0.1:1\r\n"
+    b"Content-Type: application/json\r\n"
+    b"Content-Length: "
+    + str(len(_PROBE_BODY)).encode()
+    + b"\r\nConnection: keep-alive\r\n\r\n"
+    + _PROBE_BODY
+)
 
 
 def _request_bytes(
@@ -355,15 +367,7 @@ def test_one_input(data):
     complete = _request_is_complete(
         method, path, content_type, host, request_id, body, length_override
     )
-    probe = _request_bytes(
-        "POST",
-        "/score",
-        content_type="application/json",
-        host="127.0.0.1:1",
-        request_id="",
-        body=_PROBE_BODY,
-        length_override=None,
-    )
+    probe = _PROBE_REQUEST
     raw = _request_bytes(
         method,
         path,
