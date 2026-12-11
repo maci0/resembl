@@ -28,7 +28,9 @@ func TestPinnedBatchForwardsFindParameters(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
 			t.Errorf("decode: %v", err)
+			mu.Unlock()
 		}
 		mu.Lock()
 		gotBodies = append(gotBodies, body)
@@ -157,7 +159,9 @@ func TestPinnedBatchShortFinalWaveFatalAndTailRejection(t *testing.T) {
 			Query json.RawMessage `json:"query"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
 			t.Errorf("decode: %v", err)
+			mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -386,7 +390,9 @@ func TestPinnedEngineConcurrentBatchBytesAreDistinctPerQuery(t *testing.T) {
 			Query string `json:"query"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
 			t.Errorf("decode: %v", err)
+			mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -496,13 +502,17 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 			Query string `json:"query"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
 			t.Errorf("decode: %v", err)
+			mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		idx, ok := indexOf[body.Query]
 		if !ok {
+			mu.Lock()
 			t.Errorf("unexpected query %q", body.Query)
+			mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -510,7 +520,9 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 		perQuery[body.Query]++
 		if arrived[body.Query] {
 			mu.Unlock()
+			mu.Lock()
 			t.Errorf("query %q dispatched twice", body.Query)
+			mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -734,7 +746,9 @@ func TestPinnedBatchEnvelopeCapCountsSeparatorBeforeTailEntry(t *testing.T) {
 				Query string `json:"query"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				mu.Lock()
 				t.Errorf("decode: %v", err)
+				mu.Unlock()
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
