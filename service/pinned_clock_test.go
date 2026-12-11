@@ -30,6 +30,32 @@ func TestRecordFloatSubNanosecondSamplesRoundHalfEven(t *testing.T) {
 	}
 }
 
+// TestRecordFloatSubHalfNanosecondSamplesAccumulate pins the lane
+// below 0.5ns: rounding each sample to whole nanoseconds before
+// summing dropped every 0.4ns sample (ns stays 0 forever), so
+// 2500 x 0.4ns = 1us rendered 0.000000 while the float sum and the
+// Python Fraction mirror render 0.000001. The fractional remainder
+// must carry per series so sub-nanosecond samples accumulate to
+// the total they measured, exactly as 0.9ns samples round up above.
+func TestRecordFloatSubHalfNanosecondSamplesAccumulate(t *testing.T) {
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	for i := 0; i < 2500; i++ {
+		m.record("/v1/find", 200, 0.4e-9)
+	}
+	if out := m.render(); !strings.Contains(out, "} 0.000001\n") {
+		t.Fatalf("2500 x 0.4ns must render 0.000001:\n%s", out)
+	}
+	key := [2]string{"/v1/find", "2xx"}
+	if got, ok := m.snapshotNs(key); !ok || got != 1000 {
+		t.Fatalf("2500 x 0.4ns ns sum = %d (recorded=%v), want 1000", got, ok)
+	}
+}
+
 // TestPinnedClockLatenciesDecideNothing pins the refusal rule the
 // Python server already applies in record_request: under
 // RESEMBL_NOW every elapsed is 0 by construction, so bucketing it

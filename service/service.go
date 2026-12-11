@@ -376,7 +376,15 @@ type serviceMetrics struct {
 	// reads 0.00010000000000013679s), so render prefers the exact
 	// integer total, formatted from nanoseconds without a float.
 	sumsNs map[[2]string]int64
-	counts map[[2]string]int64
+	// sumsNsFrac carries the sub-nanosecond remainder of float-lane
+	// samples per series, in (-0.5, 0.5] ns: rounding each float
+	// sample to whole nanoseconds before summing dropped every
+	// sample below 0.5ns (2500 x 0.4ns rendered 0.000000), while
+	// the float sum and the Python Fraction mirror accumulated
+	// them. Error feedback carries the remainder so the integer
+	// total tracks the measured sum; the clock lane never uses it.
+	sumsNsFrac map[[2]string]float64
+	counts     map[[2]string]int64
 	// now is the clock read by render and Service.now. Set once at
 	// construction (or by a test before the first request) and never
 	// mutated afterwards: reader goroutines resolve it without mu, so
@@ -417,14 +425,30 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	// (1112 x 0.9ns) accumulated zero in sumsNs and rendered
 	// 0.000000 while the float lane and the Python mirror
 	// (Fraction total, f"{total:.6f}") render 0.000001. Rounding
-	// per sample matches the render's half-even step.
+	// per sample matches the render's half-even step -- with error
+	// feedback: a sample below 0.5ns rounds to 0 alone, so rounding
+	// it away on every call dropped the whole series (2500 x 0.4ns
+	// stayed 0 while the float total reached 1us). Carrying the
+	// sub-nanosecond remainder per series (`sumsNsFrac`, added
+	// before rounding) accumulates those samples to the total they
+	// measured, and stays in (-0.5, 0.5] so long series do not drift.
 	ns := int64(0)
 	if seconds > 0 {
-		if scaled := math.RoundToEven(seconds * 1e9); scaled >= 9223372036854775807.0 {
-			ns = math.MaxInt64
-		} else {
-			ns = int64(scaled)
+		key := [2]string{latencyLabels[latencyLabelIndex(path)], latencyClasses[statusClassIndex(status)]}
+		m.mu.Lock()
+		if m.sumsNsFrac == nil {
+			m.sumsNsFrac = make(map[[2]string]float64)
 		}
+		scaled := seconds*1e9 + m.sumsNsFrac[key]
+		rounded := math.RoundToEven(scaled)
+		if rounded >= 9223372036854775807.0 {
+			ns = math.MaxInt64
+			m.sumsNsFrac[key] = 0
+		} else {
+			ns = int64(rounded)
+			m.sumsNsFrac[key] = scaled - rounded
+		}
+		m.mu.Unlock()
 	}
 	m.recordSample(path, status, seconds, ns, true)
 }
