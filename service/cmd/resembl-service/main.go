@@ -59,6 +59,17 @@ func main() {
 		engine.CloseIdleConnections()
 	}()
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		// Join the shutdown goroutine before retiring connections or
+		// exiting: a signal racing this listen failure leaves it
+		// blocked in Shutdown (or about to call CloseIdleConnections),
+		// and log.Fatal's os.Exit would orphan it mid-drain. Stop
+		// first so a signal landing after this failure cannot start
+		// a drain nobody is left to join. The goroutine only waits
+		// on ctx (already cancelled by stop, or cancelled by the
+		// signal that woke it) and then Shutdown on the now-closed
+		// server, so the join cannot hang.
+		stop()
+		<-shutdownDone
 		engine.CloseIdleConnections()
 		log.Fatal(err)
 	}

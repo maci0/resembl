@@ -201,3 +201,60 @@ func TestMainDrainsBeforeExit(t *testing.T) {
 		t.Fatalf("custody after completed query: %v, %v", entries, err)
 	}
 }
+
+// TestMainJoinsShutdownOnListenFailure drives the shipped entry point
+// with a listen address already held, so ListenAndServe fails while
+// no signal has fired. main must exit promptly with the listen error:
+// the failure path cancels the signal context before joining the
+// shutdown goroutine, so the goroutine wakes, its Shutdown on the
+// failed server is a no-op, and main reaches the fatal log instead
+// of hanging on a goroutine no signal will wake.
+func TestMainJoinsShutdownOnListenFailure(t *testing.T) {
+	if os.Getenv("RESEMBL_TEST_LISTENFAIL_CHILD") == "1" {
+		os.Args = append(os.Args[:1], os.Args[3:]...)
+		main()
+		return
+	}
+	holder, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Close() }()
+	address := holder.Addr().String()
+	pin := strings.Repeat("a", 64)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte(pin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	custody := t.TempDir()
+	if err := os.Chmod(custody, 0700); err != nil {
+		t.Fatal(err)
+	}
+	flags := args(t, map[string]string{"listen": address, "token-file": token, "custody": custody})
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(executable, append([]string{"-test.run=^TestMainJoinsShutdownOnListenFailure$", "--"}, flags...)...)
+	command.Env = append(scrubbedBuildEnv(), "RESEMBL_TEST_LISTENFAIL_CHILD=1")
+	logs := &lockedBuffer{}
+	command.Stdout, command.Stderr = logs, logs
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("child exited 0 on a held listen address; %s", logs.String())
+		}
+		if !strings.Contains(logs.String(), "address already in use") {
+			t.Fatalf("child exit does not name the listen failure; %s", logs.String())
+		}
+	case <-time.After(20 * time.Second):
+		_ = command.Process.Kill()
+		<-done
+		t.Fatal("child did not exit promptly on listen failure")
+	}
+}
