@@ -217,6 +217,82 @@ class TestPropertyMinHash(unittest.TestCase):
         self.assertEqual(m1.jaccard(m2), 1.0)
 
 
+class TestPropertyUpdateBatch(unittest.TestCase):
+    """Randomized parity: NumPy ``update_batch`` lanes equal scalar ``update``.
+
+    ``update_batch`` folds ``_BATCH_PASS`` elements per pass and takes the
+    per-lane minimum; the docstring states its result is identical to
+    repeated ``update``.  Nothing in the normal suite drives it (the pin
+    lives in :mod:`resembl._lane_contract_selftest`, which the suite does
+    not collect), so a pass-boundary fault -- a short final pass dropped,
+    a spare lane folded, the wrong row read -- would ship green here.
+    """
+
+    def test_update_batch_matches_scalar_across_pass_boundaries(self) -> None:
+        """Every lane (digest integers) equals scalar, incl. short final pass.
+
+        Fillers are one repeated element, so the first-pass minimum is
+        that element's permuted hash in every lane: a tail element that
+        wins a lane (``b"y"``/``b"b"`` below beats the filler in dozens
+        of lanes, asserted non-vacuous) shows if the short final pass
+        is dropped or a spare/duplicated lane is folded instead.  Random
+        distinct fillers would hide that fault -- with thousands of
+        elements the minimum saturates and losing one element changes
+        no lane.  Widths are the template-clone widths (128) and an odd
+        width (97); the permutation tables must also stay untouched.
+        """
+        from resembl.minhash import _BATCH_PASS
+
+        for perm in (128, 97):
+            with self.subTest(perm=perm):
+                scalar = MinHash(num_perm=perm, seed=1)
+                batched = MinHash(num_perm=perm, seed=1)
+                # _BATCH_PASS fillers + a 2-element short final pass.
+                items = [b"x"] * _BATCH_PASS + [b"y", b"b"]
+                for item in items:
+                    scalar.update(item)
+                batched.update_batch(items)
+                self.assertEqual(batched.digest().tolist(), scalar.digest().tolist())
+                self.assertEqual(batched.permutations[0].tolist(), scalar.permutations[0].tolist())
+                self.assertEqual(batched.permutations[1].tolist(), scalar.permutations[1].tolist())
+                # Non-vacuity: dropping the short final pass changes lanes,
+                # so a dropped-pass fault cannot pass the parity above.
+                dropped = MinHash(num_perm=perm, seed=1)
+                dropped.update_batch([b"x"] * _BATCH_PASS)
+                self.assertNotEqual(dropped.digest().tolist(), scalar.digest().tolist())
+                # A one-pass-short batch (_BATCH_PASS - 1 fillers + tail)
+                # leaves its tail in a 2-element final pass as well.
+                tail_items = [b"x"] * (_BATCH_PASS - 1) + [b"y", b"z"]
+                scalar2 = MinHash(num_perm=perm, seed=1)
+                batched2 = MinHash(num_perm=perm, seed=1)
+                for item in tail_items:
+                    scalar2.update(item)
+                batched2.update_batch(iter(tail_items))
+                self.assertEqual(batched2.digest().tolist(), scalar2.digest().tolist())
+                dropped2 = MinHash(num_perm=perm, seed=1)
+                dropped2.update_batch(tail_items[:-1])
+                self.assertNotEqual(dropped2.digest().tolist(), scalar2.digest().tolist())
+
+    @given(
+        n=st.integers(min_value=0, max_value=200),
+        perm=st.sampled_from([32, 128]),
+        seed=st.integers(min_value=0, max_value=2**32 - 1),
+    )
+    @settings(max_examples=20, deadline=None)
+    def test_update_batch_matches_scalar_random(self, n: int, perm: int, seed: int) -> None:
+        """Random short batches (incl. empty) fold lane-for-lane as scalar."""
+        import random
+
+        rng = random.Random(seed)
+        items = [rng.randbytes(rng.randint(0, 16)) for _ in range(n)]
+        scalar = MinHash(num_perm=perm, seed=1)
+        batched = MinHash(num_perm=perm, seed=1)
+        for item in items:
+            scalar.update(item)
+        batched.update_batch(items)
+        self.assertEqual(batched.digest().tolist(), scalar.digest().tolist())
+
+
 class TestPropertyBandBuckets(unittest.TestCase):
     """Randomized parity: bucket keys match a reference reconstruction.
 
@@ -656,6 +732,76 @@ class TestPropertyJaccardBatch(unittest.TestCase):
             minhash_jaccard(corrupt, corrupt)
         with self.assertRaises(ValueError):
             minhash_jaccard_batch(valid, [corrupt])
+
+    def test_batch_refuses_wrong_length_candidates_like_scalar(self) -> None:
+        """Wrong-length/header candidates: batch refusal equals scalar verbatim.
+
+        ``test_corrupt_packed_headers_raise_in_scalar_and_batch`` pins a
+        header claiming 31 against a 32-perm payload, and
+        :mod:`resembl._lane_contract_selftest` pins long/short/wrong-perm
+        refusals from an installed wheel -- but nothing in the normal
+        suite runs those through the NumPy lanes, so a reshape that
+        scored a spare lane (or raised a bare NumPy error) in place of
+        the scalar ``ValueError`` would ship green here.  Each malformed
+        candidate is driven as the sole lane, as the tail lane of its
+        own one-candidate chunk, and mid-chunk beside genuine lanes;
+        the ``(type, message)`` pair must equal scalar
+        ``minhash_jaccard``'s exactly.  The genuine lane alone stays
+        exact (0.25) beside every refusal, so the check cannot pass by
+        refusing everything.
+        """
+        import struct as _struct
+
+        from resembl.models import minhash_jaccard, minhash_jaccard_batch
+
+        def packed(values):
+            return (
+                b"RMLH"
+                + _struct.pack(">I", len(values))
+                + _struct.pack(f">{len(values)}I", *values)
+            )
+
+        def refusal(run):
+            try:
+                run()
+            except ValueError as exc:
+                return (type(exc).__name__, str(exc))
+            raise AssertionError("malformed candidate was scored instead of refused")
+
+        query = packed([10, 20, 30, 40])
+        genuine = packed([10, 99, 99, 99])
+        malformed = (
+            genuine + b"XX",  # valid header, trailing bytes
+            genuine[:-4],  # truncated payload
+            b"RMLH" + _struct.pack(">I", 4),  # header only, no lanes
+            b"RMLH",  # shorter than the 8-byte header
+            packed([10, 20, 30]),  # wrong permutation count
+            b"RMLH" + _struct.pack(">I", 1) + _struct.pack(">I", 10),  # below floor
+            b"RMLH" + _struct.pack(">I", 4097) + b"x" * 8,  # above cap
+        )
+        for blob in malformed:
+            with self.subTest(blob=blob[:12]):
+                want = refusal(lambda blob=blob: minhash_jaccard(query, blob))
+                self.assertEqual(
+                    refusal(lambda blob=blob: minhash_jaccard_batch(query, [blob])), want
+                )
+                self.assertEqual(
+                    refusal(
+                        lambda blob=blob: minhash_jaccard_batch(
+                            query, [genuine, blob, genuine], chunk_size=1
+                        )
+                    ),
+                    want,
+                )
+                self.assertEqual(
+                    refusal(
+                        lambda blob=blob: minhash_jaccard_batch(
+                            query, [genuine, blob, genuine], chunk_size=3
+                        )
+                    ),
+                    want,
+                )
+                self.assertEqual(minhash_jaccard_batch(query, [genuine]), [0.25])
 
     def test_non_packed_blob_raises_value_error_everywhere(self) -> None:
         """A blob in any non-packed format is rejected, never deserialized.
