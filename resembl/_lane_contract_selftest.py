@@ -1287,6 +1287,48 @@ def test_pinned_uptime_omitted_from_health_and_metrics() -> None:
             os.environ["RESEMBL_NOW"] = previous
 
 
+def test_unusable_uptime_and_pinned_text_rows_decide_nothing() -> None:
+    import os
+
+    from resembl import server as server_module
+    from resembl.cli import _avg_per_item_row, _duration_fields_pinned, _time_elapsed_row
+    from resembl.server import _ServerMetrics
+
+    metrics = _ServerMetrics()
+    metrics._started = 0.0  # pylint: disable=protected-access
+    for bad_now in (
+        float("nan"),
+        float("inf"),
+        -5.0,
+    ):
+        with patch.object(server_module, "monotonic_now", return_value=bad_now):
+            assert metrics.uptime_seconds() is None
+            assert not any(
+                line.startswith("resembl_server_uptime_seconds ")
+                for line in metrics.render().splitlines()
+            )
+    with patch.object(server_module, "monotonic_now", return_value=2.5):
+        assert metrics.uptime_seconds() == 2.5
+    previous = os.environ.get("RESEMBL_NOW")
+    try:
+        os.environ["RESEMBL_NOW"] = "2024-01-01T00:00:00+00:00"
+        assert _duration_fields_pinned({"uptime_seconds": 0.0})
+        assert _time_elapsed_row({"time_elapsed": 0.0}) == (
+            "Time elapsed",
+            "not measured (pinned: durations read 0.0)",
+        )
+        assert _avg_per_item_row({"avg_time_per_snippet": 0.0}) == (
+            "Avg per snippet",
+            "not measured (pinned: durations read 0.0)",
+        )
+    finally:
+        if previous is None:
+            os.environ.pop("RESEMBL_NOW", None)
+        else:
+            os.environ["RESEMBL_NOW"] = previous
+    assert _time_elapsed_row({"time_elapsed": 0.3}) == ("Time elapsed", "0.3000s")
+
+
 def test_stored_counts_are_never_truncated_to_identity() -> None:
     """Fractional stored counts read as corrupt, never truncated.
 
@@ -1413,6 +1455,7 @@ _CHECKS = (
     test_snippet_list_clamps_window_bounds_to_sql_int_range,
     test_verdictless_figures_null_every_poisoned_shape,
     test_pinned_uptime_omitted_from_health_and_metrics,
+    test_unusable_uptime_and_pinned_text_rows_decide_nothing,
     test_stored_counts_are_never_truncated_to_identity,
     test_serve_port_file_out_of_range_reads_as_no_server,
 )

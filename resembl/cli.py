@@ -519,7 +519,10 @@ def _duration_fields_pinned(data: object) -> bool:
     if not clock_pinned():
         return False
     if isinstance(data, dict):
-        return any(k in data for k in ("time_elapsed", "avg_time_per_snippet", "latency_ms"))
+        return any(
+            k in data
+            for k in ("time_elapsed", "avg_time_per_snippet", "latency_ms", "uptime_seconds")
+        )
     if isinstance(data, list):
         return any(isinstance(row, dict) and _duration_fields_pinned(row) for row in data)
     return False
@@ -744,10 +747,9 @@ def _time_elapsed_row(result: dict) -> tuple[str, str]:
     """
     if not _usable_duration(result["time_elapsed"]):
         return ("Time elapsed", "not measured (unusable reading)")
-    value = f"{result['time_elapsed']:.4f}s"
     if clock_pinned():
-        value += " (pinned: durations read 0.0)"
-    return ("Time elapsed", value)
+        return ("Time elapsed", "not measured (pinned: durations read 0.0)")
+    return ("Time elapsed", f"{result['time_elapsed']:.4f}s")
 
 
 def _avg_per_item_row(result: dict, label: str = "Avg per snippet") -> tuple[str, str]:
@@ -757,7 +759,9 @@ def _avg_per_item_row(result: dict, label: str = "Avg per snippet") -> tuple[str
     0.0000ms by construction — the same instant-pass verdict the elapsed
     row labels.  Naming the pin here too keeps the pair from disagreeing:
     one row labelled decides nothing, the row under it reading as a
-    measurement.  JSON/CSV output carries the raw figure unchanged, except
+    measurement.  Under a pin both rows carry no figure at all, so a
+    text-table reader cannot pass 0.0 as the fastest verdict.
+    JSON/CSV output carries the raw figure unchanged, except
     a ``None`` average (no items processed, or an unusable reading)
     carries no figure at all rather than 0.0.
     """
@@ -777,10 +781,9 @@ def _avg_per_item_row(result: dict, label: str = "Avg per snippet") -> tuple[str
         return (label, "not measured (unusable reading)")
     if not _usable_duration(millis):
         return (label, "not measured (unusable reading)")
-    value = f"{millis:.4f}ms"
     if clock_pinned():
-        value += " (pinned: durations read 0.0)"
-    return (label, value)
+        return (label, "not measured (pinned: durations read 0.0)")
+    return (label, f"{millis:.4f}ms")
 
 
 def _echo_kv_table(title: str, rows: list[tuple[str, str]]) -> None:

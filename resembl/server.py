@@ -1309,23 +1309,26 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
         with self._lock:
             self._handler_rejected += 1
 
-    def uptime_seconds(self) -> float:
-        """Seconds this process has been serving.
+    def uptime_seconds(self) -> float | None:
+        """Seconds this process has been serving, or ``None`` deciding nothing.
 
-        A clock pinned after this process started reads 0.0 against the
-        real monotonic start, and a non-finite reading is unusable: both
-        read as 0.0 rather than a negative uptime or an ``inf`` gauge,
-        mirroring the refusal in :meth:`record_request`.  The figure is
-        serialized to JSON (``/health``), which cannot represent
-        ``Infinity``, and to Prometheus text, where a negative uptime
-        would read as a counter reset.
+        ``None`` when the clock is pinned (every duration reads 0.0 by
+        construction) or the reading is non-finite/negative: shipping
+        0.0 there reads as a just-started process beside a genuine
+        reading.  Callers omit the field/sample for ``None`` (the
+        pinned gauge names that mode), exactly as ``latency_ms`` is
+        omitted.  The figure is serialized to JSON (``/health``),
+        which cannot represent ``Infinity``, and to Prometheus text,
+        where a negative uptime would read as a counter reset.
         """
+        if _clock_pinned_here():
+            return None
         elapsed = monotonic_now() - self._started
         try:
             usable = math.isfinite(elapsed) and elapsed >= 0
         except OverflowError, TypeError, ValueError:
             usable = False
-        return elapsed if usable else 0.0
+        return elapsed if usable else None
 
     def record_request(self, path: str, status: int, seconds: float | None) -> None:
         """Record one answered request under *path* with *status*.
@@ -1427,13 +1430,14 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
             "resembl_server_up 1",
             "# HELP resembl_server_uptime_seconds Seconds since this process started serving.",
             "# TYPE resembl_server_uptime_seconds gauge",
-            # Pinned: omit the sample rather than rendering 0.000, which a
+            # No usable reading (pinned, backwards or non-finite clock):
+            # omit the sample rather than rendering 0.000, which a
             # scraper reads as a just-started process; the
             # ``resembl_clock_pinned 1`` gauge below names the mode.
             *(
                 []
-                if _clock_pinned_here()
-                else [f"resembl_server_uptime_seconds {self.uptime_seconds():.3f}"]
+                if (uptime := self.uptime_seconds()) is None
+                else [f"resembl_server_uptime_seconds {uptime:.3f}"]
             ),
             "# HELP resembl_server_requests_total Requests answered, by path and status.",
             "# TYPE resembl_server_requests_total counter",
@@ -2160,8 +2164,8 @@ class _FindHandler(BaseHTTPRequestHandler):
                 # a genuine measurement -- omit it, as ``latency_ms`` is
                 # omitted below, rather than labellling a false zero.
                 payload["clock"] = "pinned (durations read 0.0)"
-            else:
-                payload["uptime_seconds"] = round(_METRICS.uptime_seconds(), 3)
+            elif (uptime := _METRICS.uptime_seconds()) is not None:
+                payload["uptime_seconds"] = round(uptime, 3)
             self._respond(200, payload)
             return
         started = monotonic_now()
@@ -2183,8 +2187,8 @@ class _FindHandler(BaseHTTPRequestHandler):
             if _clock_pinned_here():
                 # Pinned: omit the duration figure (see stateless branch).
                 degraded["clock"] = "pinned (durations read 0.0)"
-            else:
-                degraded["uptime_seconds"] = round(_METRICS.uptime_seconds(), 3)
+            elif (uptime := _METRICS.uptime_seconds()) is not None:
+                degraded["uptime_seconds"] = round(uptime, 3)
             self._respond(503, degraded)
             return
         health_payload: dict[str, Any] = {
@@ -2192,8 +2196,8 @@ class _FindHandler(BaseHTTPRequestHandler):
             "mode": "database",
             "database": "ok",
         }
-        if not _clock_pinned_here():
-            health_payload["uptime_seconds"] = round(_METRICS.uptime_seconds(), 3)
+        if not _clock_pinned_here() and (uptime := _METRICS.uptime_seconds()) is not None:
+            health_payload["uptime_seconds"] = round(uptime, 3)
         # Omit rather than 0.0 when no usable reading exists (backwards/
         # non-finite clock, or pinned): 0.0 would read as an instant
         # probe, indistinguishable from a genuine near-zero latency.
