@@ -4,6 +4,7 @@
 
 import gc
 import hashlib
+import io
 import itertools
 import math
 import os
@@ -11,7 +12,7 @@ import platform
 import sys
 import threading
 import types
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
@@ -233,15 +234,35 @@ def _benchmark_mode(benchmark) -> str:
     with a plain-interpreter figure, and the mode string must not
     read as one when it is the other. Naming only the version left a
     ``-O`` figure indistinguishable from a plain one in saved stats.
+
+    A pinned ``RESEMBL_NOW``/``RESEMBL_SEED`` rides along the same way:
+    under a pin, durations the timed code reads are 0.0 by
+    construction and sampled values repeat one stream, so the figure
+    timed different work under an unpinned-looking name.
     """
     mode = "benchmark-enable" if not benchmark.disabled else "benchmark-disable"
     gil = getattr(sys, "_is_gil_enabled", None)
     gil_part = f"; gil={'on' if gil() else 'off'}" if callable(gil) else ""
+    # A pinned clock/seed changes what the figure timed: under
+    # RESEMBL_NOW every duration the code under test reads is 0.0 by
+    # construction (clock.monotonic_now), so a figure taken there
+    # decides nothing about speed; under RESEMBL_SEED sampled values
+    # repeat one stream instead of varying per run. Naming the pin
+    # beside the figure (mirroring benchmarks.benchmark) keeps a
+    # pinned run from reading as comparable with an unpinned one.
+    # Read the variables directly, not clock_pinned()/sample_rng():
+    # an unparseable pin must name itself here rather than raise and
+    # lose the mode line every figure rides on.
+    pins_part = ""
+    if os.environ.get("RESEMBL_NOW", "").strip():
+        pins_part += "; RESEMBL_NOW pinned (durations read 0.0; decides nothing)"
+    if os.environ.get("RESEMBL_SEED", "").strip():
+        pins_part += "; RESEMBL_SEED pinned (sampled stream fixed)"
     benchmark.extra_info["build_mode"] = (
         f"python {sys.version.split()[0]}; {mode} (no optimized/unoptimized split: "
         "interpreted code, no compile flag); "
         f"optimize={sys.flags.optimize}; dev_mode={sys.flags.dev_mode}; "
-        f"debug={sys.flags.debug}{gil_part}; "
+        f"debug={sys.flags.debug}{gil_part}{pins_part}; "
         f"arch {platform.machine()}; numpy SIMD runtime "
         f"{_numpy_simd_extensions()}; shipped ISA level undeclared "
         "(no -march/target flag in tree; numpy wheel dispatch is runtime)"
@@ -842,6 +863,37 @@ def _check_harness_pins() -> None:
                 f"empty/tuple/missing-key CPU dicts must name {_want!r}, got {_got!r} "
                 f"for baseline={_baseline!r} dispatch={_dispatch!r} features={_features!r}"
             )
+    # A pinned clock/seed must be named beside the figure: under
+    # RESEMBL_NOW durations read 0.0 by construction, so an unpinned-
+    # looking mode line would let a pinned run pass as a measurement
+    # (mirrors benchmarks/benchmark.py). An unparseable pin names
+    # itself the same way instead of raising and losing the line.
+    # The fake mode lines' stderr prints are captured: emitting them
+    # would inflate the exact per-test mode counts test_makefile.py
+    # asserts over a real bench run's stderr.
+    for _pin_env, _pin_text in (
+        ({"RESEMBL_NOW": "2024-06-01T12:00:00Z"}, "RESEMBL_NOW pinned"),
+        ({"RESEMBL_NOW": "not-a-date"}, "RESEMBL_NOW pinned"),
+        ({"RESEMBL_SEED": "123"}, "RESEMBL_SEED pinned"),
+    ):
+        _pinned_fake = _FakeBenchmark(_MIN_ROUNDS)
+        with _mock.patch.dict(os.environ, _pin_env), redirect_stderr(io.StringIO()):
+            _benchmark_mode(_pinned_fake)
+        assert _pin_text in _pinned_fake.extra_info["build_mode"], (
+            f"{_pin_env} must be named in the mode line, got "
+            f"{_pinned_fake.extra_info['build_mode']!r}"
+        )
+    _unpinned_fake = _FakeBenchmark(_MIN_ROUNDS)
+    with _mock.patch.dict(os.environ, {}, clear=False), redirect_stderr(io.StringIO()):
+        os.environ.pop("RESEMBL_NOW", None)
+        os.environ.pop("RESEMBL_SEED", None)
+        _benchmark_mode(_unpinned_fake)
+    assert (
+        "RESEMBL_NOW pinned" not in _unpinned_fake.extra_info["build_mode"]
+    ), f"an unpinned run must not name a pin, got {_unpinned_fake.extra_info['build_mode']!r}"
+    assert (
+        "RESEMBL_SEED pinned" not in _unpinned_fake.extra_info["build_mode"]
+    ), f"an unpinned run must not name a pin, got {_unpinned_fake.extra_info['build_mode']!r}"
     fake = _FakeBenchmark(1)
     with pytest.raises(AssertionError, match="want at least"):
         _check_enabled(fake)
