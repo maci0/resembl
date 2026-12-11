@@ -193,14 +193,28 @@ def test_one_input(data):
     # than assumed, so the boundary moves with the constant.
     from resembl.minhash import _BATCH_PASS
 
-    lane_head = [fdp.ConsumeBytes(fdp.ConsumeIntInRange(0, 32)) for _ in range(_BATCH_PASS)]
+    # Distinctness is built in, not drawn: ``ConsumeBytes`` on a short
+    # fuzz input starves (a <=300-byte stream yields a handful of distinct
+    # values over 8192 draws), so a head/tail of drawn bytes is the same
+    # few items repeated -- and under a per-lane minimum a dropped or
+    # reset tail pass then moves no lane, passing vacuously.  Derive
+    # each item from its index (``lane-<pass>-<i>`` plus a fuzz-drawn
+    # suffix) so every item is unique whatever the input stream holds,
+    # while the suffix still varies the bytes run to run.
+    def _lane_items(count: int, offset: int) -> list[bytes]:
+        """Return *count* guaranteed-distinct items starting at *offset*."""
+        suffix = fdp.ConsumeBytes(fdp.ConsumeIntInRange(0, 32))
+        return [b"lane-%d-" % (offset + index) + suffix for index in range(count)]
+
     # A second pass's worth of distinct items: folding only one pass (or
     # resetting between passes) then moves every lane with overwhelming
     # probability at any width, where a handful of tail items would
     # rarely beat the minimum of a full pass and the check would pass
     # over a dropped tail.
-    lane_tail = [fdp.ConsumeBytes(fdp.ConsumeIntInRange(0, 32)) for _ in range(_BATCH_PASS)]
+    lane_head = _lane_items(_BATCH_PASS, 0)
+    lane_tail = _lane_items(_BATCH_PASS, _BATCH_PASS)
     lane_items = [*lane_head, *lane_tail, b"", lane_head[0], lane_head[0]]
+    assert len(set(lane_items)) == len(lane_items) - 2, "lane items are not distinct"
     lane_scalar = MinHash(num_perm=num_perm, seed=1)
     lane_batch = MinHash(num_perm=num_perm, seed=1)
     # Mixed folds: both sides fold every item; the batch side also takes
