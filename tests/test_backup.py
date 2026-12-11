@@ -726,6 +726,11 @@ class TestDbVerifyBackup(FileDBTest):
         os.remove(os.path.join(backup_dir, manifest_name))
         check = db_verify_backup(self.session, result["backup"])
         self.assertTrue(check["ok"], check["issues"])
+        # `ok` alone would pass if verify miscounted the contents (0 for
+        # the one stored snippet) while merely lacking a manifest to
+        # disagree with it: a missing-manifest pass must still prove it
+        # read the file it claims to verify.
+        self.assertEqual(check["num_snippets"], 1)
         self.assertTrue(any("manifest" in issue for issue in check["issues"]))
 
     def test_content_hash_mismatch_fails(self):
@@ -867,6 +872,9 @@ class TestDbVerifyBackup(FileDBTest):
             json.dump(data, f)
         check = db_verify_backup(self.session, result["backup"], max_age_days=0.001)
         self.assertTrue(check["ok"], check)
+        # As in the missing-manifest case, `ok` without the count would
+        # pass a verify that never read the snippet table at all.
+        self.assertEqual(check["num_snippets"], 1)
 
     def test_rebackup_of_corrupted_retained_backup_writes_fresh(self):
         """A corrupt retained backup is not reused as a successful backup.

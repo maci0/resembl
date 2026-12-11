@@ -3875,6 +3875,21 @@ class TestServerObservability(_ServeTestCase):
 
     def test_oversized_or_control_char_request_id_is_reminted(self):
         port = self._start_server()
+        # Boundary first: exactly 64 bytes (the cap in
+        # `_FindHandler._MAX_REQUEST_ID_CHARS`, measured in UTF-8 bytes)
+        # is adopted verbatim.  An off-by-one (`<` for `<=`) would remint
+        # it and break proxy correlation for every max-length id, and no
+        # assertion below could see that: they only check the rejected
+        # side.  The unit pin in test_unicode_text covers the multi-byte
+        # spelling; this pins the wire behavior at the boundary.
+        boundary = "x" * 64
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/find",
+            data=json.dumps({"query": "push ebx"}).encode(),
+            headers={"Content-Type": "application/json", "X-Request-Id": boundary},
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            self.assertEqual(response.headers.get("X-Request-Id"), boundary)
         for bad in ("x" * 65, "bad\x7fid", "bad\x85id"):
             request = urllib.request.Request(
                 f"http://127.0.0.1:{port}/find",
@@ -3884,8 +3899,17 @@ class TestServerObservability(_ServeTestCase):
             with urllib.request.urlopen(request, timeout=10) as response:
                 got = response.headers.get("X-Request-Id")
             # An unbounded or log-forging id is dropped for a server
-            # id rather than echoed or written into the log.
-            self.assertTrue(got and got != bad and "\n" not in got, got)
+            # id rather than echoed or written into the log.  Pin the
+            # minted shape, not mere difference: production mints
+            # ``_seeded_uuid_hex()[:12]`` (12 lowercase hex chars), so a
+            # remint that echoed a truncated/forged id, returned a
+            # constant, or handed back an unbounded value would pass a
+            # bare `got != bad` check while breaking log correlation.
+            self.assertIsNotNone(got, bad)
+            assert got is not None
+            self.assertNotEqual(got, bad)
+            self.assertRegex(got, r"\A[0-9a-f]{12}\Z", got)
+            self.assertNotIn("\n", got)
 
     def test_metrics_include_find_pinned_and_runtime_generation_labels(self):
         port = self._start_server()
@@ -4230,24 +4254,22 @@ class TestLazyPackageInit(unittest.TestCase):
         self.assertEqual(code_tokenize("MOV EAX, 1\nRET"), ["MOV", "REG", "IMM", "RET"])
 
     def test_submodule_access(self):
+        from types import ModuleType
+
         import resembl
 
         # Every package submodule must resolve as an attribute after a bare
         # `import resembl`; resolution stays lazy (PEP 562) but must exist.
-        for name in (
-            "cache",
-            "cli",
-            "config",
-            "core",
-            "database",
-            "find_client",
-            "lsh",
-            "models",
-            "scoring",
-            "server",
-        ):
+        # Iterate `SUBMODULES` itself, not a hand-copied list: the copy
+        # named only 10 of the 19 submodules, so resolving e.g. "clock"
+        # or "minhash" to None/a placeholder passed this test unnoticed.
+        # (That every shipped module is registered at all is pinned by
+        # `test_package_exports.TestExportSurface`.)
+        for name in sorted(resembl.SUBMODULES):
             with self.subTest(submodule=name):
-                self.assertIsNotNone(getattr(resembl, name))
+                resolved = getattr(resembl, name)
+                self.assertIsInstance(resolved, ModuleType)
+                self.assertEqual(resolved.__name__, f"resembl.{name}")
 
     def test_core_import_defers_scoring_stack(self):
         # Importing resembl.core must not pull in the tokenize/score stack:
