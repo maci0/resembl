@@ -2880,7 +2880,10 @@ def _export_safe_filename(name: str) -> str:
     # the long s to s, so a spelling with the long s would need to match
     # here — reserved device names are ASCII protocol tokens, not names.
     if ascii_fold_lower(cleaned.split(".", 1)[0]) in _WINDOWS_RESERVED_STEMS_CASEFOLDED:
-        cleaned = f"_{cleaned}"
+        # The prefix costs one byte: a reserved stem truncated to the
+        # budget above (``con.`` plus padding to exactly 200 bytes) would
+        # read back 201, past the bound this function promises.
+        cleaned = "_" + _truncate_utf8_graphemes(cleaned, _EXPORT_STEM_MAX_BYTES - 1)
     return cleaned
 
 
