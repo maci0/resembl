@@ -390,7 +390,10 @@ def main() -> None:
     # Untimed work-count check: stored rows must equal files timed,
     # or files/s names a corpus the import never stored.
     require_imported_count(env, num_files)
-    print(f"Import took: {t:.3f}s  ({_import_rate_files_per_second(num_files, t):,.0f} files/s)")
+    print(
+        f"Import took: {t:.3f}s  ({_import_rate_files_per_second(num_files, t):,.0f} files/s) "
+        "(single sample; decides nothing alone)"
+    )
     if is_sqlite:
         print(f"DB size: {db_size_mib(args.db):.2f} MiB")
         print(f"Avg MinHash bytes/snippet: {minhash_bytes_per_snippet(args.db):.1f}")
@@ -440,12 +443,19 @@ def main() -> None:
     # payload document entirely (see cli._echo_format).
     t_cold, cold_payload = run_timed_json_command(["-o", "json", "find", "--file", query_file], env)
     require_find_work(cold_payload, "cold find", expected_name=query_stem)
-    print(f"Cold find took: {t_cold:.3f}s")
+    # Single samples, named as such: one wall-time sample has no spread
+    # and cannot separate a change from load noise on a shared machine
+    # (the gated microbenchmarks refuse fewer than their minimum
+    # rounds for exactly this reason). Repeat the run and compare
+    # distributions; two single samples decide nothing alone. The
+    # thin-client figure below is the only multi-sample one here (its
+    # per-run list rides beside its mean).
+    print(f"Cold find took: {t_cold:.3f}s (single sample; decides nothing alone)")
 
     print("\n--- Find (warm cache) ---")
     t_warm, warm_payload = run_timed_json_command(["-o", "json", "find", "--file", query_file], env)
     require_find_work(warm_payload, "warm find", expected_name=query_stem)
-    print(f"Warm find took: {t_warm:.3f}s")
+    print(f"Warm find took: {t_warm:.3f}s (single sample; decides nothing alone)")
 
     # Warm find through a `serve` process, measured with the stdlib-only thin
     # client — the headline "instant warm finds" number end to end.
@@ -698,7 +708,7 @@ def main() -> None:
         "post-reindex find",
         expected_name=query_stem,
     )
-    print(f"Reindex took: {t_reindex:.3f}s")
+    print(f"Reindex took: {t_reindex:.3f}s (single sample; decides nothing alone)")
 
     if not args.keep:
         print("\nCleaning up...")

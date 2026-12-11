@@ -24,7 +24,12 @@ BENCHMARK_SCRIPT = os.path.join(REPO_ROOT, "benchmarks", "benchmark.py")
 # Compiled once at import: _timing_seconds runs per pattern per test, and
 # re.search on a raw string goes through the re cache on every call.
 _IMPORT_TIMING_RE = re.compile(r"Import took: ([0-9]+(?:\.[0-9]+)?) seconds")
-_FIND_TIMING_RE = re.compile(r"Find took: ([0-9]+(?:\.[0-9]+)?) seconds")
+# benchmark.py's only find is its first (cold) find over the fresh
+# database: no LSH index exists yet, so the figure is the cold
+# rebuild+save unit, labelled "Cold find took" to match
+# benchmark_scale's identical unit. The old bare "Find took" label
+# read beside that script's warm figure as the same work.
+_FIND_TIMING_RE = re.compile(r"Cold find took: ([0-9]+(?:\.[0-9]+)?) seconds")
 _SCALE_TIMING_RES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"Import took: ([0-9]+(?:\.[0-9]+)?)s"), "import"),
     (re.compile(r"Cold find took: ([0-9]+(?:\.[0-9]+)?)s"), "cold find"),
@@ -209,7 +214,11 @@ class TestBenchmarkScript(unittest.TestCase):
         self.assertIn("numpy wheel dispatch is runtime", mode_lines[0])
         self.assertIn("Workload: 1000 files; backend sqlite; seed 0", result.stdout)
         self.assertIn("--- Benchmarking 'import'", result.stdout)
-        self.assertIn("--- Benchmarking 'find'", result.stdout)
+        self.assertIn("--- Benchmarking 'find' (cold:", result.stdout)
+        # Single samples are named as deciding nothing alone: a bare
+        # figure read beside another run's would pass load noise for a
+        # regression (or its absence) with no spread to tell them apart.
+        self.assertIn("single sample; no spread, decides nothing alone", result.stdout)
         self.assertIn("Cleanup complete", result.stdout)
         # Both figures must be present and positive, and the 1000-file
         # workload must actually have been generated: a script that

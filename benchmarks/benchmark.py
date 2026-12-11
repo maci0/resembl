@@ -576,9 +576,25 @@ def main():
         # than it names. Checked before printing so a refused run
         # prints no import figure at all.
         require_imported_count(extra_env, NUM_FILES)
-        print(f"Import took: {import_time:.4f} seconds")
+        # Single sample, named as such: one wall-time sample has no
+        # spread and cannot separate a regression from load noise on a
+        # shared machine (the gated microbenchmarks in
+        # ``tests/test_bench.py`` refuse fewer than their minimum
+        # rounds for exactly this reason). This run-no-gate-reads
+        # figure must not be read as a verdict on its own: repeat it
+        # (or run the scale script) and compare distributions, not
+        # two single samples.
+        print(
+            f"Import took: {import_time:.4f} seconds "
+            "(single sample; no spread, decides nothing alone)"
+        )
 
-        print("\n--- Benchmarking 'find' on a single query ---")
+        # First find over this fresh database: no LSH index exists yet,
+        # so this is the cold rebuild+save unit (as ``benchmark_scale``
+        # labels its identical first find), not a warm find. The
+        # heading names that, so the figure cannot be read beside a
+        # warm figure as the same work.
+        print("\n--- Benchmarking 'find' (cold: first find, LSH rebuild + save) ---")
         # Seeded choice: an unseeded pick times a different query (and a
         # different LSH-candidate count) on every run, so two runs are
         # never the same workload. The corpus names are known
@@ -603,7 +619,10 @@ def main():
             "find",
             expected_name=os.path.splitext(os.path.basename(query_file_path))[0],
         )
-        print(f"Find took: {find_time:.4f} seconds")
+        print(
+            f"Cold find took: {find_time:.4f} seconds "
+            "(single cold sample; no spread, decides nothing alone)"
+        )
 
         print("\nCleaning up generated files and database...")
     print("Cleanup complete.")

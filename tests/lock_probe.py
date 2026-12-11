@@ -46,7 +46,10 @@ def _valid_timeout(timeout: float) -> float:
     rather than leaking the stdlib's arithmetic error or waiting
     unboundedly. Huge finite timeouts are capped at one day: no test
     legitimately waits that long, and the cap keeps the deadline
-    representable on every platform clock.
+    representable on every platform clock. The cap is named, never
+    silent: ``require_*`` failures print the capped budget they
+    actually waited, and ``wait_*`` return ``False`` after at most
+    one day however large the request was.
     """
     # bool is an int subclass (True==1): Event.wait(True) silently
     # waited one second for a caller bug, so refuse it by name.
