@@ -1253,6 +1253,9 @@ def minhash_jaccard_batch(
     query_values = np.frombuffer(query_packed[8 : 8 + 4 * num_perm], dtype=">u4")
     results: list[float] = []
     expected_len = 8 + 4 * num_perm
+    # Hoisted header bytes: slicing ``query_packed[4:8]`` per candidate
+    # rebuilt the same 4-byte object tens of thousands of times per find.
+    query_header = query_packed[4:8]
     for start in range(0, len(packed_list), chunk_size):
         chunk = packed_list[start : start + chunk_size]
         # Check length and encoded count before trusting the payload.
@@ -1261,14 +1264,19 @@ def minhash_jaccard_batch(
         # count but a wrong length used to slip past validation and break
         # the reshape below; rejecting it here also closes that path.)
         for p in chunk:
-            if len(p) != expected_len or p[4:8] != query_packed[4:8]:
+            if len(p) != expected_len or p[4:8] != query_header:
                 require_same_num_perm(num_perm, minhash_num_perm(p))
-        # The list comprehension lets ``bytes.join`` take its pre-sized
-        # fast path; over a generator the same join measured ~2x slower
-        # (this copy dominates a 10k-candidate find's scoring pass).
-        values = np.frombuffer(b"".join([p[8:] for p in chunk]), dtype=">u4").reshape(
-            len(chunk), num_perm
-        )
+        # Join the whole blobs and drop the 8-byte header per row with one
+        # strided view: ``b"".join`` still takes its pre-sized fast path
+        # (over a generator the same join measured ~2x slower, and this
+        # copy dominates a 10k-candidate find's scoring pass), but the
+        # per-blob ``p[8:]`` slice copies are gone — one copy instead of
+        # two.  Validation above guarantees every blob is
+        # ``8 + 4 * num_perm`` bytes with the query's count, so the
+        # reshaped header column is exactly the bytes the slices dropped.
+        values = np.frombuffer(b"".join(chunk), dtype=">u4").reshape(len(chunk), num_perm + 2)[
+            :, 2:
+        ]
         # Count in int64 (exact for num_perm <= 4096) and divide in float64,
         # matching the scalar ``int/int`` division bit-for-bit.  ``.mean()``
         # on bool uses a float64 pairwise sum in most numpy builds, but the
@@ -1340,8 +1348,15 @@ def minhash_from_tokens(
         weight = _shingle_weight_tokens(shingle_tokens)
         if weight <= 1:
             inputs.append(base)
+        # ``_shingle_weight_tokens`` returns only 1, 2 or 3, so the
+        # weight-2/3 suffixes are the two/three constant byte strings
+        # below: building them once replaces a ``str(k).encode`` and a
+        # ``b"|"`` concatenation per weighted shingle with the same
+        # bytes (``base + b"|0"`` is ``base + b"|" + b"0"`` verbatim).
+        elif weight == 2:
+            inputs.extend((base + b"|0", base + b"|1"))
         else:
-            inputs.extend(base + b"|" + str(k).encode("utf8") for k in range(weight))
+            inputs.extend((base + b"|0", base + b"|1", base + b"|2"))
     m.update_batch(inputs)
     return m
 

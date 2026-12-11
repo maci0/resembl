@@ -83,6 +83,8 @@ from .paths import (
     runtime_manifest_path_get,
 )
 from .scoring import (
+    MAX_NUM_PERM,
+    MINHASH_MAGIC,
     NUM_PERMUTATIONS,
     _pre4_checksum_lexed,  # private: same lexed stream
     cfg_extract,
@@ -772,7 +774,11 @@ def _snippet_lex_tokens(code: str) -> tuple[str, list[str], list, str] | None:
     # form: a leading BOM is not part of the code, so BOM-only code is
     # empty like whitespace-only code.
     normalized_code = normalize_unicode(code)
-    if not normalized_code.strip():
+    # ``bool(s.strip())`` copies the whole snippet just to test emptiness;
+    # ``s`` strips to empty exactly when it is empty or all whitespace
+    # (``str.strip`` and ``str.isspace`` partition the same characters:
+    # ``c.strip()`` is empty iff ``c.isspace()`` for every code point).
+    if not normalized_code or normalized_code.isspace():
         return None
     # Materialize the token stream: it is consumed twice (once for the
     # normalized checksum string, once for the MinHash tokens), and the fused
@@ -1669,11 +1675,33 @@ def _candidate_blobs_scorable(
     candidates); this is the same rejection, one ``len`` compare.
     """
     expected_len = 8 + 4 * num_permutations
+    # The count this query scores against, as the 4 header bytes a packed
+    # blob must carry: ``minhash_ensure_packed`` validates a blob by
+    # parsing that count and checking ``len == 8 + 4 * count`` with the
+    # count in [2, MAX_NUM_PERM], so a blob whose length is *expected_len*
+    # and whose header bytes are these is exactly the blob that validation
+    # accepts — no ``struct`` parse per candidate on a crowded find.
+    # ``None`` unless *num_permutations* is a count ``minhash_num_perm``
+    # accepts (2..MAX_NUM_PERM): outside that range no blob passes the
+    # slow path's validation against it, and the slow path below keeps
+    # the old per-blob verdict for every candidate.
+    expected_header = (
+        num_permutations.to_bytes(4, "big") if 2 <= num_permutations <= MAX_NUM_PERM else None
+    )
     blobs: list[bytes] = []
     valid_keys: list[str] = []
     for key in keys:
         blob_or_none = minhashes.get(key)
         if blob_or_none is None:
+            continue
+        if (
+            expected_header is not None
+            and blob_or_none.startswith(MINHASH_MAGIC)
+            and len(blob_or_none) == expected_len
+            and blob_or_none[4:8] == expected_header
+        ):
+            blobs.append(blob_or_none)
+            valid_keys.append(key)
             continue
         try:
             blob = minhash_ensure_packed(blob_or_none)
