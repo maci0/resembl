@@ -883,6 +883,31 @@ class ResemblLSH:
         packed = self._as_packed(value)
         buckets = self._buckets(packed)
         keys: set[str] = set()
+        if dialect_name(self.session) == "sqlite":
+            # Raw driver cursor + fetchall (skips SQLAlchemy's per-row
+            # fetchone proxy on a crowded band, ~40% of find) and UNION
+            # (not UNION ALL) so a checksum hitting several queried bands
+            # is returned once by SQLite instead of re-materializing and
+            # re-hashing the duplicate per band.  Autoflush parity: a
+            # pending snippet insert must be visible to the lookup.
+            self.session.flush()
+            connection = self.session.connection()
+            for start in range(0, len(buckets), _QUERY_BAND_CHUNK):
+                chunk = buckets[start : start + _QUERY_BAND_CHUNK]
+                sql = " UNION ".join(
+                    "SELECT checksum FROM lsh_bucket WHERE band = ? AND bucket = ?" for _ in chunk
+                )
+                params_tuple = tuple(
+                    value
+                    for band, bucket in enumerate(chunk, start=start)
+                    for value in (band, bucket)
+                )
+                cursor = connection.exec_driver_sql(sql, params_tuple)
+                try:
+                    keys.update(row[0] for row in cursor.fetchall())
+                finally:
+                    cursor.close()
+            return sorted(keys)
         for start in range(0, len(buckets), _QUERY_BAND_CHUNK):
             chunk = buckets[start : start + _QUERY_BAND_CHUNK]
             sql = " UNION ALL ".join(
