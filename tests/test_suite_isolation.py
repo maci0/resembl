@@ -21,6 +21,14 @@ _SHIPPED_TEST = "tests/test_cli.py::TestCLICommands::test_add_command"
 _PASSED_RE = re.compile(r"(?:^|\s)([0-9]+) passed(?:\s|,|$)")
 _SKIPPED_RE = re.compile(r"(?:^|\s)([0-9]+) skipped(?:\s|,|$)")
 _FAILED_RE = re.compile(r"(?:^|\s)([0-9]+) failed(?:\s|,|$)")
+# The workflow-scan patterns below were raw-string ``re.search`` /
+# ``re.findall`` / ``re.split`` calls inside the per-workflow and
+# per-job-chunk loops: each call re-walked the re cache (and, on a
+# cold cache, recompiled) for a pattern that never changes. Hoisted
+# once here, like the summary patterns above; semantics unchanged.
+_GO_DRIVING_RE = re.compile(r"(?m)^[ \t]*(?:-[ \t]*)?(?:run:[ \t]*)?go (?:test|build|vet|run)\b")
+_GO_ASSIGN_RE = re.compile(r"(?m)^(\s*)(GOAMD64|GOARM64|GOEXPERIMENT):[ \t]*(.+?)[ \t]*$")
+_JOB_SPLIT_RE = re.compile(r"(?m)^  (?=[\w-]+:\s*$)")
 
 
 def _held_open(path: str) -> bool:
@@ -92,9 +100,7 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
                 or "make service-check" in text
                 or "make service-test-one" in text
                 or "make coverage" in text
-                or re.search(
-                    r"(?m)^[ \t]*(?:-[ \t]*)?(?:run:[ \t]*)?go (?:test|build|vet|run)\b", text
-                )
+                or _GO_DRIVING_RE.search(text)
             )
             if not _go_driving:
                 continue
@@ -108,9 +114,7 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             # level. Every GOAMD64/GOARM64/GOEXPERIMENT assignment in
             # a Go-driving workflow must name the shipped level.
             shipped = {"GOAMD64": "v1", "GOARM64": "v8.0", "GOEXPERIMENT": '""'}
-            for _indent, var, value in re.findall(
-                r"(?m)^(\s*)(GOAMD64|GOARM64|GOEXPERIMENT):[ \t]*(.+?)[ \t]*$", text
-            ):
+            for _indent, var, value in _GO_ASSIGN_RE.findall(text):
                 with self.subTest(workflow=workflow.name, assignment=f"{var}={value.strip()}"):
                     self.assertEqual(
                         value.strip(),
@@ -132,15 +136,13 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
                 for needle in ("GOAMD64: v1", "GOARM64: v8.0", 'GOEXPERIMENT: ""')
             )
             jobs_text = text.split(chr(10) + "jobs:", 1)[1] if chr(10) + "jobs:" in text else ""
-            job_chunks = re.split(r"(?m)^  (?=[\w-]+:\s*$)", jobs_text)
+            job_chunks = _JOB_SPLIT_RE.split(jobs_text)
             for chunk in job_chunks:
                 if not (
                     "actions/setup-go@" in chunk
                     or "make service-" in chunk
                     or "make coverage" in chunk
-                    or re.search(
-                        r"(?m)^[ \t]*(?:-[ \t]*)?(?:run:[ \t]*)?go (?:test|build|vet|run)\b", chunk
-                    )
+                    or _GO_DRIVING_RE.search(chunk)
                 ):
                     continue
                 with self.subTest(workflow=workflow.name, job_pin="per-job shipped level"):

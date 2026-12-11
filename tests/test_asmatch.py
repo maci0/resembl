@@ -363,11 +363,17 @@ class TestResembl(unittest.TestCase):
         self.assertGreater(num, 60)
 
         query_packed = minhash_pack(code_create_minhash(query))
+        # Column-narrowed fetch: the brute-force reference reads only
+        # checksum/minhash/code, so hydrating full Snippet entities
+        # (every column, ORM identity map) for 110 rows was pure
+        # over-fetch; select the three columns the score loop uses.
         scored = []
-        for s in self.session.exec(select(Snippet)).all():
-            jaccard = minhash_jaccard(query_packed, s.minhash)
-            levenshtein = fuzz.ratio(query, s.code)
-            scored.append((score_hybrid(jaccard, levenshtein), s.checksum))
+        for checksum, packed_minhash, code in self.session.exec(
+            select(Snippet.checksum, Snippet.minhash, Snippet.code)
+        ).all():
+            jaccard = minhash_jaccard(query_packed, packed_minhash)
+            levenshtein = fuzz.ratio(query, code)
+            scored.append((score_hybrid(jaccard, levenshtein), checksum))
         scored.sort(key=lambda t: -t[0])
 
         got = [m[0].checksum for m in matches]
@@ -406,12 +412,16 @@ class TestResembl(unittest.TestCase):
         query = "mov eax, 999\npush ebx\ncall 0x3e7\nadd eax, ebx\nret"
         brute = []
         query_packed = minhash_pack(code_create_minhash(query))
-        for s in self.session.exec(select(Snippet)).all():
-            levenshtein = fuzz.ratio(query, s.code)
+        # Column-narrowed fetch (see crowded-candidates above): the
+        # brute-force reference reads only checksum/minhash/code.
+        for checksum, packed_minhash, code in self.session.exec(
+            select(Snippet.checksum, Snippet.minhash, Snippet.code)
+        ).all():
+            levenshtein = fuzz.ratio(query, code)
             brute.append(
                 (
-                    score_hybrid(minhash_jaccard(query_packed, s.minhash), levenshtein),
-                    s.checksum,
+                    score_hybrid(minhash_jaccard(query_packed, packed_minhash), levenshtein),
+                    checksum,
                 )
             )
         brute.sort(key=lambda t: -t[0])
@@ -501,7 +511,9 @@ class TestResembl(unittest.TestCase):
         )
         query = codes[0]
         packed = minhash_pack(code_create_minhash(query))
-        rows = [(s.checksum, s.minhash) for s in self.session.exec(select(Snippet)).all()]
+        # Column-narrowed fetch: only checksum + the packed fingerprint
+        # are read below, so full-entity hydration was over-fetch here too.
+        rows = list(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
         # snippet_list order is the order the chunked path must preserve.
         candidates = [s.checksum for s in snippet_list(self.session)]
         by_key = dict(rows)

@@ -138,7 +138,14 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var srcBuilder strings.Builder
+	// One pass over each _test.go at a time rather than concatenating
+	// the whole package into one string first: the check only needs
+	// "func Benchmark" bodies, so holding every test file in memory
+	// (plus the Builder's copy and the Split's slice of substrings
+	// sharing it) was pure retained allocation for a per-file scan.
+	// SawBenchmark carries the vacuity guard the whole-src Contains
+	// gave: a package with no Benchmark at all still fails here.
+	sawBenchmark := false
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
 			continue
@@ -147,28 +154,30 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
-		srcBuilder.Write(raw)
-		srcBuilder.WriteByte('\n')
+		for chunkIdx, body := range strings.Split(string(raw), "\nfunc Benchmark") {
+			// Chunk 0 precedes a file's first Benchmark (Split drops
+			// the separator, so it never contains the literal); a
+			// file with no Benchmark yields only chunk 0. Every later
+			// chunk is one Benchmark body, exactly as the old
+			// bodies[1:] loop read the concatenated package source.
+			if chunkIdx == 0 {
+				continue
+			}
+			sawBenchmark = true
+			end := strings.Index(body, "(")
+			name := body
+			if end >= 0 {
+				name = body[:end]
+			}
+			if !strings.Contains(body, "benchLevel()") &&
+				!strings.Contains(body, "benchSvcLog(") &&
+				!strings.Contains(body, "benchMode(") {
+				t.Errorf("Benchmark%s never names its ISA level (no benchLevel/benchSvcLog/benchMode)", name)
+			}
+		}
 	}
-	src := srcBuilder.String()
-	if !strings.Contains(src, "func Benchmark") {
+	if !sawBenchmark {
 		t.Fatal("no Benchmark found; level-naming coverage is vacuous")
-	}
-	bodies := strings.Split(src, "\nfunc Benchmark")
-	if len(bodies) < 2 {
-		t.Fatal("no Benchmark bodies parsed")
-	}
-	for _, body := range bodies[1:] {
-		end := strings.Index(body, "(")
-		name := body
-		if end >= 0 {
-			name = body[:end]
-		}
-		if !strings.Contains(body, "benchLevel()") &&
-			!strings.Contains(body, "benchSvcLog(") &&
-			!strings.Contains(body, "benchMode(") {
-			t.Errorf("Benchmark%s never names its ISA level (no benchLevel/benchSvcLog/benchMode)", name)
-		}
 	}
 }
 
