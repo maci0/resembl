@@ -43,6 +43,10 @@ benchmark.db*
 
 # Testing
 .pytest_cache/
+# Atheris crash corpus (`make fuzz`): `crash-<hash>` at the root, per
+# AGENTS.md the file a bug report attaches. Ignored so the first fuzz
+# crash does not ride into the next commit or block `make dist`.
+crash-*
 .coverage
 .ruff_cache
 # pytest-benchmark storage (`make bench`): run history a contributor

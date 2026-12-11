@@ -172,10 +172,10 @@ class TestBenchmarkModeLine(unittest.TestCase):
         fake_umath = types.ModuleType("numpy._core._multiarray_umath")
         fake_umath.__cpu_baseline__ = ["X86_V2"]  # ty: ignore[missing-attribute]
         fake_umath.__cpu_dispatch__ = ["X86_V3", "X86_V4"]  # ty: ignore[missing-attribute]
-        fake_umath.__cpu_features__ = {
+        fake_umath.__cpu_features__ = {  # ty: ignore[missing-attribute]
             "X86_V3": True,
             "X86_V4": True,
-        }  # ty: ignore[missing-attribute]
+        }
         with (
             patch.dict(sys.modules, {"numpy._core._multiarray_umath": fake_umath}),
             patch.dict(_os.environ, {"NPY_ENABLE_CPU_FEATURES": "X86_V2"}),

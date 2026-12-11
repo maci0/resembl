@@ -1538,6 +1538,28 @@ class MakefileShellTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, "git check-ignore does not cover .benchmarks/")
 
+    def test_fuzz_crash_file_is_gitignored(self) -> None:
+        """A `make fuzz` crash corpus must not ride into the next commit.
+
+        Atheris writes `crash-<hash>` in the repository root (AGENTS.md:
+        attach it to the bug report). Nothing ignored it, so the first
+        crash left an untracked file `git add .` would commit and
+        `make dist` would refuse.
+        """
+        gitignore = _text_at(".gitignore")
+        self.assertIn("crash-*", gitignore)
+        git = _which("git")
+        if git is None:
+            self.skipTest("git is required")
+        result = subprocess.run(
+            [git, "check-ignore", "--no-index", "-q", "crash-abc123"],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, "git check-ignore does not cover crash-*")
+
     def test_go_test_binary_is_gitignored(self) -> None:
         """A compiled Go test binary must not be committable source.
 
