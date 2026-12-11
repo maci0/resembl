@@ -1128,6 +1128,101 @@ class TestImportJobs(BaseCLITest):
             ]
             self.assertEqual(names, [f"s{i}" for i in range(6)])
 
+    def test_parallel_import_matches_sequential_import_byte_for_byte(self):
+        """The pooled import stores exactly what the sequential import stores.
+
+        ``import --jobs N`` splits file preparation across a process pool
+        and applies the results in submission order; the replay contract
+        is that the resulting database is byte-identical to the one the
+        one-process path writes.  Name order alone (the reversed-completion
+        test above) passes even if a worker computed a different
+        fingerprint per file, so compare every stored row -- checksum,
+        names, code and MinHash bytes, in row order -- between a
+        ``--jobs 1`` run and a ``--jobs 4`` run over an odd count (5 files:
+        a short final submission window), into two scratch databases.
+
+        The pool is the in-process fake the sibling test uses: it runs the
+        real ``_import_prepare_file`` worker for every submission, so the
+        fingerprints compared are the production ones, while a machine
+        whose ``/dev/shm`` refuses named semaphores (a sandbox, some
+        containers) never has to spawn a process to run this test.  The
+        fake records every submission, so the test cannot pass by falling
+        back to the sequential path: it requires all five files submitted.
+        """
+        from collections.abc import Callable
+        from concurrent.futures import Future
+        from typing import Self
+
+        from sqlmodel import Session as _Session
+        from sqlmodel import create_engine as _create_engine
+        from sqlmodel import text as _text
+
+        class _RecordingPool:
+            """Runs each submitted worker inline and records the submission."""
+
+            def __init__(self) -> None:
+                self.submitted: list[tuple[str, int, int]] = []
+
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(
+                self, fn: Callable[[tuple[str, int, int]], object], arg: tuple[str, int, int]
+            ) -> Future:
+                self.submitted.append(arg)
+                future: Future = Future()
+                future.set_result(fn(arg))
+                return future
+
+        pools: list[_RecordingPool] = []
+
+        def make_pool(*_args: object, **_kwargs: object) -> _RecordingPool:
+            pools.append(_RecordingPool())
+            return pools[-1]
+
+        def snapshot(db_path):
+            engine = _create_engine(f"sqlite:///{db_path}")
+            try:
+                with _Session(engine) as session:
+                    rows = OrmSession.execute(
+                        session,
+                        _text("SELECT checksum, names, code, minhash FROM snippet ORDER BY rowid"),
+                    ).all()
+            finally:
+                engine.dispose()
+            return [(r[0], r[1], r[2], bytes(r[3])) for r in rows]
+
+        with tempfile.TemporaryDirectory() as import_dir:
+            for i in range(5):
+                with open(os.path.join(import_dir, f"s{i}.asm"), "w", encoding="utf-8") as f:
+                    f.write(f"MOV EAX, {i}\nPUSH EBX\nRET\n")
+
+            work_dir = os.path.dirname(self.db_name)
+            seq_db = os.path.join(work_dir, "seq.db")
+            result_seq = self.run_command(
+                f"--format json import --force --jobs 1 {import_dir}",
+                extra_env={"DATABASE_URL": f"sqlite:///{seq_db}"},
+            )
+            self.assertEqual(result_seq.returncode, 0, result_seq.stderr)
+            self.assertEqual(json.loads(result_seq.stdout)["num_imported"], 5)
+            expected = snapshot(seq_db)
+            self.assertEqual(len(expected), 5)
+
+            par_db = os.path.join(work_dir, "par.db")
+            with patch("resembl.cli.ProcessPoolExecutor", make_pool):
+                result_par = self.run_command(
+                    f"--format json import --force --jobs 4 {import_dir}",
+                    extra_env={"DATABASE_URL": f"sqlite:///{par_db}"},
+                )
+            self.assertEqual(result_par.returncode, 0, result_par.stderr)
+            self.assertEqual(json.loads(result_par.stdout)["num_imported"], 5)
+            self.assertEqual(len(pools), 1)
+            self.assertEqual(len(pools[0].submitted), 5)
+            self.assertEqual(snapshot(par_db), expected)
+
 
 class TestCLIServeLifecycle(BaseCLITest):
     """End-to-end: a real ``resembl serve`` subprocess answers warm finds.

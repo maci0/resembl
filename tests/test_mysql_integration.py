@@ -61,6 +61,60 @@ class TestMySQLIntegration(unittest.TestCase):
         result = db_reindex(self.session, jobs=1)
         self.assertEqual(result["num_reindexed"], 50)
 
+    def test_parallel_reindex_matches_sequential_reindex(self):
+        """``db_reindex(jobs=2)`` stores the same fingerprints as ``jobs=1``.
+
+        The import cycle above reindexes single-process only, so the
+        pooled path (bounded in-flight batches applied in keyset order)
+        never ran against MySQL's upsert dialect.  Seed stale fingerprints
+        so a batch the pooled path dropped or misapplied cannot hide
+        behind identical recomputation, reindex with ``jobs=2`` at a small
+        batch size (51 rows leaves a short final batch), then reindex
+        ``jobs=1`` and require every stored blob byte-identical.  The
+        parity half mirrors the SQLite tests in ``test_scaling``; this is
+        its MySQL twin, where ``ON DUPLICATE KEY UPDATE`` batching differs.
+        """
+        from sqlmodel import select
+
+        from resembl.core import db_reindex, snippet_add_batch, snippet_prepare
+        from resembl.models import Snippet, minhash_pack
+        from resembl.scoring import code_create_minhash
+
+        codes = [f"push ebx\nmov eax, {i}\npop ebx\nret" for i in range(50)]
+        prepared = [snippet_prepare(f"f{i}", code, 3) for i, code in enumerate(codes)]
+        items = [p for p in prepared if p]
+        self.assertEqual(len(items), 50)
+        for checksum, _name, code, _mh in items:
+            stale = Snippet.get_by_checksum(self.session, checksum)
+            assert stale is not None
+            stale.minhash = minhash_pack(code_create_minhash(code + "\nNOP"))
+        self.session.commit()
+        extra = snippet_prepare("f50", "push ebx\nmov eax, 50\npop ebx\nret", 3)
+        assert extra is not None
+        cs, _name, extra_code, _mh = extra
+        snippet_add_batch(
+            self.session,
+            [(cs, "f50", extra_code, minhash_pack(code_create_minhash(extra_code + "\nNOP")))],
+        )
+
+        def blobs():
+            self.session.expire_all()
+            return dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+
+        parallel = db_reindex(self.session, jobs=2, batch_size=10)
+        self.assertEqual(parallel["num_reindexed"], 51)
+        self.assertNotIn("error", parallel)
+        par_blobs = blobs()
+
+        sequential = db_reindex(self.session, jobs=1, batch_size=10)
+        self.assertEqual(sequential["num_reindexed"], 51)
+        self.assertNotIn("error", sequential)
+        self.assertEqual(blobs(), par_blobs)
+        for checksum, _name, code, _mh in items:
+            expected = minhash_pack(code_create_minhash(code))
+            self.assertEqual(par_blobs[checksum], expected, checksum)
+        self.assertEqual(par_blobs[cs], minhash_pack(code_create_minhash(extra_code)))
+
 
 if __name__ == "__main__":
     unittest.main()

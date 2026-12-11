@@ -313,6 +313,46 @@ class TestPropertyJaccardBatch(unittest.TestCase):
                 f"perm={perm}",
             )
 
+    def test_batch_bit_parity_signed_zero_and_short_batch(self):
+        """Every lane bit-identical to scalar, including a -0.0 lane.
+
+        ``assertEqual`` on floats cannot tell ``0.0`` from ``-0.0``
+        (``0.0 == -0.0``), so a vector pass that produced ``-0.0`` where
+        the scalar produces ``+0.0`` (the sign of a zero count divided
+        by ``num_perm``) would pass every other batch test here.  Compare
+        the raw float64 bits of each lane, sign included, against the
+        scalar path — over a zero-match candidate (the only lane that
+        can be signed zero), the all-equal lane, and a short final
+        chunk (``chunk_size=2`` over 3 blobs leaves a 1-lane batch whose
+        spare lanes must not be stored or appended).
+        """
+        import struct as _struct
+
+        from resembl.models import minhash_jaccard, minhash_jaccard_batch
+
+        def packed(values):
+            return (
+                b"RMLH"
+                + _struct.pack(">I", len(values))
+                + _struct.pack(f">{len(values)}I", *values)
+            )
+
+        def bits(values):
+            return [_struct.pack(">d", v) for v in values]
+
+        query = packed([10, 20, 30, 40])
+        blobs = [
+            packed([1, 2, 3, 4]),  # zero matches: the signed-zero lane
+            packed([10, 20, 30, 40]),  # every lane matches: 1.0
+            packed([10, 99, 99, 99]),  # one match in a short final batch
+        ]
+        expected = [minhash_jaccard(query, b) for b in blobs]
+        self.assertEqual(expected[0], 0.0)
+        for chunk_size in (2, 50_000):
+            batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
+            self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
+            self.assertEqual(bits(batch), bits(expected), f"chunk_size={chunk_size}")
+
     @given(seed=st.integers(min_value=0, max_value=2**32 - 1))
     @settings(max_examples=10, deadline=None)
     def test_permutation_mismatch_raises(self, seed: int) -> None:
