@@ -371,20 +371,24 @@ def corpus_digest(data_dir: str, num_files: int) -> str:
     checkable. Untimed harness work, computed after generation.
     """
     digest = hashlib.sha256()
-    # One buffered update per file: the name bytes and the two NUL
-    # separators are loop-invariant framing around the only varying
-    # part (the file bytes), so binding them once spends one ``update``
-    # per file instead of three, and ``b"".join`` hands the hasher the
-    # same byte sequence in one call. Identical digest, byte for byte.
-    # ``join`` is bound once (as ``os.path.join`` is elsewhere): the
-    # per-file call resolves the same function, same path bytes.
+    # Stream each file in bounded chunks instead of ``read()`` + ``join``:
+    # a whole-corpus run at 50k files held each file's full bytes plus a
+    # second joined copy alive per iteration, so one oversized corpus
+    # file (planted or generated) allocated unboundedly before a single
+    # hash update ran.  Chunked ``update`` of the same byte sequence
+    # (name, NUL, file bytes, NUL) yields an identical digest; framing
+    # stays bound once outside the loop.
     separator = b"\0"
     join = os.path.join
     update = digest.update
     for i in range(num_files):
         name = f"generated_func_{i:04d}.asm"
+        update(name.encode())
+        update(separator)
         with open(join(data_dir, name), "rb") as corpus_file:
-            update(b"".join((name.encode(), separator, corpus_file.read(), separator)))
+            while chunk := corpus_file.read(1024 * 1024):
+                update(chunk)
+        update(separator)
     return digest.hexdigest()[:16]
 
 
