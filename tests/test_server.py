@@ -2724,8 +2724,12 @@ class TestServerMode(_ServeTestCase):
         threads = [threading.Thread(target=worker) for _ in range(8)]
         for thread in threads:
             thread.start()
+        # Join every worker before asserting: asserting inside the join
+        # loop abandons the rest unjoined on the first hang, and teardown
+        # (engine dispose, temp cleanup) then races workers still running.
         for thread in threads:
             thread.join(timeout=30)
+        for thread in threads:
             self.assertFalse(thread.is_alive(), "ensure-tables worker did not finish")
         self.assertEqual(errors, [])
         self.assertIn(engine, lsh_mod._TABLES_ENSURED)
@@ -2832,8 +2836,11 @@ class TestServerMode(_ServeTestCase):
             threads = [threading.Thread(target=worker) for _ in range(8)]
             for thread in threads:
                 thread.start()
+            # Join all before asserting, as above: no worker is left
+            # unjoined to race teardown against a hung sibling.
             for thread in threads:
                 thread.join(timeout=30)
+            for thread in threads:
                 self.assertFalse(thread.is_alive(), "minhash worker did not finish")
 
         self.assertEqual(errors, [])
@@ -4715,8 +4722,11 @@ class TestServerConcurrency(_ServeTestCase):
         threads = [threading.Thread(target=worker) for _ in range(12)]
         for thread in threads:
             thread.start()
+        # Join all before asserting, as above: no worker is left unjoined
+        # to race teardown against a hung sibling.
         for thread in threads:
             thread.join(timeout=60)
+        for thread in threads:
             self.assertFalse(thread.is_alive(), "request thread did not finish")
 
         self.assertEqual(errors, [])
@@ -4761,8 +4771,11 @@ class TestServerConcurrency(_ServeTestCase):
         ]
         for thread in threads:
             thread.start()
+        # Join all before asserting, as above: no worker is left unjoined
+        # to race teardown against a hung sibling.
         for thread in threads:
             thread.join(timeout=120)
+        for thread in threads:
             self.assertFalse(thread.is_alive(), "index build did not finish")
 
         self.assertEqual(errors, [])
