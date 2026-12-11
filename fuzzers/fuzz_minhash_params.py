@@ -21,7 +21,11 @@ of a crash:
 * an accepted digest has exactly ``num_perm`` entries, so no caller
   can size a band from one number and fill it from another;
 * the same input twice produces the same digest, and the batch entry
-  point agrees with the scalar one position for position;
+  point agrees with the scalar one position for position — plus the
+  vector lanes themselves: ``MinHash.update_batch`` must agree
+  lane-for-lane with repeated scalar ``MinHash.update`` (the batch
+  entry point above folds through ``update_batch`` on both sides, so
+  it cannot catch a lane fault in that fold);
 * a short input (fewer tokens than ``ngram_size``) is fingerprinted
   from its joined tokens, so it is never the empty digest — the
   degenerate-fingerprint shape the config bounds exist to refuse.
@@ -37,6 +41,7 @@ import sys
 import atheris
 
 with atheris.instrument_imports():
+    from resembl.minhash import MinHash
     from resembl.scoring import (
         MAX_NUM_PERM,
         code_create_minhash,
@@ -167,6 +172,42 @@ def test_one_input(data):
     tokens = code_tokenize(text, normalize)
     from_tokens = minhash_from_tokens(tokens, ngram_size, num_perm).digest()
     assert (from_tokens == digest).all(), "token-level minhash disagrees with the text one"
+
+    # Vector lanes must keep the scalar bits: ``update_batch`` folds a
+    # ``(elements, num_perm)`` uint64 matrix and reduces per-lane minima,
+    # while ``update`` folds one element at a time.  Every comparison
+    # above reaches ``update_batch`` on both sides (``minhash_from_tokens``
+    # folds its shingles with one ``update_batch`` call), so a transposed,
+    # truncated or pass-resetting lane fault would pass them while
+    # corrupting stored fingerprints.  Fold the same fuzzed bytes both
+    # ways at the accepted width and compare every lane as integers.
+    # The count straddles one ``_BATCH_PASS`` pass, so a fault that drops
+    # or resets later passes fails here; the pass size is imported rather
+    # than assumed, so the boundary moves with the constant.
+    from resembl.minhash import _BATCH_PASS
+
+    lane_head = [fdp.ConsumeBytes(fdp.ConsumeIntInRange(0, 32)) for _ in range(_BATCH_PASS)]
+    # A second pass's worth of distinct items: folding only one pass (or
+    # resetting between passes) then moves every lane with overwhelming
+    # probability at any width, where a handful of tail items would
+    # rarely beat the minimum of a full pass and the check would pass
+    # over a dropped tail.
+    lane_tail = [fdp.ConsumeBytes(fdp.ConsumeIntInRange(0, 32)) for _ in range(_BATCH_PASS)]
+    lane_items = [*lane_head, *lane_tail, b"", lane_head[0], lane_head[0]]
+    lane_scalar = MinHash(num_perm=num_perm, seed=1)
+    lane_batch = MinHash(num_perm=num_perm, seed=1)
+    # Mixed folds: both sides fold every item; the batch side also takes
+    # scalar updates after its batch fold (duplicates are idempotent
+    # under a per-lane minimum), as production mixes ``update`` (short
+    # fallback) with ``update_batch``.
+    for item in lane_items:
+        lane_scalar.update(item)
+    lane_batch.update_batch(lane_items)
+    for item in lane_items[:2]:
+        lane_batch.update(item)
+    assert (
+        lane_batch.digest() == lane_scalar.digest()
+    ).all(), "update_batch lanes disagree with repeated scalar update"
 
 
 def main():

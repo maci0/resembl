@@ -32,10 +32,12 @@ of a crash:
 
 import struct
 import sys
+from unittest import mock
 
 import atheris
 
 with atheris.instrument_imports():
+    from resembl import scoring as _scoring_module
     from resembl.scoring import (
         MAX_NUM_PERM,
         MINHASH_MAGIC,
@@ -228,20 +230,32 @@ def test_one_input(data):
     # silently fallen back to per-blob scalar calls (which would make the
     # comparisons above compare the scalar code with itself).  The fallback
     # triggers only for a non-packed blob, so wrap the scalar entry point
-    # and require zero calls for an all-packed batch.
+    # and require zero calls for an all-packed batch.  Patch
+    # ``resembl.scoring.minhash_jaccard`` -- the module whose globals
+    # ``minhash_jaccard_batch`` resolves its fallback through -- not this
+    # fuzzer's globals: assigning ``globals()["minhash_jaccard"]`` here
+    # never intercepted a scoring-internal call, so the guard passed
+    # vacuously even when the batch took the scalar path for every lane.
     scalar_calls = 0
-    original_scalar = minhash_jaccard
+    original_scalar = _scoring_module.minhash_jaccard
 
     def _counting_scalar(a: bytes, b: bytes) -> float:
         nonlocal scalar_calls
         scalar_calls += 1
         return original_scalar(a, b)
 
-    globals()["minhash_jaccard"] = _counting_scalar
-    try:
+    with mock.patch.object(_scoring_module, "minhash_jaccard", _counting_scalar):
+        # Non-vacuity control: a non-packed batch must reach the wrapped
+        # scalar (the documented fallback), proving the counter fires
+        # before the zero-call assert below means anything.  The scalar
+        # path then refuses the non-packed blobs, so the call raises.
+        try:
+            _scoring_module.minhash_jaccard_batch(b"not-packed", [b"also-not-packed"])
+        except ValueError:
+            pass
+        assert scalar_calls == 1, "internal scalar fallback did not reach the counting wrapper"
+        scalar_calls = 0
         minhash_jaccard_batch(candidate, candidates)
-    finally:
-        globals()["minhash_jaccard"] = original_scalar
     assert scalar_calls == 0, "minhash_jaccard_batch fell back to the scalar path for packed blobs"
 
 
