@@ -230,6 +230,188 @@ class TestBatchMinhashEdgeCases(BaseDBTest):
                     "empty and edge folds collided; zero-lane check would be vacuous",
                 )
 
+    def test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes(self):
+        """Batch Jaccard lanes equal scalar bits where endpoints cannot hide a drop.
+
+        ``minhash_jaccard_batch`` counts equal lanes in NumPy and
+        divides in float64; its docstring promises bit-for-bit
+        identity with repeated ``minhash_jaccard``.  The cases above
+        never call it, and the ``== 1.0`` endpoints a find-work check
+        sees pass even when a lane is dropped from the count (the
+        count drops, the divisor stays, and only an interior lane
+        shows it).  Small-domain lanes (0..3) at an odd, non-dyadic
+        perm (97) force strictly interior counts, with a short final
+        chunk (7 blobs at ``chunk_size=3``) and a nowhere-tying lane
+        for the 0.0 endpoint.  Every lane is compared as raw float64
+        bits (``struct.pack``) against the scalar path, never
+        through a reducing checksum.  Non-vacuity is asserted
+        in-line: endpoints present, at least five interior counts
+        with more than one distinct value, and a float32 lane form
+        already disagreeing with the scalar bits, so a cheaper or
+        lane-dropping form cannot pass.
+        """
+        import random as _random
+        import struct as _struct
+        from fractions import Fraction
+
+        import numpy as np
+
+        from resembl.models import minhash_jaccard, minhash_jaccard_batch
+
+        def packed(values):
+            return (
+                b"RMLH"
+                + _struct.pack(">I", len(values))
+                + _struct.pack(f">{len(values)}I", *values)
+            )
+
+        perm = 97
+        rng = _random.Random(11)
+        query_values = [rng.randrange(4) for _ in range(perm)]
+        blobs = [packed([rng.randrange(4) for _ in range(perm)]) for _ in range(6)]
+        blobs[0] = packed(query_values)
+        # A lane that ties nowhere: the exact 0.0 endpoint.
+        blobs.append(packed([(value % 4 + 1) % 4 for value in query_values]))
+        query = blobs[0]
+        expected = [minhash_jaccard(query, blob) for blob in blobs]
+        self.assertEqual(expected[0], 1.0)
+        self.assertEqual(expected[-1], 0.0)
+        interior = [value for value in expected if 0.0 < value < 1.0]
+        self.assertGreaterEqual(len(interior), 5, f"tied lanes gave no interior counts: {expected}")
+        self.assertGreater(
+            len(set(interior)), 1, f"interior lanes collapsed to one count: {expected}"
+        )
+        for index, want in enumerate(expected):
+            count = round(want * perm)
+            self.assertEqual(
+                _struct.pack(">d", want),
+                _struct.pack(">d", float(Fraction(count, perm))),
+                f"lane {index}: scalar reference is not the exact rational count/perm",
+            )
+        # Non-vacuity: a float32 lane must differ on at least one
+        # lane, or the bit compare below could not catch a cheaper
+        # lane form.
+        float32_lanes = [
+            float(np.float32(count) / np.float32(perm))
+            for count in (round(value * perm) for value in expected)
+        ]
+        self.assertNotEqual(
+            [_struct.pack(">d", value) for value in float32_lanes],
+            [_struct.pack(">d", value) for value in expected],
+            "float32 lanes already match scalar bits; bit check would be vacuous",
+        )
+        for chunk_size in (3, 1, len(blobs)):
+            with self.subTest(chunk_size=chunk_size):
+                batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
+                self.assertEqual(
+                    [_struct.pack(">d", value) for value in batch],
+                    [_struct.pack(">d", value) for value in expected],
+                    f"batch jaccard lanes diverged from scalar bits (chunk_size={chunk_size})",
+                )
+        self.assertEqual(minhash_jaccard_batch(query, []), [])
+        # A malformed candidate refuses like the scalar path, and a
+        # genuine lane after it still scores exactly.
+        packed_genuine = packed(query_values)
+        want_genuine = minhash_jaccard(query, packed_genuine)
+        for blob in (b"not-packed", b"RMLH" + _struct.pack(">I", 4) + b"\x00" * 16):
+            with self.subTest(blob=blob[:12]):
+                with self.assertRaises(ValueError):
+                    minhash_jaccard(query, blob)
+                with self.assertRaises(ValueError):
+                    minhash_jaccard_batch(query, [blob])
+        self.assertEqual(
+            _struct.pack(">d", minhash_jaccard_batch(query, [packed_genuine])[0]),
+            _struct.pack(">d", want_genuine),
+        )
+
+    def test_optimal_param_lanes_match_scalar_fsum_reference(self):
+        """Quadrature-lane banding winner equals the scalar ``fsum`` winner.
+
+        ``optimal_param`` builds every candidate's FP/FN terms in
+        NumPy lanes and reduces each candidate with ``math.fsum``
+        (not a BLAS matmul, whose reassociation is build-dependent),
+        keeping the first minimum in (``b`` ascending, ``r``
+        ascending) order.  No scoped test called it: a reassociated
+        reduction, a swapped FP/FN weight, or a last-on-tie scan
+        (``<=``) ships green because the winner is an integer pair
+        that only moves at a near-tie.  The reference below
+        recomputes the same terms with a plain-Python scalar loop
+        over the cached nodes/weights.  Cases include the documented
+        near-tie flip (thresholds 9e-7 apart band differently) and
+        the all-zero-weight tie, so a lane reassociation, a swapped
+        weight or a last-on-tie scan fails.  Non-vacuity: swapping
+        the weights must move the winner on the asymmetric case.
+        """
+        import math as _math
+
+        from resembl.minhash import _quad_nodes_weights, optimal_param
+
+        nodes, weights = _quad_nodes_weights()
+        node_list = nodes.tolist()
+        weight_list = weights.tolist()
+
+        def scalar_best(
+            threshold: float, num_perm: int, w_fp: float, w_fn: float
+        ) -> tuple[int, int]:
+            s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list]
+            s_neg_list = [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
+            fp_factor = [weight * (threshold / 2.0) for weight in weight_list]
+            fn_factor = [weight * ((1.0 - threshold) / 2.0) for weight in weight_list]
+            inners = {
+                r: (
+                    [1.0 - s_pos**r for s_pos in s_pos_list],
+                    [1.0 - s_neg**r for s_neg in s_neg_list],
+                )
+                for r in range(1, num_perm + 1)
+            }
+            best_pair: tuple[int, int] | None = None
+            best_err: float | None = None
+            for b in range(1, num_perm + 1):
+                for r in range(1, num_perm // b + 1):
+                    fp_inner, fn_inner = inners[r]
+                    fp_terms = [
+                        fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(len(node_list))
+                    ]
+                    fn_terms = [
+                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b))
+                        for i in range(len(node_list))
+                    ]
+                    err = _math.fsum(fp_terms) * w_fp + _math.fsum(fn_terms) * w_fn
+                    if best_err is None or err < best_err:
+                        best_err = err
+                        best_pair = (b, r)
+            self.assertIsNotNone(best_pair)
+            return require_value(best_pair)
+
+        cases = (
+            (0.5, 128, 0.5, 0.5),
+            (0.1406, 128, 0.5, 0.5),
+            (0.1406009, 128, 0.5, 0.5),
+            (0.05, 64, 0.2, 0.8),
+            (0.37, 32, 0.9, 0.1),
+            (0.8, 16, 1.0, 0.0),
+            (0.5, 128, 0.0, 0.0),
+        )
+        for threshold, num_perm, w_fp, w_fn in cases:
+            with self.subTest(threshold=threshold, num_perm=num_perm, weights=(w_fp, w_fn)):
+                self.assertEqual(
+                    optimal_param(threshold, num_perm, w_fp, w_fn),
+                    scalar_best(threshold, num_perm, w_fp, w_fn),
+                )
+        # The documented near-tie flip itself: each side keeps its winner.
+        self.assertEqual(optimal_param(0.1406, 128, 0.5, 0.5), (59, 2))
+        self.assertEqual(optimal_param(0.1406009, 128, 0.5, 0.5), (58, 2))
+        # Exact tie (both weights zero): the first candidate wins, so
+        # a last-on-tie scan cannot hide behind this fixture.
+        self.assertEqual(optimal_param(0.5, 128, 0.0, 0.0), (1, 1))
+        # Non-vacuity: swapping FP/FN weights moves this winner, so
+        # a weight swap in the lane form cannot hide here.
+        self.assertNotEqual(
+            scalar_best(0.37, 32, 0.9, 0.1),
+            scalar_best(0.37, 32, 0.1, 0.9),
+            "swapped weights keep the winner; FP/FN pairing check would be vacuous",
+        )
+
 
 class TestFindMatchesEmpty(BaseDBTest):
     """snippet_find_matches edge cases."""
