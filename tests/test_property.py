@@ -389,6 +389,37 @@ class TestPropertyJaccardBatch(unittest.TestCase):
             self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
             self.assertEqual(bits(batch), bits(expected), f"chunk_size={chunk_size}")
 
+    def test_batch_rejects_non_positive_or_non_integer_chunk_size(self) -> None:
+        """An invalid chunk band is refused before any lane is scored.
+
+        The batched pass documents ``ValueError`` for a ``chunk_size`` that is
+        not a positive integer: ``True`` would otherwise be read as 1 (one
+        candidate per lane batch) and a float would leak a bare ``TypeError``
+        from ``range``, so a caller probing with ``except ValueError`` would
+        treat the guard itself as a crash.  The refusal must hold even for an
+        empty candidate list, where no lane ever runs.
+        """
+        import struct as _struct
+        from typing import Any, cast
+
+        from resembl.models import minhash_jaccard_batch
+
+        def packed(values):
+            return (
+                b"RMLH"
+                + _struct.pack(">I", len(values))
+                + _struct.pack(f">{len(values)}I", *values)
+            )
+
+        query = packed([10, 20, 30, 40])
+        blobs = [packed([10, 20, 30, 40])]
+        for chunk_size in (0, -1, True, False, 1.5, "2", None):
+            with self.subTest(chunk_size=chunk_size):
+                with self.assertRaises(ValueError):
+                    minhash_jaccard_batch(query, blobs, chunk_size=cast("Any", chunk_size))
+                with self.assertRaises(ValueError):
+                    minhash_jaccard_batch(query, [], chunk_size=cast("Any", chunk_size))
+
     @given(seed=st.integers(min_value=0, max_value=2**32 - 1))
     @settings(max_examples=10, deadline=None)
     def test_permutation_mismatch_raises(self, seed: int) -> None:
