@@ -1825,6 +1825,11 @@ class TestSimilarityEstimateLanes(unittest.TestCase):
             [0] * 33 + [3] * 67,
             [1] * 17 + [2] * 83,
         ]
+        # Literal pins: ``sampled == len(rows)`` and the rational
+        # reference below both derive from this table, so a truncated
+        # table would still pass by construction.  Pin the judged
+        # units themselves, as every other table in this suite does.
+        self.assertEqual(len(rows), 10, f"judged {len(rows)} lane rows, want 10 (table truncated?)")
         n_rows = len(rows)
         pair_counts = [
             sum(1 for a, b in zip(rows[i], rows[j], strict=True) if a == b)
@@ -1832,6 +1837,7 @@ class TestSimilarityEstimateLanes(unittest.TestCase):
             for j in range(i + 1, n_rows)
         ]
         n_pairs = len(pair_counts)
+        self.assertEqual(n_pairs, 45, f"judged {n_pairs} lane pairs, want 45 (table truncated?)")
         self.assertTrue(any(0 < count < perm for count in pair_counts))
         self.assertTrue(any(count == 0 for count in pair_counts))
         expected = float(Fraction(sum(pair_counts), perm * n_pairs))
@@ -2379,7 +2385,9 @@ class TestUpdateBatchMultipassLanes(unittest.TestCase):
 
         first_pass = [b"alpha"] * _BATCH_PASS
         tails: dict[int, list[bytes]] = {}
+        judged_widths = 0
         for num_perm in (97, 128):
+            judged_widths += 1
             pool_start = MinHash(num_perm=num_perm, seed=1)
             for item in first_pass:
                 pool_start.update(item)
@@ -2412,8 +2420,15 @@ class TestUpdateBatchMultipassLanes(unittest.TestCase):
                 tail.append(item)
                 self.assertLess(candidate_index, 100_000, "tail search exhausted; vacuous")
             tails[num_perm] = tail
+        self.assertEqual(
+            judged_widths,
+            2,
+            f"judged {judged_widths} tail-search widths, want 2 (table truncated?)",
+        )
         digests: list[list[int]] = []
+        judged_widths = 0
         for num_perm in (97, 128):
+            judged_widths += 1
             with self.subTest(num_perm=num_perm):
                 items = first_pass + tails[num_perm]
                 self.assertGreater(len(items), _BATCH_PASS, "fixture fits one pass; vacuous")
@@ -2437,6 +2452,9 @@ class TestUpdateBatchMultipassLanes(unittest.TestCase):
                     scalar_digest, [2**32 - 1] * num_perm, "empty sentinel; vacuous"
                 )
                 digests.append(scalar_digest)
+        self.assertEqual(
+            judged_widths, 2, f"judged {judged_widths} batched widths, want 2 (table truncated?)"
+        )
         self.assertNotEqual(digests[0], digests[1], "widths collapsed; vacuous")
 
 
