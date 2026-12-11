@@ -220,46 +220,147 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 	}
 }
 
-// benchNamesLevel reports whether fn names its ISA level through a
-// real benchLevel/benchSvcLog call whose result is used: a call
-// discarded as `_ = benchLevel()` (or a bare expression statement)
-// emits nothing beside the figure, so it never credits. A call
-// passed to b.Log/Logf or assigned to a used variable does.
+// benchNamesLevel reports whether fn names its ISA level at an
+// unconditional point: a benchSvcLog call (it logs the level
+// itself) or a benchLevel() value passed to b.Log/Logf, directly or
+// through a variable assigned from it earlier in the same
+// unconditional flow. A call discarded as `_ = benchLevel()`,
+// assigned to a variable never logged, kept inside an if/loop body
+// that may never run, or placed after a return emits nothing
+// beside the figure and never credits.
 func benchNamesLevel(fn *ast.FuncDecl) bool {
+	return levelInBlock(fn.Body, map[string]bool{})
+}
+
+func levelInBlock(body *ast.BlockStmt, candidates map[string]bool) bool {
+	if body == nil {
+		return false
+	}
+	for _, stmt := range body.List {
+		if levelInStmt(stmt, candidates) {
+			return true
+		}
+		if endsIteration(stmt) {
+			return false
+		}
+	}
+	return false
+}
+
+func levelInStmt(stmt ast.Stmt, candidates map[string]bool) bool {
+	switch s := stmt.(type) {
+	case *ast.BlockStmt:
+		return levelInBlock(s, candidates)
+	case *ast.ExprStmt:
+		return exprEmitsLevel(s.X, candidates)
+	case *ast.AssignStmt:
+		if isAllBlankAssign(s) {
+			return false
+		}
+		for _, rhs := range s.Rhs {
+			if exprEmitsLevel(rhs, candidates) {
+				return true
+			}
+		}
+		for i, lhs := range s.Lhs {
+			id, ok := lhs.(*ast.Ident)
+			if !ok || i >= len(s.Rhs) {
+				continue
+			}
+			if rhsNamesLevel(s.Rhs[i]) || exprIsCandidate(s.Rhs[i], candidates) {
+				candidates[id.Name] = true
+			}
+		}
+		return false
+	case *ast.DeclStmt:
+		gen, ok := s.Decl.(*ast.GenDecl)
+		if !ok {
+			return false
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, value := range vs.Values {
+				if exprEmitsLevel(value, candidates) {
+					return true
+				}
+			}
+			for i, name := range vs.Names {
+				if i < len(vs.Values) && (rhsNamesLevel(vs.Values[i]) || exprIsCandidate(vs.Values[i], candidates)) {
+					candidates[name.Name] = true
+				}
+			}
+		}
+		return false
+	case *ast.IfStmt:
+		return s.Init != nil && levelInStmt(s.Init, candidates)
+	case *ast.ForStmt:
+		return s.Init != nil && levelInStmt(s.Init, candidates)
+	default:
+		return false
+	}
+}
+
+func isAllBlankAssign(assign *ast.AssignStmt) bool {
+	if len(assign.Lhs) == 0 {
+		return false
+	}
+	for _, lhs := range assign.Lhs {
+		if id, ok := lhs.(*ast.Ident); !ok || id.Name != "_" {
+			return false
+		}
+	}
+	return true
+}
+
+func rhsNamesLevel(expr ast.Expr) bool {
 	found := false
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "benchLevel" {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+func exprIsCandidate(expr ast.Expr, candidates map[string]bool) bool {
+	if id, ok := expr.(*ast.Ident); ok && candidates[id.Name] {
+		return true
+	}
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && candidates[id.Name] {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+func exprEmitsLevel(expr ast.Expr, candidates map[string]bool) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
 		if found {
 			return false
 		}
-		if assign, ok := n.(*ast.AssignStmt); ok {
-			blank := len(assign.Lhs) > 0
-			for _, lhs := range assign.Lhs {
-				if id, ok := lhs.(*ast.Ident); !ok || id.Name != "_" {
-					blank = false
-				}
-			}
-			if blank {
-				return false
-			}
-			for _, rhs := range assign.Rhs {
-				if isLevelCall(rhs) {
-					found = true
-					return false
-				}
-			}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
 			return true
 		}
-		if call, ok := n.(*ast.CallExpr); ok {
-			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "benchSvcLog" {
-				found = true
-				return false
-			}
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Log" || sel.Sel.Name == "Logf") {
-				for _, arg := range call.Args {
-					if isLevelCall(arg) {
-						found = true
-						return false
-					}
+		if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "benchSvcLog" {
+			found = true
+			return false
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Log" || sel.Sel.Name == "Logf") {
+			for _, arg := range call.Args {
+				if isLevelCall(arg) || exprIsCandidate(arg, candidates) {
+					found = true
+					return false
 				}
 			}
 		}
@@ -390,35 +491,99 @@ func benchTimerCoversTimedLoop(fn *ast.FuncDecl) bool {
 	if param == "" {
 		return false
 	}
-	resetSeen := false
-	covered := false
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
+	return timerInBlock(fn.Body, param, false)
+}
+
+// timerInBlock walks stmts in program order: resetSeen records an
+// unconditional b.ResetTimer() on the benchmark receiver. A timed
+// loop credits only as the FIRST timed loop and only with a reset
+// already seen, so a reset bought by a later loop never covers
+// the loop the figure times. Statements after a terminator never
+// run and never reset.
+func timerInBlock(body *ast.BlockStmt, param string, resetSeen bool) bool {
+	if body == nil {
+		return false
+	}
+	seenTimed := false
+	for _, stmt := range body.List {
+		var covered bool
+		covered, resetSeen, seenTimed = timerInStmt(stmt, param, resetSeen, seenTimed)
 		if covered {
+			return true
+		}
+		if endsIteration(stmt) {
 			return false
 		}
-		switch node := n.(type) {
-		case *ast.CallExpr:
-			sel, ok := node.Fun.(*ast.SelectorExpr)
-			if !ok || sel.Sel.Name != "ResetTimer" {
-				break
-			}
-			if id, ok := sel.X.(*ast.Ident); ok && id.Name == param {
-				resetSeen = true
-			}
-		case *ast.ForStmt:
-			if isTimedFor(node, param) && resetSeen {
-				covered = true
-				return false
-			}
-		case *ast.RangeStmt:
-			if isTimedRange(node, param) && resetSeen {
-				covered = true
-				return false
-			}
+	}
+	return false
+}
+
+func timerInStmt(stmt ast.Stmt, param string, resetSeen, seenTimed bool) (covered, reset, timed bool) {
+	reset, timed = resetSeen, seenTimed
+	switch s := stmt.(type) {
+	case *ast.ExprStmt:
+		if isReceiverReset(s.X, param) {
+			reset = true
 		}
-		return true
-	})
-	return covered
+	case *ast.BlockStmt:
+		return timerInBlock(s, param, reset), reset, timed
+	case *ast.IfStmt:
+		// Only the initializer runs unconditionally with the if.
+		if s.Init != nil {
+			_, reset, timed = timerInStmt(s.Init, param, reset, timed)
+		}
+	case *ast.ForStmt:
+		if timed {
+			break
+		}
+		if isTimedFor(s, param) {
+			covered = reset
+			timed = true
+			break
+		}
+		if s.Init != nil {
+			_, reset, timed = timerInStmt(s.Init, param, reset, timed)
+		}
+	case *ast.RangeStmt:
+		if !timed && isTimedRange(s, param) {
+			covered = reset
+			timed = true
+		}
+	case *ast.AssignStmt:
+		if exprHasReceiverReset(s, param) {
+			reset = true
+		}
+	}
+	return covered, reset, timed
+}
+
+func isReceiverReset(expr ast.Expr, param string) bool {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "ResetTimer" {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Name == param
+}
+
+func exprHasReceiverReset(assign *ast.AssignStmt, param string) bool {
+	found := false
+	for _, rhs := range assign.Rhs {
+		ast.Inspect(rhs, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok && isReceiverReset(call, param) {
+				found = true
+			}
+			return !found
+		})
+		if found {
+			return true
+		}
+	}
+	return false
 }
 
 // sinksInStmt reports whether a statement sinks inside the timed loop
@@ -446,11 +611,10 @@ func sinksInStmt(stmt ast.Stmt, inTimed, unconditional bool, param string, seenC
 				bodyUncond = true
 			}
 		}
-		// Init/Post run per iteration on the timed path only;
-		// an observable read there keeps the loop honest.
-		if timed && s.Init != nil && sinksInStmt(s.Init, true, bodyUncond, param, inner) {
-			return true
-		}
+		// Init runs once before the loop, never per iteration:
+		// nothing sunk there keeps a timed call observable, so
+		// it never credits. Post runs after every iteration.
+		_ = s.Init
 		if sinksInBlock(s.Body, timed, bodyUncond, param, inner) {
 			return true
 		}
@@ -679,8 +843,10 @@ func isObservableRead(x ast.Expr) bool {
 
 // isBenchCounterLoad reports whether call is a Load on the bench
 // counters the shipped benchmarks verify: hits.Load() or
-// eng.calls.Load() (an atomic counter field). Any other receiver's
-// Load proves nothing about the timed work.
+// eng.calls.Load(). The field lane names the bench engine
+// variable itself (eng, as benchSvcLog returns it): an arbitrary
+// receiver's .calls.Load() counts some other engine, not the
+// timed loop's dispatch, so it proves nothing.
 func isBenchCounterLoad(call *ast.CallExpr) bool {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || sel.Sel.Name != "Load" {
@@ -690,7 +856,9 @@ func isBenchCounterLoad(call *ast.CallExpr) bool {
 		return true
 	}
 	if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "calls" {
-		return true
+		if id, ok := inner.X.(*ast.Ident); ok && id.Name == "eng" {
+			return true
+		}
 	}
 	return false
 }
@@ -892,6 +1060,14 @@ func BenchmarkNewRequestIDSeeded(b *testing.B) {
 			b.Fatalf("seeded newRequestID returned non-hex %q at iteration %d (timing no draw)", benchSink, i)
 		}
 	}
+	// b.Setenv restores the caller's RESEMBL_SEED after the bench,
+	// but the memoised source-42 RNG stays initialised: the next
+	// seeded reader in this process would draw mid-sequence from
+	// this bench's stream instead of seeding fresh from its own
+	// env value. Clear the memo, as the unseeded bench does.
+	seedRNGMu.Lock()
+	seedInit = false
+	seedRNGMu.Unlock()
 }
 
 func BenchmarkMetricsRender(b *testing.B) {
@@ -1281,6 +1457,8 @@ func TestBenchScanRejectsConstantAndDiscardedSinks(t *testing.T) {
 		{"after-continue", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ continue; benchSink = f() } }"},
 		{"after-return", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ return; benchSink = f() } }"},
 		{"sink-before-call-var", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ benchSinkBytes = raw; raw := f() } }"},
+		{"for-init-sink", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for benchSink = f(); i<b.N; i++{ noop() } }"},
+		{"any-calls-load", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ if other.calls.Load() == 0 { noop() } } }"},
 	}
 	for _, tc := range cases {
 		fset := token.NewFileSet()
@@ -1309,6 +1487,10 @@ func TestBenchScanRejectsConstantAndDiscardedSinks(t *testing.T) {
 		{"discard-level", "package p\nfunc BenchmarkX(b *testing.B){ _ = benchLevel(); for i:=0;i<b.N;i++{ benchSink = f() } }"},
 		{"discard-svc", "package p\nfunc BenchmarkX(b *testing.B){ _, _ = benchSvcLog(b); for i:=0;i<b.N;i++{ benchSink = f() } }"},
 		{"mode-only", "package p\nfunc BenchmarkX(b *testing.B){ benchMode(b); for i:=0;i<b.N;i++{ benchSink = f() } }"},
+		{"conditional-level", "package p\nfunc BenchmarkX(b *testing.B){ if false { b.Log(benchLevel()) }; for i:=0;i<b.N;i++{ benchSink = f() } }"},
+		{"unused-var-level", "package p\nfunc BenchmarkX(b *testing.B){ lvl := benchLevel(); _ = lvl; for i:=0;i<b.N;i++{ benchSink = f() } }"},
+		{"conditional-svc", "package p\nfunc BenchmarkX(b *testing.B){ if false { benchSvcLog(b) }; for i:=0;i<b.N;i++{ benchSink = f() } }"},
+		{"after-return-level", "package p\nfunc BenchmarkX(b *testing.B){ return; b.Log(benchLevel()); for i:=0;i<b.N;i++{ benchSink = f() } }"},
 	}
 	for _, tc := range levelCases {
 		fset := token.NewFileSet()
@@ -1341,6 +1523,9 @@ func TestBenchScanRejectsConstantAndDiscardedSinks(t *testing.T) {
 		{"no-reset", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ benchSink = f() } }"},
 		{"reset-after-loop", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ benchSink = f() }; b.ResetTimer() }"},
 		{"reset-other-recv", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); other.ResetTimer(); for i:=0;i<b.N;i++{ benchSink = f() } }"},
+		{"reset-conditional", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); if false { b.ResetTimer() }; for i:=0;i<b.N;i++{ benchSink = f() } }"},
+		{"reset-after-return", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); return; b.ResetTimer(); for i:=0;i<b.N;i++{ benchSink = f() } }"},
+		{"reset-only-second-loop", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ benchSink = f() }; b.ResetTimer(); for j:=0;j<b.N;j++{ benchSink = f() } }"},
 	}
 	for _, tc := range timerCases {
 		fset := token.NewFileSet()
