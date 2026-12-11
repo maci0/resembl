@@ -290,18 +290,24 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	if h == nil || event.Version != "2.0" || event.RequestContext.HTTP.Method == "" || !strings.HasPrefix(event.RawPath, "/") || strings.HasPrefix(event.RawPath, "//") || strings.ContainsAny(event.RawPath, "?#\r\n") || strings.ContainsAny(event.RawQueryString, "\r\n#") {
 		return bad(http.StatusBadRequest)
 	}
-	target := event.RawPath
+	// One multi-operand concatenation per invocation: the compiler
+	// sizes it once, so the request URL is a single allocation
+	// instead of one for the prefix join plus one for the query
+	// join.
+	var url string
 	if event.RawQueryString != "" {
-		target += "?" + event.RawQueryString
+		url = "http://lambda.invalid" + event.RawPath + "?" + event.RawQueryString
+	} else {
+		url = "http://lambda.invalid" + event.RawPath
 	}
 	// No ParseRequestURI pre-check: NewRequestWithContext below parses
-	// "http://lambda.invalid"+target with the same URL parser and
-	// refuses (400) on every target it cannot parse, so the pre-check
-	// re-parsed the full target on every invocation only to repeat a
-	// verdict the request construction already gives. A parsed but
-	// absolute/hosted target cannot arise here: target starts with a
-	// single "/" (guarded above), so it is path-absolute by
-	// construction and the fixed prefix supplies the only host.
+	// url with the same URL parser and refuses (400) on every URL it
+	// cannot parse, so the pre-check re-parsed the full URL on every
+	// invocation only to repeat a verdict the request construction
+	// already gives. A parsed but absolute/hosted target cannot arise
+	// here: RawPath starts with a single "/" (guarded above), so it
+	// is path-absolute by construction and the fixed prefix supplies
+	// the only host.
 	if event.IsBase64Encoded {
 		// The size guard counts only the characters the decoder
 		// reads: base64.NewDecoder ignores CR/LF, so a wrapped
@@ -351,7 +357,7 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		}
 		bodyReader = strings.NewReader(event.Body)
 	}
-	req, err := http.NewRequestWithContext(ctx, event.RequestContext.HTTP.Method, "http://lambda.invalid"+target, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, event.RequestContext.HTTP.Method, url, bodyReader)
 	if err != nil {
 		return bad(http.StatusBadRequest)
 	}
@@ -430,19 +436,42 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// Cookie header.
 	hasCookies := len(event.Cookies) != 0
 	// Duplicate canonical names need a second header to occur, so the
-	// seen-set is only allocated when more than one header arrives;
-	// the common single-header invocation pays no map allocation.
-	var seen map[string]bool
-	if len(event.Headers) > 1 {
-		seen = make(map[string]bool, len(event.Headers))
+	// common single-header invocation pays no duplicate scan at all.
+	// Past one header the prior canonical names ride in a stack
+	// slice and the check scans them: the map it replaces paid an
+	// allocation plus hashing per header on every multi-header
+	// invocation (the normal case: Authorization plus Content-Type),
+	// and a linear scan is cheaper than a map until event sizes no
+	// gateway sends. An unbounded event still takes the map --
+	// past the stack bound the scan would go quadratic -- so the
+	// map exists only for header counts the stack slice does not fit.
+	const maxStackSeenHeaders = 32
+	var stackSeen [maxStackSeenHeaders]string
+	var mapSeen map[string]bool
+	if len(event.Headers) > maxStackSeenHeaders {
+		mapSeen = make(map[string]bool, len(event.Headers))
 	}
+	seenCount := 0
 	for name, value := range event.Headers {
 		canonical := http.CanonicalHeaderKey(name)
-		if seen != nil {
-			if seen[canonical] {
+		if mapSeen != nil {
+			if mapSeen[canonical] {
 				return bad(http.StatusBadRequest)
 			}
-			seen[canonical] = true
+			mapSeen[canonical] = true
+		} else {
+			duplicate := false
+			for _, prior := range stackSeen[:seenCount] {
+				if prior == canonical {
+					duplicate = true
+					break
+				}
+			}
+			if duplicate {
+				return bad(http.StatusBadRequest)
+			}
+			stackSeen[seenCount] = canonical
+			seenCount++
 		}
 		if !validHeader(name, value) || canonical == "Authorization" && strings.Contains(value, ",") || canonical == "Cookie" && hasCookies {
 			return bad(http.StatusBadRequest)
