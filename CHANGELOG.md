@@ -8,6 +8,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `make check` is green on a fresh clone again: `resembl/core.py` no
+  longer imports `minhash_num_perm` unused (it stays importable from
+  `resembl.core` through the re-export block), the shapeless-stats
+  probes in `tests/test_bench.py` carry the scoped `ty` ignores the
+  other deliberate wrong-type probes use, and CONTRIBUTING's
+  make-free gate now names the `make hygiene` steps it cannot spell
+  (the whitespace/newline scans, covered only at commit time without
+  `make`) instead of claiming full parity.
 - `--no-color` now emits no ANSI escapes at all: rich's `no_color`
   keeps weight attributes (bold/dim), so the flag still leaked
   `\x1b[1m` sequences into stats/list/add/config-list output; the

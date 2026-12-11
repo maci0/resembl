@@ -111,6 +111,7 @@ from .scoring import (  # noqa: F401
     BRANCH_INSTRUCTIONS,
     COMMON_INSTRUCTIONS,
     RARE_INSTRUCTIONS,
+    minhash_num_perm,
     shingle_weight,
     string_checksum,
     string_normalize,

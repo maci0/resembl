@@ -1311,10 +1311,11 @@ class CiImagePinTests(unittest.TestCase):
         pushed to `main` and then tagged fires both a branch run and a
         tag run for the same sha: sha-only names (`resembl-dist-<sha>`,
         `sbom-cyclonedx-<sha>`) collide across those runs, and the
-        concurrency group keyed on `github.ref` does not serialize them
-        (branch and tag refs differ). The name therefore carries the
-        run id and attempt like the junit names do, and the group keys
-        on the sha so the two runs cannot race.
+        concurrency group is keyed on `github.ref` (branch and tag refs
+        differ, and a sha group let a main push cancel the tag run that
+        attests), so it does not serialize them either. The name
+        therefore carries the run id and attempt like the junit names
+        do, however the group is keyed.
         """
         for rel in (".github/workflows/build.yml", ".github/workflows/sbom.yml"):
             text = _cached_text(_ROOT / rel)
@@ -1323,8 +1324,7 @@ class CiImagePinTests(unittest.TestCase):
                 # for the three membership checks below.
                 head = text.split("jobs:", 1)[0]
                 self.assertIn("group: ", head)
-                self.assertIn("${{ github.sha }}", head)
-                self.assertNotIn("${{ github.ref }}", head)
+                self.assertIn("${{ github.ref }}", head)
                 # \S+ can never match these names: the ${{ ... }}
                 # expressions contain spaces, so the old pattern
                 # collected zero names and the loop below decided

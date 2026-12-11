@@ -64,7 +64,11 @@ Every contributor gets the same environment from the lockfile:
     uv run --frozen --extra dev pylint resembl/ tests/ fuzzers/ benchmarks/
     uv run --frozen --extra dev pytest -q
     ```
-    `uv run` resolves the right interpreter from `.python-version`, so no activated venv is required.
+    That block is every `make check` step except `make hygiene`'s trailing-whitespace and final-newline scans, which are POSIX shell over the `git ls-files` list and have no make-free spelling, plus its YAML-parse step, which is:
+    ```bash
+    uv run --frozen --extra dev python -c "import glob, yaml; [yaml.safe_load(open(f)) for f in sorted(glob.glob('.github/**/*.yml', recursive=True) + glob.glob('.github/**/*.yaml', recursive=True) + ['.pre-commit-config.yaml'])]"
+    ```
+    Without `make`, the whitespace/newline scans are covered only at commit time by the `trailing-whitespace` and `end-of-file-fixer` hooks, so a make-free contributor learns of them from a refused commit rather than from the gate above. `uv run` resolves the right interpreter from `.python-version`, so no activated venv is required.
  
 
 ## Part 3: The Development Lifecycle

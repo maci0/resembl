@@ -913,12 +913,12 @@ def _check_harness_pins() -> None:
     # claim: ``stats is None`` already refused that way; a present
     # but shapeless stats object now refuses the same way.
     _bad = _FakeBenchmark(_MIN_ROUNDS)
-    _bad.stats = object()
+    _bad.stats = object()  # ty: ignore[invalid-assignment]: shapeless-stats probe
     with pytest.raises(AssertionError, match="no rounds recorded"):
         _check_enabled(_bad)
     assert _bad.extra_info["rounds_timed"] == "0"
     _bad2 = _FakeBenchmark(_MIN_ROUNDS)
-    _bad2.stats.stats = None
+    _bad2.stats.stats = None  # ty: ignore[invalid-assignment]: shapeless-stats probe
     with pytest.raises(AssertionError, match="no rounds recorded"):
         _check_enabled(_bad2)
     assert _bad2.extra_info["rounds_timed"] == "0"
