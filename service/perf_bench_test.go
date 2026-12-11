@@ -203,11 +203,15 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 			// empty path under its name.
 			namesLevel = benchNamesLevel(fn)
 			sinksInLoop := benchSinksInTimedLoop(fn)
+			timerCovers := benchTimerCoversTimedLoop(fn)
 			if !namesLevel {
 				t.Errorf("Benchmark%s never names its ISA level (no benchLevel/benchSvcLog call)", fn.Name.Name[len("Benchmark"):])
 			}
 			if !sinksInLoop {
 				t.Errorf("Benchmark%s has no result sink or work counter inside its timed (b.N) loop (no benchSink write, Body.Bytes/String read, snapshot, hits.Load or eng.calls): compiler may delete the timed call", fn.Name.Name[len("Benchmark"):])
+			}
+			if !timerCovers {
+				t.Errorf("Benchmark%s has no b.ResetTimer before its timed (b.N) loop (setup inside the measured region moves the figure with the run bound, not the code)", fn.Name.Name[len("Benchmark"):])
 			}
 		}
 	}
@@ -305,81 +309,200 @@ func benchesSnapshotInLoop(fn *ast.FuncDecl, _ *ast.CallExpr) bool {
 // signature, so a discarded read is the only silent form), and
 // Load/snapshot only credit on the bench's own counters. A sink
 // nested only inside a non-timed inner loop does not count: it
-// can be skipped entirely while the timed loop still runs.
+// can be skipped entirely while the timed loop still runs. Only
+// an unconditional sink credits: a sink under an if (or past a
+// continue/return) may never run while the timed loop still runs
+// b.N times, so a conditional Body read or sink write proves
+// nothing; the if-init/cond shape `if got := w.Body.Bytes(); ...`
+// runs on every iteration and still credits. A call variable
+// credits only when assigned from a call earlier in the same
+// timed-loop iteration (in program order): a pre-loop
+// `raw := f()` sunk per iteration keeps the timed call deletable
+// while the loop times a memoised copy. `for range b.N` (Go 1.22+
+// integer range) is a timed loop like `i < b.N`.
 func benchSinksInTimedLoop(fn *ast.FuncDecl) bool {
 	param := ""
 	if fn.Type != nil && fn.Type.Params != nil && len(fn.Type.Params.List) > 0 && len(fn.Type.Params.List[0].Names) > 0 {
 		param = fn.Type.Params.List[0].Names[0].Name
 	}
-	// Variables assigned from a call anywhere in the body (e.g.
-	// `raw, err := pinned.Find(...)`): a later `benchSinkBytes = raw`
-	// in the timed loop sinks that call's result. A constant store
-	// (`benchSink = "x"`) names no such variable and never credits.
-	callVars := map[string]bool{}
+	return sinksInBlock(fn.Body, false, false, param, map[string]bool{})
+}
+
+// sinksInBlock walks stmts in program order, crediting only an
+// unconditional sink while inTimed. seenCallVar is non-nil only
+// while inTimed and collects identifiers assigned from a call
+// earlier in this iteration (seeded empty per timed loop, so a
+// pre-loop call var never credits). A terminator (continue,
+// return, break to the enclosing loop, goto, panic-closed
+// branch) ends credit for the rest of the block: statements
+// after it never run in that iteration.
+func sinksInBlock(body *ast.BlockStmt, inTimed, unconditional bool, param string, seenCallVar map[string]bool) bool {
+	if body == nil {
+		return false
+	}
+	for _, stmt := range body.List {
+		if sinksInStmt(stmt, inTimed, unconditional, param, seenCallVar) {
+			return true
+		}
+		if endsIteration(stmt) {
+			return false
+		}
+	}
+	return false
+}
+
+// endsIteration reports whether stmt unconditionally leaves the
+// enclosing iteration/block, so later statements in the same
+// block never run: continue, break, return, goto.
+func endsIteration(stmt ast.Stmt) bool {
+	switch stmt.(type) {
+	case *ast.BranchStmt, *ast.ReturnStmt:
+		return true
+	}
+	return false
+}
+
+// isTimedRange reports whether a range statement ranges over
+// the benchmark's own b.N (integer range, Go 1.22+).
+func isTimedRange(loop *ast.RangeStmt, param string) bool {
+	if loop == nil || loop.X == nil || param == "" {
+		return false
+	}
+	// Single-variable integer range `for range b.N` / `for i := range b.N`.
+	if sel, ok := loop.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "N" {
+		if id, ok := sel.X.(*ast.Ident); ok && id.Name == param {
+			return true
+		}
+	}
+	return false
+}
+
+// benchTimerCoversTimedLoop reports whether fn calls
+// b.ResetTimer() on the benchmark receiver before its first
+// timed (b.N) loop: without it, one-time setup sits inside the
+// measured region, so a short bound reports mostly setup and
+// the figure moves with the requested bound, not the code.
+func benchTimerCoversTimedLoop(fn *ast.FuncDecl) bool {
+	param := ""
+	if fn.Type != nil && fn.Type.Params != nil && len(fn.Type.Params.List) > 0 && len(fn.Type.Params.List[0].Names) > 0 {
+		param = fn.Type.Params.List[0].Names[0].Name
+	}
+	if param == "" {
+		return false
+	}
+	resetSeen := false
+	covered := false
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		if assign, ok := n.(*ast.AssignStmt); ok && hasCallRHS(assign) {
-			for _, lhs := range assign.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok {
-					callVars[id.Name] = true
-				}
+		if covered {
+			return false
+		}
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			sel, ok := node.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "ResetTimer" {
+				break
+			}
+			if id, ok := sel.X.(*ast.Ident); ok && id.Name == param {
+				resetSeen = true
+			}
+		case *ast.ForStmt:
+			if isTimedFor(node, param) && resetSeen {
+				covered = true
+				return false
+			}
+		case *ast.RangeStmt:
+			if isTimedRange(node, param) && resetSeen {
+				covered = true
+				return false
 			}
 		}
 		return true
 	})
-	var walk func(body *ast.BlockStmt, inTimed bool) bool
-	walk = func(body *ast.BlockStmt, inTimed bool) bool {
-		if body == nil {
-			return false
-		}
-		for _, stmt := range body.List {
-			if sinksInStmt(stmt, inTimed, param, walk, callVars) {
-				return true
-			}
-		}
-		return false
-	}
-	return walk(fn.Body, false)
+	return covered
 }
 
-// sinksInStmt reports whether stmt sinks inside the timed loop
-// (inTimed), descending through blocks and statements. A nested
-// for loop replaces the timed context with its own condition.
-func sinksInStmt(stmt ast.Stmt, inTimed bool, param string, walk func(*ast.BlockStmt, bool) bool, callVars map[string]bool) bool {
+// sinksInStmt reports whether a statement sinks inside the timed loop
+// (inTimed) unconditionally (unconditional), descending through
+// blocks and statements. A nested loop replaces the timed
+// context with its own condition and its own per-iteration
+// call-var set. seenCallVar tracks, while inTimed, identifiers
+// assigned from a call earlier in this iteration; nil outside
+// a timed loop. Assignments sink nothing themselves but record
+// their targets before later statements are judged, so a
+// pre-loop `raw := f()` never enters the set.
+func sinksInStmt(stmt ast.Stmt, inTimed, unconditional bool, param string, seenCallVar map[string]bool) bool {
 	switch s := stmt.(type) {
 	case *ast.ForStmt:
-		return walk(s.Body, isTimedFor(s, param))
-	case *ast.RangeStmt:
-		// A range over b.N is not a loop form benchmarks use;
-		// treat conservatively as untimed.
-		return walk(s.Body, false)
-	case *ast.BlockStmt:
-		return walk(s, inTimed)
-	case *ast.IfStmt:
-		// The initializer and condition run whenever the branch
-		// statement runs (e.g. `if got := w.Body.Bytes(); ...`).
-		if inTimed && s.Init != nil && sinksInStmt(s.Init, inTimed, param, walk, callVars) {
-			return true
-		}
-		if inTimed && s.Cond != nil && exprHasObservableRead(s.Cond) {
-			return true
-		}
-		if sinksInBody(s.Body, inTimed, param, walk, callVars) {
-			return true
-		}
-		if s.Else != nil {
-			if bs, ok := s.Else.(*ast.BlockStmt); ok {
-				return walk(bs, inTimed)
+		timed := isTimedFor(s, param)
+		inner := map[string]bool(nil)
+		bodyUncond := unconditional
+		if timed {
+			inner = map[string]bool{}
+			// Entering the timed loop from outside it, its body
+			// runs once per iteration unconditionally; nested
+			// inside an already-timed conditional, keep the
+			// outer conditionality.
+			if !inTimed {
+				bodyUncond = true
 			}
-			return sinksInStmt(s.Else, inTimed, param, walk, callVars)
+		}
+		// Init/Post run per iteration on the timed path only;
+		// an observable read there keeps the loop honest.
+		if timed && s.Init != nil && sinksInStmt(s.Init, true, bodyUncond, param, inner) {
+			return true
+		}
+		if sinksInBlock(s.Body, timed, bodyUncond, param, inner) {
+			return true
+		}
+		return timed && s.Post != nil && sinksInStmt(s.Post, true, bodyUncond, param, inner)
+	case *ast.RangeStmt:
+		timed := isTimedRange(s, param)
+		inner := map[string]bool(nil)
+		bodyUncond := unconditional
+		if timed {
+			inner = map[string]bool{}
+			if !inTimed {
+				bodyUncond = true
+			}
+		}
+		return sinksInBlock(s.Body, timed, bodyUncond, param, inner)
+	case *ast.BlockStmt:
+		return sinksInBlock(s, inTimed, unconditional, param, seenCallVar)
+	case *ast.IfStmt:
+		// The initializer and condition run whenever the if
+		// statement runs (e.g. `if got := w.Body.Bytes(); ...`):
+		// on the timed path they keep the unconditional verdict
+		// of the enclosing statement. The then/else bodies run
+		// only conditionally, so they never credit on their own.
+		if inTimed && unconditional {
+			if s.Init != nil && sinksInStmt(s.Init, true, true, param, seenCallVar) {
+				return true
+			}
+			if s.Cond != nil && exprHasObservableRead(s.Cond) {
+				return true
+			}
 		}
 		return false
 	case *ast.AssignStmt:
 		if !inTimed {
 			return false
 		}
+		// Record call-assigned targets first (program order):
+		// a later `benchSinkBytes = raw` in this iteration sinks
+		// that call's result only once raw was assigned here.
+		if hasCallRHS(s) {
+			for _, lhs := range s.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok && seenCallVar != nil {
+					seenCallVar[id.Name] = true
+				}
+			}
+		}
+		if !unconditional {
+			return false
+		}
 		for _, lhs := range s.Lhs {
 			if id, ok := lhs.(*ast.Ident); ok && (id.Name == "benchSink" || id.Name == "benchSinkBytes") {
-				if hasCallRHS(s) || rhsIsCallVar(s, callVars) {
+				if hasCallRHS(s) || rhsIsCallVar(s, seenCallVar) {
 					return true
 				}
 			}
@@ -399,7 +522,7 @@ func sinksInStmt(stmt ast.Stmt, inTimed bool, param string, walk func(*ast.Block
 		// drop the read, so it never credits the loop.
 		return false
 	case *ast.DeclStmt:
-		if !inTimed {
+		if !inTimed || !unconditional {
 			return false
 		}
 		return stmtHasObservableRead(s)
@@ -409,18 +532,6 @@ func sinksInStmt(stmt ast.Stmt, inTimed bool, param string, walk func(*ast.Block
 		// if any, are visited by the walk through block bodies.
 		return false
 	}
-}
-
-func sinksInBody(body *ast.BlockStmt, inTimed bool, param string, walk func(*ast.BlockStmt, bool) bool, callVars map[string]bool) bool {
-	if body == nil {
-		return false
-	}
-	for _, stmt := range body.List {
-		if sinksInStmt(stmt, inTimed, param, walk, callVars) {
-			return true
-		}
-	}
-	return false
 }
 
 func isTimedFor(loop *ast.ForStmt, param string) bool {
@@ -1165,6 +1276,11 @@ func TestBenchScanRejectsConstantAndDiscardedSinks(t *testing.T) {
 		{"other-N", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<other.N;i++{ benchSink = f() } }"},
 		{"inner-only", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ for j:=0;j<3;j++{ benchSink = s.metrics.render() } } }"},
 		{"post-loop-only", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ s.metrics.record(a,b,c) }; _ = eng.calls.Load() }"},
+		{"memoised-preloop", "package p\nfunc BenchmarkX(b *testing.B){ raw := f(); b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ benchSinkBytes = raw } }"},
+		{"conditional-sink", "package p\nfunc BenchmarkX(b *testing.B){ enabled:=false; b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ if enabled { benchSink = f() } } }"},
+		{"after-continue", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ continue; benchSink = f() } }"},
+		{"after-return", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ return; benchSink = f() } }"},
+		{"sink-before-call-var", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ benchSinkBytes = raw; raw := f() } }"},
 	}
 	for _, tc := range cases {
 		fset := token.NewFileSet()
@@ -1211,6 +1327,38 @@ func TestBenchScanRejectsConstantAndDiscardedSinks(t *testing.T) {
 		}
 		if benchNamesLevel(fn) {
 			t.Errorf("%s: discarded level call credited level naming", tc.name)
+		}
+	}
+	// A timed loop with no b.ResetTimer before it times the
+	// one-time setup ahead of it as well: short bounds then
+	// report setup cost (the figure moves with the bound, not
+	// the code), and a ResetTimer after the loop covers
+	// nothing. The ResetTimer must precede the b.N loop.
+	timerCases := []struct {
+		name string
+		src  string
+	}{
+		{"no-reset", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ benchSink = f() } }"},
+		{"reset-after-loop", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ benchSink = f() }; b.ResetTimer() }"},
+		{"reset-other-recv", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); other.ResetTimer(); for i:=0;i<b.N;i++{ benchSink = f() } }"},
+	}
+	for _, tc := range timerCases {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, "x.go", tc.src, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var fn *ast.FuncDecl
+		for _, decl := range file.Decls {
+			if fd, ok := decl.(*ast.FuncDecl); ok {
+				fn = fd
+			}
+		}
+		if fn == nil {
+			t.Fatalf("%s: no func parsed", tc.name)
+		}
+		if benchTimerCoversTimedLoop(fn) {
+			t.Errorf("%s: missing/late ResetTimer credited timed-region coverage", tc.name)
 		}
 	}
 }
