@@ -55,7 +55,8 @@ _corpus_digest = hashlib.sha256()
 for _path in _SAMPLE_FILES:
     _corpus_digest.update(os.path.basename(_path).encode("utf-8"))
     _corpus_digest.update(_CORPUS_BYTES[_path])
-_CORPUS_FINGERPRINT = _corpus_digest.hexdigest()[:16]
+_CORPUS_DIGEST = _corpus_digest.hexdigest()
+_CORPUS_FINGERPRINT = _CORPUS_DIGEST[:16]
 _CORPUS_SIZE = len(_SAMPLE_FILES)
 
 # Queries for the find benchmark: one per populated snippet, in sorted-file
@@ -66,6 +67,26 @@ _CORPUS_SIZE = len(_SAMPLE_FILES)
 _FIND_QUERIES = [_read_text(p) for p in _SAMPLE_FILES[:20]]
 assert _FIND_QUERIES and all(q.strip() for q in _FIND_QUERIES)
 _FIND_ROUNDS = 20
+
+# The fingerprint above hashes every corpus file, but the timed workloads
+# read named slices of it (the first file, the first five joined, the
+# first twenty as queries).  Hashing the corpus alone cannot see a
+# selection change -- narrowing ``_FIND_QUERIES`` to ten files times
+# different work under an identical fingerprint, so two figures read as
+# comparable when they are not.  Fold the selections themselves (slice
+# labels and the selected basenames, in order) into the fingerprint, so
+# any change to what is timed moves it.
+_workload_digest = hashlib.sha256(bytes.fromhex(_CORPUS_DIGEST))
+for _label, _selected in (
+    ("sample:first", _SAMPLE_FILES[:1]),
+    ("large:first5", _SAMPLE_FILES[:5]),
+    ("find:first20", _SAMPLE_FILES[:20]),
+    ("db:first20", _SAMPLE_FILES[:20]),
+):
+    _workload_digest.update(_label.encode("utf-8"))
+    for _path in _selected:
+        _workload_digest.update(os.path.basename(_path).encode("utf-8"))
+_WORKLOAD_FINGERPRINT = _workload_digest.hexdigest()[:16]
 
 # Fixed, hand-computed fixture: exact expectations below pin the
 # tokenize/normalize/minhash behaviour this suite benchmarks.  The corpus
@@ -115,7 +136,10 @@ def _benchmark_mode(benchmark) -> str:
     )
     benchmark.extra_info["corpus"] = (
         f"{_CORPUS_SIZE} corpus files, sha256:{_CORPUS_FINGERPRINT} "
-        f"(truncated; names+contents, sorted)"
+        f"(truncated; names+contents, sorted); "
+        f"workload sha256:{_WORKLOAD_FINGERPRINT} "
+        f"(truncated; corpus digest plus timed slices sample:first, "
+        f"large:first5, find:first20, db:first20, in order)"
     )
     print(f"resembl bench: {benchmark.extra_info['build_mode']}", file=sys.stderr)
     return mode
@@ -141,10 +165,22 @@ def _check_enabled(benchmark, expected_rounds: int | None = None) -> None:
     wall-time-bounded by design, so only ``>= 1`` decides there.
     """
     if benchmark.disabled:
+        # Plain gate: untimed correctness run by design.  Name the
+        # zero timed rounds in the recorded info so a saved disabled
+        # run cannot be filed beside enabled figures as a sample of
+        # ``expected_rounds`` rounds that were never taken; the
+        # refusal below still guards every enabled run.
+        benchmark.extra_info["rounds_timed"] = (
+            "0 (benchmark-disable: untimed correctness run, no figure; "
+            f"pedantic rounds requested: {expected_rounds})"
+            if expected_rounds is not None
+            else "0 (benchmark-disable: untimed correctness run, no figure)"
+        )
         return
     stats = benchmark.stats
     data = stats.stats.data if stats is not None else []
     rounds = len(data)
+    benchmark.extra_info["rounds_timed"] = str(rounds)
     assert rounds >= 1, (
         "benchmark enabled but no rounds recorded: the timed call did not run; "
         "refusing to report a figure with nothing timed (build_mode: "
@@ -282,12 +318,31 @@ def test_bench_find_matches(benchmark, db_session):
     def _setup():
         return ((db_session, next(queries)), {"top_n": 5})
 
+    # ``pedantic`` returns only the last round's result, so asserting on
+    # it alone proves that round reached scoring while an earlier round
+    # could time an empty path (no candidates, no self-match) under the
+    # same figure.  Record each call that misses its exact self-match;
+    # the good path pays one comparison beside a multi-millisecond find.
+    _missed_rounds: list[tuple[int, int]] = []
+
+    def _timed_find(session, query, top_n=5):
+        outcome = snippet_find_matches(session, query, top_n=top_n)
+        _count_missed, _matches = outcome
+        if not _matches or _matches[0][1] != 100.0:
+            _missed_rounds.append((_count_missed, len(_matches)))
+        return outcome
+
     _count, result = benchmark.pedantic(
-        snippet_find_matches,
+        _timed_find,
         setup=_setup,
         rounds=_FIND_ROUNDS,
         warmup_rounds=1,
         iterations=1,
+    )
+    assert not _missed_rounds, (
+        f"{len(_missed_rounds)} find round(s) returned no exact self-match "
+        f"(candidate/result counts: {_missed_rounds}): those rounds timed "
+        "an empty path, not the rotating-query find this figure names"
     )
     _check_enabled(benchmark, expected_rounds=_FIND_ROUNDS)
     assert isinstance(result, list) and result, "find_matches returned no matches"
@@ -298,7 +353,6 @@ def test_bench_find_matches(benchmark, db_session):
     assert len(result) <= 5, "top_n must bound the result"
     # Every populated snippet is its own query's exact match, so each
     # round's work must reach scoring and return a self-match at 100.
-    # The returned result is whichever query ran last; asserting the
-    # self-match properties above on it proves the timed path reached
-    # real scoring for the rotating set, not an empty/cached path.
+    # The per-round check in ``_timed_find`` above proves that for every
+    # round; this pins the last round's full ordering the same way.
     assert scores[0] == 100.0, "rotated find must return the exact self-match first"
