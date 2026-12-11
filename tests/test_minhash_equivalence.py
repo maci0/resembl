@@ -183,6 +183,58 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
                 scalar.digest(), batched.digest(), err_msg=f"num_perm={num_perm}"
             )
 
+    def test_non_default_seed_lanes_match_scalar_and_oracle(self):
+        """Scalar/batch lanes keep seed-drawn bits at non-default seeds.
+
+        Every other lane test constructs ``MinHash`` at the default
+        seed 1 (``MINHASH_SEED`` in production), where the permutation
+        tables are also pinned against datasketch.  The lane arithmetic
+        ``(hv * a + b) % p & max_hash`` is seed-independent, but the
+        ``a``/``b`` lanes it multiplies are drawn per seed: a batch
+        path that cached the seed-1 table, or drew ``a``/``b`` in the
+        wrong order, would still pass every seed-1 comparison while
+        corrupting fingerprints for any other seed.  Pin scalar vs
+        batch vs the datasketch oracle lane-for-lane at seeds 0, 2
+        and 7, including a mixed-fold ordering, so the drawn table
+        itself is contractually exact, not only the arithmetic on
+        the seed-1 table.
+        """
+        from datasketch import MinHash as DSMinHash
+
+        rng = random.Random(20261211)
+        items = [rng.randbytes(rng.randint(0, 40)) for _ in range(6)]
+        items.extend([b"", b"\xff" * 32, items[0]])
+        for seed in (0, 2, 7):
+            for num_perm in (3, 128):
+                with self.subTest(seed=seed, num_perm=num_perm):
+                    scalar = MinHash(num_perm=num_perm, seed=seed)
+                    batched = MinHash(num_perm=num_perm, seed=seed)
+                    oracle = DSMinHash(num_perm=num_perm, seed=seed, scheme=LEGACY_SCHEME)
+                    # Mixed folds: scalar before, batch across, scalar after.
+                    for item in items[:2]:
+                        scalar.update(item)
+                        oracle.update(item)
+                    batched.update_batch(items[2:])
+                    for item in items[2:]:
+                        scalar.update(item)
+                        oracle.update(item)
+                    for item in items[:2]:
+                        batched.update(item)
+                    batched.update_batch(items[2:])
+                    np.testing.assert_array_equal(
+                        scalar.digest(), batched.digest(), err_msg=f"seed={seed} perm={num_perm}"
+                    )
+                    np.testing.assert_array_equal(
+                        scalar.digest(),
+                        oracle.digest(),
+                        err_msg=f"seed={seed} perm={num_perm} oracle",
+                    )
+                    # The drawn tables themselves must match, lane for lane:
+                    # identical digests on this batch could hide a table
+                    # whose undrawn lanes differ.
+                    np.testing.assert_array_equal(scalar.permutations[0], oracle.permutations[0])
+                    np.testing.assert_array_equal(scalar.permutations[1], oracle.permutations[1])
+
     def test_optimal_param_edges_match_datasketch(self):
         """Vectorized banding search keeps exact (b, r) at threshold edges.
 

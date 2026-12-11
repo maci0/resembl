@@ -349,6 +349,51 @@ class TestPropertyJaccardBatch(unittest.TestCase):
                 f"perm={perm}",
             )
 
+    def test_batch_bit_identical_at_packed_minimum_perm(self):
+        """Bit-identical at perm 2, the smallest count the packed form accepts.
+
+        ``test_batch_bit_identical_at_permutation_extremes`` guards perm
+        3 and 4096; perm 2 is the packed header's own floor
+        (``minhash_num_perm`` refuses counts below 2), where a lane
+        form that dropped its last lane, or refused the floor count
+        as corrupt, would surface only here.  Candidates cover both
+        lanes matching (1.0), one matching (0.5 -- a lane the
+        perm-3/4096 guards never produce at this width), none
+        matching (the signed-zero lane), and the short final batch
+        a ``chunk_size`` of 3 over 4 blobs leaves.  Every lane is
+        compared as raw float64 bits against the scalar path.
+        """
+        import random as _random
+        import struct as _struct
+
+        from resembl.models import minhash_jaccard, minhash_jaccard_batch
+
+        def packed(values):
+            return (
+                b"RMLH"
+                + _struct.pack(">I", len(values))
+                + _struct.pack(f">{len(values)}I", *values)
+            )
+
+        def bits(values):
+            return [_struct.pack(">d", v) for v in values]
+
+        rng = _random.Random(2)
+        query = packed([rng.randrange(2**32) for _ in range(2)])
+        q0, q1 = _struct.unpack(">2I", query[8:])
+        # One-lane matches differ from the query in exactly one lane.
+        blobs = [
+            query,  # both lanes match: 1.0
+            packed([q0, (q1 + 1) % (2**32)]),  # first lane only: 0.5
+            packed([(q0 + 1) % (2**32), q1]),  # second lane only: 0.5
+            packed([0, 0]) if q0 != 0 or q1 != 0 else packed([1, 1]),  # none: 0.0
+        ]
+        expected = [minhash_jaccard(query, b) for b in blobs]
+        for chunk_size in (3, 50_000):
+            batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
+            self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
+            self.assertEqual(bits(batch), bits(expected), f"chunk_size={chunk_size}")
+
     def test_batch_bit_parity_signed_zero_and_short_batch(self):
         """Every lane bit-identical to scalar, including a -0.0 lane.
 
