@@ -1349,8 +1349,8 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 # Edge lanes: self-match, empty-code sentinel, exact duplicate.
                 candidates = [query, *blobs, _blob_for_text("", num_perm=num_perm), query]
                 expected = [minhash_jaccard(query, blob) for blob in candidates]
-                self.assertEqual(expected[0], 1.0)
-                self.assertEqual(expected[-1], 1.0)
+                self.assertEqual(_float_bits([expected[0]]), _float_bits([1.0]))
+                self.assertEqual(_float_bits([expected[-1]]), _float_bits([1.0]))
                 self.assertEqual(
                     len(set(blobs)),
                     len(blobs),
@@ -1361,10 +1361,14 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     "no interior expected lane; batch parity would be vacuous",
                 )
                 self.assertTrue(
-                    any(value == 0.0 for value in expected),
+                    _float_bits([0.0])[0] in _float_bits(expected),
                     "no zero expected lane (incl. the empty-code sentinel candidate)",
                 )
-                self.assertEqual(expected[-2], 0.0, "query vs empty-code sentinel must score 0.0")
+                self.assertEqual(
+                    _float_bits([expected[-2]]),
+                    _float_bits([0.0]),
+                    "query vs empty-code sentinel must score 0.0",
+                )
                 if float32_guard:
                     # Counts re-derived from the lanes themselves, so
                     # the guard reads the same integers the scalar
@@ -1451,7 +1455,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             "no interior scalar lane; object parity would be vacuous",
         )
         self.assertTrue(
-            any(value == 0.0 for value in scalar_values),
+            _float_bits([0.0])[0] in _float_bits(scalar_values),
             "no zero-match pair; the zero lane of object parity is untested",
         )
         # Scalar lanes' bits once (through ``_float_bits``, not a bare
@@ -1627,7 +1631,9 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         query = candidates[0]
         expected = [minhash_jaccard(query, blob) for blob in candidates]
         self.assertEqual(
-            expected[0], 1.0, "exact-text lane missing; fallback parity would be vacuous"
+            _float_bits([expected[0]]),
+            _float_bits([1.0]),
+            "exact-text lane missing; fallback parity would be vacuous",
         )
         self.assertEqual(
             _float_bits(minhash_jaccard_batch(query, candidates)),
@@ -2528,6 +2534,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         _assert_corpus_pinned(self, files)
         shapes = ((128, 0.5), (97, 0.5), (128, 0.8))
         picked = files[::61]
+        self.assertTrue(picked, "picked corpus is empty; band-key check would be vacuous")
         blobs_by_num_perm = {
             num_perm: _corpus_blobs(picked, num_perm=num_perm)
             for num_perm in dict.fromkeys(num_perm for num_perm, _threshold in shapes)
@@ -2665,7 +2672,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             "no interior pair; average-similarity check would be vacuous",
         )
         self.assertTrue(
-            any(value == 0.0 for value in pair_values),
+            _float_bits([0.0])[0] in _float_bits(pair_values),
             "no zero pair; the zero lane of the mean is untested",
         )
         total = sum(pair_counts)
@@ -2776,13 +2783,17 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         # Query is the first picked file's own text: its lane is 1.0.
         query = texts[0]
         expected = [minhash_jaccard(raw_blobs[0], blob) for blob in raw_blobs]
-        self.assertEqual(expected[0], 1.0, "exact-text lane missing; raw parity would be vacuous")
+        self.assertEqual(
+            _float_bits([expected[0]]),
+            _float_bits([1.0]),
+            "exact-text lane missing; raw parity would be vacuous",
+        )
         self.assertTrue(
             any(0.0 < value < 1.0 for value in expected),
             "no interior raw lane; raw parity would be vacuous",
         )
         self.assertTrue(
-            any(value == 0.0 for value in expected),
+            _float_bits([0.0])[0] in _float_bits(expected),
             "no zero raw lane; the zero lane of raw parity is untested",
         )
         expected_bits = _float_bits(expected)
@@ -2942,7 +2953,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             any(0.0 < value < 1.0 for value in expected_by_blob),
             "no interior expected lane; normalized parity would be vacuous",
         )
-        self.assertEqual(expected_by_blob[0], 1.0)
+        self.assertEqual(_float_bits([expected_by_blob[0]]), _float_bits([1.0]))
         engine = create_engine("sqlite:///:memory:")
         SQLModel.metadata.create_all(engine)
         with Session(engine) as session:
@@ -2995,7 +3006,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 "batch-scorer pin (empty-code sentinel), not this find test -- "
                 "re-derive the pin and this refusal together",
             )
-            self.assertIn(1.0, expected)
+            self.assertIn(_float_bits([1.0])[0], _float_bits(expected))
             expected_bits = _float_bits(expected)
             with _CHUNK_LOCK:
                 # pylint: disable=protected-access
@@ -3183,7 +3194,11 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             any(0.0 < value < 1.0 for value in expected),
             "no interior expected lane; refusal pin would be vacuous",
         )
-        self.assertEqual(expected[0], 1.0, "exact-text lane missing; refusal pin would be vacuous")
+        self.assertEqual(
+            _float_bits([expected[0]]),
+            _float_bits([1.0]),
+            "exact-text lane missing; refusal pin would be vacuous",
+        )
         expected_bits = _float_bits(expected)
         # Genuine neighbours stay bit-exact beside every refusal shape.
         self.assertEqual(_float_bits(minhash_jaccard_batch(query, blobs)), expected_bits)
