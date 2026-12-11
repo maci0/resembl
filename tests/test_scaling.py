@@ -831,21 +831,25 @@ class TestBatchConsistency(BaseScalingTest):
         singles = [code_create_minhash(c) for c in codes]
         batch = code_create_minhash_batch(codes)
         self.assertEqual(len(batch), len(singles))
-        for lane, (got, want) in enumerate(zip(batch, singles, strict=True)):
+        # One digest list per lane, reused for the loop, the distinct
+        # count and the duplicate-lane pins below instead of re-deriving
+        # ``digest().tolist()`` on every look: same lists, same verdict.
+        batch_digests = [m.digest().tolist() for m in batch]
+        for lane, want in enumerate(singles):
             self.assertEqual(
-                got.digest().tolist(),
+                batch_digests[lane],
                 want.digest().tolist(),
                 f"lane={lane}: batch digest diverged from scalar",
             )
-        distinct = {tuple(m.digest().tolist()) for m in batch}
+        distinct = {tuple(digest) for digest in batch_digests}
         # Five distinct codes (one duplicate) plus the empty sentinel
         # lane: a batch that collapsed every lane to one fingerprint
         # would show a single digest here.
         self.assertEqual(len(distinct), 5)
         # The duplicate code must land on the duplicate lane, not the
         # first: positional identity, not set membership.
-        self.assertEqual(batch[5].digest().tolist(), batch[0].digest().tolist())
-        self.assertNotEqual(batch[5].digest().tolist(), batch[1].digest().tolist())
+        self.assertEqual(batch_digests[5], batch_digests[0])
+        self.assertNotEqual(batch_digests[5], batch_digests[1])
 
     def test_batch_digests_match_scalar_at_nondefault_params(self):
         """Batch lanes equal scalar digests at non-default (ngram, perm, normalize).
@@ -1486,9 +1490,10 @@ class TestExactMeanOracle(unittest.TestCase):
                     mh.hashvalues[:] = row
                     blobs.append(minhash_pack(mh))
                 # Hoist the format (fixed for this num_perm) out of the
-                # per-blob unpack: same format string, same tuples.
-                fmt = f">{num_perm}I"
-                lanes = [_struct.unpack(fmt, b[8:]) for b in blobs]
+                # per-blob unpack: one ``Struct`` instead of recompiling
+                # the same format per blob; same tuples.
+                unpack = _struct.Struct(f">{num_perm}I").unpack
+                lanes = [unpack(b[8:]) for b in blobs]
                 n = len(blobs)
                 total = sum(
                     sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
@@ -1533,13 +1538,17 @@ class TestHybridUpperBoundHoistedTerm(unittest.TestCase):
         ]
         rng = random.Random(1)
         lanes.extend((rng.random(), rng.random()) for _ in range(2000))
+        # One ``Struct`` for the whole lane loop instead of recompiling
+        # ``">d"`` and re-packing through the module function per lane:
+        # same bytes, same bit verdict.
+        pack_double = struct.Struct(">d").pack
         for jaccard, weight in lanes:
             with self.subTest(jaccard=jaccard, weight=weight):
                 hoisted = _hybrid_upper_bound(jaccard, weight, 100.0 * (1 - weight))
                 scalar = score_hybrid(jaccard, 100.0, weight)
                 self.assertEqual(
-                    struct.pack(">d", hoisted),
-                    struct.pack(">d", scalar),
+                    pack_double(hoisted),
+                    pack_double(scalar),
                     f"hoisted bound bits differ at jaccard={jaccard!r} weight={weight!r}",
                 )
 
@@ -2686,8 +2695,8 @@ class TestIndexBuild(BaseScalingTest):
         # here (perm is 100 by construction above), so materializing
         # the lanes spends one unpack per blob instead of two per pair
         # (190 pairs at n=20). Same tuples, same count, same Fraction.
-        fmt = ">100I"
-        lanes = [struct.unpack(fmt, blob[8:]) for blob in blobs]
+        unpack = struct.Struct(">100I").unpack
+        lanes = [unpack(blob[8:]) for blob in blobs]
         total = sum(
             sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
             for i in range(n)

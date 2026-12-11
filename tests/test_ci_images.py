@@ -321,7 +321,27 @@ class CiImagePinTests(unittest.TestCase):
                 # judged-expression image lines alike. One memoized
                 # lines list serves this count and the expression scan
                 # below instead of re-splitting the text per scan.
-                image_lines = sum(1 for line in lines if line.strip().startswith("image:"))
+                # One ``strip()`` per line serves both this count and the
+                # expression scan below: same stripped strings, same
+                # count, same fail verdict -- one scan instead of two
+                # over the same lines.
+                image_lines = 0
+                for line in lines:
+                    stripped = line.strip()
+                    if stripped.startswith("image:"):
+                        image_lines += 1
+                        # An expression value (``image: ${{ matrix.image }}``)
+                        # never matches the ``\S+`` finder above (the
+                        # expression contains spaces), so it was checked by
+                        # nobody: the ``checked`` floor passed on the other
+                        # workflows' literal images while this one's image
+                        # ran unpinned. Judge every image line, expressions
+                        # included, by the same pin.
+                        if "${{" in stripped:
+                            self.fail(
+                                f"{workflow.name}: {stripped!r} names no digest-pinned "
+                                "image (expression value checked by no pin)"
+                            )
                 self.assertEqual(
                     len(images),
                     image_lines,
@@ -331,20 +351,6 @@ class CiImagePinTests(unittest.TestCase):
                 checked += len(images)
                 if images:
                     found_workflows += 1
-                # An expression value (``image: ${{ matrix.image }}``)
-                # never matches the ``\S+`` finder above (the expression
-                # contains spaces), so it was checked by nobody: the
-                # ``checked`` floor passed on the other workflows'
-                # literal images while this one's image ran unpinned.
-                # Judge every image line, expressions included, by the
-                # same pin.
-                for line in lines:
-                    stripped = line.strip()
-                    if stripped.startswith("image:") and "${{" in stripped:
-                        self.fail(
-                            f"{workflow.name}: {stripped!r} names no digest-pinned "
-                            "image (expression value checked by no pin)"
-                        )
         self.assertGreater(checked, 0, "no service images found to check")
         # Exactly the two workflows that declare DB services today
         # (tests, coverage, two images each): a third declaring one
@@ -1570,11 +1576,20 @@ class CiImagePinTests(unittest.TestCase):
         checked = 0
         for workflow in _WORKFLOWS:
             lines = _cached_lines(workflow)
-            strategies = sum(1 for line in lines if line.strip() == "strategy:")
+            # One strip per line counts both spellings in a single scan
+            # instead of two ``strip()`` passes over the same lines:
+            # same stripped strings, same two counts.
+            strategies = 0
+            opt_outs = 0
+            for line in lines:
+                stripped = line.strip()
+                if stripped == "strategy:":
+                    strategies += 1
+                elif stripped == "fail-fast: false":
+                    opt_outs += 1
             if not strategies:
                 continue
             checked += 1
-            opt_outs = sum(1 for line in lines if line.strip() == "fail-fast: false")
             with self.subTest(workflow=workflow.name):
                 self.assertEqual(
                     opt_outs,

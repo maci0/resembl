@@ -153,8 +153,13 @@ func TestOversizedOrControlCharRequestIDIsReminted(t *testing.T) {
 		// must be a clean, bounded id in its own right. A remint that
 		// echoed a control rune other than '\n' (0x7f, U+0085,
 		// U+2028/U+2029) or invalid UTF-8 passed the earlier checks.
-		if got == "" || got == bad || !utf8.ValidString(got) || !safeLogPathClean(got) || len(got) > 64 {
-			t.Fatalf("response X-Request-Id %q for bad id %q: got = %q (valid=%v clean=%v)", got, bad, got, utf8.ValidString(got), safeLogPathClean(got))
+		// Evaluate the two clean verdicts once: the failure line below
+		// re-ran both scans on the same bytes. ``got`` is immutable
+		// here, so the saved verdicts are the same booleans.
+		validUTF8 := utf8.ValidString(got)
+		clean := safeLogPathClean(got)
+		if got == "" || got == bad || !validUTF8 || !clean || len(got) > 64 {
+			t.Fatalf("response X-Request-Id %q for bad id %q: got = %q (valid=%v clean=%v)", got, bad, got, validUTF8, clean)
 		}
 	}
 }
