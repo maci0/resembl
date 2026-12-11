@@ -162,6 +162,15 @@ _CHUNK_LOCK = threading.Lock()
 #: interleave a split get/build/set.
 _WEIGHT_SUFFIXES_CACHE: dict[int, tuple[bytes, ...]] = {}
 
+#: ``b"|1"``, ``b"|2"``, ... suffix tuples keyed by shingle weight,
+#: built once per weight by the ``k_plus_one`` fault expansion in the
+#: same reference builder.  Same discipline as ``_WEIGHT_SUFFIXES_CACHE``
+#: above (indexed from 1, so a distinct cache): the fault form
+#: previously re-encoded ``b"|" + str(k).encode("ascii")`` for every
+#: weighted shingle (thousands per picked file) while the reference
+#: form it is graded against already reused its suffix bytes.
+_WEIGHT_SUFFIXES_KPLUS_CACHE: dict[int, tuple[bytes, ...]] = {}
+
 
 def _test_data() -> str:
     """One consistent snapshot of the corpus directory.
@@ -533,10 +542,22 @@ def _unpinned_importable_files(files: list[str]) -> list[str]:
     pinned = set(files)
     unpinned: list[str] = []
     base = _test_data()
+    # ``os.walk`` yields ``root`` already joined under ``base``
+    # (and ``base`` itself at the top level), so the relative
+    # path is a slice of that prefix plus the bare ``name`` -- the
+    # former ``os.path.relpath(os.path.join(root, name), base)``
+    # per file (689 calls per pin assert, ten asserts per run) did
+    # the same string work through generic path normalization whose
+    # only other job is ``..``/``.`` collapsing these walks never
+    # produce.  A trailing separator on ``base`` (or a
+    # symlinked root) would break the prefix assumption, so the
+    # stripped prefix is computed once, not assumed.
+    prefix = base.rstrip(os.sep) + os.sep
     for root, _dirs, names in os.walk(base):
+        relative_root = root[len(prefix) :] if root.startswith(prefix) else ""
         for name in names:
             if name.translate(_ASCII_LOWER_TABLE).endswith((".asm", ".txt")):
-                relative = os.path.relpath(os.path.join(root, name), base)
+                relative = f"{relative_root}{os.sep}{name}" if relative_root else name
                 if relative not in pinned:
                     unpinned.append(relative)
     return sorted(unpinned)
@@ -1092,9 +1113,15 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                             )
                             _WEIGHT_SUFFIXES_CACHE[weight] = suffixes
                     forms["reference"].extend(base + suffix for suffix in suffixes)
-                    forms["k_plus_one"].extend(
-                        base + b"|" + str(k).encode("ascii") for k in range(1, weight + 1)
-                    )
+                    # Same hoist as the reference suffixes above: the
+                    # ``|1``..``|w`` bytes depend only on ``weight``.
+                    kplus_suffixes = _WEIGHT_SUFFIXES_KPLUS_CACHE.get(weight)
+                    if kplus_suffixes is None:
+                        kplus_suffixes = tuple(
+                            b"|" + str(k).encode("ascii") for k in range(1, weight + 1)
+                        )
+                        _WEIGHT_SUFFIXES_KPLUS_CACHE[weight] = kplus_suffixes
+                    forms["k_plus_one"].extend(base + suffix for suffix in kplus_suffixes)
             return forms
 
         for name in picks:
