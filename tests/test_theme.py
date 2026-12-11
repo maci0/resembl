@@ -40,13 +40,19 @@ class TestTheme(unittest.TestCase):
         self.assertEqual(score_color(0.0), "red")
 
     def test_score_color_covers_the_whole_scale(self):
-        """Every score in 0-100 maps to a color rich knows."""
-        # Hoisted: the literal set was rebuilt on every one of the
-        # 10001 iterations.
-        tier_colors = {"green", "yellow", "red"}
+        """Every score in 0-100 maps to its spec tier, not just any tier.
+
+        Membership in {green, yellow, red} alone would pass a wrong
+        interior tier (e.g. 60.0 reading green): the sweep pins the
+        tier each hundredth must take, from the same SCORE_STRONG /
+        SCORE_WEAK constants the boundary test names.
+        """
         for hundredths in range(10001):
             score = hundredths / 100
-            self.assertIn(score_color(score), tier_colors, f"score {score}")
+            expected = (
+                "green" if score >= SCORE_STRONG else "yellow" if score >= SCORE_WEAK else "red"
+            )
+            self.assertEqual(score_color(score), expected, f"score {score}")
 
     def test_score_color_nonfinite_and_out_of_range(self):
         """Non-finite / out-of-range scores clamp to the nearest tier.

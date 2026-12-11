@@ -645,7 +645,16 @@ def test_bench_find_matches(benchmark, db_session):
     assert isinstance(result, list) and result, "find_matches returned no matches"
     assert all(score > 0 for _snippet, score in result), "match scores must be positive"
     scores = [score for _snippet, score in result]
-    assert scores == sorted(scores, reverse=True), "find_matches must return best-first"
+    # Pairwise ``>=``, not ``scores == sorted(scores, reverse=True)``:
+    # with a NaN score the sorted comparison passes vacuously (sort
+    # comparisons against NaN are all false, and list equality's
+    # identity shortcut matches the NaN to itself), so ``[100.0, nan]``
+    # read as best-first.  ``nan >= x`` is false, so the pairwise form
+    # refuses a non-finite score here instead of letting the range
+    # assert below be the only guard that happens to catch it.
+    assert all(
+        scores[i] >= scores[i + 1] for i in range(len(scores) - 1)
+    ), "find_matches must return best-first"
     assert all(0.0 < score <= 100.0 for score in scores), "match scores must be in (0, 100]"
     assert len(result) <= 5, "top_n must bound the result"
     # Every populated snippet is its own query's exact match, so each
