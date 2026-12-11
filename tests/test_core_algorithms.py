@@ -2256,6 +2256,87 @@ class TestUpdateBatchMultipassLanes(unittest.TestCase):
         self.assertNotEqual(digests[0], digests[1], "widths collapsed; vacuous")
 
 
+class TestInsertBatchChunkExactness(unittest.TestCase):
+    """Chunked ``insert_batch`` rows equal the per-item band reference.
+
+    ``insert_batch`` folds every item's bands in lanes and writes them
+    in ``_INSERT_CHUNK``-row chunks; an off-by-one at the chunk seam
+    (dropped, duplicated, or re-keyed rows past the boundary), or a
+    foreign-permutation item leaking rows, changes the stored
+    ``(band, bucket, checksum)`` set.  The fixture crosses the seam
+    by a short tail and the reference is rebuilt independently from
+    ``band_buckets``, so a tail chunk that writes nothing or repeats
+    the head chunk fails by set inequality and row count.
+    """
+
+    def test_insert_batch_crossing_chunk_matches_band_reference_every_row_once(self):
+        """Stored rows equal ``band_buckets`` reference across the seam."""
+        from sqlmodel import Session, SQLModel, create_engine, select
+
+        from resembl.lsh import _INSERT_CHUNK, ResemblLSH, band_buckets, banding_params
+        from resembl.minhash import MinHash
+        from resembl.models import LSHBucket, minhash_new
+        from resembl.scoring import minhash_pack
+
+        bands, rows = banding_params(0.5, 128)
+        self.assertEqual((bands, rows), (25, 5))
+        # Items needed to cross one full chunk plus a short tail chunk.
+        item_count = _INSERT_CHUNK // bands + 2
+        self.assertGreater(item_count * bands, _INSERT_CHUNK, "fixture fits one chunk; vacuous")
+
+        def _blob(index: int) -> bytes:
+            minhash = MinHash(num_perm=128, seed=1)
+            for j in range(5):
+                minhash.update(f"chunk-item-{index}-{j}".encode())
+            return minhash_pack(minhash)
+
+        items = [(f"k{i}", _blob(i)) for i in range(item_count)]
+        self.assertEqual(
+            len({blob for _key, blob in items}), item_count, "blobs collapsed; vacuous"
+        )
+        reference = {
+            (band, bucket, key)
+            for key, blob in items
+            for band, bucket in enumerate(band_buckets(blob, 128, bands, rows))
+        }
+        self.assertEqual(len(reference), item_count * bands, "reference rows collapsed")
+        # Tail guard: the last item's rows live only in the tail chunk;
+        # a seam that never writes it leaves its checksum absent.
+        tail_key = items[-1][0]
+        self.assertTrue(any(key == tail_key for _b, _bucket, key in reference))
+
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        judged = 0
+        with Session(engine) as session:
+            lsh = ResemblLSH(session, 0.5, 128)
+            foreign = minhash_pack(minhash_new(64))
+            with self.assertLogs("resembl.lsh", level="WARNING"):
+                inserted = lsh.insert_batch([*items, ("foreign", foreign)])
+            judged += 1
+            self.assertEqual(inserted, item_count * bands, "foreign item leaked rows")
+            session.commit()
+            stored = {
+                (row.band, row.bucket, row.checksum)
+                for row in session.exec(select(LSHBucket)).all()
+            }
+            self.assertEqual(stored, reference, "chunked rows diverge from band reference")
+            self.assertEqual(
+                session.exec(
+                    select(LSHBucket.checksum).where(LSHBucket.checksum == "foreign")
+                ).all(),
+                [],
+                "foreign-permutation item stored rows",
+            )
+            # Query from the tail item must find itself: the tail chunk
+            # was written under its real keys, not dropped or re-keyed.
+            tail_minhash = MinHash(num_perm=128, seed=1)
+            for j in range(5):
+                tail_minhash.update(f"chunk-item-{item_count - 1}-{j}".encode())
+            self.assertIn(tail_key, lsh.query(tail_minhash))
+        self.assertEqual(judged, 1, f"judged {judged} batches, want 1")
+
+
 class TestWorkerBandSizing(unittest.TestCase):
     """Worker-band sizing caps at affinity CPUs, never below 1.
 
