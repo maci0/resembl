@@ -70,7 +70,10 @@ project follows [Semantic Versioning](https://semver.org/).
   actions). A corrupt `lsh_meta` row (e.g. a second row, a threshold above
   1) refuses the migration instead of being silently adopted — fix or drop
   the row and reopen. Tag/name/collection updates are now compare-and-swap,
-  so concurrent writes no longer silently overwrite each other.
+  so concurrent writes no longer silently overwrite each other. The alias
+  merges inside `snippet_add`, `snippet_add_batch` and `db_merge` use the
+  same compare-and-swap now, so a concurrent alias write is no longer
+  silently dropped by a re-add, a batch import or a merge.
 
 ### Changed
 

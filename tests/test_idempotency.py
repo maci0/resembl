@@ -176,6 +176,85 @@ class TestSnippetWrites(BaseDBTest):
             core._insert_snippet_rows = original
         self.assertEqual(_state(self.session), {"snippets": [], "collections": []})
 
+    def _run_stale_write(self, write):
+        """Run *write* on a stale session in a thread; return final names.
+
+        File DB plus a thread per session: the suite's in-memory DB shares
+        one connection, and same-thread sessions share transaction expiry,
+        so in both cases the stale identity map refreshes and the lost
+        update never reproduces.  A worker thread with its own session
+        (the ``serve`` shape) holds the pre-alias row across the writer's
+        commit.  *write* takes ``(session, checksum)``; the stored alias
+        list is read back from a fresh session.
+        """
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        engine = create_engine(f"sqlite:///{tmp.name}")
+        SQLModel.metadata.create_all(engine)
+        self.addCleanup(engine.dispose)
+        self.addCleanup(os.unlink, tmp.name)
+        owner = Session(engine)
+        checksum = require_value(snippet_add(owner, "proc", "MOV EAX, 1")).checksum
+        owner.close()
+        warmed = threading.Event()
+        written = threading.Event()
+        errors: list[BaseException] = []
+
+        def stale_worker() -> None:
+            session = Session(engine)
+            try:
+                # Hold the loaded row: a bare read expires on the writer's
+                # commit and the write below would merge current data.
+                stale_row = require_value(session.get(Snippet, checksum))
+                _ = stale_row.name_list
+                warmed.set()
+                written.wait(10)
+                write(session, checksum)
+                session.commit()
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                session.close()
+
+        thread = threading.Thread(target=stale_worker)
+        thread.start()
+        self.assertTrue(warmed.wait(10), "stale worker never warmed its row")
+        writer = Session(engine)
+        snippet_name_add(writer, checksum, "concurrent")
+        writer.close()
+        written.set()
+        thread.join(10)
+        self.assertFalse(thread.is_alive(), "stale worker hung")
+        if errors:
+            raise errors[0]
+        fresh = Session(engine)
+        try:
+            return require_value(fresh.get(Snippet, checksum)).name_list
+        finally:
+            fresh.close()
+
+    def test_add_from_stale_session_keeps_concurrent_alias(self):
+        """A stale-session re-add merges, never overwrites, a concurrent alias."""
+        names = self._run_stale_write(
+            lambda session, _checksum: snippet_add(session, "batch-alias", "MOV EAX, 1")
+        )
+        self.assertEqual(names, ["proc", "concurrent", "batch-alias"])
+
+    def test_add_batch_from_stale_session_keeps_concurrent_alias(self):
+        """The batch alias merge is compare-and-swap like the single adds."""
+        prepared = [require_value(snippet_prepare("batch-alias", "MOV EAX, 1", 3))]
+        names = self._run_stale_write(
+            lambda session, _checksum: snippet_add_batch(session, prepared)
+        )
+        self.assertEqual(names, ["proc", "concurrent", "batch-alias"])
+
+    def test_merge_from_stale_session_keeps_concurrent_alias(self):
+        """A stale-session merge retries instead of overwriting a concurrent alias."""
+        source_path = self._create_source_db([("merged-alias", "MOV EAX, 1", [], None)])
+        self.addCleanup(os.unlink, source_path)
+        names = self._run_stale_write(lambda session, _checksum: db_merge(session, source_path))
+        self.assertEqual(names, ["proc", "concurrent", "merged-alias"])
+
     def test_name_add_twice_is_a_noop(self):
         snippet = require_value(snippet_add(self.session, "proc", "MOV EAX, 1"))
         result = require_value(snippet_name_add(self.session, snippet.checksum, "alias"))

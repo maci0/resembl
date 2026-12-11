@@ -1131,6 +1131,7 @@ def _snippet_add_batch_locked(
     existing_map = _snippets_by_checksums(session, list(by_checksum))
 
     aliased = 0
+    alias_merges: list[tuple[str, str, str]] = []
     new_snippets: list[Snippet] = []
     for checksum, (code, minhash_bytes, names) in by_checksum.items():
         snippet = existing_map.get(checksum)
@@ -1138,8 +1139,7 @@ def _snippet_add_batch_locked(
             name_list = snippet.name_list
             merged = _merge_names(name_list, names)
             if len(merged) > len(name_list):
-                snippet.names = json.dumps(merged)
-                session.add(snippet)
+                alias_merges.append((checksum, snippet.names, json.dumps(merged)))
                 aliased += 1
             continue
         new_snippets.append(
@@ -1155,9 +1155,29 @@ def _snippet_add_batch_locked(
     # checkpoints that rewrite the whole database file (quadratic at scale).
     # New rows are bulk-inserted with a raw ``executemany`` — measured ~30x
     # faster than the ORM's per-object ``add_all``, which was the import
-    # write-path bottleneck — while alias name merges flush through the ORM.
+    # write-path bottleneck — while alias name merges go through the same
+    # compare-and-swap as the single-item paths, so a concurrent alias
+    # write is retried from a fresh read instead of overwritten.
     # DuckDB swaps in multi-row VALUES statements (its executemany is ~7x
     # slower; see ``_insert_snippet_rows``).  One commit persists everything.
+    for alias_checksum, expected_old, merged_names in alias_merges:
+        if not _snippet_list_cas_update(
+            session, alias_checksum, "names", expected_old, merged_names
+        ):
+            session.rollback()
+            if _add_batch_retry_seen:
+                raise RuntimeError(
+                    f"snippet_add_batch: concurrent alias write on {alias_checksum} "
+                    "outlasted one retry"
+                )
+            return _snippet_add_batch_locked(
+                session,
+                prepared_items,
+                batch_size,
+                ngram_size,
+                num_perm,
+                _add_batch_retry_seen=True,
+            )
     # Detect an empty database with an O(1) ``LIMIT 1`` probe instead of a
     # full-table COUNT: the stamp reconciliation below needs to know only
     # whether pre-existing (possibly foreign-format) rows exist alongside
@@ -1294,8 +1314,13 @@ def _snippet_add_locked(
         name_list = existing_snippet.name_list
         merged = _merge_names(name_list, [name] if name else [])
         if len(merged) > len(name_list):
-            existing_snippet.names = json.dumps(merged)
-            session.add(existing_snippet)
+            if not _snippet_list_cas_update(
+                session, checksum, "names", existing_snippet.names, json.dumps(merged)
+            ):
+                session.rollback()
+                return _snippet_add_locked(
+                    session, name, code, checksum, token_list, ngram_size, num_perm
+                )
             session.commit()
             session.refresh(existing_snippet)
         return existing_snippet
@@ -1334,8 +1359,13 @@ def _snippet_add_locked(
             existing_names = existing.name_list
             merged = _merge_names(existing_names, [name])
             if len(merged) > len(existing_names):
-                existing.names = json.dumps(merged)
-                session.add(existing)
+                if not _snippet_list_cas_update(
+                    session, checksum, "names", existing.names, json.dumps(merged)
+                ):
+                    session.rollback()
+                    return _snippet_add_locked(
+                        session, name, code, checksum, token_list, ngram_size, num_perm
+                    )
                 session.commit()
         session.refresh(existing)
         return existing
@@ -4274,10 +4304,21 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
                 # source-only entries are appended.  Same convention as
                 # ``snippet_add_batch``'s alias merge; a sorted union would
                 # silently reassign the primary name on every merge.
+                # Names and tags merge by compare-and-swap on the stored
+                # column text, like every other snippet-list write: a
+                # stale identity-map row must retry the whole merge from
+                # a fresh read, not overwrite the intervening write.
                 existing_names = existing.name_list
                 merged_names = _merge_names(existing_names, src_names)
                 if merged_names != existing_names:
-                    existing.names = json.dumps(merged_names)
+                    if not _snippet_list_cas_update(
+                        session,
+                        existing.checksum,
+                        "names",
+                        existing.names,
+                        json.dumps(merged_names),
+                    ):
+                        raise _MergeRetryError
                     changed = True
 
                 # Merge tags (independent of names), deduplicated in
@@ -4294,11 +4335,17 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
                     seen_tags.add(normalized_tag)
                     merged_tags.append(normalized_tag)
                 if merged_tags != existing_tags:
-                    existing.tags = json.dumps(merged_tags)
+                    if not _snippet_list_cas_update(
+                        session,
+                        existing.checksum,
+                        "tags",
+                        existing.tags,
+                        json.dumps(merged_tags),
+                    ):
+                        raise _MergeRetryError
                     changed = True
 
                 if changed:
-                    session.add(existing)
                     updated += 1
                 else:
                     skipped += 1
@@ -4316,8 +4363,10 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
                         )
                         session.add(new_col)
                         local_collections[coll_name] = new_col
-                    existing.collection = coll_name
-                    session.add(existing)
+                    if not _snippet_collection_cas_update(
+                        session, existing.checksum, existing.collection, coll_name
+                    ):
+                        raise _MergeRetryError
             merge_chunk.clear()
 
         # Import snippets (streaming, so memory stays bounded for big sources)
