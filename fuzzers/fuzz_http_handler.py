@@ -481,6 +481,12 @@ def _check_control() -> None:
         assert not _request_is_complete(
             "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, "0"
         ), "control truncated request accepted"
+        # HEAD carries headers only by definition: classifying it complete
+        # would demand a body read that stalls on bytes never sent, so
+        # every HEAD verdict below would skip.
+        assert not _request_is_complete(
+            "HEAD", "/score", "application/json", "127.0.0.1:1", "abc-123", body, None
+        ), "control HEAD request classified complete"
 
 
 def test_one_input(data):
@@ -612,7 +618,14 @@ def test_one_input(data):
         if second is None:
             # A closed connection after a refusal is documented
             # (an untrustworthy length closes it); the fuzzed
-            # request itself must still have been answered.
+            # request itself must still have been answered.  A complete
+            # request the handler answered on a keep-alive connection
+            # must keep that connection reusable: a dropped probe there
+            # is a drain/desync fault, not transport, so it fails.
+            if complete and method != "HEAD":
+                raise AssertionError(
+                    f"keep-alive probe dropped after complete request: {method} {path!r}"
+                )
             return
         probe_status, _probe_headers, probe_text = second
         assert probe_status == 200, (
