@@ -1145,6 +1145,60 @@ def _check_harness_pins() -> None:
         )
         is None
     ), "--benchmark-only without xdist times and must not refuse"
+    # A bench selection spelled ``-k bench_...`` (no ``test_bench``
+    # substring) plus a parsed timed ask must refuse under xdist
+    # and under skip too: the earlier gate required the literal
+    # enable text in the invocation, so ``-k bench_tokenize
+    # --benchmark-only`` under xdist and an addopts-parsed enable
+    # under xdist beside ``-k bench_...`` early-returned green
+    # untimed, and ``-k bench_tokenize --benchmark-skip`` skipped
+    # every selected bench test with exit 0.
+    _r = _conftest_refusal(
+        _FakeConfig(  # ty: ignore[invalid-argument-type]: config double
+            ["pytest", "tests/", "-k", "bench_tokenize", "--benchmark-only"],
+            dict(_only_opts),
+        )
+    )
+    assert (
+        _r is not None and "xdist is active" in _r
+    ), f"-k bench_ --benchmark-only under xdist must refuse, got {_r!r}"
+    _r = _conftest_refusal(
+        _FakeConfig(  # ty: ignore[invalid-argument-type]: config double
+            [
+                "pytest",
+                "tests/",
+                "-k",
+                "bench_tokenize",
+                "-o",
+                "addopts=--benchmark-enable",
+            ],
+            {
+                "benchmark_enable": True,
+                "benchmark_disable": False,
+                "benchmark_skip": False,
+                "benchmark_only": False,
+                "dist": "loadscope",
+            },
+        )
+    )
+    assert (
+        _r is not None and "xdist is active" in _r
+    ), f"addopts-parsed enable + -k bench_ under xdist must refuse, got {_r!r}"
+    _r = _conftest_refusal(
+        _FakeConfig(  # ty: ignore[invalid-argument-type]: config double
+            ["pytest", "tests/", "-k", "bench_tokenize", "--benchmark-skip"],
+            {
+                "benchmark_enable": False,
+                "benchmark_disable": False,
+                "benchmark_skip": True,
+                "benchmark_only": False,
+                "dist": "no",
+            },
+        )
+    )
+    assert (
+        _r is not None and "--benchmark-skip is active" in _r
+    ), f"-k bench_ --benchmark-skip must refuse, got {_r!r}"
     # A reshaped stats chain (no ``.stats``/``.data``) has zero
     # rounds behind it and must refuse by name, not raise a bare
     # AttributeError that reads as a harness crash beside a figure

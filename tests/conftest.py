@@ -100,16 +100,48 @@ def _benchmark_refusal(config: pytest.Config) -> str | None:
     # (the session refuses that pair itself) still time nothing.
     benchmark_only = bool(config.getoption("benchmark_only", False))
     skip_active = bool(config.getoption("benchmark_skip", False)) and not benchmark_only
-    if not bench_named and not (
-        enable_asked_early
-        and (
-            skip_active
-            or (
-                bool(config.getoption("benchmark_disable", False))
-                and not bool(config.getoption("benchmark_enable", False))
-            )
-        )
-    ):
+    # A timed ask need not spell ``--benchmark-enable``: parsed
+    # alone it reaches the session through ``-o addopts=`` or
+    # ``PYTEST_ADDOPTS`` with no such text in the invocation, and
+    # ``--benchmark-only`` is its own timed ask. Either parsed ask
+    # must enter the gate below even when no bench name rides
+    # along, or ``-k bench_tokenize --benchmark-only`` under xdist
+    # (and an addopts-parsed enable under xdist beside a ``-k
+    # bench_...`` selection) early-returned green untimed: the
+    # session disables every benchmark under xdist regardless of
+    # the enable/disable pair.
+    enable_parsed_early = bool(config.getoption("benchmark_enable", False))
+    timed_ask = enable_asked_early or enable_parsed_early or benchmark_only
+    # ``-k``/``-m`` expressions select bench tests without either
+    # bench substring above (``-k bench_tokenize``): token scan of
+    # the invocation plus the parsed expressions, so addopts/env
+    # spellings count too. Beside an active skip such a selection
+    # skips every selected bench test and exits 0.
+    bench_flagged = False
+    for _idx, _tok in enumerate(invoked_args):
+        _val = ""
+        if _tok in {"-k", "--keyword", "-m", "--marker"} and _idx + 1 < len(invoked_args):
+            _val = str(invoked_args[_idx + 1])
+        elif _tok.startswith(("-k", "-m")) and len(_tok) > 2:
+            _val = _tok[2:].lstrip("=")
+        elif "=" in _tok and _tok.split("=", 1)[0] in {
+            "--keyword",
+            "--marker",
+        }:
+            _val = _tok.split("=", 1)[1]
+        if "bench" in _val:
+            bench_flagged = True
+            break
+    if not bench_flagged:
+        for _opt in ("keyword", "markexpr"):
+            try:
+                _expr = str(config.getoption(_opt, "") or "")
+            except Exception:  # pylint: disable=broad-exception-caught
+                _expr = ""
+            if "bench" in _expr:
+                bench_flagged = True
+                break
+    if not bench_named and not bench_flagged and not timed_ask:
         return None
     if skip_active:
         return (
