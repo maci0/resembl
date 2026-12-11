@@ -575,3 +575,63 @@ func TestBenchLevelValueKeepsExperimentBeforeLevel(t *testing.T) {
 		t.Fatalf("benchLevelValue = %q, want %q", got, want)
 	}
 }
+
+// TestBenchLevelValueLetsLaterNonemptySettingNameTheLevel pins the
+// duplicate-setting lanes of benchLevelValue: the scan must let a
+// later non-empty value overwrite an earlier one for both the level
+// and the experiment, and an empty later entry must never erase a
+// recorded value. Build info normally records each key once, but
+// the join-once contract this function names (level beside shipped
+// level, experiment kept) is exactly what a widened or stripped
+// build relies on to stay named, so a first-wins or empty-clears
+// scan would silently misname the level a figure was taken on.
+func TestBenchLevelValueLetsLaterNonemptySettingNameTheLevel(t *testing.T) {
+	// Duplicate level settings: the later non-empty value names it.
+	settings := []debug.BuildSetting{
+		{Key: "GOAMD64", Value: "v2"},
+		{Key: "GOEXPERIMENT", Value: "simd"},
+		{Key: "GOAMD64", Value: "v4"},
+	}
+	if got, want := benchLevelValue("GOAMD64", settings), "v4 GOEXPERIMENT=simd"; got != want {
+		t.Fatalf("duplicate level: benchLevelValue = %q, want %q (later value must name the level)", got, want)
+	}
+	// Duplicate experiment settings: the later non-empty value names it.
+	settings = []debug.BuildSetting{
+		{Key: "GOEXPERIMENT", Value: "arenas"},
+		{Key: "GOAMD64", Value: "v3"},
+		{Key: "GOEXPERIMENT", Value: "simd"},
+	}
+	if got, want := benchLevelValue("GOAMD64", settings), "v3 GOEXPERIMENT=simd"; got != want {
+		t.Fatalf("duplicate experiment: benchLevelValue = %q, want %q (later value must name the experiment)", got, want)
+	}
+	// An empty later entry erases nothing, for either key.
+	settings = []debug.BuildSetting{
+		{Key: "GOAMD64", Value: "v2"},
+		{Key: "GOEXPERIMENT", Value: "simd"},
+		{Key: "GOAMD64", Value: ""},
+		{Key: "GOEXPERIMENT", Value: ""},
+	}
+	if got, want := benchLevelValue("GOAMD64", settings), "v2 GOEXPERIMENT=simd"; got != want {
+		t.Fatalf("empty later entry: benchLevelValue = %q, want %q (empty must not erase a recorded value)", got, want)
+	}
+	// Empty first, non-empty later: the later value still names it.
+	settings = []debug.BuildSetting{
+		{Key: "GOAMD64", Value: ""},
+		{Key: "GOEXPERIMENT", Value: ""},
+		{Key: "GOAMD64", Value: "v3"},
+		{Key: "GOEXPERIMENT", Value: "arenas"},
+	}
+	if got, want := benchLevelValue("GOAMD64", settings), "v3 GOEXPERIMENT=arenas"; got != want {
+		t.Fatalf("empty first: benchLevelValue = %q, want %q", got, want)
+	}
+	// An unrelated level key beside a recorded experiment still
+	// reads "default" with the experiment kept (the GOARM64 lane on
+	// an amd64-recorded build, and the reverse).
+	settings = []debug.BuildSetting{
+		{Key: "GOEXPERIMENT", Value: "simd"},
+		{Key: "GOARM64", Value: "v8.5"},
+	}
+	if got, want := benchLevelValue("GOAMD64", settings), "default GOEXPERIMENT=simd"; got != want {
+		t.Fatalf("unrelated level: benchLevelValue = %q, want %q", got, want)
+	}
+}

@@ -647,3 +647,46 @@ func TestCustodyReleaseDoesNotAdvanceHint(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestCustodyCapacityBandBoundary pins the custody lane width at its
+// exact edges: capacity must admit 64 (the one-slot-per-wave width
+// the bound exists for) and refuse 65 before any file is touched,
+// 0 and negative capacities likewise. An off-by-one in the guard
+// (admitting 65, or refusing 64) passes every small-capacity custody
+// pin in service and is visible only here, where the band edge is
+// exercised directly. Refusal must leave no custody file behind, so
+// a rejected width cannot be mistaken for a live band on reopen.
+func TestCustodyCapacityBandBoundary(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, capacity := range []int{0, -1, 65, 6400} {
+		custody, err := NewFileCustody(dir, capacity)
+		if err == nil {
+			t.Fatalf("capacity %d admitted (%v), want refusal before any file is touched", capacity, custody)
+		}
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if len(entries) != 0 {
+			names := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			t.Fatalf("capacity %d refusal left files %v behind, want none", capacity, names)
+		}
+	}
+	if _, err := NewFileCustody(dir, 64); err != nil {
+		t.Fatalf("capacity 64 refused: %v (band edge must stay admitted)", err)
+	}
+	// One slot must also stay admitted at the narrow edge.
+	narrowDir := t.TempDir()
+	if err := os.Chmod(narrowDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFileCustody(narrowDir, 1); err != nil {
+		t.Fatalf("capacity 1 refused: %v", err)
+	}
+}

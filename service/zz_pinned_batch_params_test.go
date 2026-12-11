@@ -810,3 +810,150 @@ func TestPinnedBatchEnvelopeCapCountsSeparatorBeforeTailEntry(t *testing.T) {
 		mu.Unlock()
 	}
 }
+
+// TestPinnedBatchShortBandsMatchScalarFindBytes pins the banded fan-out
+// when fewer rows than bands arrive (one to three queries, well under
+// maxBatchFanOut): the multi-query pins above span a full wave plus a
+// short tail, and the one-entry tail of the reversed-completion pin
+// rides along a full first wave, so neither compares a batch whose
+// only wave is short against the one-thread bytes. A short-batch fault
+// (spare lanes stored or appended, a wave slice leaking a stale entry
+// from a prior wave, a dropped sole entry) passes every full-wave pin
+// while corrupting exactly this shape. Expected entry bytes are derived
+// from the scalar Find path per query (its result plus the query field
+// the batch adds) and the envelope is built independently; the backend
+// counts dispatches per distinct query so a duplicated dispatch beside
+// a dropped one cannot hide behind the total. Forcing more than one
+// concurrent band is pinned by the reversed-completion gate test; this
+// test owns the short-batch byte contract. Single-entry rejection lanes
+// (non-string, empty) are pinned in the same short shape: the scalar
+// Find for those is fatal, so the batch entry is the literal per-entry
+// error the serial fan-out produced.
+func TestPinnedBatchShortBandsMatchScalarFindBytes(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	var mu sync.Mutex
+	perQuery := make(map[string]int)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query json.RawMessage `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var queryText string
+		if json.Unmarshal(body.Query, &queryText) != nil {
+			mu.Lock()
+			perQuery["<nonstring>"]++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"bad request: query must be a string"}`))
+			return
+		}
+		mu.Lock()
+		perQuery[queryText]++
+		mu.Unlock()
+		if queryText == "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"bad request: query must not be empty"}`))
+			return
+		}
+		quoted, _ := json.Marshal(queryText)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	resetCounts := func() {
+		mu.Lock()
+		perQuery = make(map[string]int)
+		mu.Unlock()
+	}
+	countFor := func(key string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return perQuery[key]
+	}
+	scalarEntry := func(q string) json.RawMessage {
+		quoted, mErr := json.Marshal(q)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		single, mErr := engine.Find(context.Background(), json.RawMessage(`{"query":`+string(quoted)+`}`))
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		var result map[string]json.RawMessage
+		if mErr := json.Unmarshal(single, &result); mErr != nil {
+			t.Fatalf("scalar Find result for %q: %v", q, mErr)
+		}
+		if string(result["echo"]) != string(quoted) {
+			t.Fatalf("scalar reference for %q returned %s (fixture does not echo)", q, single)
+		}
+		result["query"] = quoted
+		entry, mErr := json.Marshal(result)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		return entry
+	}
+	for _, queries := range [][]string{
+		{"only-one"},
+		{"short-a", "short-b"},
+		{"short-a", "short-b", "short-c"},
+	} {
+		entries := make([]json.RawMessage, 0, len(queries))
+		for _, q := range queries {
+			entries = append(entries, scalarEntry(q))
+		}
+		resetCounts()
+		want, mErr := json.Marshal(map[string]any{"results": entries})
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		rawQueries, mErr := json.Marshal(queries)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		got, mErr := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+		if mErr != nil {
+			t.Fatalf("%d-query short batch: %v", len(queries), mErr)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%d-query short batch bytes differ from scalar Find bytes:\n got %s\nwant %s", len(queries), got, want)
+		}
+		for _, q := range queries {
+			if n := countFor(q); n != 1 {
+				t.Fatalf("%d-query short batch: query %q dispatched %d times, want exactly once", len(queries), q, n)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+		key  string
+		want string
+	}{
+		{"non-string", `{"queries":[7]}`, "<nonstring>", `{"results":[{"error":"query must be a string","query":7}]}`},
+		{"empty", `{"queries":[""]}`, "", `{"results":[{"error":"query must not be empty","query":""}]}`},
+	} {
+		resetCounts()
+		got, mErr := engine.FindBatch(context.Background(), json.RawMessage(tc.body))
+		if mErr != nil {
+			t.Fatalf("single %s batch: %v", tc.name, mErr)
+		}
+		if string(got) != tc.want {
+			t.Fatalf("single %s batch bytes differ:\n got %s\nwant %s", tc.name, got, tc.want)
+		}
+		if n := countFor(tc.key); n != 1 {
+			t.Fatalf("single %s batch dispatched %d times, want exactly once", tc.name, n)
+		}
+	}
+}
