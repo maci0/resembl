@@ -285,6 +285,22 @@ SERVER_PORT_MIN = 1024
 SERVER_PORT_MAX = 65535
 
 
+def server_port_parse(text: str) -> int | None:
+    """Return the port *text* names, or ``None`` when it is not one.
+
+    Strict ASCII decimal, like the server's ``_content_length_parse``:
+    bare ``int()`` also reads ``"1_024"``, ``"+1024"`` and non-ASCII digits,
+    none of which ``serve`` ever publishes, so a planted port file spelling
+    a port that way must read as no server on every reader, not dialed by
+    the find clients while the server probe refuses it as malformed.
+    """
+    digits = text.strip()
+    if not digits or len(digits) > 5 or not digits.isascii() or not digits.isdecimal():
+        return None
+    port = int(digits)
+    return port if server_port_allowed(port) else None
+
+
 def server_port_allowed(port: int) -> bool:
     """Return whether *port* is one ``serve`` binds and both find clients dial.
 

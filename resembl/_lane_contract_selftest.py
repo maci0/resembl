@@ -1378,6 +1378,38 @@ def test_stored_counts_are_never_truncated_to_identity() -> None:
         assert stamps.version is None, "missing stamps must stay unset beside corrupt reads"
 
 
+def test_numeric_parsers_refuse_non_decimal_spellings() -> None:
+    """Bare ``int()`` spellings read as no server / a clean 400 everywhere.
+
+    ``int()`` accepts underscores (``"1_024"``), a leading ``+`` and
+    non-ASCII decimal digits, none of which ``serve`` publishes or the
+    HTTP API documents (a decimal string such as ``"3"``).  The server
+    probe already refused those spellings while both find clients
+    dialed them, and ``_as_int`` answered them as the number they
+    spelled: a planted port file could steer a find to a service the
+    server itself reads as malformed, and a client sending ``"1_28"``
+    permutations was silently searched at 128.  Genuine decimal
+    strings stay legal beside each refusal.
+    """
+    from resembl.paths import server_port_parse
+    from resembl.server import BadRequestError, _as_int
+
+    assert server_port_parse("1024") == 1024, "genuine port spelling must parse"
+    assert server_port_parse(" 8080 ") == 8080, "padded port spelling must parse"
+    for bad in ("1_024", "+1024", "-1", "22", "65536", "999999", "not-a-port", ""):
+        assert server_port_parse(bad) is None, f"port spelling {bad!r} must read as no server"
+    assert server_port_parse("\u0661\u0660\u0662\u0664") is None, "non-ASCII digits must be refused"
+
+    for good, want in (("128", 128), ("-5", -5), (" 42 ", 42), ("042", 42)):
+        assert _as_int(good, "x") == want, f"genuine count spelling {good!r} must parse"
+    for bad in ("1_28", "+128", "", "1 28", "\u0661\u0662\u0668"):
+        try:
+            _as_int(bad, "x")
+        except BadRequestError:
+            continue
+        raise AssertionError(f"count spelling {bad!r} must be a clean 400")
+
+
 def test_serve_port_file_out_of_range_reads_as_no_server() -> None:
     """A planted out-of-range port file cannot wedge ``serve``.
 
@@ -1458,6 +1490,7 @@ _CHECKS = (
     test_unusable_uptime_and_pinned_text_rows_decide_nothing,
     test_stored_counts_are_never_truncated_to_identity,
     test_serve_port_file_out_of_range_reads_as_no_server,
+    test_numeric_parsers_refuse_non_decimal_spellings,
 )
 
 

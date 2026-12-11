@@ -32,7 +32,7 @@ from .paths import (
     console_utf8_reconfigure,
     db_url_get,
     db_url_mask,
-    server_port_allowed,
+    server_port_parse,
     server_port_path,
     terminal_text_clean,
 )
@@ -458,14 +458,14 @@ def _main(argv: list[str] | None = None) -> int:
     port_file = server_port_path(db_url, cache_dir_get())
     try:
         with open(port_file, encoding="utf-8") as f:
-            port = int(f.read().strip())
-    except OSError, ValueError:
+            port = server_port_parse(f.read())
+    except OSError:
         return _fail(
             f"no server running for {db_url_mask(db_url)} (start `resembl serve`)",
             1,
             json_on=json_on,
         )
-    if not server_port_allowed(port):
+    if port is None:
         return _fail(
             f"no server running for {db_url_mask(db_url)} (start `resembl serve`)",
             1,

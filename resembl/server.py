@@ -61,7 +61,7 @@ from .paths import (
     db_url_mask,
     port_file_cleanup,
     runtime_manifest_path_get,
-    server_port_allowed,
+    server_port_parse,
     server_port_path,
     sidecar_lock_byte_ensure,
 )
@@ -389,10 +389,16 @@ def _as_int(value: object, name: str) -> int:
             raise BadRequestError(f"{name} must be a whole number, got {value!r}")
         return int(value)
     if isinstance(value, str):
-        try:
-            return int(value)
-        except ValueError as exc:
-            raise BadRequestError(f"{name} must be a whole number, got {value!r}") from exc
+        # Strict ASCII decimal, like ``_content_length_parse``: bare
+        # ``int()`` also reads ``"1_28"``, ``"+128"`` and non-ASCII digits
+        # (``"١٢٨"``), none of which a JSON client that documents a decimal
+        # string (``"3"``) ever sends, so the request would be answered as
+        # though it had spelled a number it did not.
+        text = value.strip()
+        digits = text[1:] if text[:1] == "-" else text
+        if not digits or not digits.isascii() or not digits.isdecimal():
+            raise BadRequestError(f"{name} must be a whole number, got {value!r}")
+        return int(text)
     raise BadRequestError(f"{name} must be a whole number, got {value!r}")
 
 
@@ -3098,22 +3104,14 @@ def serve(
     try:
         with open(port_file, encoding="utf-8") as f:
             advertised = f.read().strip()
-        # Strict ASCII decimal, like ``_content_length_parse``: ``int()``
-        # alone also reads ``1_024``, ``+1024`` and ``-1``, none of which a
-        # server ever publishes.  A value outside the bindable range is
-        # malformed too (``server_port_allowed``, the same rule the find
-        # clients apply): the port file is unauthenticated, so a planted
-        # file naming any listening local service (22, 3306, ...) must read
-        # as no server here as well, not wedge every later ``serve`` behind
-        # a probe of a foreign listener — and a negative value must not
-        # reach ``create_connection`` as a ``gaierror`` fail-closed refusal.
-        existing_port = (
-            int(advertised)
-            if advertised.isascii() and advertised.isdecimal() and len(advertised) <= 5
-            else None
-        )
-        if existing_port is not None and not server_port_allowed(existing_port):
-            existing_port = None
+        # Strict ASCII decimal in ``server_port_parse`` (the same rule the
+        # find clients apply): the port file is unauthenticated, so a
+        # planted file naming any listening local service (22, 3306, ...)
+        # must read as no server here as well, not wedge every later
+        # ``serve`` behind a probe of a foreign listener — and a negative
+        # value must not reach ``create_connection`` as a ``gaierror``
+        # fail-closed refusal.
+        existing_port = server_port_parse(advertised)
     except OSError, ValueError:
         existing_port = None  # no port file, or malformed
     lock_fd = _advertisement_lock_acquire(port_file, existing_port)

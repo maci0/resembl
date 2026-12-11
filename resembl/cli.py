@@ -120,6 +120,7 @@ from .paths import (
     serve_allow_unauthenticated_get,
     serve_token_get,
     server_port_allowed,
+    server_port_parse,
     server_port_path,
     terminal_text_clean,
 )
@@ -916,10 +917,10 @@ def _server_request(
     port_file = server_port_path(db_url, cache_dir_get())
     try:
         with open(port_file, encoding="utf-8") as f:
-            port = int(f.read().strip())
-    except OSError, ValueError:
+            port = server_port_parse(f.read())
+    except OSError:
         return None
-    if not server_port_allowed(port):
+    if port is None:
         return None
 
     request = urllib.request.Request(
