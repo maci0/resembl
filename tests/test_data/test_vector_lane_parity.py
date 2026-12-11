@@ -668,12 +668,19 @@ def _corpus_sha256(files: list[str]) -> str:
     """
     base = _test_data()
     digest = hashlib.sha256()
+    # Hoisted verbatim: the separator is the same two ``b"\0"`` updates
+    # per file, and ``open`` joins by string concatenation to the same
+    # path ``os.path.join`` returns, so the hashed bytes are identical.
+    # The join and separator allocation were rebuilt per file (689
+    # files per pin verification); the file reads remain.
+    separator = b"\0"
+    prefix = base + os.sep
     for name in files:
         digest.update(name.encode("utf-8"))
-        digest.update(b"\0")
-        with open(os.path.join(base, name), "rb") as handle:
+        digest.update(separator)
+        with open(prefix + name, "rb") as handle:
             digest.update(handle.read())
-        digest.update(b"\0")
+        digest.update(separator)
     return digest.hexdigest()
 
 
@@ -769,7 +776,12 @@ def _bound_bits(values: list[float]) -> list[bytes]:
     ``_float_bits`` refuses for Jaccard lanes, applied here to the
     score domain.
     """
-    pack_lane = Struct(">d").pack
+    # Same precompiled packer as ``_float_bits``: ``">d"`` is fixed for
+    # every lane, so re-parsing it per call repeated invariant work
+    # verbatim (bytes and bounds identical, ``-0.0`` included). Called
+    # once per lane in the hybrid-bound loop below (432 lanes), not once
+    # per value list.
+    pack_lane = _PACK_LANE
     bits: list[bytes] = []
     for value in values:
         if isinstance(value, bool) or not isinstance(value, float):
