@@ -26,7 +26,8 @@ of a crash:
 * Jaccard stays in [0, 1], is 1.0 for a blob against itself, and is
   symmetric — the vectorized batch path must agree with the scalar one
   position for position, since the two are used interchangeably on the same
-  candidate set.
+  candidate set, including for non-self queries and short final chunks
+  (``chunk_size=1``) and raw float64 bits (``-0.0`` lanes included).
 """
 
 import struct
@@ -155,12 +156,57 @@ def test_one_input(data):
     backward = minhash_jaccard(_CONTROL, candidate)
     assert 0.0 <= forward <= 1.0, f"jaccard out of range: {forward}"
     assert forward == backward, f"jaccard is not symmetric: {forward} vs {backward}"
-    # The batched path is the scoring hot path and must match the scalar one.
-    candidates = [candidate, _CONTROL]
-    batch = minhash_jaccard_batch(candidate, candidates)
-    assert batch == [
-        minhash_jaccard(candidate, c) for c in candidates
-    ], "batch jaccard disagrees with the scalar jaccard"
+    # The batched path is the scoring hot path and must match the scalar one
+    # bit-for-bit.  The self-query above only proves the trivial 1.0 lane;
+    # here a non-self query is scored against distinct candidates (the
+    # control, the candidate itself, and a byte-flipped copy of the control
+    # at the same permutation count), every lane compared as raw float64
+    # bytes so a ``-0.0``/``+0.0`` or last-bit regrouping cannot hide behind
+    # ``==``.  ``chunk_size=1`` forces a short final batch per candidate, so
+    # a reshape that reads past the end or appends spare lanes fails here
+    # rather than only in a >50k-candidate run the fuzzer never reaches.
+    flipped = bytearray(_CONTROL)
+    flipped[-1] ^= 0xFF
+    # A zero-match candidate (every hash value flipped) guarantees a
+    # nontrivial lane even when ``candidate`` is the control itself, as
+    # the control-payload mode makes it: the three lanes then cover a
+    # partial, self and zero match rather than three self-scores.
+    zeroed = MINHASH_MAGIC + _CONTROL[4:8] + bytes(value ^ 0xFF for value in _CONTROL[8:])
+    candidates = [_CONTROL, candidate, bytes(flipped), zeroed]
+    expected = [minhash_jaccard(candidate, c) for c in candidates]
+    expected_bits = [struct.pack(">d", value) for value in expected]
+    for chunk_size in (1, 50_000):
+        batch = minhash_jaccard_batch(candidate, candidates, chunk_size=chunk_size)
+        assert len(batch) == len(
+            candidates
+        ), f"batch length {len(batch)} at chunk_size={chunk_size}"
+        assert (
+            batch == expected
+        ), f"batch jaccard disagrees with the scalar jaccard at chunk_size={chunk_size}"
+        assert [
+            struct.pack(">d", value) for value in batch
+        ] == expected_bits, (
+            f"batch jaccard bits disagree with the scalar jaccard at chunk_size={chunk_size}"
+        )
+    # Guard: the batch form must actually have run the vectorized pass, not
+    # silently fallen back to per-blob scalar calls (which would make the
+    # comparisons above compare the scalar code with itself).  The fallback
+    # triggers only for a non-packed blob, so wrap the scalar entry point
+    # and require zero calls for an all-packed batch.
+    scalar_calls = 0
+    original_scalar = minhash_jaccard
+
+    def _counting_scalar(a: bytes, b: bytes) -> float:
+        nonlocal scalar_calls
+        scalar_calls += 1
+        return original_scalar(a, b)
+
+    globals()["minhash_jaccard"] = _counting_scalar
+    try:
+        minhash_jaccard_batch(candidate, candidates)
+    finally:
+        globals()["minhash_jaccard"] = original_scalar
+    assert scalar_calls == 0, "minhash_jaccard_batch fell back to the scalar path for packed blobs"
 
 
 def main():

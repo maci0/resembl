@@ -141,13 +141,27 @@ def test_one_input(data):
     ).digest()
     assert (digest == again).all(), "minhash is not deterministic"
 
-    # The batch entry point must agree with the scalar one.
+    # The batch entry point must agree with the scalar one lane-for-lane.
+    # The middle element is distinct text, not a duplicate of ``text``: a
+    # batch path that cached the first fingerprint and replayed it for
+    # every lane (or desynced its position) would pass a ``[text, text]``
+    # comparison while corrupting every distinct snippet a real reindex
+    # batches.  A trailing empty text covers the short/joined-fallback
+    # lane in the same batch.  Every lane of every digest is compared —
+    # the digest is the stored output, not a checksum over it.
+    other_text = _text(fdp)
+    batch_texts = [text, other_text, ""]
     batch = code_create_minhash_batch(
-        [text, text], normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
+        batch_texts, normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
     )
-    assert len(batch) == 2
-    assert (batch[0].digest() == digest).all(), "batch minhash disagrees with the scalar one"
-    assert (batch[1].digest() == digest).all(), "batch minhash disagrees with the scalar one"
+    assert len(batch) == len(batch_texts)
+    for batch_text, batch_minhash in zip(batch_texts, batch, strict=True):
+        expected = code_create_minhash(
+            batch_text, normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
+        ).digest()
+        assert (
+            batch_minhash.digest() == expected
+        ).all(), "batch minhash disagrees with the scalar one"
 
     # The token-level entry point over the same tokens must agree too,
     # since the import hot path tokenizes once and reuses the tokens.
