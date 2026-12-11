@@ -359,9 +359,15 @@ class TestCLIMerge(BaseCLITest):
         source_path = self._create_source_db()
         try:
             result = self.run_command(f"--format json merge --force {source_path}")
-            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.returncode, 0, result.stderr)
             data = json.loads(result.stdout)
-            self.assertIn("added", data)
+            # Exact counts, not key presence: the source holds one new
+            # snippet entering an empty target, so added==1/updated==0.
+            # ``assertIn("added")`` passed with added=0 (a merge that
+            # silently dropped the source snippet still under test
+            # above only via the text-mode sibling).
+            self.assertEqual(data["added"], 1)
+            self.assertEqual(data["updated"], 0)
         finally:
             os.unlink(source_path)
 

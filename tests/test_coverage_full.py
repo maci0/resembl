@@ -297,18 +297,27 @@ class TestExportYara(BaseDBTest):
     def test_export_yara_basic(self):
         """Exporting a snippet to YARA should produce a valid rule file."""
         content = self._export("test_func", "MOV EAX, 1; RET")
-        self.assertIn("rule resembl_test_func", content)
-        self.assertIn("$asm", content)
+        # Exact rule line and exact string body: the old substring
+        # checks passed a rule named ``resembl_test_funcXYZ`` (suffix
+        # drift) and any ``$asm`` mention (e.g. in a comment) beside a
+        # broken string literal.
+        rule_line = next(ln for ln in content.splitlines() if ln.startswith("rule "))
+        self.assertRegex(rule_line, r"^rule resembl_test_func_[0-9a-f]{8} \{$")
+        self.assertIn('$asm = "MOV EAX, 1; RET" nocase ascii wide', content)
 
     def test_export_yara_special_chars(self):
         """YARA export should escape special characters in code."""
         content = self._export("esc_test", 'MOV EAX, "hello\\nworld"')
-        self.assertNotIn('\n"', content.split("$asm")[1].split("nocase")[0])
+        # Exact escaped body: the old ``assertNotIn('\n"')`` on the
+        # segment also passed when quotes were doubled, dropped, or
+        # backslash-escaped with the wrong target.
+        self.assertIn('$asm = "MOV EAX, \\"hello\\\\nworld\\"" nocase ascii wide', content)
 
     def test_export_yara_numeric_first_char(self):
         """YARA rule names starting with a digit should be prefixed."""
         content = self._export("123invalid", "RET")
-        self.assertIn("rule resembl_r_", content)
+        rule_line = next(ln for ln in content.splitlines() if ln.startswith("rule "))
+        self.assertRegex(rule_line, r"^rule resembl_r_123invalid_[0-9a-f]{8} \{$")
 
     def test_export_yara_empty_db(self):
         """Exporting from empty DB should produce empty file."""

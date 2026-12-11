@@ -561,7 +561,31 @@ class TestCLICommands(BaseCLITest):
         for command in cases:
             for flag in ("--quiet", "--format json", "--format csv"):
                 result = self.run_command(f"{flag} {command}")
-                self.assertNotEqual(result.returncode, 0, f"'{flag} {command}' reported success")
+                # Exact 1, not merely nonzero: a crash (traceback, exit 2
+                # from bad usage) also exits nonzero and passed the old
+                # check, hiding a broken mutation handler behind an
+                # unrelated failure. JSON mode must carry the one error
+                # envelope naming the unresolved checksum; text modes
+                # carry the same message on stderr.
+                self.assertEqual(
+                    result.returncode, 1, f"'{flag} {command}' reported success: {result.stderr!r}"
+                )
+                self.assertNotIn("Traceback", result.stderr)
+                if flag == "--format json":
+                    self.assertEqual(
+                        json.loads(result.stderr),
+                        {
+                            "error": {
+                                "kind": "failure",
+                                "message": "No snippet found matching 'deadbeef'.",
+                                "hint": "",
+                            }
+                        },
+                    )
+                else:
+                    self.assertEqual(
+                        result.stderr, "Error: No snippet found matching 'deadbeef'.\n"
+                    )
 
 
 class TestCLIConfig(BaseCLITest):
@@ -634,9 +658,13 @@ class TestCLIConfig(BaseCLITest):
             env = self._default_home_env(home)
             self.run_command("config set lsh_threshold 0.6", extra_env=env)
             list_result = self.run_command("config list", extra_env=env)
-            self.assertIn("0.6", list_result.stdout)
-            self.assertIn("lsh_threshold", list_result.stdout)
-            self.assertIn("top_n", list_result.stdout)
+            self.assertEqual(list_result.returncode, 0, list_result.stderr)
+            # Pair key with its value on one table row: bare substrings
+            # passed when lsh_threshold showed any other value that
+            # contains "0.6" (e.g. a neighbouring 0.60 cell) or when
+            # "top_n" appeared only inside another key's name.
+            self.assertRegex(list_result.stdout, r"lsh_threshold\s*│\s*0\.6\s*│")
+            self.assertRegex(list_result.stdout, r"top_n\s*│\s*5\s*│")
 
     def test_config_set_invalid_key(self):
         """`config set` should reject invalid keys."""
@@ -734,8 +762,13 @@ class TestCLIConfig(BaseCLITest):
             self.assertEqual(result.returncode, 0)
 
             list_result = self.run_command("config list", extra_env=env)
-            self.assertNotIn("20", list_result.stdout)
-            self.assertIn("top_n", list_result.stdout)  # Shows default
+            self.assertEqual(list_result.returncode, 0, list_result.stderr)
+            # The unset key falls back to its default row (5): the old
+            # ``assertNotIn("20")`` also passed when "20" was absent
+            # because the whole top_n row vanished, not because the
+            # unset fell back to the default.
+            self.assertRegex(list_result.stdout, r"top_n\s*│\s*5\s*│")
+            self.assertNotRegex(list_result.stdout, r"top_n\s*│\s*20\s*│")
 
 
 class TestCLIOptions(BaseCLITest):
