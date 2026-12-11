@@ -829,6 +829,116 @@ func TestPinnedBatchEnvelopeCapCountsSeparatorBeforeTailEntry(t *testing.T) {
 // (non-string, empty) are pinned in the same short shape: the scalar
 // Find for those is fatal, so the batch entry is the literal per-entry
 // error the serial fan-out produced.
+// TestPinnedBatchReversedCompletionFatalPicksQueryOrderFirst pins the
+// banded fan-out's fatal selection against completion order: two
+// fatals in one wave, where the later query's fatal completes first
+// (reversed delivery, held at a gate like the order pin above).
+// The serial loop returns the first fatal in query order; a fan-out
+// that picked the first fatal to complete would return the later
+// query's error while every all-valid byte pin and every
+// immediate-backend fatal pin (whose scheduling may deliver in
+// order) still passes. Every job of the wave must run exactly once,
+// no bytes may be returned, and the reversed delivery must be real
+// (else this compared in-order delivery with itself).
+func TestPinnedBatchReversedCompletionFatalPicksQueryOrderFirst(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	const n = maxBatchFanOut
+	queries := make([]string, n)
+	for i := range queries {
+		queries[i] = fmt.Sprintf("rf-%02d", i)
+	}
+	const firstFatal, laterFatal = "rf-02", "rf-12"
+	indexOf := make(map[string]int, n)
+	for i, q := range queries {
+		indexOf[q] = i
+	}
+	var mu sync.Mutex
+	perQuery := make(map[string]int, n)
+	var completionOrder []int
+	gateCh := make(chan struct{})
+	gateClosed := false
+	arrivals := 0
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
+			t.Errorf("decode: %v", err)
+			mu.Unlock()
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		idx, ok := indexOf[body.Query]
+		if !ok {
+			mu.Lock()
+			t.Errorf("unexpected query %q", body.Query)
+			mu.Unlock()
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		perQuery[body.Query]++
+		arrivals++
+		if arrivals == n && !gateClosed {
+			gateClosed = true
+			close(gateCh)
+		}
+		mu.Unlock()
+		<-gateCh
+		// Earlier queries reply last: the later fatal completes well
+		// before the first fatal, deterministically.
+		time.Sleep(time.Duration(n-idx) * 2 * time.Millisecond)
+		mu.Lock()
+		completionOrder = append(completionOrder, idx)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if body.Query == firstFatal || body.Query == laterFatal {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"engine exploded on ` + body.Query + `"}`))
+			return
+		}
+		quoted, _ := json.Marshal(body.Query)
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	rawQueries, err := json.Marshal(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	if err == nil || len(got) != 0 {
+		t.Fatalf("reversed-fatal batch: bytes=%d err=%v, want 0 bytes and fatal error", len(got), err)
+	}
+	if !strings.Contains(err.Error(), "engine exploded on "+firstFatal) {
+		t.Fatalf("fatal error = %v, want first in query order (%s), not first to complete (%s)", err, firstFatal, laterFatal)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(perQuery) != n {
+		t.Fatalf("distinct queries dispatched %d, want %d: %v", len(perQuery), n, perQuery)
+	}
+	for _, q := range queries {
+		if perQuery[q] != 1 {
+			t.Fatalf("query %q dispatched %d times, want exactly once", q, perQuery[q])
+		}
+	}
+	// The disorder must be real: the later fatal (index 12) completed
+	// before the first fatal (index 2).
+	pos := make(map[int]int, n)
+	for i, idx := range completionOrder {
+		pos[idx] = i
+	}
+	if !(pos[12] < pos[2]) {
+		t.Fatalf("completions %v; later fatal did not complete first (reversed delivery never exercised)", completionOrder)
+	}
+}
+
 func TestPinnedBatchShortBandsMatchScalarFindBytes(t *testing.T) {
 	pin := strings.Repeat("a", 64)
 	var mu sync.Mutex
