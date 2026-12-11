@@ -171,19 +171,24 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
-		// bytes.Split over raw directly: string(raw) copied every
-		// scanned file whole just to split it, a throwaway allocation
-		// per file in the package sweep. The chunk bytes share raw;
-		// name is materialised as a string only for the (rare) Errorf.
-		for chunkIdx, body := range bytes.Split(raw, benchSep) {
-			// Chunk 0 precedes a file's first Benchmark (Split drops
-			// the separator, so it never contains the literal); a
-			// file with no Benchmark yields only chunk 0. Every later
-			// chunk is one Benchmark body, exactly as the old
-			// bodies[1:] loop read the concatenated package source.
-			if chunkIdx == 0 {
-				continue
+		// bytes.Index scan over raw directly instead of bytes.Split:
+		// Split allocated a [][]byte slice (one header per chunk)
+		// for every scanned file in the package sweep, including
+		// files with no Benchmark at all, just to walk the chunks.
+		// The Index loop allocates nothing and visits the same
+		// chunks in the same order; name is materialised as a string
+		// only for the (rare) Errorf.
+		for rest := raw; ; {
+			idx := bytes.Index(rest, benchSep)
+			if idx < 0 {
+				break
 			}
+			// Each hit is one Benchmark body, exactly as the old
+			// bodies[1:] loop read the concatenated package source:
+			// the chunk before the first separator is skipped by
+			// starting the walk at the first hit.
+			body := rest[idx+len(benchSep):]
+			rest = body
 			sawBenchmark = true
 			end := bytes.Index(body, parenSep)
 			nameBytes := body

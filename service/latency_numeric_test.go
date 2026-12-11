@@ -107,7 +107,16 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 			// dropped the series (or renamed it) would otherwise pass
 			// this loop having checked nothing.
 			foundSum := false
-			for _, line := range strings.Split(out, "\n") {
+			// IndexByte scan instead of strings.Split: Split allocates
+			// a substring slice for every rendered line just to find the
+			// one sum line this check reads.
+			for rest := out; len(rest) > 0; {
+				line := rest
+				if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+					line, rest = rest[:nl], rest[nl+1:]
+				} else {
+					rest = ""
+				}
 				if strings.HasPrefix(line, "resembl_service_request_duration_seconds_sum") {
 					foundSum = true
 					val := line[strings.LastIndex(line, " ")+1:]

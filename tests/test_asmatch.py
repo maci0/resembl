@@ -132,7 +132,10 @@ class TestResembl(_SharedEngineDBTest):
         result = snippet_add(self.session, name2, code)
         self.assertIsNotNone(result)
 
-        snippets = self.session.exec(select(Snippet)).all()
+        # ``limit(2)`` keeps the verdict exact (0 or 2 rows both fail)
+        # without materializing the whole table (code/minhash blobs
+        # included) when the corpus grows past this fixture.
+        snippets = self.session.exec(select(Snippet).limit(2)).all()
         self.assertEqual(len(snippets), 1)
         self.assertIn(name1, snippets[0].name_list)
         self.assertIn(name2, snippets[0].name_list)
