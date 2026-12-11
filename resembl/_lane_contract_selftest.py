@@ -211,6 +211,7 @@ import struct
 import sys
 from collections.abc import Callable
 from fractions import Fraction
+from typing import Self
 from unittest.mock import patch
 
 _MINHASH_SEED = 1
@@ -828,7 +829,6 @@ def test_banded_import_matches_one_thread_bytes_every_job_once() -> None:
     from collections import deque
     from collections.abc import Collection
     from concurrent.futures import FIRST_COMPLETED, Future
-    from typing import Self
 
     from sqlalchemy.orm import Session as _OrmSession
     from sqlmodel import Session as _Session
@@ -1747,6 +1747,43 @@ def test_jaccard_batch_refuses_malformed_candidates_like_scalar() -> None:
     got = refusal(lambda: minhash_jaccard_batch(query, [genuine, b"not-packed"]))
     assert got == want, f"fallback refusal {got!r} diverged from scalar {want!r}"
     assert minhash_jaccard_batch(query, []) == [], "empty candidate list must score no lanes"
+
+
+def test_candidate_blobs_scorable_refuses_unusable_counts_like_scalar() -> None:
+    """Candidate filtering drops unusable permutation counts, keeps genuine.
+
+    The fast header path in ``_candidate_blobs_scorable`` decides most
+    candidates by one length plus header compare; the slow path keeps
+    the per-blob verdict.  Outside the accepted count range (0, 1,
+    above 4096) every candidate is stale/corrupt and dropped, and a
+    non-integer count (bool, float, str, None) must drop every
+    candidate the same way instead of leaking a bare ``TypeError`` /
+    ``AttributeError`` from ``8 + 4 * count`` or ``count.to_bytes``.
+    A genuine int at the query width, and a numpy integer naming the
+    same width, still keep their one lane exactly.  A stale-width
+    blob and a wrong-header blob at the right length drop beside it,
+    so a filter that kept everything would fail here.
+    """
+    import numpy as np
+
+    from resembl.core import _candidate_blobs_scorable
+
+    genuine = _packed_lanes(list(range(128)))
+    stale = _packed_lanes([7] * 64)
+    bad_header = genuine[:4] + (9999).to_bytes(4, "big") + genuine[8:]
+    blobs: dict[str, bytes | None] = {"g": genuine, "s": stale, "b": bad_header, "m": None}
+    keys = ["g", "s", "b", "m", "missing"]
+    kept, kept_keys = _candidate_blobs_scorable(keys, blobs, 128)
+    assert kept_keys == ["g"] and kept == [genuine], "genuine lane beside refusals must stay exact"
+    assert _candidate_blobs_scorable(keys, blobs, np.int64(128)) == (
+        [genuine],
+        ["g"],
+    ), "numpy integer width must name the same genuine lane"
+    for unusable in (0, 1, 4097, True, False, 128.0, "128", None):
+        assert _candidate_blobs_scorable(keys, blobs, unusable) == (
+            [],
+            [],
+        ), f"unusable count {unusable!r} must drop every candidate, not raise or keep"
 
 
 def test_server_latency_figures_never_render_inf() -> None:
@@ -3308,6 +3345,102 @@ def test_worker_band_count_respects_affinity_cap() -> None:
     assert adaptive_worker_count(100, 8) == 2, "100 items must earn a second band"
     assert adaptive_worker_count(0, 8) == 1, "no work must still floor at 1 band"
     assert adaptive_worker_count(10_000, 0) == 1, "zero-CPU caller must floor at 1 band"
+    # Explicit ``--jobs`` caps at the same affinity count in both pools:
+    # ``--jobs 64`` under a 2-CPU mask must not spawn 64 bands, while
+    # ``jobs <= 0`` keeps its sequential meaning and a genuine small
+    # request stays exact.  Driven through the shipped entry points
+    # with a recording pool, so a machine-wide ``cpu_count`` sizing or
+    # an uncapped explicit request fails here.
+    import resembl.cli as cli_module
+
+    seen: dict[str, int] = {}
+
+    class _FakeSession:
+        def rollback(self) -> None:
+            return None
+
+        def commit(self) -> None:
+            return None
+
+        def expunge_all(self) -> None:
+            return None
+
+    class _RecordingPool:
+        def __init__(  # pylint: disable=unused-argument
+            self,
+            max_workers: int | None = None,
+            mp_context: object = None,
+            **_kw: object,
+        ) -> None:
+            seen["workers"] = int(max_workers or 0)
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *exc: object) -> bool:
+            return False
+
+        def map(self, fn: Callable[[object], object], items: list[object]) -> list[object]:
+            return [fn(x) for x in items]
+
+        def submit(self, fn: Callable[..., object], *args: object) -> object:
+            from concurrent.futures import Future
+
+            fut: Future[object] = Future()
+            try:
+                fut.set_result(fn(*args))
+            except BaseException as exc:  # pylint: disable=broad-except
+                fut.set_exception(exc)
+            return fut
+
+    with (
+        patch("resembl.core.os.process_cpu_count", return_value=2, create=True),
+        patch.object(cli_module, "ProcessPoolExecutor", _RecordingPool),
+    ):
+        # reindex: capture the pool size db_reindex receives.
+        captured: dict[str, object] = {}
+
+        def _fake_reindex(_session: object, **kw: object) -> dict[str, object]:
+            captured.update(kw)
+            return {"num_reindexed": 0, "time_elapsed": 0.0}
+
+        with (
+            patch.object(cli_module, "_confirm", lambda *a, **k: None),
+            patch.object(cli_module, "db_reindex", _fake_reindex),
+            patch.object(cli_module.state, "session", object(), create=True),
+            patch.object(cli_module.state, "format", "table"),
+            patch.object(cli_module.state, "quiet", True),
+        ):
+            cli_module.reindex(force=True, jobs=64)
+            assert captured.get("jobs") == 2, "explicit reindex jobs must cap at affinity CPUs"
+            cli_module.reindex(force=True, jobs=1)
+            assert captured.get("jobs") == 1, "genuine small reindex jobs must stay exact"
+            cli_module.reindex(force=True, jobs=0)
+            assert captured.get("jobs") == 0, "jobs=0 must keep its sequential meaning"
+        # Import pool: same cap, driven through the shipped command
+        # with a recording pool over a real 3-file directory.
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for i in range(3):
+                Path(tmp, f"f{i}.asm").write_text("NOP\nRET\n", encoding="utf-8")
+            flushed: list = []
+
+            def _fake_add_batch(
+                _session: object, rows: list[object], **_kw: object
+            ) -> dict[str, object]:
+                flushed.extend(rows)
+                return {"added": len(rows), "aliased": 0}
+
+            with (
+                patch.object(cli_module, "snippet_add_batch", _fake_add_batch),
+                patch.object(cli_module.state, "session", _FakeSession(), create=True),
+                patch.object(cli_module.state, "format", "table"),
+                patch.object(cli_module.state, "quiet", True),
+            ):
+                cli_module.import_cmd(path=tmp, force=True, jobs=64)
+            assert seen.get("workers") == 2, "explicit import jobs must cap at affinity CPUs"
 
 
 def test_request_seconds_decides_nothing_under_pinned_or_poisoned_clock() -> None:
@@ -3407,6 +3540,7 @@ _CHECKS = (
     test_raw_find_jaccards_chunk_independent_and_bit_exact,
     test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes,
     test_jaccard_batch_refuses_malformed_candidates_like_scalar,
+    test_candidate_blobs_scorable_refuses_unusable_counts_like_scalar,
     test_batch_refuses_malformed_candidate_in_later_chunk_like_scalar,
     test_packed_lane_forms_match_scalar_bits_at_uint32_extremes,
     test_object_jaccard_lanes_match_scalar_bits,

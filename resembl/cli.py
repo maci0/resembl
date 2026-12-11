@@ -2058,6 +2058,11 @@ def import_cmd(
 
     if jobs is None:
         jobs = adaptive_worker_count(len(file_paths), available_cpu_count())
+    elif jobs > 0:
+        # An explicit request still caps at the CPUs this process may run
+        # on: ``--jobs 64`` under a 2-CPU affinity mask must not spawn 64
+        # bands.  ``jobs <= 0`` keeps its sequential meaning below.
+        jobs = min(jobs, available_cpu_count())
     jobs = min(jobs, max(1, len(file_paths)))
 
     # Prepared results are flushed to the database in chunks, so importing a
@@ -2488,6 +2493,10 @@ def reindex(
 
     if jobs is None:
         jobs = available_cpu_count()
+    elif jobs > 0:
+        # Cap an explicit request at the affinity CPUs, as import does:
+        # a pinned process must not spawn more bands than cores.
+        jobs = min(jobs, available_cpu_count())
     result = db_reindex(
         state.session,
         ngram_size=state.config.ngram_size,

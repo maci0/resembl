@@ -22,7 +22,7 @@ import re
 import shutil
 import tempfile
 import unicodedata
-from collections.abc import Callable, Generator, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -1917,7 +1917,9 @@ def _find_candidate_raw_jaccards(
 
 
 def _candidate_blobs_scorable(
-    keys: list[str], minhashes: dict[str, bytes], num_permutations: int
+    keys: list[str],
+    minhashes: Mapping[str, bytes | None],
+    num_permutations: int | object,
 ) -> tuple[list[bytes], list[str]]:
     """Return the packed blobs of the candidates this query can score.
 
@@ -1935,6 +1937,20 @@ def _candidate_blobs_scorable(
     per candidate cost ~10% of a crowded find (tens of thousands of
     candidates); this is the same rejection, one ``len`` compare.
     """
+    # A bool/float/str/None count can score nothing: no blob passes
+    # ``minhash_num_perm`` validation against it, and the arithmetic
+    # below would leak a bare ``TypeError``/``AttributeError`` instead
+    # of dropping every candidate like the out-of-range int.  Genuine
+    # integers (including numpy integers) normalize to ``int`` first.
+    if isinstance(num_permutations, bool) or not isinstance(num_permutations, int):
+        try:
+            import numpy as np
+
+            if not isinstance(num_permutations, np.integer):
+                return [], []
+            num_permutations = int(num_permutations)
+        except ImportError:
+            return [], []
     expected_len = 8 + 4 * num_permutations
     # The count this query scores against, as the 4 header bytes a packed
     # blob must carry: ``minhash_ensure_packed`` validates a blob by
