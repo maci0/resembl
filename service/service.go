@@ -328,11 +328,15 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 // use it instead of reading the maps directly: record() writes them
 // under mu from handler goroutines, so an unlocked read races with
 // a concurrent record and can observe a partially updated pair.
+// recorded reports a count for key, not a sum entry: a series whose
+// only samples are non-finite has a count (and a +Inf bucket) but
+// record() never writes its sum, so keying recorded on sums would
+// report (0, 1, false) for a series render() does emit.
 func (m *serviceMetrics) snapshot(key [2]string) (sum float64, count int64, recorded bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	sum, recorded = m.sums[key]
-	count = m.counts[key]
+	sum = m.sums[key]
+	count, recorded = m.counts[key]
 	return sum, count, recorded
 }
 

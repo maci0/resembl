@@ -82,6 +82,26 @@ func TestPinnedClockLatenciesDecideNothing(t *testing.T) {
 	}
 }
 
+// TestSnapshotReportsNonFiniteOnlySeriesRecorded pins the triple
+// snapshot() returns for a series whose only sample is non-finite:
+// record() counts it (+Inf bucket) but writes no sum, so recorded
+// must follow the count -- (0, 1, true) -- not the absent sum entry.
+// Keying recorded on sums reported (0, 1, false) while render()
+// emitted the series.
+func TestSnapshotReportsNonFiniteOnlySeriesRecorded(t *testing.T) {
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	m.record("/v1/find", 200, math.NaN())
+	key := [2]string{"/v1/find", "2xx"}
+	if sum, n, recorded := m.snapshot(key); sum != 0 || n != 1 || !recorded {
+		t.Fatalf("NaN-only snapshot = (%v, %d, %v), want (0, 1, true)", sum, n, recorded)
+	}
+}
+
 // TestSeedParsingMatchesPythonInt pins RESEMBL_SEED parsing to
 // Python's int(seed, 10): arbitrary magnitude, single underscores
 // between digits, modulo-2**64 folding into int64.
