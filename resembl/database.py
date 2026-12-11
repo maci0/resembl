@@ -688,20 +688,16 @@ def _ensure_constraints_sqlite(eng: Engine) -> None:
         },
     }
     with eng.connect() as inspector:
-        tables = {
+        # One table listing serves both sets: the live tables and the
+        # stale ``__old`` copies partitioned from the same fetch.
+        all_tables = [
             row[0]
             for row in inspector.execute(
                 _text("SELECT name FROM sqlite_master WHERE type='table'")
             ).all()
-            if not row[0].endswith("__old")
-        }
-        stale = [
-            row[0]
-            for row in inspector.execute(
-                _text("SELECT name FROM sqlite_master WHERE type='table'")
-            ).all()
-            if row[0].endswith("__old")
         ]
+        tables = {name for name in all_tables if not name.endswith("__old")}
+        stale = [name for name in all_tables if name.endswith("__old")]
         pending = [
             (name, model)
             for name, model in rebuild

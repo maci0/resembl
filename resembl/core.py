@@ -1099,9 +1099,12 @@ def _snippet_add_batch_locked(
     start_time = monotonic_now()
 
     # Group by checksum: within one batch, identical code is deduplicated and
-    # its names are merged.  ``(code, minhash_bytes, names)`` tuples keep the
-    # entry strongly typed for the hot loop below.
-    by_checksum: dict[str, tuple[str, bytes, list[str]]] = {}
+    # its names are merged.  ``(code, minhash_bytes, names, seen)`` tuples
+    # keep the entry strongly typed for the hot loop below; ``seen`` mirrors
+    # ``names`` as a set so dedup is O(1) per name instead of a linear scan
+    # of every alias already collected for this checksum (quadratic when
+    # many files share identical code).
+    by_checksum: dict[str, tuple[str, bytes, list[str], set[str]]] = {}
     for checksum, name, code, minhash_bytes in prepared_items:
         # Names reach the database as filenames (NFD on macOS) and as CLI
         # argv, so the alias merge below would otherwise keep both spellings
@@ -1109,9 +1112,10 @@ def _snippet_add_batch_locked(
         name = normalize_unicode(name)
         entry = by_checksum.get(checksum)
         if entry is None:
-            entry = (code, minhash_bytes, [])
+            entry = (code, minhash_bytes, [], set())
             by_checksum[checksum] = entry
-        if name and name not in entry[2]:
+        if name and name not in entry[3]:
+            entry[3].add(name)
             entry[2].append(name)
 
     if not by_checksum:
@@ -1133,7 +1137,7 @@ def _snippet_add_batch_locked(
     aliased = 0
     alias_merges: list[tuple[str, str, str]] = []
     new_snippets: list[Snippet] = []
-    for checksum, (code, minhash_bytes, names) in by_checksum.items():
+    for checksum, (code, minhash_bytes, names, _seen) in by_checksum.items():
         snippet = existing_map.get(checksum)
         if snippet is not None:
             name_list = snippet.name_list
@@ -4335,19 +4339,13 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
                         raise _MergeRetryError
                     changed = True
 
-                # Merge tags (independent of names), deduplicated in
-                # NFC as names are: a source row written on macOS (NFD)
-                # and the composed tag already stored are one tag, and
-                # an unnormalized union would store both spellings.
+                # Merge tags (independent of names) with the same
+                # order-preserving NFC union names use: a source row
+                # written on macOS (NFD) and the composed tag already
+                # stored are one tag, and an unnormalized union would
+                # store both spellings.
                 existing_tags = existing.tag_list
-                merged_tags = list(existing_tags)
-                seen_tags = {name_normalize(t) for t in merged_tags}
-                for src_tag in src_tags:
-                    normalized_tag = name_normalize(src_tag)
-                    if normalized_tag in seen_tags:
-                        continue
-                    seen_tags.add(normalized_tag)
-                    merged_tags.append(normalized_tag)
+                merged_tags = _merge_names(existing_tags, src_tags)
                 if merged_tags != existing_tags:
                     if not _snippet_list_cas_update(
                         session,
