@@ -11,7 +11,9 @@
 // Naming is fail-closed: any recorded setting that makes code run
 // slower than the shipped build (race, address sanitizer, coverage
 // instrumentation, -gcflags -N/-l/-B/…) or on a different
-// instruction-set level (GOAMD64/GOARM64 above the shipped default)
+// instruction-set level (GOAMD64/GOARM64 above the shipped default,
+// or any recorded GOEXPERIMENT — the shipped builds record none, so
+// an experiment such as simd is codegen this tree never shipped)
 // is named "not the shipped mode … timings are not comparable"; an
 // empty settings list is "unknown mode", also not comparable. Only a
 // recorded clean build may claim "optimized (shipped mode …)".
@@ -158,8 +160,14 @@ func optimizationDisabled(gcflags string) bool {
 // instrumentation setting is an enabled one; a recorded "-race=false"
 // is the one exception the go tool does emit. GOAMD64/GOARM64 compare
 // against the shipped defaults (v1 / v8.0); unparseable levels are
-// named rather than guessed. Every other setting (-trimpath,
-// -ldflags, CGO, tags, …) leaves codegen unchanged and is ignored.
+// named rather than guessed. A recorded GOEXPERIMENT is named too:
+// the go tool records it only when experiments are set (verified on
+// go1.27.4: "-X:simd" in runtime.Version and "GOEXPERIMENT"="simd"
+// in Settings, absent entirely in a default build), and the shipped
+// builds set none, so any recorded value — simd, nosimd, or any
+// other — is a build whose codegen is not the shipped one. Every
+// other setting (-trimpath, -ldflags, CGO, tags, …) leaves codegen
+// unchanged and is ignored.
 func nonShippedReason(key, value string) (string, bool) {
 	switch key {
 	case "-gcflags":
@@ -188,6 +196,10 @@ func nonShippedReason(key, value string) (string, bool) {
 	case "GOARM64":
 		if levelAbove(value, "v8.0") {
 			return fmt.Sprintf("instruction-set level GOARM64=%s (shipped level is v8.0)", value), true
+		}
+	case "GOEXPERIMENT":
+		if value != "" {
+			return fmt.Sprintf("experiment build GOEXPERIMENT=%s (shipped builds record none)", value), true
 		}
 	}
 	return "", false
