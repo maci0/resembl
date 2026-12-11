@@ -268,6 +268,12 @@ class SnippetVersion(SQLModel, table=True):
         # unpredictably in the created_at DESC history ordering.
         CheckConstraint("created_at <> ''", name="ck_snippetversion_created_at"),
         # SQLite ignores VARCHAR(64); see `ck_collection_name_len`.
+        # The empty half matters where the FK cannot mask it (DuckDB
+        # creates no FK, raw connections default to FK off): an empty
+        # key is unreachable by `get_by_checksum('')`'s callers, which
+        # all look up a real digest, so a row carrying it is orphaned
+        # history no query names — the same rule as `ck_snippet_checksum`.
+        CheckConstraint("length(snippet_checksum) > 0", name="ck_snippetversion_checksum"),
         CheckConstraint("length(snippet_checksum) <= 64", name="ck_snippetversion_checksum_len"),
         # MySQL requires a prefix length when indexing a TEXT column.
         # The trailing `id` matches the `ORDER BY created_at DESC, id DESC`
@@ -680,6 +686,11 @@ class LSHBucket(SQLModel, table=True):
         CheckConstraint("length(bucket) > 0", name="ck_lsh_bucket_bucket"),
         # SQLite ignores VARCHAR(640/64); see `ck_collection_name_len`.
         CheckConstraint("length(bucket) <= 640", name="ck_lsh_bucket_bucket_len"),
+        # Empty half: see `ck_snippetversion_checksum` — on DuckDB (no FK)
+        # or a raw FK-off connection an empty checksum would otherwise
+        # land as bucket rows `find` never probes and `remove('')`
+        # deletes wholesale, skewing the band counts `db_verify` trusts.
+        CheckConstraint("length(checksum) > 0", name="ck_lsh_bucket_checksum"),
         CheckConstraint("length(checksum) <= 64", name="ck_lsh_bucket_checksum_len"),
     )
 

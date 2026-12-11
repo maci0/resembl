@@ -675,6 +675,7 @@ def _ensure_constraints_sqlite(eng: Engine) -> None:
             "ck_snippetversion_code",
             "ck_snippetversion_created_at",
             "ck_snippetversion_minhash",
+            "ck_snippetversion_checksum",
             "ck_snippetversion_checksum_len",
         },
         "lsh_bucket": {
@@ -682,6 +683,7 @@ def _ensure_constraints_sqlite(eng: Engine) -> None:
             "ck_lsh_bucket_band",
             "ck_lsh_bucket_bucket",
             "ck_lsh_bucket_bucket_len",
+            "ck_lsh_bucket_checksum",
             "ck_lsh_bucket_checksum_len",
         },
     }

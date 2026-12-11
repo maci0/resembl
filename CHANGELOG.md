@@ -18,6 +18,14 @@ project follows [Semantic Versioning](https://semver.org/).
   prefix does not override — refuses from the effective `go env`
   value before any timing. An exported wider level still refuses
   before timing, as before.
+- Empty child keys (`snippetversion.snippet_checksum`, `lsh_bucket.checksum`)
+  are now refused at the write (`ck_snippetversion_checksum`,
+  `ck_lsh_bucket_checksum`), matching `ck_snippet_checksum` on the parent:
+  on DuckDB (which creates no foreign keys) or a raw FK-off connection an
+  empty key previously stored silently as orphan history no lookup names.
+  Existing databases gain the checks on the next `db_create`/`serve`
+  startup; the SQLite rebuild discards such orphan rows rather than blessing
+  them, as it already does for rows whose snippet no longer exists.
 - `make check` is green on a fresh clone again: `resembl/core.py` no
   longer imports `minhash_num_perm` unused (it stays importable from
   `resembl.core` through the re-export block), the shapeless-stats

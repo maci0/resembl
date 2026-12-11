@@ -171,6 +171,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 ),
                 (
                     "ALTER TABLE snippetversion ADD CONSTRAINT "
+                    "ck_snippetversion_checksum CHECK (length(snippet_checksum) > 0)"
+                ),
+                (
+                    "ALTER TABLE snippetversion ADD CONSTRAINT "
                     "ck_snippetversion_checksum_len CHECK (length(snippet_checksum) <= 64)"
                 ),
                 (_SNIPPETVERSION_CODE_ALTER),
@@ -210,6 +214,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 (
                     "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_bucket_len "
                     "CHECK (length(bucket) <= 640)"
+                ),
+                (
+                    "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_checksum "
+                    "CHECK (length(checksum) > 0)"
                 ),
                 (
                     "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_checksum_len "
@@ -324,6 +332,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             ),
             (
                 "ALTER TABLE snippetversion ADD CONSTRAINT "
+                "ck_snippetversion_checksum CHECK (length(snippet_checksum) > 0)"
+            ),
+            (
+                "ALTER TABLE snippetversion ADD CONSTRAINT "
                 "ck_snippetversion_checksum_len CHECK (length(snippet_checksum) <= 64)"
             ),
             _SNIPPETVERSION_CODE_ALTER,
@@ -354,6 +366,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             (
                 "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_bucket_len "
                 "CHECK (length(bucket) <= 640)"
+            ),
+            (
+                "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_checksum "
+                "CHECK (length(checksum) > 0)"
             ),
             (
                 "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_checksum_len "
@@ -719,6 +735,45 @@ class TestEmptyKeyChecks(unittest.TestCase):
                         "'ret',X'78','[]','')"
                     )
                 )
+        engine.dispose()
+
+    def test_empty_child_checksums_are_rejected_without_fk(self):
+        """Empty ``snippetversion``/``lsh_bucket`` keys land nowhere, FK or not.
+
+        On DuckDB the FKs are not created at all and raw SQLite
+        connections default to FK off, so only these CHECKs keep an
+        empty child key — unreachable by any ``get_by_checksum`` /
+        ``find`` probe, yet counted by ``db_verify`` — out.
+        """
+        from sqlalchemy import text
+        from sqlalchemy.exc import IntegrityError
+        from sqlmodel import Session, SQLModel
+
+        from resembl.database import create_db_engine
+        from resembl.models import Snippet
+
+        engine = create_db_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            session.add(Snippet(checksum="a" * 64, names="[]", code="ret", minhash=b"x", tags="[]"))
+            session.commit()
+        with engine.begin() as conn:
+            conn.execute(text("PRAGMA foreign_keys=OFF"))
+            for stmt in (
+                "INSERT INTO snippetversion VALUES (1, '', 'ret', x'01', '2024-01-01T00:00:00Z')",
+                "INSERT INTO lsh_bucket VALUES (0, 'ab', '')",
+            ):
+                with self.assertRaises(IntegrityError, msg=stmt):
+                    with conn.begin_nested():
+                        conn.execute(text(stmt))
+            conn.execute(
+                text(
+                    "INSERT INTO snippetversion VALUES "
+                    "(1, :c, 'ret', x'01', '2024-01-01T00:00:00Z')"
+                ),
+                {"c": "a" * 64},
+            )
+            conn.execute(text("INSERT INTO lsh_bucket VALUES (0, 'ab', :c)"), {"c": "a" * 64})
         engine.dispose()
 
     def test_legacy_database_gains_checks_and_version_index(self):
