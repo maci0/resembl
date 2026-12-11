@@ -3296,6 +3296,10 @@ class TestStatelessServe(unittest.TestCase):
         self.assertEqual(payload["status"], "ok")
         self.assertEqual(payload["mode"], "stateless")
         self.assertNotIn("database", payload)
+        # Finite as well as non-negative: ``inf >= 0.0`` is True, so a
+        # bare ``assertGreaterEqual`` passes on an infinite gauge that
+        # JSON/Prometheus consumers cannot represent.
+        self.assertTrue(math.isfinite(payload["uptime_seconds"]))
         self.assertGreaterEqual(payload["uptime_seconds"], 0.0)
         # A clock pinned after this process started (RESEMBL_NOW) reads 0.0
         # against a real monotonic start: the raw difference is a large
@@ -3304,6 +3308,7 @@ class TestStatelessServe(unittest.TestCase):
         with patch.dict(os.environ, {"RESEMBL_NOW": "2026-01-01T00:00:00Z"}):
             status, payload = self._get_status(port, "/health")
             self.assertEqual(status, 200)
+            self.assertTrue(math.isfinite(payload["uptime_seconds"]))
             self.assertGreaterEqual(payload["uptime_seconds"], 0.0)
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=10) as response:
                 metrics_body = response.read().decode()
@@ -3312,7 +3317,12 @@ class TestStatelessServe(unittest.TestCase):
                 for line in metrics_body.splitlines()
                 if line.startswith("resembl_server_uptime_seconds ")
             )
-            self.assertGreaterEqual(float(uptime_line.rsplit(" ", 1)[1]), 0.0)
+            # ``float("inf") >= 0.0`` passes, so finiteness needs its
+            # own assert: an ``inf`` gauge is the poisoned reading
+            # ``uptime_seconds`` exists to refuse.
+            uptime_value = float(uptime_line.rsplit(" ", 1)[1])
+            self.assertTrue(math.isfinite(uptime_value))
+            self.assertGreaterEqual(uptime_value, 0.0)
         status, _ = self._get_status(port, "/scheme")
         self.assertEqual(status, 200)
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=10) as response:
@@ -3749,6 +3759,7 @@ class TestServerObservability(_ServeTestCase):
         self.assertEqual(payload["status"], "ok")
         self.assertEqual(payload["database"], "ok")
         self.assertEqual(payload["mode"], "database")
+        self.assertTrue(math.isfinite(payload["uptime_seconds"]))
         self.assertGreaterEqual(payload["uptime_seconds"], 0.0)
 
     def test_health_reports_degraded_when_the_database_answers_no_query(self):

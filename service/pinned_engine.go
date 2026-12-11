@@ -244,8 +244,10 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 	// against the remaining headroom instead of summing
 	// buf.Len()+sep+len(entry)+2 (a backend result already capped at
 	// maxEngineResponseBytes makes the sum rely on int never
-	// overflowing). buf.Len() itself never exceeds the cap (checked
-	// per entry), so remaining is never negative here.
+	// overflowing). buf.Len() itself never exceeds cap-2 after an
+	// entry (checked per entry), so the remaining headroom is at
+	// worst -1 (buf.Len() == cap-2 with a separator due): every
+	// entry length is >= 0, so the comparison still fails closed.
 	var buf bytes.Buffer
 	buf.WriteString(`{"results":[`)
 	for start := 0; start < len(queries); start += maxBatchFanOut {
