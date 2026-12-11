@@ -1317,5 +1317,183 @@ class TestCfgDuplicateEdge(unittest.TestCase):
         self.assertEqual(cfg["num_edges"], 1)
 
 
+def _packed_lanes(values: list[int]) -> bytes:
+    """Pack integer lanes in the compact ``RMLH`` format the batch reads."""
+    return b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
+
+
+class TestBandedReindexExactness(unittest.TestCase):
+    """Banded ``db_reindex(jobs>1)`` bytes equal the one-thread bytes.
+
+    The process-pool form must submit every batch exactly once, in row
+    order, and write byte-identical fingerprints; destinations are
+    pre-filled with noise over odd shapes (including fewer rows than
+    batches), so an unwritten row, a band starting one row late, or a
+    silent sequential fallback (no job submitted) fails instead of
+    comparing the one-thread code with itself.
+    """
+
+    def test_banded_reindex_matches_one_thread_bytes_every_job_once(self):
+        """Drive real ``db_reindex`` through a counting inline pool."""
+        import concurrent.futures  # pylint: disable=import-outside-toplevel
+        import json  # pylint: disable=import-outside-toplevel
+        from unittest.mock import patch  # pylint: disable=import-outside-toplevel
+
+        from sqlmodel import Session, SQLModel, create_engine, select
+
+        from resembl.core import _reindex_prepare, db_reindex, snippet_prepare
+        from resembl.models import Snippet
+        from resembl.scoring import code_create_minhash, minhash_pack
+
+        class InlineCountingExecutor(concurrent.futures.ProcessPoolExecutor):
+            """Pool stand-in: runs submits inline; records each job once."""
+
+            # pylint: disable=arguments-differ,super-init-not-called,unused-argument
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                self.submitted: list[object] = []
+
+            def submit(self, fn, *args: object, **kwargs: object):  # type: ignore[override]
+                self.submitted.append(args[0] if args else None)
+                fut: concurrent.futures.Future = concurrent.futures.Future()
+                try:
+                    fut.set_result(fn(*args, **kwargs))
+                except BaseException as exc:  # pylint: disable=broad-exception-caught
+                    fut.set_exception(exc)
+                return fut
+
+            def shutdown(self, wait: bool = True, **kwargs: object) -> None:
+                return None
+
+            # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
+        for num_rows, batch_size, jobs in ((11, 5, 2), (3, 2, 8)):
+            with self.subTest(num_rows=num_rows, batch_size=batch_size, jobs=jobs):
+                codes = [
+                    "\n".join(
+                        [f"mov eax, {j % (i % 7 + 3)}" for j in range(12)]
+                        + [f"op_{i % 11} reg{j}" for j in range(i % 13)]
+                        + [f"extra_{i} eax"]
+                    )
+                    for i in range(num_rows)
+                ]
+                expected_by_code = {code: minhash_pack(code_create_minhash(code)) for code in codes}
+                self.assertEqual(len(set(expected_by_code.values())), num_rows)
+                engine = create_engine("sqlite:///:memory:")
+                SQLModel.metadata.create_all(engine)
+                with Session(engine) as session:
+                    noise = b"noise-not-a-fingerprint"
+                    expected: dict[str, bytes] = {}
+                    for index, code in enumerate(codes):
+                        item = snippet_prepare(f"band_{index}", code, 3)
+                        if item is None:
+                            self.fail("snippet_prepare rejected a fixture code")
+                        checksum, name, stored_code = item[0], item[1], item[2]
+                        session.add(
+                            Snippet(
+                                checksum=checksum,
+                                names=json.dumps([name]),
+                                code=stored_code,
+                                minhash=noise,
+                                tags="[]",
+                                collection=None,
+                            )
+                        )
+                        expected[checksum] = expected_by_code[code]
+                    session.commit()
+                    ordered_rows = list(
+                        session.exec(select(Snippet).order_by(Snippet.checksum)).all()
+                    )
+                    seq_codes = [row.code for row in ordered_rows]
+                    seq_blobs = _reindex_prepare((seq_codes, 3, 128))
+                    self.assertEqual(seq_blobs, [expected[row.checksum] for row in ordered_rows])
+                    counting = InlineCountingExecutor()
+                    with patch(
+                        "concurrent.futures.ProcessPoolExecutor",
+                        lambda *a, _c=counting, **k: _c,
+                    ):
+                        result = db_reindex(session, batch_size=batch_size, jobs=jobs)
+                    self.assertIsNone(result.get("error"), result)
+                    self.assertEqual(result["num_reindexed"], num_rows)
+                    expected_batches = -(-num_rows // batch_size)
+                    self.assertEqual(len(counting.submitted), expected_batches)
+                    submitted_codes: list[str] = []
+                    for job in counting.submitted:
+                        if not isinstance(job, tuple) or len(job) != 3:
+                            self.fail(f"malformed band job: {job!r}")
+                        submitted_codes.extend(job[0])
+                    self.assertEqual(submitted_codes, seq_codes)
+                    session.expire_all()
+                    stored = dict(session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+                    self.assertEqual(stored, expected)
+                    self.assertNotIn(noise, stored.values())
+                engine.dispose()
+
+
+class TestSimilarityEstimateLanes(unittest.TestCase):
+    """Pairwise NumPy lanes equal the exact rational mean, bit-for-bit.
+
+    ``_similarity_estimate`` counts equal lanes per pair in lanes and
+    divides once; the reference sums integer counts and divides via
+    ``Fraction``, so a lane summing per-pair floats (blocked
+    reduction, last bit build-dependent) fails at non-dyadic 100 perms.
+    The naive float mean is asserted to differ, so the check is not
+    vacuous; interior and zero pairs keep it off the endpoints.
+    """
+
+    def test_similarity_estimate_lanes_match_exact_rational_mean(self):
+        """Drive real ``_similarity_estimate`` over hand-built lanes."""
+        import json  # pylint: disable=import-outside-toplevel
+        from fractions import Fraction  # pylint: disable=import-outside-toplevel
+
+        from sqlmodel import Session, SQLModel, create_engine
+
+        from resembl.diagnostics import _similarity_estimate
+        from resembl.models import Snippet
+
+        perm = 100
+        rows = [
+            [0] * perm,
+            [1] * perm,
+            [0] * 50 + [1] * 50,
+            [0] * 25 + [1] * 75,
+            [1] * 25 + [0] * 75,
+            [2] * perm,
+            [0] * 10 + [2] * 90,
+            [3] * perm,
+            [0] * 33 + [3] * 67,
+            [1] * 17 + [2] * 83,
+        ]
+        pair_counts = [
+            sum(1 for a, b in zip(rows[i], rows[j], strict=True) if a == b)
+            for i in range(len(rows))
+            for j in range(i + 1, len(rows))
+        ]
+        self.assertTrue(any(0 < count < perm for count in pair_counts))
+        self.assertTrue(any(count == 0 for count in pair_counts))
+        expected = float(Fraction(sum(pair_counts), perm * len(pair_counts)))
+        self.assertTrue(0.0 < expected < 1.0)
+        naive = sum(count / perm for count in pair_counts) / len(pair_counts)
+        self.assertNotEqual(struct.pack(">d", naive), struct.pack(">d", expected))
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            for index, values in enumerate(rows):
+                session.add(
+                    Snippet(
+                        checksum=f"{index:064d}",
+                        names=json.dumps([f"row_{index}"]),
+                        code=f"MOV EAX, {index}",
+                        minhash=_packed_lanes(values),
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+            session.commit()
+            result, sampled = _similarity_estimate(session, sample_size=1000)
+        self.assertEqual(sampled, len(rows))
+        self.assertIsNotNone(result)
+        self.assertEqual(struct.pack(">d", result), struct.pack(">d", expected))
+
+
 if __name__ == "__main__":
     unittest.main()
