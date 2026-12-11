@@ -520,8 +520,23 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 		arrivals int
 		want     int
 		ch       chan struct{}
+		released bool
 	}
 	g := &gate{want: maxBatchFanOut, ch: make(chan struct{})}
+	// releaseGate unsticks handlers still waiting on the current
+	// gate so a failed timeout below can join the engine goroutine
+	// before Fatal instead of leaving it writing gotBytes/batchErr
+	// after this test returns (and hanging deferred backend.Close,
+	// which blocks until outstanding handlers complete -- handlers
+	// parked on a gate that never trips never complete).
+	releaseGate := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !g.released {
+			close(g.ch)
+			g.released = true
+		}
+	}
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Query string `json:"query"`
@@ -553,8 +568,9 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 		}
 		arrived[body.Query] = true
 		g.arrivals++
-		if g.arrivals == g.want {
+		if g.arrivals == g.want && !g.released {
 			close(g.ch)
+			g.released = true
 		}
 		ch := g.ch
 		mu.Unlock()
@@ -608,6 +624,8 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 	select {
 	case <-firstWaveDone:
 	case <-time.After(30 * time.Second):
+		releaseGate()
+		<-done
 		t.Fatal("first wave never completed under the reverse gate (fan-out deadlocked or fell back?)")
 	}
 	mu.Lock()
@@ -616,6 +634,8 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
+		releaseGate()
+		<-done
 		t.Fatal("reversed-completion batch never finished after the first wave (fan-out deadlocked on the short tail?)")
 	}
 	if batchErr != nil {
@@ -1658,6 +1678,7 @@ func TestPinnedBatchShortBandActuallyRunsConcurrently(t *testing.T) {
 	case <-done:
 	case <-time.After(30 * time.Second):
 		releaseBarrier()
+		<-done
 		t.Fatal("2-query short batch never finished (fan-out deadlocked or fell back to serial dispatch?)")
 	}
 	if batchErr != nil {
