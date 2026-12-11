@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -144,21 +145,58 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 		shippedLevel = "v8.0"
 	}
 	wideLevel := map[string]string{"GOAMD64": "v2", "GOARM64": "v8.2"}[level]
-	for name, build := range map[string]struct {
+	builds := map[string]struct {
 		value string
 		mode  string
 	}{
 		"shipped level": {shippedLevel, "optimized (shipped mode"},
 		"wide level":    {wideLevel, "instruction-set level " + level + "="},
-	} {
-		bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
-		command := exec.Command("go", "build", "-o", bin, ".")
-		command.Env = append(scrubbedBuildEnv(),
-			"GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local",
-			level+"="+build.value)
-		if out, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("%s: go build: %v\n%s", name, err, out)
+	}
+	// Build both binaries in parallel: the builds share no state (distinct
+	// output paths, distinct GOAMD64/GOARM64 levels) and the version runs
+	// below are cheap once a binary exists, so the pair cost is the slower
+	// build, not the sum. Failures are collected per build and reported on
+	// the test goroutine after the joins — t.Fatal from a worker would not
+	// stop the test and would race the reporting.
+	bins := make(map[string]string, len(builds))
+	errs := make(map[string]error, len(builds))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for name, build := range builds {
+		wg.Add(1)
+		go func(name string, build struct {
+			value string
+			mode  string
+		}) {
+			defer wg.Done()
+			// A per-build TempDir: t.TempDir() itself is safe to call
+			// concurrently, but two workers sharing it would write the
+			// same output path. The t.TempDir() call also records
+			// cleanup on the parent test, so the dir outlives the worker.
+			bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
+			command := exec.Command("go", "build", "-o", bin, ".")
+			command.Env = append(scrubbedBuildEnv(),
+				"GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local",
+				level+"="+build.value)
+			if out, err := command.CombinedOutput(); err != nil {
+				mu.Lock()
+				errs[name] = &buildError{out: out, err: err}
+				mu.Unlock()
+				return
+			}
+			mu.Lock()
+			bins[name] = bin
+			mu.Unlock()
+		}(name, build)
+	}
+	wg.Wait()
+	for name := range builds {
+		if err := errs[name]; err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
+	}
+	for name, build := range builds {
+		bin := bins[name]
 		for _, arg := range []string{"-version", "--version"} {
 			out, err := exec.Command(bin, arg).CombinedOutput()
 			if err != nil {
@@ -174,13 +212,25 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 	}
 }
 
+// buildError carries a failed `go build`'s combined output to the test
+// goroutine that reports it, so a parallel build worker need not call
+// t.Fatal.
+type buildError struct {
+	out []byte
+	err error
+}
+
+func (e *buildError) Error() string {
+	return "go build: " + e.err.Error() + "\n" + string(e.out)
+}
+
 func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 	// -version must name the build mode without needing custody, a
 	// token or an engine: a timing from a -race build must not be
 	// read as the shipped mode, and neither may one from a build with
 	// optimizations or inlining off. Exercised through the built binary
 	// so the shipped entry point, not a helper, is what is asserted.
-	for name, build := range map[string]struct {
+	builds := map[string]struct {
 		flags []string
 		mode  string
 	}{
@@ -193,13 +243,45 @@ func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 		"valued l": {[]string{"-gcflags=all=-l=1"}, "unoptimized (-gcflags all=-l=1"},
 		"race":     {[]string{"-race"}, "race-instrumented (not the shipped mode"},
 		"cover":    {[]string{"-cover"}, "coverage-instrumented (-cover=true) (not the shipped mode"},
-	} {
-		bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
-		command := exec.Command("go", append(append([]string{"build"}, build.flags...), "-o", bin, ".")...)
-		command.Env = append(scrubbedBuildEnv(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local")
-		if out, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("%s: go build: %v\n%s", name, err, out)
+	}
+	// Build all five binaries in parallel (per-build TempDir, as above):
+	// the sequential loop paid the slowest-mode build five times over
+	// (~5.7s of this package's ~7.5s), while the modes share no state.
+	// Errors are collected and reported on the test goroutine after the
+	// joins, never via t.Fatal from a worker.
+	bins := make(map[string]string, len(builds))
+	errs := make(map[string]error, len(builds))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for name, build := range builds {
+		wg.Add(1)
+		go func(name string, build struct {
+			flags []string
+			mode  string
+		}) {
+			defer wg.Done()
+			bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
+			command := exec.Command("go", append(append([]string{"build"}, build.flags...), "-o", bin, ".")...)
+			command.Env = append(scrubbedBuildEnv(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local")
+			if out, err := command.CombinedOutput(); err != nil {
+				mu.Lock()
+				errs[name] = &buildError{out: out, err: err}
+				mu.Unlock()
+				return
+			}
+			mu.Lock()
+			bins[name] = bin
+			mu.Unlock()
+		}(name, build)
+	}
+	wg.Wait()
+	for name := range builds {
+		if err := errs[name]; err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
+	}
+	for name, build := range builds {
+		bin := bins[name]
 		for _, arg := range []string{"-version", "--version"} {
 			out, err := exec.Command(bin, arg).CombinedOutput()
 			if err != nil {

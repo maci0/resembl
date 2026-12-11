@@ -2976,10 +2976,15 @@ class TestScoreEndpoints(_ServeTestCase):
         # tests ran before this one. The budget below is unchanged;
         # the warm request is checked to have reached the scorer, so
         # it cannot pass vacuously.
-        warmed = _post_json(port, "/score", {"source": source, "candidates": [listing("ecx")]})
+        # Build the candidate listing once: listing() re-joins 16k lines per
+        # call, and the wire payload (source + candidates) is identical for
+        # the warm-up and the timed request, so the clock below times the
+        # server's scorer, not a second client-side rebuild.
+        candidate = listing("ecx")
+        warmed = _post_json(port, "/score", {"source": source, "candidates": [candidate]})
         self.assertEqual(len(warmed["scores"]), 1)
         start = time.perf_counter()
-        at_bound = _post_json(port, "/score", {"source": source, "candidates": [listing("ecx")]})
+        at_bound = _post_json(port, "/score", {"source": source, "candidates": [candidate]})
         elapsed = time.perf_counter() - start
         self.assertLess(
             elapsed,
