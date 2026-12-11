@@ -6,16 +6,15 @@ import subprocess
 import sys
 import unittest
 
-from click.testing import CliRunner
-from typer.main import get_command
+from typer.testing import CliRunner
 
 from resembl import cli
 from tests.test_cli import BaseCLITest
 
-#: The Click command for the in-process schema/help drives below, built
-#: once: ``get_command`` walks the Typer app (~0.5 s with its imports in a
-#: fresh interpreter, ~20 ms warm), and the built command carries no
-#: per-run state. The schema/help tests used to spawn a fresh
+
+#: The in-process schema/help drives below invoke the Typer app through
+#: typer's own CliRunner (which builds the Click command per drive).
+#: The schema/help tests used to spawn a fresh
 #: ``python -m resembl.cli`` per drive for a minimal-env guarantee:
 #: ``schema`` returns before config/database open (see ``app_callback``)
 #: and ``--help`` is eager, so neither reads that env -- the in-process
@@ -24,9 +23,6 @@ from tests.test_cli import BaseCLITest
 #: The external-click drive stays a subprocess: it must run against an
 #: interpreter where ``click`` was never imported, which only a fresh
 #: process can show.
-_CLI_COMMAND = get_command(cli.app)
-
-
 def _run(
     module: str, args: list[str], env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
@@ -54,9 +50,7 @@ class TestSchema(unittest.TestCase):
         # the same under the minimal env and the inherited one (it
         # needs no config either way), so re-running it per test only
         # re-pays the drive. Empty env: no DATABASE_URL, no config dir.
-        cls._schema_result = CliRunner().invoke(
-            _CLI_COMMAND, ["schema"], env={}, catch_exceptions=False
-        )
+        cls._schema_result = CliRunner().invoke(cli.app, ["schema"], env={}, catch_exceptions=False)
 
     def test_resembl_schema_needs_no_config(self) -> None:
         result = self._schema_result
@@ -90,7 +84,7 @@ class TestSchema(unittest.TestCase):
         self.assertEqual(named.split(", "), asking)
 
     def test_root_help_mentions_schema(self) -> None:
-        result = CliRunner().invoke(_CLI_COMMAND, ["--help"], env={}, catch_exceptions=False)
+        result = CliRunner().invoke(cli.app, ["--help"], env={}, catch_exceptions=False)
         self.assertEqual(result.exit_code, 0, result.stderr)
         self.assertIn("schema", result.stdout)
 
@@ -113,7 +107,7 @@ class TestSchema(unittest.TestCase):
 
     def test_schema_filters_a_command_path(self) -> None:
         result = CliRunner().invoke(
-            _CLI_COMMAND, ["schema", "collection"], env={}, catch_exceptions=False
+            cli.app, ["schema", "collection"], env={}, catch_exceptions=False
         )
         self.assertEqual(result.exit_code, 0, result.stderr)
         names = [command["name"] for command in json.loads(result.stdout)["commands"]]

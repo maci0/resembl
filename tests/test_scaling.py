@@ -26,6 +26,7 @@ import struct
 import tempfile
 import threading
 import unittest
+from collections.abc import Callable
 from typing import ClassVar
 from unittest.mock import patch
 
@@ -777,9 +778,9 @@ class TestBatchConsistency(BaseScalingTest):
 
             # pylint: disable=arguments-differ,super-init-not-called,unused-argument
             def __init__(self, *args, **kwargs):
-                self.jobs: list[tuple[Future, object, tuple, dict]] = []
+                self.jobs: list[tuple[Future, Callable, tuple, dict]] = []
 
-            def submit(self, fn, *args, **kwargs):
+            def submit(self, fn: Callable, *args, **kwargs):
                 executor = self
 
                 class _ReversedFuture(Future):
@@ -980,9 +981,9 @@ class TestSnippetAddBatch(BaseScalingTest):
 
         @sqlalchemy.event.listens_for(ENGINE, "after_cursor_execute")
         # Fixed SQLAlchemy listener signature; only `statement` is needed.
-        def _count_selects(
+        def _count_selects(  # pylint: disable=unused-argument
             conn, cursor, statement, parameters, context, executemany
-        ):  # pylint: disable=unused-argument
+        ):
             if statement.lstrip().upper().startswith("SELECT"):
                 counts["select"] += 1
 

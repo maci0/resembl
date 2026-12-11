@@ -157,7 +157,7 @@ lint:  ## Run ruff and pylint
 
 types:  ## Run ty over resembl/, tests/, fuzzers/ and benchmarks/
 	@$(UV_CHECK)
-	$(UV_RUN) ty check
+	$(UV_RUN) ty check --error-on-warning
 
 # The text files the pre-commit hygiene hooks rewrite.  The pathspecs mirror
 # what the hooks see (files git tracks or would add), which is why they are

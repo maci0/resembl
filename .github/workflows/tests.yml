@@ -99,7 +99,9 @@ jobs:
         with:
           args: --locked --extra dev
       - name: Run ty
-        run: uv run --frozen --extra dev ty check
+        # --error-on-warning matches the local hook and `make types`:
+        # ty has no config-file form for it, so all three pass it.
+        run: uv run --frozen --extra dev ty check --error-on-warning
 
       - name: Run ruff
         run: uv run --frozen --extra dev ruff check .

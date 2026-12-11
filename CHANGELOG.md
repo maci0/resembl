@@ -38,7 +38,17 @@ project follows [Semantic Versioning](https://semver.org/).
   `build-constraints.txt` instead of trusting the index. Migration: none
   for consumers; a release now starts from a clean tree (`git stash` or
   commit the packaging inputs first).
-
+- `make check` is green again: the concurrent-fold test's loop closures
+  now pass their shared state as arguments (the loop-variable binding
+  the linter flagged), the schema/help tests drive the Typer app through
+  ty's own runner instead of a mismatched click Command, and stale
+  suppressions (`# noqa: BLE001`, a boxed-exception disable) are gone.
+  Build only.
+- Ruff now also enforces the min/max builtin rules, useless `return`,
+  nested min/max, star-import usage, unnecessary lambda assignment and
+  private-name imports on lazy imports, and `ty` warnings now fail
+  `make types`, the commit hook and CI alike (a deprecated `execute()`
+  warning previously scrolled past a green gate). Build only.
 - Existing PostgreSQL and MySQL databases now receive the foreign keys
   (`snippet.collection`, `snippetversion`/`lsh_bucket` cascades) and the
   `lsh_bucket` shape checks (`band >= 0`, non-empty bucket key) on open,

@@ -316,6 +316,21 @@ select = [
     "PLR5501",
     "PLR1714",
     "PLW1510",
+    # More Pylint-derived rules verified clean on this tree:
+    # min-max-builtin (PLR1730), min-max-union (PLR1733),
+    # useless-return (PLR1711), nested-min-max (PLC2403),
+    # import-star-usage (PLC0414), unnecessary-lambda-assignment
+    # (PLW0108), and import-private-name on lazy/dynamic imports
+    # (PLC0208). The preview rules stay off: PLC1901 flags deliberate
+    # exact `""` comparisons in tests, and PLC2701 flags the test and
+    # fuzzer suites' by-design private-name imports.
+    "PLR1730",
+    "PLR1733",
+    "PLR1711",
+    "PLC2403",
+    "PLC0414",
+    "PLW0108",
+    "PLC0208",
     # Leftover-work markers (FIXME/HACK-style tags beyond TODO) and
     # todo-tag hygiene: the tree carries none, so a new one is visible.
     "FIX",

@@ -876,6 +876,10 @@ class TestConcurrentMinHashFolds(unittest.TestCase):
                                     band: list[bytes],
                                     target: MinHash,
                                     gate: threading.Barrier,
+                                    use_batch: bool,
+                                    ran: list[int],
+                                    ran_lock: threading.Lock,
+                                    failures: list[BaseException],
                                 ) -> None:
                                     try:
                                         gate.wait(timeout=30)
@@ -886,13 +890,22 @@ class TestConcurrentMinHashFolds(unittest.TestCase):
                                                 target.update(item)
                                         with ran_lock:
                                             ran.append(1)
-                                    except BaseException as exc:  # noqa: BLE001
+                                    except BaseException as exc:
                                         with ran_lock:
                                             failures.append(exc)
 
                                 threads = [
                                     threading.Thread(
-                                        target=fold, args=(band, shared, barrier)
+                                        target=fold,
+                                        args=(
+                                            band,
+                                            shared,
+                                            barrier,
+                                            use_batch,
+                                            ran,
+                                            ran_lock,
+                                            failures,
+                                        ),
                                     )
                                     for band in bands
                                 ]

@@ -14,21 +14,17 @@ import tempfile
 import unittest
 from contextvars import Context
 from pathlib import Path
-from typing import cast
 from unittest.mock import patch
 
-from click import Command
-from click.testing import CliRunner
-from typer.main import get_command
+from typer.testing import CliRunner
 
 from resembl import cli, database
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-#: The Click command for the in-process CLI drive below, built once:
-#: ``get_command`` walks the Typer app (~20 ms) and the built command
-#: carries no per-run state.
-_CLI_COMMAND = get_command(cli.app)
+#: The Typer app for the in-process CLI drives below; typer's CliRunner
+#: builds the Click command per drive and carries no per-run state.
+_CLI_COMMAND = cli.app
 
 
 class TestMain(unittest.TestCase):
@@ -299,6 +295,7 @@ class TestParallelImportRejectedFilesKeepOrder(unittest.TestCase):
         from concurrent.futures import FIRST_COMPLETED, Future
         from typing import Self
 
+        from sqlalchemy.orm import Session as _OrmSession
         from sqlmodel import Session as _Session
         from sqlmodel import create_engine as _create_engine
         from sqlmodel import text as _text
@@ -364,7 +361,7 @@ class TestParallelImportRejectedFilesKeepOrder(unittest.TestCase):
             engine = _create_engine(f"sqlite:///{db_path}")
             try:
                 with _Session(engine) as session:
-                    rows = _Session.execute(
+                    rows = _OrmSession.execute(
                         session,
                         _text("SELECT names, code, minhash FROM snippet ORDER BY rowid"),
                     ).all()
@@ -400,7 +397,7 @@ class TestParallelImportRejectedFilesKeepOrder(unittest.TestCase):
             try:
                 result = Context().run(
                     CliRunner().invoke,
-                    cast("Command", _CLI_COMMAND),
+                    _CLI_COMMAND,
                     args,
                     env=env,
                     catch_exceptions=False,
@@ -632,7 +629,7 @@ class TestParallelImportAliasOrderAcrossFlush(unittest.TestCase):
             try:
                 result = Context().run(
                     CliRunner().invoke,
-                    cast("Command", _CLI_COMMAND),
+                    _CLI_COMMAND,
                     args,
                     env=env,
                     catch_exceptions=False,
