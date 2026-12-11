@@ -47,6 +47,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from benchmarks.benchmark import (
     _CLI_ARGV_PREFIX,
+    _require_measurable_elapsed,
     benchmark_mode_line,
     corpus_digest,
     interpreter_mode_args,
@@ -173,10 +174,10 @@ def run_command(command: list[str], extra_env: dict | None = None) -> float:
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
     # Guard here, not only at the import call site: cold/warm/reindex
-    # figures divide/print this too, and ``%.3f`` rounds a sub-0.5ms
-    # elapsed to 0.000s -- the dead figure _timing_seconds refuses.
-    if elapsed <= 0 or not _math.isfinite(elapsed):
-        raise RuntimeError(f"'resembl {' '.join(command)}' timing is not measurable: {elapsed!r}s")
+    # figures print this too, and ``%.3f`` rounds a sub-0.5ms elapsed
+    # to 0.000s -- the dead figure _timing_seconds refuses. The floor
+    # itself lives in benchmark.py so both helpers refuse alike.
+    _require_measurable_elapsed(command, elapsed)
     return elapsed
 
 
@@ -300,8 +301,9 @@ def minhash_bytes_per_snippet(db_path: str) -> float:
     ``minhash`` is NULL stores no blob, so counting it understates the
     average (one 520 B blob beside one NULL read as 260.0) and an
     all-NULL table made ``SUM`` NULL and crashed the division. With no
-    stored blob there is no average, reported as ``0.0`` like an empty
-    table. An absent database file refuses by name instead: a plain
+    stored blob there is no average, so it refuses by name: a ``0.0``
+    printed at ``%.1f`` read as a measured zero-byte footprint. An
+    absent database file refuses by name instead: a plain
     ``sqlite3.connect`` would create a stray empty file at *db_path*
     and then fail on the missing table, so the ``0.0`` above could
     read as a measured empty-table average over a database that was
@@ -317,7 +319,17 @@ def minhash_bytes_per_snippet(db_path: str) -> float:
         ).fetchone()
     finally:
         conn.close()
-    return (total / count) if count else 0.0
+    if not count:
+        # No stored blob: there is no average to report. Printing
+        # ``0.0`` (the fallthrough this replaces) read as a measured
+        # zero-byte footprint over an import that stored no
+        # fingerprints -- beside the ``%.1f`` print it is
+        # indistinguishable from a real sub-0.05 B average, so
+        # refuse by name like the absent-database case above.
+        raise RuntimeError(
+            f"MinHash footprint is not measurable: no stored MinHash blobs in {db_path!r}"
+        )
+    return total / count
 
 
 def _thin_client_avg_ms(run_elapsed: list[float]) -> float:

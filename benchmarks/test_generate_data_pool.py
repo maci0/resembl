@@ -43,6 +43,7 @@ from benchmarks.benchmark_scale import (
     _import_rate_files_per_second,
     _lex_kth_generated_index,
     _thin_client_avg_ms,
+    minhash_bytes_per_snippet,
 )
 from benchmarks.generate_data import (
     REGISTERS_8,
@@ -458,7 +459,14 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             stdout = _json.dumps(good)
             stderr = ""
 
-        with patch.object(bench_mod.subprocess, "run", return_value=_Result()):
+        # A stubbed ``subprocess.run`` returns in microseconds -- below
+        # the print floor the timed helper refuses -- so stub the clock
+        # too: a measurable delta (0.01 s) keeps this test about the
+        # payload passthrough, not the dead-figure floor pinned below.
+        with (
+            patch.object(bench_mod.subprocess, "run", return_value=_Result()),
+            patch.object(bench_mod.time, "monotonic", side_effect=[100.0, 100.01]),
+        ):
             elapsed, payload = run_timed_json_command(["-o", "json", "find"], {})
         self.assertGreater(elapsed, 0)
         self.assertEqual(payload, good)
@@ -471,6 +479,76 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
         with patch.object(bench_mod.subprocess, "run", return_value=_Bad()):
             with self.assertRaises(RuntimeError):
                 run_timed_json_command(["-o", "json", "find"], {})
+
+    def test_timed_helpers_refuse_sub_print_floor_elapsed(self):
+        """A positive elapsed under the print floor is a dead figure.
+
+        ``benchmark.py`` guards only ``elapsed <= 0`` while printing
+        ``%.4f`` and ``benchmark_scale.py`` prints ``%.3f``: a 0.2 ms
+        (or 40 us) elapsed returned by the timed helpers printed
+        ``0.0000``/``0.000s`` -- the dead figure ``_timing_seconds``
+        refuses -- over a run the script claimed to measure. Planted
+        fault: a stubbed clock advancing 0.0002 s. Both helpers (and
+        the scale script's own ``run_command``) must refuse by name;
+        a real subprocess elapsed clears the floor.
+        """
+        import benchmarks.benchmark as bench_mod
+        import benchmarks.benchmark_scale as scale_mod
+
+        class _Ok:
+            returncode = 0
+            stdout = "{}"
+            stderr = ""
+
+        for module, helper in (
+            (bench_mod, bench_mod.run_command),
+            (bench_mod, bench_mod.run_timed_json_command),
+            (scale_mod, scale_mod.run_command),
+        ):
+            for delta in (0.0002, 0.00004):
+                with self.subTest(helper=helper.__qualname__, delta=delta):
+                    with (
+                        patch.object(module.subprocess, "run", return_value=_Ok()),
+                        patch.object(module.time, "monotonic", side_effect=[100.0, 100.0 + delta]),
+                    ):
+                        with self.assertRaisesRegex(RuntimeError, "not measurable"):
+                            helper(["stats"], {})
+
+    def test_minhash_footprint_refuses_no_stored_blob(self):
+        """No stored blob means no average, never a printed ``0.0``.
+
+        An empty table and an all-NULL table both made
+        ``COUNT(minhash)`` zero, and the helper returned ``0.0`` --
+        printed at ``%.1f`` as a measured zero-byte footprint over
+        an import that stored no fingerprints. A table with blobs
+        still averages over blob rows only (a NULL beside one 520 B
+        blob reads 520.0, not 260.0).
+        """
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as work:
+            empty = os.path.join(work, "empty.db")
+            conn = sqlite3.connect(empty)
+            conn.execute("CREATE TABLE snippet (minhash BLOB)")
+            conn.commit()
+            conn.close()
+            with self.assertRaisesRegex(RuntimeError, "no stored MinHash"):
+                minhash_bytes_per_snippet(empty)
+            nulls = os.path.join(work, "nulls.db")
+            conn = sqlite3.connect(nulls)
+            conn.execute("CREATE TABLE snippet (minhash BLOB)")
+            conn.executemany("INSERT INTO snippet VALUES (NULL)", [()] * 3)
+            conn.commit()
+            conn.close()
+            with self.assertRaisesRegex(RuntimeError, "no stored MinHash"):
+                minhash_bytes_per_snippet(nulls)
+            mixed = os.path.join(work, "mixed.db")
+            conn = sqlite3.connect(mixed)
+            conn.execute("CREATE TABLE snippet (minhash BLOB)")
+            conn.executemany("INSERT INTO snippet VALUES (?)", [(b"x" * 520,), (None,)])
+            conn.commit()
+            conn.close()
+            self.assertEqual(minhash_bytes_per_snippet(mixed), 520.0)
 
 
 def _counted_generate_one(one_arg, submitted, errors, lock) -> None:

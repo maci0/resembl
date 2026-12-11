@@ -243,12 +243,10 @@ def run_command(command, extra_env=None):
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
     elapsed = end_time - start_time
-    # A subprocess that ran cannot take no time: elapsed <= 0 or
-    # non-finite is a clock that cannot measure the run, mirroring
-    # benchmark_scale's import guard. Printing it (``%.4f`` rounds a
-    # sub-0.05ms run to 0.0000) would pass a dead path as a figure.
-    if elapsed <= 0 or not math.isfinite(elapsed):
-        raise RuntimeError(f"'resembl {' '.join(command)}' timing is not measurable: {elapsed!r}s")
+    # A subprocess that ran cannot take no time, and an elapsed below
+    # the print floor (``%.4f`` there, ``%.3f`` in benchmark_scale)
+    # prints as a dead 0.0000/0.000 figure: refuse both by name.
+    _require_measurable_elapsed(command, elapsed)
     return elapsed
 
 
@@ -325,8 +323,7 @@ def run_timed_json_command(command, extra_env=None):
             f"'resembl {' '.join(command)}' exited with {result.returncode}\n"
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
-    if elapsed <= 0 or not math.isfinite(elapsed):
-        raise RuntimeError(f"'resembl {' '.join(command)}' timing is not measurable: {elapsed!r}s")
+    _require_measurable_elapsed(command, elapsed)
     try:
         payload = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
@@ -354,6 +351,31 @@ def _is_exact_count(value, expected: int) -> bool:
 #: is a frame-constant invariant, so recomputing it per match row in
 #: :func:`require_find_work` only re-paid the call.
 _PERFECT_SCORE_TOLERANCE = 4 * math.ulp(100.0)
+
+#: Smallest subprocess elapsed either script prints without rounding
+#: to a dead zero: ``benchmark.py`` prints ``%.4f`` seconds (floor
+#: 0.00005 s) and ``benchmark_scale.py`` prints ``%.3f`` seconds
+#: (floor 0.0005 s). A timed helper returning less than the coarser
+#: floor would print ``0.000``/``0.000s`` over a run it claims to
+#: have measured -- the dead-figure shape ``tests/test_benchmark.py``
+#: already parses for -- so every timed helper refuses below it,
+#: not only at ``<= 0``. No real ``resembl`` subprocess (interpreter
+#: start alone) comes near it.
+_MIN_MEASURABLE_ELAPSED_S = 0.0005
+
+
+def _require_measurable_elapsed(command, elapsed) -> None:
+    """Refuse an elapsed a printed figure would round to zero.
+
+    Zero, negative and non-finite values are a dead clock; a positive
+    value below ``_MIN_MEASURABLE_ELAPSED_S`` is the same clock at
+    the print boundary: ``%.4f``/``%.3f`` render it ``0.0000``/
+    ``0.000s``, a figure a reader (and ``_timing_seconds``) must
+    refuse as no measured work. Refusing at the helper, before any
+    caller prints, keeps the dead figure from ever reaching output.
+    """
+    if elapsed <= 0 or not math.isfinite(elapsed) or elapsed < _MIN_MEASURABLE_ELAPSED_S:
+        raise RuntimeError(f"'resembl {' '.join(command)}' timing is not measurable: {elapsed!r}s")
 
 
 def _is_perfect_score(value) -> bool:
