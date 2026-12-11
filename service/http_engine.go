@@ -150,15 +150,25 @@ func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage
 		return nil, err
 	}
 	defer resp.Body.Close()
-	// Drain to EOF on every path (bounded): an unread body keeps the
-	// transport from reusing the connection, and the success path below
-	// already caps its read — without this, every engine reply leaks a
-	// pooled connection until the idle timeout. This single drain is
-	// the only one: the oversized-success branch below used to read a
-	// second bounded chunk explicitly and then this deferred drain
-	// read another, discarding up to 2 MiB of an already-rejected
-	// body per oversized reply for the same reuse verdict.
+	// Drain to EOF on paths that leave bytes unread (bounded): an
+	// unread body keeps the transport from reusing the connection,
+	// and the success path below already caps its read — without
+	// this, every engine reply leaks a pooled connection until the
+	// idle timeout. This single drain is the only one: the
+	// oversized-success branch below used to read a second bounded
+	// chunk explicitly and then this deferred drain read another,
+	// discarding up to 2 MiB of an already-rejected body per
+	// oversized reply for the same reuse verdict. Paths whose
+	// capped ReadAll returned err == nil with len below the cap
+	// reached EOF inside that read (atEOF), so the deferred drain
+	// would be a pooled Get + CopyBuffer that reads 0 bytes;
+	// skipping it there is byte-exact (nothing remains to discard).
+	// Capped/failed reads leave atEOF false and still drain.
+	atEOF := false
 	defer func() {
+		if atEOF {
+			return
+		}
 		bufp := engineDrainBufPool.Get().(*[]byte)
 		_, _ = io.CopyBuffer(io.Discard, io.LimitReader(resp.Body, 1<<20), *bufp)
 		engineDrainBufPool.Put(bufp)
@@ -172,6 +182,9 @@ func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage
 		if err != nil {
 			return nil, err
 		}
+		// Under the cap the LimitReader hit EOF, not its limit:
+		// nothing remains for the deferred drain.
+		atEOF = len(data) <= 1<<20
 		if len(data) > 1<<20 {
 			return nil, errors.New("invalid engine response")
 		}
@@ -196,6 +209,10 @@ func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage
 	// discards the remainder so the connection can be reused (exactly
 	// one bounded discard, not two).
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxEngineResponseBytes+1))
+	// Under the success cap ReadAll reached EOF (len <= cap with
+	// err == nil implies EOF; len == cap+1 means the cap stopped it,
+	// and err != nil means it stopped early — both still drain).
+	atEOF = err == nil && len(data) <= maxEngineResponseBytes
 	if err == nil && len(data) > maxEngineResponseBytes {
 		err = errors.New("invalid engine response")
 	}
