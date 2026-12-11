@@ -164,6 +164,29 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("tests/test_bench.py", result.stdout)
         self.assertIn("--benchmark-enable", result.stdout)
 
+    def test_bench_refuses_benchmark_disable(self) -> None:
+        """PYTEST_ARGS --benchmark-disable refuses instead of timing nothing.
+
+        pytest-benchmark takes the last enable/disable flag, and this
+        target appends PYTEST_ARGS after its own --benchmark-enable,
+        so `--benchmark-disable` there flipped the run back to the
+        untimed correctness pass while it still reported green under
+        the bench name.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        result = subprocess.run(
+            [make, "bench", "PYTEST_ARGS=--benchmark-disable"],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("carries --benchmark-disable", result.stdout + result.stderr)
+        self.assertIn("test-one", result.stdout + result.stderr)
+
     @unittest.skipIf(os.name == "nt", "the fake uv is a POSIX shell script")
     def test_make_test_names_database_skip(self) -> None:
         """`make test` names the PG/MySQL skip `make check` names.
@@ -1219,6 +1242,39 @@ class MakefileShellTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("GOFLAGS=", result.stdout + result.stderr)
+
+    def test_service_test_one_refuses_second_run_or_count(self) -> None:
+        """A second -run/-count in GO_TEST_ARGS refuses; go test takes the last.
+
+        ``-run=<other>`` ran a different test than TEST names while
+        passing under TEST's name, and ``-count=0`` served the cached
+        result the recipe's pinned ``-count=1`` exists to bypass.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        for args in (
+            "-run=TestBoundaryAndLocalAdapter",
+            "-run TestBoundaryAndLocalAdapter",
+            "-count=0",
+            "-count 3",
+            "-test.run=TestBoundaryAndLocalAdapter",
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [
+                        make,
+                        "service-test-one",
+                        "TEST=TestServeHealthz",
+                        f"GO_TEST_ARGS={args}",
+                    ],
+                    cwd=_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("second -run/-count", result.stdout + result.stderr)
 
     @unittest.skipIf(os.name == "nt", "the fake go is a POSIX shell script")
     def test_service_test_one_refuses_named_skip(self) -> None:

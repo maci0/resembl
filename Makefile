@@ -315,9 +315,21 @@ test-one:  ## Run one test file or one test (make test-one TEST=tests/test_cli.p
 # The microbenchmarks in tests/test_bench.py run disabled by default
 # (pyproject.toml addopts --benchmark-disable), so a plain `make test`
 # never measures them.  This target enables them explicitly; it is not
-# part of `check` so the default gate stays fast.
+# part of `check` so the default gate stays fast.  pytest-benchmark
+# takes the last --benchmark-enable/--benchmark-disable, so a
+# --benchmark-disable in PYTEST_ARGS (appended after this target's
+# --benchmark-enable) would flip the run back to untimed while it
+# still passes green under the bench name -- the same vacuous-pass
+# shape test-one refuses for a benchmark named without --benchmark-enable.
+# Refuse it here instead: this target exists to time, and a disabled
+# run through it is not a measurement however it is spelled.
 bench:  ## Run the microbenchmarks in tests/test_bench.py
 	@$(UV_CHECK)
+	@case " $(PYTEST_ARGS) " in \
+	*" --benchmark-disable "*) \
+		echo "make bench: PYTEST_ARGS='$(PYTEST_ARGS)' carries --benchmark-disable, which overrides this target's --benchmark-enable (last flag wins) and times nothing."; \
+		echo "Drop it to time the benchmarks, or use 'make test-one TEST=tests/test_bench.py' for the untimed correctness run."; exit 1 ;; \
+	esac
 	$(UV_RUN) pytest -q tests/test_bench.py --benchmark-enable $(PYTEST_ARGS)
 
 # The standalone timing scripts in benchmarks/ (README "Benchmarking"):
@@ -549,6 +561,14 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 # nothing). The bench log line names the mode, but a gate or record reading
 # only the ns/op figure cannot tell; `service-bench` refuses every mode
 # buildinfo would not call shipped before any figure is printed.
+#
+# A second -run/-count in GO_TEST_ARGS is refused for the twin reason:
+# `go test` takes the last -run/-count, so `-run=<other>` ran a
+# different test than TEST names (and passed under TEST's name), and
+# `-count=0` served the cached result this step's -count=1 exists to
+# bypass -- both exit 0 having run different work than the header
+# names. TEST/PKG already select the test; there is nothing a second
+# -run/-count in GO_TEST_ARGS can legitimately select here.
 TEST ?=
 PKG ?= ./
 GO_TEST_ARGS ?=
@@ -567,6 +587,11 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 	*" -bench "*|*" -bench="*|*" --bench"*|*" -test.bench"*|*" -benchtime"*|*" --benchtime"*|*" -test.benchtime"*|*" -benchmem"*|*" --benchmem"*|*" -test.benchmem"*|*" -cpuprofile"*|*" --cpuprofile"*|*" -test.cpuprofile"*|*" -memprofile"*|*" --memprofile"*|*" -test.memprofile"*|*" -blockprofile"*|*" -test.blockprofile"*|*" -mutexprofile"*|*" -test.mutexprofile"*|*" -trace "*|*" -trace="*|*" -test.trace="*|*" --trace"*|*" --blockprofile"*|*" --mutexprofile"*) \
 		echo "make service-test-one: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries a timing flag; this step times nothing by design."; \
 		echo "Use 'make service-bench BENCH=<name>' (shipped mode only) for a figure."; exit 1 ;; \
+	esac
+	@case " $(GO_TEST_ARGS) " in \
+	*" -run "*|*" -run="*|*" --run"*|*" -test.run"*|*" -count "*|*" -count="*|*" --count"*|*" -test.count"*) \
+		echo "make service-test-one: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries a second -run/-count; go test takes the last, so it would run different work than TEST names (or serve the cache this step's -count=1 bypasses)."; \
+		echo "Select the test with TEST=/PKG= instead; drop the flag."; exit 1 ;; \
 	esac
 	@case " $${GOFLAGS:-} " in \
 	*" -bench"*|*" -benchtime"*|*" -benchmem"*|*" -cpuprofile"*|*" -memprofile"*|*" -trace"*|*" -blockprofile"*|*" -mutexprofile"*) \

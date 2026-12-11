@@ -69,7 +69,13 @@ project follows [Semantic Versioning](https://semver.org/).
   them, so `-test.bench=` timed a benchmark through the edit-loop step
   and overrode `BENCH` in the bench step) and a `-buildmode`, and the
   bench step runs verbose and refuses any figure whose bench log does
-  not name the shipped mode.
+  not name the shipped mode. `make bench` likewise refuses a
+  `--benchmark-disable` in `PYTEST_ARGS` (the last enable/disable flag
+  wins, so it flipped the timed run back to an untimed pass under the
+  bench name), and `make service-test-one` refuses a second
+  `-run`/`-count` in `GO_TEST_ARGS` (`go test` takes the last, so
+  `-run=<other>` ran a different test under TEST's name and
+  `-count=0` served the cache its `-count=1` exists to bypass).
 
 ### Fixed
 
