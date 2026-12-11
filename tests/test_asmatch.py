@@ -334,6 +334,58 @@ class TestResembl(_SharedEngineDBTest):
                 struct.pack(">d", want), struct.pack(">d", float(Fraction(count, perm)))
             )
 
+    def test_minhash_jaccard_batch_bits_at_uint32_lane_extremes(self):
+        """Batch lanes equal scalar bits at 0 / 0xffffffff lane extremes.
+
+        Random and small-domain lanes above never pin the uint32
+        endpoints: a signed read of ``>u4`` (or a lane masked to
+        signed width) maps ``0xffffffff`` to -1, so blobs differing
+        only there would score as equal -- and blob 1 below differs
+        from the query on exactly those extremes, giving an exact
+        0.0 if read unsigned and a wrong interior count if signed.
+        Blob 2 ties only on extremes (interior count), blob 3 ties
+        nowhere. Oracle: scalar ``minhash_jaccard`` plus exact
+        integer/Fraction counts, compared as float64 bits per lane,
+        over a short final chunk (4 blobs at ``chunk_size=3``).
+        """
+        from fractions import Fraction
+
+        perm = 97
+        max_lane = 2**32 - 1
+        query_lanes = [0] * 48 + [max_lane] * 49
+        query = _packed(query_lanes)
+        blobs_lanes = [
+            list(query_lanes),  # identical at extremes: 1.0
+            [max_lane] * 48 + [0] * 49,  # every lane differs: 0.0 unsigned
+            [0] * 48 + [0] * 49,  # ties only the 48 zero lanes: 48/97
+            [1] * 48 + [max_lane - 1] * 49,  # off-by-one extremes: 0.0
+        ]
+        blobs = [_packed(lanes) for lanes in blobs_lanes]
+        expected = [minhash_jaccard(query, blob) for blob in blobs]
+        self.assertEqual(expected, [1.0, 0.0, 48 / 97, 0.0])
+        batch = minhash_jaccard_batch(query, blobs, chunk_size=3)
+        self.assertEqual(len(batch), len(expected))
+        fmt = f">{perm}I"
+        for index, (got, want) in enumerate(zip(batch, expected, strict=True)):
+            self.assertEqual(
+                struct.pack(">d", got),
+                struct.pack(">d", want),
+                f"lane {index}: batch {got!r} != scalar {want!r}",
+            )
+            count = sum(
+                a == b
+                for a, b in zip(
+                    query_lanes,
+                    struct.unpack(fmt, blobs[index][8 : 8 + 4 * perm]),
+                    strict=True,
+                )
+            )
+            self.assertEqual(
+                struct.pack(">d", want), struct.pack(">d", float(Fraction(count, perm)))
+            )
+            if count == 0:
+                self.assertEqual(struct.pack(">d", want), struct.pack(">d", 0.0))
+
     def test_minhash_jaccard_batch_refuses_malformed_in_later_chunk(self):
         """A malformed lane in chunk 2 refuses verbatim; no scored prefix ships.
 
