@@ -906,9 +906,19 @@ def _reverify_corpus_pinned() -> None:
 # second mid-window (its reads answer from the committed corpus, or
 # from a deleted scratch directory, instead of its own), and the last
 # restore permanently loses the true corpus directory.  Holding this
-# lock for each such test's whole body -- a lock the helpers and the
-# parity tests never take -- keeps every swap window exclusive while
-# the helpers inside it stay lock-correct as before.  ``threading.Lock``
+# lock for each such test's whole body keeps every swap window exclusive
+# while the helpers inside it stay lock-correct as before.  The parity
+# tests take it too: ``_CORPUS_LOCK`` alone only keeps each helper's
+# snapshot internally consistent, so an unguarded parity test starting
+# inside a swap window reads the scratch directory (or the scratch pin
+# pair) as its corpus and fails -- or, straddling the restore, passes
+# the pin at its start and then fails the cleanup re-hash over bytes
+# it never chose -- instead of waiting for the swap to finish.  The
+# pools those tests drive never call back into these helpers, so the
+# lock order here is always ``_SWAP_LOCK`` outside ``_CORPUS_LOCK``
+# (and ``_CHUNK_LOCK`` only after it), never inverted.  Cleanups
+# registered with ``addCleanup`` run before ``tearDown`` releases it,
+# so the pin re-hash stays inside the window too.  ``threading.Lock``
 # is not reentrant, so no such test may call another such test (or
 # itself) while holding it; each acquires it once, via ``setUp`` /
 # ``tearDown``.
@@ -1402,8 +1412,14 @@ class TestCorpusHelpersUnderConcurrency(_SwapSerializedTestCase):
                     _TEST_DATA = saved_data
 
 
-class TestVectorLaneParityOnCorpus(unittest.TestCase):
-    """Batch/object lanes equal scalar bits on real corpus fingerprints."""
+class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
+    """Batch/object lanes equal scalar bits on real corpus fingerprints.
+
+    Serialized under ``_SWAP_LOCK`` like the swap tests: these tests
+    read the pinned corpus through the same helpers, so running one
+    inside a swap test's window would grade the scratch directory
+    (or fail its pin/cleanup over it) rather than the corpus.
+    """
 
     def test_batch_jaccard_matches_scalar_bits_across_chunks(self):
         """Vectorized batch count/divide equals scalar per blob, bit for bit.
