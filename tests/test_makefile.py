@@ -25,6 +25,12 @@ _BENCH_SERVE_FIND_RE = re.compile(
 _PASSED_SUMMARY_RE = re.compile(r"^6 passed in [0-9.]+s$")
 _DIST_PATHSPEC_RE = re.compile(r"(?m)^DIST_PATHSPEC := (.+)$")
 _DIST_ARCHIVE_RE = re.compile(r"git \$\(GIT_DIR_ARG\) archive HEAD -- \$\(DIST_PATHSPEC\)")
+# Compiled once: the ISA-pin test searched every dry-run line with a
+# string pattern, re-parsing it per line.
+_GO_INVOCATION_RE = re.compile(r"\bgo (?:vet|test|build)\b")
+# Compiled once, like the patterns above: assertRegex re-parses a
+# string pattern on every call, and the help test asserts per line.
+_BACKUP_DRILL_GAP_RE = re.compile(r"backup-restore-drill\s+Prove")
 
 
 @cache
@@ -1760,6 +1766,7 @@ class MakefileShellTests(unittest.TestCase):
         # already names the shipped level passes the presence check
         # without pinning anything.
         env = {**os.environ, "GOAMD64": "v3", "GOEXPERIMENT": "simd"}
+        service_check_stdout: str | None = None
         for args in (
             ["service-check"],
             ["service-test-one", "TEST=TestBoundaryAndLocalAdapter"],
@@ -1777,24 +1784,20 @@ class MakefileShellTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(pin, result.stdout)
                 self.assertNotIn("GOAMD64=v3", result.stdout)
+                if args == ["service-check"]:
+                    service_check_stdout = result.stdout
         # service-check's five invocations each carry the pin (see the
         # docstring): comment lines naming a go command are not
         # invocations, and the dry-run text must not name the wider
-        # ambient level on any of them.
-        check = subprocess.run(
-            [make, "-n", "service-check"],
-            cwd=_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=env,
-        )
-        self.assertEqual(check.returncode, 0, check.stderr)
+        # ambient level on any of them. The loop above already ran
+        # this exact dry run under this env; reuse its stdout instead
+        # of paying a second identical `make -n service-check`.
+        assert service_check_stdout is not None
         invocations = [
             line.strip()
-            for line in check.stdout.splitlines()
+            for line in service_check_stdout.splitlines()
             if not line.strip().startswith("#")
-            and re.search(r"\bgo (?:vet|test|build)\b", line)
+            and _GO_INVOCATION_RE.search(line)
             and ("GOFLAGS=" in line or "CGO_ENABLED=" in line or "GOOS=" in line)
         ]
         self.assertEqual(
@@ -2133,10 +2136,10 @@ class MakefileShellTests(unittest.TestCase):
 
     def test_benchmarks_target_runs_timing_script(self) -> None:
         """benchmarks wraps benchmarks/benchmark.py; bench stays the pytest one."""
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         result = subprocess.run(
             [make, "-n", "benchmarks"],
             cwd=root,
@@ -2265,7 +2268,7 @@ class MakefileShellTests(unittest.TestCase):
                     if "backup-restore-drill" in line:
                         self.assertIn("Prove the full restore path", line)
                         # a gap separates the longest name from its text
-                        self.assertRegex(line, r"backup-restore-drill\s+Prove")
+                        self.assertRegex(line, _BACKUP_DRILL_GAP_RE)
         # the default (colour) path still names every target the docs list
         result = subprocess.run(
             [make, "help"], cwd=root, capture_output=True, text=True, check=False, timeout=60
@@ -2360,10 +2363,10 @@ class MakefileShellTests(unittest.TestCase):
         exits 0 having fuzzed nothing, as the hygiene target already
         refuses a vacuous pass.
         """
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         result = subprocess.run(
             [make, "fuzz", "FUZZERS="],
             cwd=root,
@@ -2389,10 +2392,10 @@ class MakefileShellTests(unittest.TestCase):
         gitignored) is one as well: neither may fail a clean clone, and
         neither is a text file the whitespace scan can read.
         """
-        make = shutil.which("make")
+        make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = Path(__file__).resolve().parent.parent
+        root = _ROOT
         dry = subprocess.run(
             [make, "-n", "hygiene"],
             cwd=root,
