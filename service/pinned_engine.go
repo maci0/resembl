@@ -270,8 +270,8 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 			}(i)
 		}
 		wg.Wait()
-		for _, err := range errs {
-			if err != nil {
+		for slot := 0; slot < end-start; slot++ {
+			if err := errs[slot]; err != nil {
 				return nil, err
 			}
 		}
