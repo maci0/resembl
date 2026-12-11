@@ -451,6 +451,7 @@ class TestLSHMetaChecks(unittest.TestCase):
                                 "SELECT sql FROM sqlite_master WHERE type='table' "
                                 "AND name='lsh_meta'"
                             ).scalar()
+                        assert ddl is not None  # narrow for the type checker
                         self.assertIn("ck_lsh_meta_num_perm_min2", ddl)
                         self.assertNotIn("num_perm >= 1", ddl)
                     else:

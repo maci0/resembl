@@ -59,7 +59,10 @@ project follows [Semantic Versioning](https://semver.org/).
   `.venv-fuzz` sync). `make hygiene` without git on PATH likewise names
   git instead of quoting `git: not found` three times, and
   `make dist-verify` without uv names itself instead of the delegated
-  `make dist`. The `make check` help and CONTRIBUTING's checklist now
+  `make dist`. The `make types` gate is green again: the `lsh_meta`
+  DDL probe in `tests/test_database.py` now narrows its nullable
+  `scalar()` result before asserting on it. The `make check` help and
+  CONTRIBUTING's checklist now
   scope the claim to the Python pipeline, with the Go and artifact
   gates named as the separate targets they are.
 - The static-analysis gate is stricter where the tree was already
