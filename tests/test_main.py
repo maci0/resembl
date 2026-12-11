@@ -350,8 +350,22 @@ class TestParallelImportRejectedFilesKeepOrder(unittest.TestCase):
         ) -> tuple[set[Future], set[Future]]:
             self.assertEqual(return_when, FIRST_COMPLETED)
             self.assertEqual(len(pools), 1)
-            waiting = [entry for entry in pools[0].pending if entry[0] in futures]
-            future, fn, arg = [entry for entry in waiting if not entry[0].done()][-1]
+            # Walking ``pending`` backwards mirrors the alias-order pool
+            # below: ``pending`` never shrinks, and the newest entry is
+            # always in ``futures`` (production submits before it waits),
+            # so stopping after ``len(futures)`` matches bounds the scan
+            # to the in-flight window instead of every submission so far.
+            wanted = set(futures)
+            waiting: list[tuple] = []
+            seen: set[Future] = set()
+            for entry in reversed(pools[0].pending):
+                if entry[0] in wanted and entry[0] not in seen:
+                    waiting.append(entry)
+                    seen.add(entry[0])
+                    if len(waiting) >= len(futures):
+                        break
+            waiting.reverse()
+            future, fn, arg = next(entry for entry in reversed(waiting) if not entry[0].done())
             future.set_result(fn(arg))
             finished.append(os.path.basename(arg[0]))
             done = {entry[0] for entry in waiting if entry[0].done()}

@@ -560,14 +560,22 @@ class TestDBCoreFunctions(_IsolatedDBTest):
 
         snippet_add(self.session, "test", "MOV EAX, 1")
         lsh_index_build(self.session, 0.5, 128)
-        self.assertTrue(self.session.exec(select(LSHBucket)).all(), "index must exist first")
-        self.assertTrue(self.session.exec(select(LSHMeta)).all(), "metastamp must exist first")
+        # ``limit(1)``: these verdicts need one row, not the whole table
+        # materialized (bucket rows carry the band blob per row).
+        self.assertTrue(
+            self.session.exec(select(LSHBucket).limit(1)).first(), "index must exist first"
+        )
+        self.assertTrue(
+            self.session.exec(select(LSHMeta).limit(1)).first(), "metastamp must exist first"
+        )
         result = db_clean(self.session)
         self.assertTrue(result["vacuum_success"])
-        self.assertEqual(self.session.exec(select(LSHBucket)).all(), [])
-        self.assertEqual(self.session.exec(select(LSHMeta)).all(), [])
-        # Clean drops the index, not the corpus.
-        self.assertEqual(len(self.session.exec(select(Snippet)).all()), 1)
+        self.assertIsNone(self.session.exec(select(LSHBucket).limit(1)).first())
+        self.assertIsNone(self.session.exec(select(LSHMeta).limit(1)).first())
+        # Clean drops the index, not the corpus. ``limit(2)`` keeps the
+        # verdict exact (0 or 2 rows both fail) without materializing
+        # the corpus, checksum column only.
+        self.assertEqual(len(self.session.exec(select(Snippet.checksum).limit(2)).all()), 1)
 
     def test_db_clean_waits_for_a_running_index_rebuild(self):
         """A clean must not interleave with a rebuild of the same index.

@@ -119,14 +119,9 @@ func hintTargets(start, k uint64) (advance, release uint64, ok bool) {
 	return advance, start + k, true
 }
 
-// syncDir flushes directory entries; Windows directory sync remains best effort.
-func syncDir(dir string) error {
-	return syncDirFile(nil, dir)
-}
-
-// syncDirFile is syncDir against a directory held open at construction:
+// syncDirFile flushes directory entries against a directory held open at construction:
 // one Sync, no open/close per call. A nil file (construction-time open
-// failed) falls back to syncDir's open-per-call path so the failure
+// failed) falls back to an open-per-call path so the failure
 // still surfaces here. Windows remains best effort either way.
 func syncDirFile(file *os.File, dir string) error {
 	if file != nil {
