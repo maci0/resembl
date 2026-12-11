@@ -2725,11 +2725,15 @@ class TestScoreEndpoints(_ServeTestCase):
     """``POST /score`` and ``POST /band-keys`` fingerprint caller-supplied text."""
 
     def _stored(self, index: int):
-        """The fixture snippet ``f<index>``."""
+        """The fixture snippet ``f<index>``, fetched by its primary name."""
         from resembl.models import Snippet
 
-        code = f"push ebx\nmov eax, {index}\npop ebx\nret"
-        return next(s for s in Snippet.get_all(self._session) if s.code == code)
+        # A name lookup rides the indexed alias scan and fetches one
+        # row; scanning every fixture row's code to find ``f<index>``
+        # pulled the whole corpus in memory per call.
+        stored = Snippet.get_by_name(self._session, f"f{index}")
+        assert stored is not None
+        return stored
 
     def test_score_matches_compare_of_the_same_listings(self):
         from resembl.core import snippet_compare

@@ -52,12 +52,23 @@ def _state(session: Session) -> dict:
     ``minhash_unpack`` would reject, and the checksums, names, tags and
     collections are what a duplicate run must not disturb.
     """
+    # Column projection in checksum/name order: the state this pins
+    # never reads ``code`` or ``minhash``, so pulling full entities
+    # (blobs included) and sorting them in Python was over-fetch on
+    # every assertion.  The primary key is unique, so its SQL order
+    # is the deterministic order the tuple sort produced.
     return {
-        "snippets": sorted(
-            (s.checksum, s.names, s.tags, s.collection) for s in session.exec(select(Snippet)).all()
+        "snippets": list(
+            session.exec(
+                select(Snippet.checksum, Snippet.names, Snippet.tags, Snippet.collection).order_by(
+                    Snippet.checksum
+                )
+            ).all()
         ),
-        "collections": sorted(
-            (c.name, c.description) for c in session.exec(select(Collection)).all()
+        "collections": list(
+            session.exec(
+                select(Collection.name, Collection.description).order_by(Collection.name)
+            ).all()
         ),
     }
 
@@ -235,9 +246,11 @@ class TestCleanAndBackupWrites(BaseDBTest):
         with tempfile.TemporaryDirectory() as out:
             path = os.path.join(out, "out.yara")
             snippet_export_yara(self.session, path)
-            first = open(path, encoding="utf-8").read()
+            with open(path, encoding="utf-8") as f:
+                first = f.read()
             snippet_export_yara(self.session, path)
-            second = open(path, encoding="utf-8").read()
+            with open(path, encoding="utf-8") as f:
+                second = f.read()
         self.assertEqual(second, first)
 
 
@@ -270,8 +283,12 @@ class TestReindexWrites(BaseDBTest):
         # run one and the state after run two are the same wrong blobs.
         # Run one must repair them; only then does run-two-equals-run-one
         # prove the rebuild reproduces itself.
-        for snippet in self.session.exec(select(Snippet)).all():
-            snippet.minhash = b"\x00" * 10
+        # One bulk UPDATE corrupts every row; a per-row ORM loop
+        # fetched every entity (code column included) and issued one
+        # UPDATE per row.
+        from sqlalchemy import update as _sa_update
+
+        self.session.exec(_sa_update(Snippet).values(minhash=b"\x00" * 10))
         self.session.commit()
         first_result = db_reindex(self.session, jobs=1)
         self.assertNotIn("error", first_result)
@@ -597,11 +614,12 @@ class TestExportWrites(BaseDBTest):
     @staticmethod
     def _read_export(out: str) -> dict[str, str]:
         """Read the exported ``.asm`` files (the manifest is metadata)."""
-        return {
-            name: open(os.path.join(out, name), encoding="utf-8").read()
-            for name in sorted(os.listdir(out))
-            if name.endswith(".asm")
-        }
+        names = sorted(name for name in os.listdir(out) if name.endswith(".asm"))
+        exported = {}
+        for name in names:
+            with open(os.path.join(out, name), encoding="utf-8") as f:
+                exported[name] = f.read()
+        return exported
 
     def test_export_twice_is_stable(self):
         snippet_add(self.session, "proc", "MOV EAX, 1")

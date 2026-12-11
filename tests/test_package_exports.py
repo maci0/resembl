@@ -7,7 +7,6 @@ when ``resembl-find``'s hand-copied find defaults drift from
 ``ResemblConfig``.
 """
 
-import dataclasses
 import unittest
 from pathlib import Path
 
@@ -93,11 +92,14 @@ class TestFindClientDefaults(unittest.TestCase):
         default, and a stale one silently changes which matches a query
         returns.
         """
-        config_defaults = {
-            field.name: getattr(ResemblConfig(), field.name)
-            for field in dataclasses.fields(ResemblConfig)
-        }
-        self.assertEqual(_CFG_DEFAULTS, {k: config_defaults[k] for k in _CFG_DEFAULTS})
+        # One instance serves every field; constructing a fresh
+        # ResemblConfig per field re-ran its whole defaults path
+        # (env/config resolution) once per compared key.
+        config = ResemblConfig()
+        self.assertEqual(
+            _CFG_DEFAULTS,
+            {key: getattr(config, key) for key in _CFG_DEFAULTS},
+        )
 
     def test_bounds_mirror_config_value_bounds(self):
         """``find_client._within_bounds`` enforces the same ranges as the config.

@@ -5,9 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,6 +18,18 @@ import (
 const (
 	maxBody     = 8 << 20
 	maxResponse = 4 << 20
+)
+
+// Pre-marshalled error envelopes: the three messages are fixed, so
+// re-marshalling (and re-base64-encoding) them on every rejected
+// request is pure repeat work on the per-invocation path.
+var (
+	errBadRequestBody      = []byte(`{"error":"bad request"}`)
+	errRequestTooLarge     = []byte(`{"error":"request too large"}`)
+	errResponseTooLarge    = []byte(`{"error":"response too large"}`)
+	errBadRequestB64       = base64.StdEncoding.EncodeToString(errBadRequestBody)
+	errRequestTooLargeB64  = base64.StdEncoding.EncodeToString(errRequestTooLarge)
+	errResponseTooLargeB64 = base64.StdEncoding.EncodeToString(errResponseTooLarge)
 )
 
 type response struct {
@@ -53,14 +65,13 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// an API Gateway caller parses one shape on every path instead
 		// of an empty body here. A HEAD answer carries the headers but
 		// no body, as HEAD requires (and as the Python server sends it).
-		msg := "bad request"
+		body, encoded := errBadRequestBody, errBadRequestB64
 		switch code {
 		case http.StatusRequestEntityTooLarge:
-			msg = "request too large"
+			body, encoded = errRequestTooLarge, errRequestTooLargeB64
 		case http.StatusBadGateway:
-			msg = "response too large"
+			body, encoded = errResponseTooLarge, errResponseTooLargeB64
 		}
-		body, _ := json.Marshal(map[string]string{"error": msg})
 		if isHead {
 			return events.APIGatewayV2HTTPResponse{
 				StatusCode:      code,
@@ -72,7 +83,7 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		return events.APIGatewayV2HTTPResponse{
 			StatusCode:      code,
 			Headers:         map[string]string{"Content-Type": "application/json"},
-			Body:            base64.StdEncoding.EncodeToString(body),
+			Body:            encoded,
 			IsBase64Encoded: true,
 		}, nil
 	}
@@ -92,21 +103,28 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	}
 	// Decode once into a DecodedLen-sized buffer instead of
 	// DecodeString's own allocation plus the []byte copy below.
-	var body []byte
+	// The plain-text branch wraps the event string directly:
+	// strings.NewReader needs no copy, and the length is already
+	// bounded above by the EncodedLen guard (a plain body is at
+	// most maxBody bytes when its length passes it).
+	var bodyReader io.Reader
 	if event.IsBase64Encoded {
 		decoded := make([]byte, base64.StdEncoding.DecodedLen(len(event.Body)))
 		n, err := base64.StdEncoding.Decode(decoded, []byte(event.Body))
 		if err != nil {
 			return bad(http.StatusBadRequest)
 		}
-		body = decoded[:n]
+		if n > maxBody {
+			return bad(http.StatusRequestEntityTooLarge)
+		}
+		bodyReader = bytes.NewReader(decoded[:n])
 	} else {
-		body = []byte(event.Body)
+		if len(event.Body) > maxBody {
+			return bad(http.StatusRequestEntityTooLarge)
+		}
+		bodyReader = strings.NewReader(event.Body)
 	}
-	if len(body) > maxBody {
-		return bad(http.StatusRequestEntityTooLarge)
-	}
-	req, err := http.NewRequestWithContext(ctx, event.RequestContext.HTTP.Method, "http://lambda.invalid"+target, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, event.RequestContext.HTTP.Method, "http://lambda.invalid"+target, bodyReader)
 	if err != nil {
 		return bad(http.StatusBadRequest)
 	}
@@ -136,23 +154,34 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	out := events.APIGatewayV2HTTPResponse{StatusCode: w.status, Headers: map[string]string{}, Body: base64.StdEncoding.EncodeToString(w.body.Bytes()), IsBase64Encoded: true}
+	out := events.APIGatewayV2HTTPResponse{StatusCode: w.status, Headers: map[string]string{}}
+	// A HEAD answer carries no body: the Python server sends the
+	// headers with a Content-Length for the body it did not write,
+	// and net/http does the same on a direct server. The Lambda
+	// adapter must not leak the handler's JSON body here, so a HEAD
+	// invocation never base64-encodes a body it is about to discard.
+	if isHead {
+		out.Body = ""
+		out.IsBase64Encoded = true
+	} else {
+		out.Body = base64.StdEncoding.EncodeToString(w.body.Bytes())
+		out.IsBase64Encoded = true
+	}
 	for key, values := range w.header {
 		if strings.EqualFold(key, "Set-Cookie") {
 			out.Cookies = append(out.Cookies, values...)
 			continue
 		}
-		out.Headers[key] = strings.Join(values, ", ")
-	}
-	if isHead {
-		// A HEAD answer carries no body: the Python server sends the
-		// headers with a Content-Length for the body it did not write,
-		// and net/http does the same on a direct server. The Lambda
-		// adapter must not leak the handler's JSON body here.
-		if w.header.Get("Content-Length") == "" {
-			out.Headers["Content-Length"] = fmt.Sprint(w.body.Len())
+		// Most headers carry one value; Join allocates a fresh
+		// string even then, so pass the single value through.
+		if len(values) == 1 {
+			out.Headers[key] = values[0]
+		} else {
+			out.Headers[key] = strings.Join(values, ", ")
 		}
-		out.Body = ""
+	}
+	if isHead && w.header.Get("Content-Length") == "" {
+		out.Headers["Content-Length"] = fmt.Sprint(w.body.Len())
 	}
 	return out, nil
 }
