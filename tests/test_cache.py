@@ -266,33 +266,20 @@ class TestCache(unittest.TestCase):
                 self.assertEqual(db_checksum_path_get(), os.path.join(tmpdir, "db_checksum.txt"))
 
     def test_score_hybrid_perfect_match_corner(self):
-        """Pin perfect-match scores at sampled weights; known ulp miss included.
+        """Pin perfect-match scores at sampled weights, ends snapped exact.
 
         ``score_hybrid(1.0, 100.0, w)`` is ``100*w + 100*(1-w)`` in binary
         float: most weights land on 100.0 exactly (a few ulps over, clamped),
-        but 0.00011 lands a few ulps under (99.99999999999999), which the
-        clamp cannot lift. The integration pin in
-        ``tests/test_pg_integration.py`` only sampled the default weight.
-        Fix belongs in ``scoring`` (snap both ends); out of scope here.
+        and the weights where the weighted sum landed a few ulps under
+        (0.00011, 0.0007, 0.0016) now snap to exactly 100.0 in ``scoring``
+        (both ends of the range snap), so a perfect match reads exactly
+        the documented 100 at every weight sampled here.
         """
         from resembl.scoring import score_hybrid
 
-        for weight in (0.0, 0.4, 1.0):
+        for weight in (0.0, 0.4, 1.0, 0.00011, 0.0007, 0.0016):
             with self.subTest(weight=weight):
                 self.assertEqual(score_hybrid(1.0, 100.0, weight), 100.0)
-        for weight in (0.00011, 0.0007, 0.0016):
-            with self.subTest(weight=weight):
-                score = score_hybrid(1.0, 100.0, weight)
-                self.assertLess(score, 100.0)
-                # Within a few ulps of 100, the sibling pin in
-                # ``tests/test_cli_extended.py`` (and
-                # ``benchmarks.benchmark._is_perfect_score``): the old
-                # ``> 99.999999`` admitted a score ~70 million ulps
-                # short -- e.g. a reassociated weighted sum losing
-                # 1e-7 -- as a perfect match.
-                import math
-
-                self.assertLessEqual(100.0 - score, 4 * math.ulp(100.0))
         self.assertEqual(score_hybrid(0.0, 0.0, 0.4), 0.0)
 
 
