@@ -113,7 +113,8 @@ def main() -> None:
         "--seed",
         type=int,
         default=None,
-        help="RNG seed for reproducible data + query selection.",
+        help="RNG seed for reproducible data + query selection "
+        "(default: unseeded data, query seed 0 over a sorted listing).",
     )
     args = parser.parse_args()
 
@@ -146,9 +147,14 @@ def main() -> None:
     else:
         print("DB size / MinHash footprint: n/a (non-SQLite backend)")
 
-    if args.seed is not None:
-        random.seed(args.seed)
-    query_file = os.path.join(args.data_dir, random.choice(os.listdir(args.data_dir)))
+    # Seeded and sorted, as in benchmark.py: an unseeded pick (the default,
+    # no --seed) times a different query — different LSH-candidate count —
+    # on every run, and a pick over unsorted os.listdir order depends on
+    # the filesystem, so two runs are never the same workload. A fixed
+    # default seed keeps the timed query one named workload; --seed picks
+    # another, still reproducibly.
+    random.seed(args.seed if args.seed is not None else 0)
+    query_file = os.path.join(args.data_dir, random.choice(sorted(os.listdir(args.data_dir))))
 
     print("\n--- Find (cold cache: LSH rebuild + save) ---")
     t_cold = run_command(["--quiet", "find", "--file", query_file], env)
@@ -174,15 +180,19 @@ def main() -> None:
         stderr=subprocess.DEVNULL,
     )
     try:
-        from resembl.paths import cache_dir_get, server_port_path
+        from resembl.paths import cache_dir_get, server_port_allowed, server_port_path
 
         port_file = server_port_path(db_url, cache_dir_get())
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             try:
                 with open(port_file, encoding="utf-8") as f:
-                    int(f.read().strip())
-                break
+                    advertised = int(f.read().strip())
+                if server_port_allowed(advertised):
+                    break
+                # A stale or planted port file names a port no serve binds;
+                # accepting it would time the thin client's refusal (or a
+                # dial to a foreign service) as a warm find.
             except OSError, ValueError:
                 pass
             if serve_proc.poll() is not None:
@@ -193,10 +203,14 @@ def main() -> None:
         else:
             raise RuntimeError("serve did not write its port file in time")
         # One untimed warm-up, then timed runs each costing full work. The
-        # server memoizes an identical query (version-guarded result cache),
-        # so repeating one query timed cache hits, not finds; a trailing
-        # comment changes the cache key without changing the token work.
-        # A failed client is refused, as run_command refuses one: timing an
+        # server memoizes an identical query (version-guarded result cache:
+        # SHA-256 of the exact text), so repeating one query timed cache
+        # hits, not finds; a trailing comment changes that key. It must not
+        # change the token work, or the comparison is against a different
+        # query: the lexer strips ';' comments, and a test pins that the
+        # timed texts differ, tokenize alike, fingerprint alike and score
+        # alike (see tests/test_scaling.py::TestBenchmarkWorkload). A
+        # failed client is refused, as run_command refuses one: timing an
         # error path as a warm find understates it. The figure amortizes
         # client startup over the loop: label it that, not a per-run cost.
         run_client = [

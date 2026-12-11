@@ -2422,5 +2422,100 @@ class TestLegacyMigration(BaseScalingTest):
             engine.dispose()
 
 
+class TestBenchmarkWorkload(BaseScalingTest):
+    """The scale benchmark's timed queries must be one workload, fully done.
+
+    ``benchmarks/benchmark_scale.py`` times a serve warm find by sending
+    the query plus a trailing ``; bench run N`` comment per run, because
+    the server's result cache keys on the exact text.  That only measures
+    the same find five times if the comment changes nothing else: tokens,
+    fingerprint and result must all match the bare query, the five texts
+    must be five distinct cache keys, and the query must reach real work
+    (a comment-only query tokenizes to nothing and would time an empty
+    path).  A lexer change that kept comment text would silently turn the
+    "amortized warm find" into five different, larger finds.
+    """
+
+    def test_bench_run_suffix_changes_only_the_cache_key(self):
+        from resembl.core import code_tokenize
+        from resembl.server import _query_cache_key
+
+        query = "push ebp\nmov ebp, esp\nmov eax, dword [esp+0x10]\npop ebp\nret"
+        timed = [f"{query}\n; bench run {run}\n" for run in range(5)]
+
+        keys = [_query_cache_key(text) for text in timed]
+        self.assertEqual(len(set(keys)), 5, "timed runs must not share a result-cache entry")
+        self.assertNotIn(_query_cache_key(query), keys)
+
+        base_tokens = code_tokenize(query)
+        self.assertTrue(base_tokens, "the timed query must reach real token work")
+        for timed_text in timed:
+            self.assertEqual(
+                code_tokenize(timed_text),
+                base_tokens,
+                "the bench-run comment must not change the token work",
+            )
+        base = require_value(snippet_prepare("bench_base", query))
+        for timed_text in timed:
+            prepared = require_value(snippet_prepare("bench_run", timed_text))
+            self.assertEqual(prepared[0], base[0], "same checksum: same snippet identity")
+            self.assertEqual(prepared[3], base[3], "same fingerprint: same find work")
+
+        # The candidates and their fingerprints are the bare query's; the
+        # printed score is not: its text-ratio component compares the raw
+        # query text (comment included) against the stored code. That is
+        # why the suffix must stay a comment — as code it would change the
+        # tokens above — and why the five timed runs, which differ only in
+        # comment digits, all score alike: pin that directly.
+        snippet_add(self.session, "bench_target", query)
+        _n, first = snippet_find_matches(self.session, timed[0], top_n=1)
+        self.assertEqual([s.name_list for s, _score in first], [["bench_target"]])
+        for timed_text in timed[1:]:
+            _n, suffixed = snippet_find_matches(self.session, timed_text, top_n=1)
+            self.assertEqual(
+                [(s.checksum, s.name_list, score) for s, score in suffixed],
+                [(s.checksum, s.name_list, score) for s, score in first],
+                "the five timed queries differ only in a comment digit",
+            )
+
+    def test_generation_refuses_a_workload_it_did_not_create(self):
+        """A foreign .asm in the data dir is timed too; refuse it up front.
+
+        ``generate_files`` writes exactly ``num_files`` files and callers
+        divide import time by that number.  A pre-existing file would make
+        the timed corpus larger than the named one (files/s understated),
+        and a short write would time a smaller corpus under its name.
+        """
+        import concurrent.futures
+        import io
+        from contextlib import redirect_stderr
+
+        from benchmarks.generate_data import generate_files
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with open(os.path.join(tmp_dir, "user.asm"), "w", encoding="utf-8") as handle:
+                handle.write("ret\n")
+            with self.assertRaisesRegex(ValueError, "already holds"):
+                generate_files(data_dir=tmp_dir, num_files=5, seed=1)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+
+            class _BoomPool(concurrent.futures.ProcessPoolExecutor):
+                # pylint: disable=super-init-not-called  # raising is the point
+                def __init__(self, *a, **kw):
+                    raise OSError("planted: pool unavailable")
+
+            # The pool fallback must say so: a serial run read as the
+            # pool's cost is a verdict about the wrong code path.
+            err = io.StringIO()
+            with (
+                patch.object(concurrent.futures, "ProcessPoolExecutor", _BoomPool),
+                redirect_stderr(err),
+            ):
+                generate_files(data_dir=tmp_dir, num_files=5, jobs=2, seed=1)
+            self.assertIn("process pool unavailable", err.getvalue())
+            self.assertEqual(len(os.listdir(tmp_dir)), 5)
+
+
 if __name__ == "__main__":
     unittest.main()

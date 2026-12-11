@@ -3,6 +3,7 @@
 import argparse
 import os
 import random
+import sys
 import textwrap
 
 # --- Configuration ---
@@ -182,6 +183,15 @@ def generate_files(
     for filename in os.listdir(data_dir):
         if filename.startswith("generated_func_"):
             os.remove(os.path.join(data_dir, filename))
+    # Any other file left in the directory is imported (and timed) too, but
+    # the caller divides by num_files: refuse rather than report a files/s
+    # for a workload larger than the one named.
+    foreign = [f for f in os.listdir(data_dir) if f.endswith(".asm")]
+    if foreign:
+        raise ValueError(
+            f"{data_dir} already holds {len(foreign)} .asm file(s) (e.g. {min(foreign)}); "
+            "generation writes exactly num_files files, so name an empty directory"
+        )
 
     function_names = [f"generated_func_{i:04d}" for i in range(num_files)]
 
@@ -199,15 +209,36 @@ def generate_files(
         for a in args:
             _generate_one(a)
     else:
-        # No silent sequential fallback: a pool failure mid-run has already
-        # written some files, and re-running every job here would redo them
-        # (wasted work the benchmark then times as generation) and hide a
-        # broken pool behind a successful-looking run. ``executor.map``
-        # propagates the first worker failure; the caller sees it.
+        # A pool failure must not fail a run whose serial equivalent is
+        # trivially available -- but it must never be silent either (see
+        # the warning below).  ``_generate_one`` is deterministic per file,
+        # so redoing jobs a failed pool already wrote overwrites identical
+        # content; the file-count check below guards a short write.
         ctx = _mp.get_context("spawn")
-        with ProcessPoolExecutor(max_workers=jobs, mp_context=ctx) as executor:
-            list(executor.map(_generate_one, args))
+        try:
+            with ProcessPoolExecutor(max_workers=jobs, mp_context=ctx) as executor:
+                list(executor.map(_generate_one, args))
+        except Exception as pool_error:  # pool faults degrade to a serial run, below
+            # The pool is unavailable (e.g. spawned from a stdin script):
+            # regenerate in-process rather than fail. Print it — a silent
+            # fallback means a later "parallel generation" figure was timed
+            # serially and would be read as the pool's cost.
+            print(
+                f"warning: process pool unavailable ({pool_error!r}); "
+                "generating in-process instead",
+                file=sys.stderr,
+            )
+            for a in args:
+                _generate_one(a)
 
+    # A generation that wrote fewer files than named (a worker died while
+    # its siblings succeeded) would time the import of a smaller corpus
+    # under this one's name; refuse it here, before any timing starts.
+    written = len(os.listdir(data_dir))
+    if written != num_files:
+        raise RuntimeError(
+            f"generation wrote {written} files into {data_dir}, expected {num_files}"
+        )
     print(f"Successfully generated {num_files} new, more random assembly files in '{data_dir}/'")
 
 
