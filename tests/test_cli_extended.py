@@ -816,10 +816,9 @@ class TestCLIFormatFlag(BaseCLITest):
         self.assertEqual(plain.returncode, 0, plain.stderr)
         both = self.run_command('--format json add memcpy "mov ecx, ebx; add eax, 1"')
         self.assertEqual(both.returncode, 0, both.stderr)
-        self.assertNotEqual(
-            json.loads(plain.stdout)["checksum"], json.loads(both.stdout)["checksum"]
-        )
-        self.assertEqual(json.loads(both.stdout)["names"], ["memcpy"])
+        both_data = json.loads(both.stdout)
+        self.assertNotEqual(json.loads(plain.stdout)["checksum"], both_data["checksum"])
+        self.assertEqual(both_data["names"], ["memcpy"])
         found = self.run_command("--format json find --query 'mov ecx, ebx; add eax, 1'")
         self.assertEqual(found.returncode, 0, found.stderr)
         top = json.loads(found.stdout)["matches"][0]
@@ -1123,9 +1122,11 @@ class TestImportJobs(BaseCLITest):
                 rows = OrmSession.execute(
                     session, _text("SELECT names FROM snippet ORDER BY rowid")
                 ).all()
-            names = [
-                json.loads(row[0])[0] for row in rows if json.loads(row[0])[0] != "test_snippet"
-            ]
+            names = []
+            for row in rows:
+                first = json.loads(row[0])[0]
+                if first != "test_snippet":
+                    names.append(first)
             self.assertEqual(names, [f"s{i}" for i in range(6)])
 
     def test_parallel_import_matches_sequential_import_byte_for_byte(self):

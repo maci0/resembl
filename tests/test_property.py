@@ -167,8 +167,9 @@ class TestPropertyBandBuckets(unittest.TestCase):
             for i in range(b)
         ]
 
-        self.assertEqual(band_buckets(packed, perm, b, r), expected)
-        self.assertEqual(len(band_buckets(packed, perm, b, r)), b)
+        buckets = band_buckets(packed, perm, b, r)
+        self.assertEqual(buckets, expected)
+        self.assertEqual(len(buckets), b)
 
     def test_malformed_blob_raises(self) -> None:
         """Corrupt payloads raise ValueError, never crash the caller."""

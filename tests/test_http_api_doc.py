@@ -9,6 +9,21 @@ from resembl import server
 from resembl.server import _METRIC_PATHS
 
 _DOC = (Path(__file__).resolve().parents[1] / "docs" / "http_api.md").read_text(encoding="utf-8")
+_FUSED_PATHS_RE = re.compile(r"`(/[^`]*)`")
+_ERROR_STATUS_RE = re.compile(r"^\| `(\d{3})` \|", re.MULTILINE)
+_METRICS_SENTENCE_RE = re.compile(r"a path outside (.*?) is folded into", re.DOTALL)
+
+
+def _server_tree():
+    """Parse ``server.py`` once; the errors test is its only caller, so a
+    module-global parse avoids re-reading/re-parsing on repeat runs."""
+    global _SERVER_TREE
+    if _SERVER_TREE is None:
+        _SERVER_TREE = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
+    return _SERVER_TREE
+
+
+_SERVER_TREE = None
 
 
 def _section(heading: str) -> str:
@@ -21,19 +36,13 @@ class TestHttpApiDoc(unittest.TestCase):
     """The page is the backend's reference for the server's answers."""
 
     def test_metrics_section_names_every_labelled_path(self):
-        sentence = re.search(
-            r"a path outside (.*?) is folded into", _section("### `GET /metrics`"), re.DOTALL
-        )
+        sentence = _METRICS_SENTENCE_RE.search(_section("### `GET /metrics`"))
         assert sentence is not None
-        self.assertEqual(
-            sorted(re.findall(r"`(/[^`]*)`", sentence.group(1))), sorted(_METRIC_PATHS)
-        )
+        self.assertEqual(sorted(_FUSED_PATHS_RE.findall(sentence.group(1))), sorted(_METRIC_PATHS))
 
     def test_errors_table_lists_every_error_status_the_handler_answers(self):
-        documented = {
-            int(s) for s in re.findall(r"^\| `(\d{3})` \|", _section("## Errors"), re.MULTILINE)
-        }
-        tree = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
+        documented = {int(s) for s in _ERROR_STATUS_RE.findall(_section("## Errors"))}
+        tree = _server_tree()
         answered = {
             node.args[0].value
             for node in ast.walk(tree)

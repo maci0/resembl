@@ -628,11 +628,12 @@ class TestDocumentedRegistersNormalize(unittest.TestCase):
         sentence = re.search(r"Supports .*?\.(?:\s|$)", entry, re.DOTALL)
         assert sentence is not None
         supported = sentence.group()
+        register_re = re.compile(r"\$?[a-z][a-z0-9]*")
         names = {
             name
             for span in re.findall(r"`([^`]+)`", supported)
             for name in span.split("/")
-            if re.fullmatch(r"\$?[a-z][a-z0-9]*", name)
+            if register_re.fullmatch(name)
         }
         self.assertIn("sp", names)
         for name in sorted(names):
