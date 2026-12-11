@@ -3097,13 +3097,21 @@ class TestScoreEndpoints(_ServeTestCase):
         from resembl import scoring
         from resembl import server as server_mod
 
+        # The server is live for this whole test, so clearing the template
+        # cache must take the lock its handler threads insert under: an
+        # unlocked clear landing between a handler's len check and its
+        # eviction would turn that find into a spurious error.
+        def clear_templates() -> None:
+            with scoring._MINHASH_TEMPLATES_LOCK:
+                scoring._MINHASH_TEMPLATES.clear()
+
         port = self._start_server()
         before = self._scheme(port)
-        self.addCleanup(scoring._MINHASH_TEMPLATES.clear)
-        scoring._MINHASH_TEMPLATES.clear()
+        self.addCleanup(clear_templates)
+        clear_templates()
         with patch.object(scoring, "MINHASH_SEED", 7), patch.object(server_mod, "MINHASH_SEED", 7):
             seeded = self._scheme(port)
-        scoring._MINHASH_TEMPLATES.clear()
+        clear_templates()
         self.assertEqual(seeded["seed"], 7)
         self.assertNotEqual(seeded["id"], before["id"])
 

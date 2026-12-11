@@ -42,6 +42,11 @@ func main() {
 	go func() {
 		defer close(shutdownDone)
 		<-ctx.Done()
+		// Restore the default signal disposition: NotifyContext would
+		// otherwise swallow a second SIGINT/SIGTERM for the whole drain,
+		// leaving the operator no way to force-quit short of SIGKILL.
+		// stop is idempotent, so the deferred stop in main stays safe.
+		stop()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
