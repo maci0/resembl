@@ -107,20 +107,21 @@ class ReachedLock:
 
     def _record_arrival(self) -> None:
         """Count this thread's arrival once, by ``Thread`` identity."""
-        # Fast path: once the threshold is met every distinct-thread
-        # verdict stays fired forever, so repeat arrivals need neither
-        # the guard lock nor set inserts. The attempt is still
-        # registered as outstanding (below) so a failed acquire by a
-        # NEW thread cannot un-count a verdict production code already
-        # consumed. Contention matters when many threads pile onto a
-        # hot guard lock.
+        # Every arrival is counted in ``_seen`` and ``arriving`` under
+        # the guard, including repeats after the threshold fired. The
+        # earlier fast path (``if all_reached.is_set()`` outside the
+        # guard, then only ``arriving`` under it) raced a concurrent
+        # failed acquire clearing the events: this thread passed the
+        # check, the failure discarded the last ``_seen`` member and
+        # cleared ``reached``/``all_reached``, and this thread then
+        # queued (or even acquired and became holder) while invisible
+        # to ``_seen`` -- ``wait_all_reached`` timed out though the
+        # required distinct threads were queued behind the lock, and
+        # the failed-acquire path in ``_record_outcome`` treated the
+        # thread as never counted. Counting under the guard makes
+        # check-and-count atomic against that clear.
         current = threading.current_thread()
         arriving = self._state.arriving
-        if self.all_reached.is_set():
-            self.reached.set()
-            with self._guard:
-                arriving[current] = arriving.get(current, 0) + 1
-            return
         with self._guard:
             self._seen.add(current)
             arriving[current] = arriving.get(current, 0) + 1
