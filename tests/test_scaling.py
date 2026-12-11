@@ -1071,7 +1071,10 @@ class TestExactMeanOracle(unittest.TestCase):
                     mh = MinHash(num_perm=num_perm)
                     mh.hashvalues[:] = row
                     blobs.append(minhash_pack(mh))
-                lanes = [_struct.unpack(f">{num_perm}I", b[8:]) for b in blobs]
+                # Hoist the format (fixed for this num_perm) out of the
+                # per-blob unpack: same format string, same tuples.
+                fmt = f">{num_perm}I"
+                lanes = [_struct.unpack(fmt, b[8:]) for b in blobs]
                 n = len(blobs)
                 total = sum(
                     sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
@@ -2201,12 +2204,19 @@ class TestIndexBuild(BaseScalingTest):
             )
         self.session.commit()
         n = len(blobs)
+        # Hoist the format string out of the pairwise loop: ``>100I`` is
+        # fixed for every blob here (perm is 100 by construction above),
+        # so binding it once -- and slicing each payload once -- spends
+        # one unpack-format build instead of one per pair. Same tuples,
+        # same count, same Fraction.
+        fmt = ">100I"
+        payloads = [blob[8:] for blob in blobs]
         total = sum(
             sum(
                 1
                 for a, b in zip(
-                    struct.unpack(">100I", blobs[i][8:]),
-                    struct.unpack(">100I", blobs[j][8:]),
+                    struct.unpack(fmt, payloads[i]),
+                    struct.unpack(fmt, payloads[j]),
                     strict=True,
                 )
                 if a == b

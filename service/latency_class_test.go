@@ -109,6 +109,10 @@ func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 // comparison (or a SearchFloat64s off-by-one) would move an
 // exactly-on-bound sample to the next bucket, shifting percentiles.
 func TestLatencyHistogramBucketBoundaries(t *testing.T) {
+	// Hoist the series prefix out of the want loop: it is the same
+	// string for every assertion below, so building it once spends
+	// one concatenation instead of one per want. Same contains checks.
+	const bucketPrefix = "resembl_service_request_duration_seconds_"
 	m := &serviceMetrics{
 		requests: make(map[[2]string]int64),
 		buckets:  make(map[[3]interface{}]int64),
@@ -128,7 +132,7 @@ func TestLatencyHistogramBucketBoundaries(t *testing.T) {
 		`sum{path="/v1/find",status_class="2xx"} 60.007000`,
 		`count{path="/v1/find",status_class="2xx"} 4`,
 	} {
-		if !strings.Contains(out, "resembl_service_request_duration_seconds_"+want) {
+		if !strings.Contains(out, bucketPrefix+want) {
 			t.Fatalf("render missing %q:\n%s", want, out)
 		}
 	}

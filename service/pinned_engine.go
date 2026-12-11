@@ -250,6 +250,12 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 	// entry length is >= 0, so the comparison still fails closed.
 	var buf bytes.Buffer
 	buf.WriteString(`{"results":[`)
+	// Hoist the cap minus the closing `]}` (2 bytes, loop-invariant)
+	// out of the per-entry join loop: the comparison below is
+	// verbatim ``len(entry) > maxEngineResponseBytes-sep-2-buf.Len()``
+	// with the constant folded once, so the fail-closed verdict is
+	// unchanged for every entry length and buffer fill.
+	entryCap := maxEngineResponseBytes - len(`]}`)
 	// wave/errs are sized once at the fan-out cap and reused across
 	// waves: a 1000-query batch is 63 waves, and re-allocating both
 	// slices per wave paid two allocations per wave for buffers whose
@@ -281,7 +287,7 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 			if i > 0 {
 				sep = 1
 			}
-			if len(entryBytes) > maxEngineResponseBytes-sep-len(`]}`)-buf.Len() {
+			if len(entryBytes) > entryCap-sep-buf.Len() {
 				return nil, errors.New("invalid engine response")
 			}
 			if sep == 1 {
