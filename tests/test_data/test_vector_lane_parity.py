@@ -1471,6 +1471,99 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                         [scalar_bits[i][j]],
                     )
 
+    def test_score_payload_lanes_match_scalar_bits_on_corpus(self):
+        """``/score`` interior lanes equal scalar ``score_hybrid`` bits.
+
+        The production ``/score`` loop inlines the weighted sum as
+        ``jaccard * 100 * weight + levenshtein * (1 - weight)``; a
+        regrouping to ``jaccard * (100 * weight)`` would ship scores a
+        few ulps off ``snippet_compare``'s for the same pair and weight.
+        Drive the real payload entry point over real corpus texts at a
+        weight where the regrouped form is asserted to differ on this
+        fixture (non-vacuity), and compare every lane as raw float64
+        bits.  A blank candidate rides along so its 0.0 lane stays
+        pinned beside the interior lanes.
+        """
+        from rapidfuzz import fuzz
+
+        from resembl.config import ResemblConfig
+        from resembl.scoring import score_hybrid
+        from resembl.server import _score_payload
+
+        files = _corpus_files()
+        _assert_corpus_pinned(self, files)
+        picked = files[::61]
+        texts = [_read(name) for name in picked]
+        config = ResemblConfig()
+        weight = 0.8364614512743888
+        self.assertGreaterEqual(
+            len(texts), 3, "fewer than three corpus picks; /score check would be vacuous"
+        )
+        source = texts[0]
+        candidates = [*texts[1:], source, "   "]
+        query_blob = _blob_for_text(
+            source,
+            num_perm=config.num_permutations,
+        )
+        expected: list[float] = []
+        regrouped_differs = False
+        for text in candidates:
+            if not text.strip():
+                expected.append(0.0)
+                continue
+            jaccard = minhash_jaccard(
+                query_blob,
+                _blob_for_text(text, num_perm=config.num_permutations),
+            )
+            levenshtein = float(fuzz.ratio(source, text))
+            want = score_hybrid(jaccard, levenshtein, weight)
+            expected.append(want)
+            regrouped = min(
+                100.0,
+                max(0.0, (jaccard * (100 * weight)) + (levenshtein * (1 - weight))),
+            )
+            if Struct(">d").pack(regrouped) != Struct(">d").pack(want):
+                regrouped_differs = True
+
+        # Scores land in [0.0, 100.0], outside ``_float_bits``' Jaccard
+        # bound, so lanes pack bare here and compare as raw bits.
+        def _score_bits(values: list[float]) -> list[bytes]:
+            return [Struct(">d").pack(value) for value in values]
+
+        self.assertTrue(
+            regrouped_differs,
+            "regrouped /score sum already matches scalar bits on this fixture; "
+            "interior bit check would be vacuous",
+        )
+        self.assertTrue(
+            any(0.0 < value < 100.0 for value in expected),
+            "no interior expected lane; /score bit check would be vacuous",
+        )
+        self.assertEqual(
+            expected[-2],
+            100.0,
+            "perfect-match corpus lane must stay exact; fixture would be vacuous",
+        )
+        payload = _score_payload(
+            {"source": source, "candidates": candidates, "jaccard_weight": weight},
+            config,
+        )
+        scores = payload["scores"]
+        self.assertEqual(
+            len(scores),
+            len(expected),
+            f"/score lanes dropped: {scores!r} vs {expected!r}",
+        )
+        for index, (got, want) in enumerate(zip(scores, expected, strict=True)):
+            self.assertIsNotNone(got, f"/score lane {index} nulled unexpectedly")
+            assert got is not None
+            self.assertEqual(
+                _score_bits([got]),
+                _score_bits([want]),
+                f"/score lane {index}: interior bits diverged from scalar score_hybrid "
+                f"(got {got!r}, want {want!r}, weight {weight!r})",
+            )
+
     def test_object_jaccard_lanes_match_scalar_bits_at_non_dyadic_width(self):
         """Object lanes keep scalar bits at 97 lanes, where float32 diverges.
 
@@ -2744,6 +2837,129 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         # the bit check instead of letting it pack-fail opaquely. The
         # ``assert`` form (not ``assertIsNotNone``) narrows for ty.
         assert result is not None, "average similarity is None over the picked corpus"
+        self.assertEqual(_float_bits([result]), _float_bits([expected]))
+
+    def test_average_similarity_mixed_sample_matches_genuine_mean_on_corpus(self):
+        """Mixed genuine/corrupt/stale sample equals the genuine-only mean.
+
+        The clean-sample pin above stores only well-formed blobs at the
+        sample width, so its lanes never pass through the drop cut:
+        a fault that scored a corrupt blob's bytes (or a stale-width
+        row) as a spare lane would move the joined lanes' mean while
+        that pin still passes.  Here genuine perm-100 corpus lanes sit
+        beside a corrupt blob and a stale perm-64 blob (checksummed
+        last, so checksum order puts both drops after the genuine
+        rows); the reference is the exact rational mean over the
+        genuine rows only, compared as raw float64 bits, and the
+        sampled count must name only those rows.
+        """
+        from sqlmodel import Session, SQLModel, create_engine
+
+        from resembl.diagnostics import _similarity_estimate
+
+        files = _corpus_files()
+        _assert_corpus_pinned(self, files)
+        picked = files[::20]
+        texts = [_read(name) for name in picked]
+        num_perm = 100
+        blobs = _corpus_blobs(picked, num_perm=num_perm)
+        self.assertEqual(
+            len(set(blobs)),
+            len(blobs),
+            "picked corpus blobs are not distinct; mixed-sample check would be vacuous",
+        )
+        lane_struct = Struct(f">{num_perm}I")
+        lanes = [lane_struct.unpack_from(blob, 8) for blob in blobs]
+        num_blobs = len(blobs)
+        self.assertGreaterEqual(
+            len(blobs), 2, "fewer than two blobs; no pair to average, check would be vacuous"
+        )
+        pair_counts = [
+            sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
+            for i in range(num_blobs)
+            for j in range(i + 1, num_blobs)
+        ]
+        pair_values = [count / num_perm for count in pair_counts]
+        self.assertTrue(
+            any(0.0 < value < 1.0 for value in pair_values),
+            "no interior pair; mixed-sample check would be vacuous",
+        )
+        self.assertTrue(
+            _float_bits([0.0])[0] in _float_bits(pair_values),
+            "no zero pair; the zero lane of the mean is untested",
+        )
+        total = sum(pair_counts)
+        expected = float(Fraction(total, num_perm * (num_blobs * (num_blobs - 1) // 2)))
+        self.assertTrue(0.0 < expected < 1.0, "exact mean is not interior; check would be vacuous")
+        # Non-vacuity: scoring the stale row as a genuine lane would
+        # move the mean, so a scored-stale fault cannot pass below.
+        stale_blob = _corpus_blob(picked[0], num_perm=64)
+        stale_lanes = Struct(">64I").unpack_from(stale_blob, 8)
+        stale_counts = [
+            sum(1 for a, b in zip(row[:64], stale_lanes, strict=True) if a == b) for row in lanes
+        ]
+        with_stale = float(
+            Fraction(
+                total + sum(stale_counts),
+                num_perm * (len(pair_counts) + num_blobs),
+            )
+        )
+        self.assertNotEqual(
+            _float_bits([with_stale]),
+            _float_bits([expected]),
+            "scoring the stale lane would not move the mean; drop check would be vacuous",
+        )
+        naive = sum(pair_values) / len(pair_values)
+        self.assertNotEqual(
+            _float_bits([naive]),
+            _float_bits([expected]),
+            "naive float mean already equals the exact mean over this corpus; "
+            "the bit check would not catch a reassociated float lane",
+        )
+
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            for index, (name, blob, text) in enumerate(zip(picked, blobs, texts, strict=True)):
+                session.add(
+                    Snippet(
+                        checksum=f"{index:064d}",
+                        names=json.dumps([name]),
+                        code=text,
+                        minhash=blob,
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+            session.add(
+                Snippet(
+                    checksum="e" * 64,
+                    names=json.dumps(["stale"]),
+                    code=texts[0],
+                    minhash=stale_blob,
+                    tags="[]",
+                    collection=None,
+                )
+            )
+            session.add(
+                Snippet(
+                    checksum="f" * 64,
+                    names=json.dumps(["corrupt"]),
+                    code="MOV EAX, 1",
+                    minhash=b"not-packed",
+                    tags="[]",
+                    collection=None,
+                )
+            )
+            session.commit()
+            result, sampled = _similarity_estimate(session, sample_size=1000)
+        self.assertEqual(
+            sampled,
+            num_blobs,
+            f"sampled count {sampled} must name only the genuine lanes ({num_blobs}), "
+            "not the corrupt/stale drops",
+        )
+        assert result is not None, "mixed-sample similarity is None over the picked corpus"
         self.assertEqual(_float_bits([result]), _float_bits([expected]))
 
     def test_raw_find_jaccards_match_scalar_bits_on_corpus(self):
