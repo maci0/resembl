@@ -44,7 +44,6 @@ import hashlib
 import json
 import math
 import os
-import struct
 import tempfile
 import threading
 import unittest
@@ -723,6 +722,10 @@ def _float_bits(values: list[float]) -> list[bytes]:
     is the only correct outcome; anything else is a defect, not a
     parity match.
     """
+    # ``">d"`` is fixed for every lane: precompiling it replaces a
+    # per-lane format parse with the same pack verbatim (bytes and
+    # bounds identical, ``-0.0`` included).
+    pack_lane = Struct(">d").pack
     bits: list[bytes] = []
     for value in values:
         # ``bool`` is an ``int`` subclass (``True == 1.0``) and passes
@@ -740,7 +743,7 @@ def _float_bits(values: list[float]) -> list[bytes]:
         # bit compare exists to forbid needs the sign check.
         if value < 0.0 or value > 1.0 or (value == 0.0 and math.copysign(1.0, value) < 0.0):
             raise ValueError(f"Jaccard lane outside [0.0, 1.0]: {value!r}")
-        bits.append(struct.pack(">d", value))
+        bits.append(pack_lane(value))
     return bits
 
 
@@ -1584,8 +1587,11 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         self.assertGreater(len(files), 0, "test corpus is missing")
         _assert_corpus_pinned(self, files)
         tokens_by_file = {name: _tokens_for_file(name) for name in files}
-        below_default = [name for name in files if len(tokens_by_file[name]) < 3]
-        below_five = [name for name in files if 3 <= len(tokens_by_file[name]) < 5]
+        # Token counts are fixed once lexed; one count per file serves
+        # both width tests verbatim instead of two ``len()`` calls.
+        token_count_by_file = {name: len(tokens) for name, tokens in tokens_by_file.items()}
+        below_default = [name for name in files if token_count_by_file[name] < 3]
+        below_five = [name for name in files if 3 <= token_count_by_file[name] < 5]
         self.assertTrue(below_default, "no corpus file below width 3; fallback untested")
         self.assertTrue(below_five, "no corpus file below width 5 at width 3; fallback untested")
         empty_blob = _blob_for_text("")
