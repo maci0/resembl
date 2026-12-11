@@ -111,7 +111,9 @@ def sample_randbytes(n: int) -> bytes:
     a multi-step Mersenne-Twister state update that two threads can interleave
     inside, so the draw itself is taken under :data:`_SAMPLE_LOCK`.  This is
     the one entry point every draw — sampling keys and request ids alike —
-    goes through.
+    goes through.  The generator :func:`sample_rng` returns is the shared
+    instance, not a private copy: a caller drawing from it directly must
+    hold :data:`_SAMPLE_LOCK` across its draws, exactly as here.
     """
     with _SAMPLE_LOCK:
         return sample_rng().randbytes(n)

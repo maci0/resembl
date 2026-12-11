@@ -257,9 +257,9 @@ class MinHash:
                 "different numbers of permutation functions"
             )
         with self._lock:
-            mine = self.hashvalues
+            mine = self.hashvalues.copy()
         with other._lock:  # pylint: disable=protected-access
-            theirs = other.hashvalues
+            theirs = other.hashvalues.copy()
         return float(np.count_nonzero(mine == theirs)) / float(len(mine))
 
     def __len__(self) -> int:

@@ -59,7 +59,9 @@ _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 #: this client (tests, a wrapper) can call it from several: without the
 #: lock every racer passed the ``None`` check and built its own opener
 #: (measured: 8 threads, 8 builds).  The lock is construction machinery
-#: only; never held across a request.
+#: only; never held across a request: the default handler chain is
+#: stateless per request, so the published opener itself needs no
+#: further synchronization.
 _loopback_opener: tuple[urllib.request.OpenerDirector, object] | None = (
     None  # pylint: disable=invalid-name
 )
@@ -81,7 +83,10 @@ def _loopback_opener_get() -> urllib.request.OpenerDirector:
         return cached[0]
     with _loopback_opener_lock:
         # Re-probe inside the lock: a racer that lost the build must not
-        # build (or publish) a second opener for the same builder.
+        # build (or publish) a second opener for the same builder, and
+        # the builder identity may have changed while this thread waited
+        # for the lock.
+        builder = urllib.request.build_opener
         cached = _loopback_opener
         if cached is None or cached[1] is not builder:
             cached = (builder(urllib.request.ProxyHandler({})), builder)
