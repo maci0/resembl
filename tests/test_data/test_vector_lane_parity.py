@@ -7,9 +7,13 @@ scalar packed path (``minhash_jaccard``), ``MinHash.update_batch``
 must fold lanes identically to repeated scalar ``update``, LSH band
 keys (``band_buckets``) must slice the lanes exactly, and the
 pairwise average-similarity lanes must land on the exact rational
-mean, and the ``--no-normalization`` (raw-token) find lanes must land
+mean, the ``--no-normalization`` (raw-token) find lanes must land
 on the same bits as scalar ``minhash_jaccard`` over raw-token
-fingerprints.  The
+fingerprints, and the pooled ``db_reindex`` bands (``jobs > 1``,
+through a counting inline executor) must write byte-identical blobs
+to the one-thread sequential recomputation, with every batch
+submitted exactly once in row order (destinations pre-filled with
+noise, so an unwritten row shows).  The
 synthetic tests pin those equalities on generated blobs; this file pins
 them on the real ``.asm`` corpus in this directory, so a lane-order or
 reduction change that only surfaces on real token streams (rare
@@ -25,6 +29,7 @@ lanes are compared element-wise as integers, not through a reducing
 checksum that could hide differing lanes.
 """
 
+import concurrent.futures
 import hashlib
 import json
 import math
@@ -33,6 +38,7 @@ import struct
 import threading
 import unittest
 from fractions import Fraction
+from unittest.mock import patch
 
 from resembl import core as core_module
 from resembl.core import (
@@ -41,6 +47,7 @@ from resembl.core import (
     _reindex_prepare,
     code_create_minhash,
     code_tokenize,
+    db_reindex,
     snippet_add_batch,
     snippet_prepare,
 )
@@ -841,6 +848,168 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     "expected blobs are not distinct; positional batch check would be vacuous",
                 )
                 self.assertEqual(_reindex_prepare((batch_codes, ngram_size, num_perm)), expected)
+
+    def test_banded_reindex_matches_sequential_bytes_on_corpus(self):
+        """Pooled ``db_reindex`` bands equal one-thread bytes on corpus rows.
+
+        ``_reindex_prepare`` alone (above) pins the pure worker; this
+        pins the banding around it: ``db_reindex`` with ``jobs > 1``
+        splits rows (keyset order) into ``batch_size`` bands submitted
+        to its process pool and applies each band's blobs positionally,
+        so a dropped short tail, a band starting one row late, a
+        silently sequential fallback (no submit), or completion-order
+        application writes one snippet's fingerprint onto another (or
+        leaves noise) while reporting full success.  The synthetic
+        banded pins live elsewhere; here the rows are real corpus
+        files (including the largest by tokens), destinations are
+        pre-filled with noise, and the expected blobs are the
+        sequential packed recomputation, compared byte-for-byte.
+
+        The pool is a counting inline executor (each submit runs
+        ``_reindex_prepare`` on the submitting thread and records its
+        job once, in submission order), so the banded path provably
+        ran: every batch of ``ceil(rows / batch_size)`` must be
+        submitted exactly once, the submitted codes must concatenate
+        to the keyset row order, and ``num_reindexed`` must equal the
+        row count -- a sequential fallback submits nothing and fails
+        the count instead of comparing one-thread code with itself.
+        Shapes cover an odd count leaving a 1-row final band, fewer
+        rows than workers (``jobs=8`` over 5 rows, still parallel
+        because the gate is ``rows > batch_size``), and a 3-row shape.
+
+        Non-vacuity: picked corpus blobs must be distinct, so a
+        replayed or reversed band cannot pass positionally; the
+        sequential worker is itself pinned against the expected blobs
+        first, so the banded comparison never grades itself.
+        """
+        from sqlmodel import Session, SQLModel, create_engine, select
+
+        class _InlineCountingExecutor(concurrent.futures.ProcessPoolExecutor):
+            """Pool stand-in: runs submits inline; records each job once."""
+
+            # pylint: disable=arguments-differ,super-init-not-called,unused-argument
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                self.submitted: list[object] = []
+
+            def submit(self, fn, *args, **kwargs):
+                """Record *args* once, then run the worker inline."""
+                self.submitted.append(args[0] if args else None)
+                fut: concurrent.futures.Future = concurrent.futures.Future()
+                try:
+                    fut.set_result(fn(*args, **kwargs))
+                except BaseException as exc:  # pylint: disable=broad-exception-caught
+                    fut.set_exception(exc)
+                return fut
+
+            def shutdown(self, wait: bool = True, **kwargs: object) -> None:
+                """No workers to stop; keep the ``ProcessPoolExecutor`` shape."""
+                return
+
+            # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
+        files = _corpus_files()
+        _assert_corpus_pinned(self, files)
+        largest = _largest_by_tokens(files)
+        # 11 picked rows: the four positional picks of the worker test
+        # above plus the next corpus files in sorted order, so the
+        # odd shape (11 at batch_size 5 -> bands 5, 5, 1) and its
+        # prefixes (5 at batch_size 2, 3 at batch_size 2) all read
+        # distinct real token streams.  ``dict.fromkeys`` dedupes the
+        # largest file if it is already among the positional picks.
+        picked = list(
+            dict.fromkeys((files[0], files[len(files) // 2], files[-1], largest, *files[1:8]))
+        )[:11]
+        self.assertEqual(len(picked), 11, "corpus pick shrank; banded shapes would change")
+        texts = [_read(name) for name in picked]
+        expected_blobs = [_blob_for_text(text) for text in texts]
+        self.assertEqual(
+            len(set(expected_blobs)),
+            len(expected_blobs),
+            "picked corpus blobs are not distinct; banded byte check would be vacuous",
+        )
+        # (row count, batch_size, jobs): 11 -> 5+5+1 short tail;
+        # 5 rows with jobs=8 -> fewer rows than workers;
+        # 3 -> 2+1 short tail.  ``parallel`` needs jobs > 1 and
+        # rows > batch_size, which every shape satisfies.
+        for num_rows, batch_size, jobs in ((11, 5, 2), (5, 2, 8), (3, 2, 8)):
+            with self.subTest(num_rows=num_rows, batch_size=batch_size, jobs=jobs):
+                shape_texts = texts[:num_rows]
+                shape_expected = expected_blobs[:num_rows]
+                engine = create_engine("sqlite:///:memory:")
+                SQLModel.metadata.create_all(engine)
+                noise = b"noise-not-a-fingerprint"
+                with Session(engine) as session:
+                    for index, (name, text) in enumerate(
+                        zip(picked[:num_rows], shape_texts, strict=True)
+                    ):
+                        session.add(
+                            Snippet(
+                                checksum=f"{index:064d}",
+                                names=json.dumps([name]),
+                                code=text,
+                                minhash=noise,
+                                tags="[]",
+                                collection=None,
+                            )
+                        )
+                    session.commit()
+                    ordered_rows = list(
+                        session.exec(select(Snippet).order_by(Snippet.checksum)).all()
+                    )
+                    seq_codes = [row.code for row in ordered_rows]
+                    # The sequential worker must already match the
+                    # expected blobs positionally, or the banded
+                    # comparison below would grade the wrong reference.
+                    self.assertEqual(
+                        _reindex_prepare((seq_codes, 3, 128)),
+                        shape_expected,
+                    )
+                    counting = _InlineCountingExecutor()
+                    with patch(
+                        "concurrent.futures.ProcessPoolExecutor",
+                        lambda *a, _c=counting, **k: _c,
+                    ):
+                        result = db_reindex(session, batch_size=batch_size, jobs=jobs)
+                    self.assertIsNone(result.get("error"), f"banded reindex failed: {result}")
+                    self.assertEqual(
+                        result["num_reindexed"],
+                        num_rows,
+                        "every row must be reindexed exactly once",
+                    )
+                    expected_batches = -(-num_rows // batch_size)
+                    self.assertEqual(
+                        len(counting.submitted),
+                        expected_batches,
+                        f"{len(counting.submitted)} batches submitted, {expected_batches} "
+                        "expected (silent fallback or dropped/duplicated job)",
+                    )
+                    submitted_codes: list[str] = []
+                    for job in counting.submitted:
+                        # ``submitted`` is ``list[object]`` (the executor
+                        # stand-in records ``args[0]`` generically); pin
+                        # the shape here before unpacking it.
+                        self.assertIsInstance(job, tuple)
+                        job_tuple: tuple[object, ...] = job  # ty: ignore[invalid-assignment]
+                        self.assertEqual(len(job_tuple), 3, f"malformed job: {job!r}")
+                        self.assertIsInstance(job_tuple[0], list)
+                        job_codes: list[str] = job_tuple[0]  # ty: ignore[invalid-assignment]
+                        submitted_codes.extend(job_codes)
+                    self.assertEqual(
+                        submitted_codes,
+                        seq_codes,
+                        "banded jobs not in row order or not every row once",
+                    )
+                    session.expire_all()
+                    stored = dict(session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+                    expected_by_checksum = {
+                        f"{index:064d}": blob for index, blob in enumerate(shape_expected)
+                    }
+                    self.assertEqual(
+                        stored,
+                        expected_by_checksum,
+                        "banded bytes differ from sequential (noise left = unwritten row)",
+                    )
+                    self.assertNotIn(noise, stored.values())
 
     def test_band_buckets_match_scalar_slicing_on_corpus(self):
         """LSH band keys equal an independent scalar slicing of the lanes.
