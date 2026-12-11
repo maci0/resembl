@@ -26,9 +26,13 @@ import (
 // computed once and copied per call, so appends by concurrent
 // command setup cannot overwrite one another's spare capacity.
 var scrubbedBuildEnvValue []string
+var scrubbedBuildEnvOnce sync.Once
 
 func scrubbedBuildEnv() []string {
-	if scrubbedBuildEnvValue == nil {
+	// sync.Once: an unsynchronized nil-check races a concurrent
+	// first writer's slice header if build workers ever fan out
+	// here as they do under resembl-service.
+	scrubbedBuildEnvOnce.Do(func() {
 		env := os.Environ()
 		out := make([]string, 0, len(env))
 		for _, kv := range env {
@@ -40,7 +44,7 @@ func scrubbedBuildEnv() []string {
 			out = append(out, kv)
 		}
 		scrubbedBuildEnvValue = out
-	}
+	})
 	out := make([]string, len(scrubbedBuildEnvValue))
 	copy(out, scrubbedBuildEnvValue)
 	return out

@@ -29,9 +29,13 @@ import (
 // (append into shared spare capacity would let one worker's GOFLAGS
 // overwrite another's tail).
 var scrubbedBuildEnvValue []string
+var scrubbedBuildEnvOnce sync.Once
 
 func scrubbedBuildEnv() []string {
-	if scrubbedBuildEnvValue == nil {
+	// sync.Once: the version tests call this from parallel build
+	// workers, and an unsynchronized nil-check races the first
+	// writer's slice header (go test -race caught it under -count=3).
+	scrubbedBuildEnvOnce.Do(func() {
 		env := os.Environ()
 		out := make([]string, 0, len(env))
 		for _, kv := range env {
@@ -43,7 +47,7 @@ func scrubbedBuildEnv() []string {
 			out = append(out, kv)
 		}
 		scrubbedBuildEnvValue = out
-	}
+	})
 	out := make([]string, len(scrubbedBuildEnvValue))
 	copy(out, scrubbedBuildEnvValue)
 	return out
