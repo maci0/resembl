@@ -39,7 +39,6 @@ from .paths import cache_dir_get
 
 # Default permutation count when (re)building the index: shared with scoring.
 from .scoring import NUM_PERMUTATIONS as DEFAULT_NUM_PERMUTATIONS
-from .scoring import minhash_ensure_packed
 
 logger = logging.getLogger(__name__)
 
@@ -213,8 +212,11 @@ def _build_once(
     for batch in Snippet.iter_minhash_batches(session, _BATCH_SIZE):
         for checksum, minhash in batch:
             try:
-                packed = minhash_ensure_packed(minhash)
-                buckets = band_buckets(packed, num_perm, lsh.b, lsh.r)
+                # ``band_buckets`` validates the packed header itself (magic,
+                # count range, exact length) and rejects non-packed blobs,
+                # so a preceding ``minhash_ensure_packed`` would only parse
+                # the same header twice per snippet on every build.
+                buckets = band_buckets(minhash, num_perm, lsh.b, lsh.r)
             except ValueError:
                 # A corrupt fingerprint (disk rot, a bad merge source) or a
                 # well-formed blob written at a different permutation count
