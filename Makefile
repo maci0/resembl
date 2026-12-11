@@ -389,7 +389,12 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	@unformatted=$$(gofmt -l service); \
 	if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi
 	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go vet ./...
-	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -race -count=1 ./...
+	@# -v names every test and its verdict in the CI log: without it an
+	@# env-gated test (RESEMBL_TEST_ENGINE_URL, a GOARCH this runner is not)
+	@# reads as a plain `ok` line, so a skip whose condition holds in every
+	@# gate is invisible. The same `-v` output is the per-test timing
+	@# record for this leg; no step saves it today.
+	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -race -count=1 -v ./...
 	@# Cross-compile every GOOS this tree names: `go vet ./...` above only
 	@# compiles the host GOOS, so a windows/js/wasip1-only file
 	@# (shutdown_windows.go, shutdown_other.go) could stop compiling and no

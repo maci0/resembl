@@ -149,25 +149,41 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
             pytest.skip(f"Python half passed; the Go half needs Go 1.27+ (found {token})")
         env = os.environ.copy()
         env.update(
+            GOTOOLCHAIN="local",
+            GOFLAGS="-mod=readonly",
             RESEMBL_TEST_ENGINE_URL=url,
             RESEMBL_TEST_INDEX=index,
             RESEMBL_TEST_ARTIFACT=pin,
             RESEMBL_TEST_GENERATION=httpd.runtime_generation,
         )
-        subprocess.run(
-            [
-                "go",
-                "-C",
-                "service",
-                "test",
-                "-run",
-                "^TestRealPinnedEngineWithAuthorityBoundary$",
-                "-count=1",
-            ],
-            check=True,
+        # The warm engine is live for this whole block, so both real-engine
+        # Go tests must RUN here: a `-run` pattern is a regexp, and a
+        # renamed, deleted or env-skipped test makes `go test` exit 0
+        # ("no tests to run" / "--- SKIP") -- the Python half above would
+        # then pass having exercised no Go adapter at all. Capture the
+        # verbose output and require exactly one --- PASS line per named
+        # test, no SKIP, or the run is a vacuous pass. Both tests run in
+        # one invocation against the one warm engine; neither takes the
+        # other as a precondition.
+        go_tests = ("TestActualWarmEngine", "TestRealPinnedEngineWithAuthorityBoundary")
+        pattern = "^(" + "|".join(go_tests) + ")$"
+        result = subprocess.run(
+            ["go", "-C", "service", "test", "-v", "-run", pattern, "-count=1"],
+            capture_output=True,
+            text=True,
+            check=False,
             env=env,
             timeout=60,
         )
+        output = result.stdout + result.stderr
+        assert result.returncode == 0, f"go test failed (exit {result.returncode}):\n{output}"
+        for name in go_tests:
+            passed = [line for line in output.splitlines() if line.startswith(f"--- PASS: {name}")]
+            skipped = [line for line in output.splitlines() if line.startswith(f"--- SKIP: {name}")]
+            assert len(passed) == 1 and not skipped, (
+                f"go test must pass {name} exactly once and never skip it "
+                f"here (warm engine is configured):\n{output}"
+            )
     finally:
         httpd.shutdown()
         httpd.server_close()

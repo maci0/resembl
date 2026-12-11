@@ -268,6 +268,70 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("Go 1.27+", out)
         self.assertIn("1 skipped", out)
 
+    def test_attestation_fails_when_go_test_skips_or_misses(self) -> None:
+        """A skipped or absent Go test must fail the attestation verdict.
+
+        `go test -run <pattern>` exits 0 with "no tests to run" when the
+        pattern matches nothing and with "--- SKIP" when the env fixture
+        is unconfigured, so the driver requires a captured verbose run
+        carrying exactly one ``--- PASS`` per real-engine test and no
+        SKIP. A fake `go` that answers that shape (every test skipped,
+        or no test at all) must turn the Python test red, not pass it:
+        the warm engine is live for the whole block, so a skip here
+        means the Go half verified nothing.
+        """
+        make = _which("make")
+        if make is None or _which("go") is None:
+            self.skipTest("make and go are required")
+        root = _ROOT
+        shapes = {
+            "all-skip": (
+                "#!/bin/sh\n"
+                'if [ "$1" = "version" ]; then echo "go version go1.27.4 linux/amd64"; exit 0; fi\n'
+                'echo "=== RUN   TestActualWarmEngine"\n'
+                'echo "--- SKIP: TestActualWarmEngine (0.00s)"\n'
+                'echo "=== RUN   TestRealPinnedEngineWithAuthorityBoundary"\n'
+                'echo "--- SKIP: TestRealPinnedEngineWithAuthorityBoundary (0.00s)"\n'
+                'echo "PASS"\n'
+                "exit 0\n"
+            ),
+            "no-tests": (
+                "#!/bin/sh\n"
+                'if [ "$1" = "version" ]; then echo "go version go1.27.4 linux/amd64"; exit 0; fi\n'
+                'echo "testing: warning: no tests to run"\n'
+                'echo "PASS"\n'
+                "exit 0\n"
+            ),
+        }
+        for shape, script in shapes.items():
+            with self.subTest(shape=shape), tempfile.TemporaryDirectory() as directory:
+                bin_dir = Path(directory)
+                (bin_dir / "go").write_text(script, encoding="utf-8")
+                (bin_dir / "go").chmod(0o755)
+                env = dict(os.environ)
+                env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "pytest",
+                        (
+                            "tests/test_runtime_attestation.py::"
+                            "test_real_warm_engine_with_runtime_manifest"
+                        ),
+                        "-q",
+                    ],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=300,
+                )
+                out = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, out)
+                self.assertIn("1 failed", out)
+
     def test_install_names_missing_uv(self) -> None:
         """Without uv on PATH, install names uv and its install docs."""
         make = _which("make")
@@ -538,7 +602,7 @@ class MakefileShellTests(unittest.TestCase):
         if make is None:
             self.skipTest("make is required")
         text = _makefile_text()
-        self.assertIn("go test -race -count=1 ./...", text)
+        self.assertIn("go test -race -count=1 -v ./...", text)
         result = subprocess.run(
             [make, "-n", "service-test-one", "TEST=TestBoundaryAndLocalAdapter"],
             cwd=_ROOT,

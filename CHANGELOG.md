@@ -62,6 +62,18 @@ project follows [Semantic Versioning](https://semver.org/).
   `resembl.scoring`, `resembl.database`, `resembl.models` and `resembl.core`
   module and function docstrings no longer describe imports, cloning,
   engine creation, name lookup and versioning the code does not do.
+- The runtime-attestation test now proves its Go half ran: it drives both
+  real-engine Go tests (`TestActualWarmEngine` and
+  `TestRealPinnedEngineWithAuthorityBoundary`) against its warm engine
+  with `go test -v` and fails unless each reports exactly one
+  `--- PASS` and no `--- SKIP`. A renamed, deleted or env-skipped Go test
+  previously exited 0 (`no tests to run` / `--- SKIP`), so the Python
+  half passed having exercised no Go adapter; `TestActualWarmEngine`
+  ran in no gate at all. `make service-check` likewise runs
+  `go test -race -count=1 -v ./...`, so every Go test's verdict and
+  per-test time name themselves in the CI log instead of hiding behind
+  a plain `ok` line. Build only.
+
 
 - The release build (`make dist`) is now pinned end to end: it builds on
   Python 3.15.2 and verifies the pinned setuptools build backend against
