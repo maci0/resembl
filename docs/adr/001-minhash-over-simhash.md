@@ -19,7 +19,7 @@ annotated in Consequences below.
 |-------------------|-----------------------|-------------------------|
 | Similarity metric | Cosine (angular)      | Jaccard (set overlap)   |
 | Threshold tuning  | Fixed Hamming radius  | Configurable threshold  |
-| Scalability       | O(n) linear scan      | O(1) amortized via LSH  |
+| Scalability       | O(n) linear scan      | Bucket lookups via LSH (work grows with the candidate count, not the corpus; see ADR 004) |
 | Token ordering    | Lost (bag-of-words)   | Preserved via n-gram shingling |
 | Library maturity  | Custom implementation | `datasketch` at decision time (maintained, tested); vendored bit-compatibly since (ADR 005) |
 

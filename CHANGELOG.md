@@ -39,6 +39,14 @@ project follows [Semantic Versioning](https://semver.org/).
   signature in `benchmarks/test_generate_data_pool.py`, and Pylint's
   `superfluous-parens`/`consider-using-with` findings there and in
   `tests/test_runtime_attestation.py` are fixed in code. Build only.
+- Documentation that disagreed with the code now matches it: ADR 001 and
+  ADR 004 no longer claim constant-time / O(1) LSH queries (query work grows
+  with the candidate count), ADR 002 names the stateless token exception to
+  the non-loopback opt-in, the `resembl-find` flag list in `docs/man.md`
+  includes `-q` / `--quiet`, `-v` / `--verbose` and `--version`, and the
+  `resembl.scoring`, `resembl.database`, `resembl.models` and `resembl.core`
+  module and function docstrings no longer describe imports, cloning,
+  engine creation, name lookup and versioning the code does not do.
 
 - The release build (`make dist`) is now pinned end to end: it builds on
   Python 3.15.2 and verifies the pinned setuptools build backend against

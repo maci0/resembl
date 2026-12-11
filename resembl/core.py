@@ -4,7 +4,8 @@ This module provides:
 - Assembly code tokenization and normalization (multi-arch)
 - MinHash / LSH-based similarity matching
 - Snippet CRUD with checksum-based deduplication
-- Collection grouping, tagging, and versioning
+- Collection grouping and tagging (the ``SnippetVersion`` model is a
+  scaffold with no writer yet; ``snippet_version_list`` reads it)
 - Database merge with independent name/tag reconciliation
 """
 

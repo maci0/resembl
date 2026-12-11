@@ -164,7 +164,8 @@ Global options go before the subcommand: `resembl --format json find ...`.
     exits at once.  For repeated queries, the thin client
     `resembl-find --query "…"` (or `python -m resembl.find_client`) is the
     fastest path.  It takes `--query`, `--file`, `--top-n`, `--threshold`,
-    `--no-normalization`, `-o` / `--output` and `--json`, and
+    `--no-normalization`, `-o` / `--output`, `--json`, `-q` / `--quiet`,
+    `-v` / `--verbose` and `--version`, and
     `resembl-find schema` prints its own clispec document without contacting
     a server.  Requests run concurrently (each gets its own session);
     the fingerprint migration and index build happen once at startup, and a

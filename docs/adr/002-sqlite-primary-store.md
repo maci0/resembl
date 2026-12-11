@@ -37,10 +37,12 @@ lookup order.
   `resembl/server.py`, `docs/http_api.md`); the fence never changes the
   index and is released with the request. The served API therefore never
   issues corpus writes; concurrent writers serialize instead, with a 30 s
-  busy timeout applied as a pragma. On a non-loopback bind (which requires
-  `--allow-unauthenticated` / `RESEMBL_SERVE_ALLOW_UNAUTHENTICATED`),
-  `POST /score`, `POST /band-keys`, `GET /scheme` and `GET /metrics`
-  answer `403`; `GET /health` stays open for probes.
+  busy timeout applied as a pragma. On a non-loopback bind a database serve
+  requires `--allow-unauthenticated` / `RESEMBL_SERVE_ALLOW_UNAUTHENTICATED`;
+  a stateless serve with `RESEMBL_SERVE_TOKEN` set needs no such opt-in.
+  Without that opt-in (or token), `POST /score`, `POST /band-keys`,
+  `GET /scheme` and `GET /metrics` answer `403`; `GET /health` stays open
+  for probes.
 - Teams needing shared databases should set `RESEMBL_DATABASE_URL` to a
   PostgreSQL, MySQL/MariaDB or DuckDB connection string.
 - SQLite-specific pragmas (WAL, synchronous, busy timeout) are applied

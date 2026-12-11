@@ -7,8 +7,9 @@ deliberately free of the database stack so that it can be imported without
 ``resembl.cache`` / ``resembl.lsh`` / ``resembl.models``).
 
 It imports only:
-- the standard library (``hashlib``, ``operator``, ``struct``, ``threading``;
-  ``copy`` is imported inside :func:`minhash_new`)
+- the standard library (``hashlib``, ``math``, ``operator``, ``struct``,
+  ``threading``, ``unicodedata``, and the ``collections.abc`` / ``typing``
+  helpers)
 - ``pygments.token`` (cheap constant types); the ``NasmLexer`` itself is
   constructed lazily on first use (:func:`get_lexer`) — importing
   ``pygments.lexers`` costs ~65 ms, which commands that never touch
@@ -1021,11 +1022,12 @@ def cfg_similarity(cfg1: dict, cfg2: dict) -> float:
 def minhash_new(num_perm: int = NUM_PERMUTATIONS) -> MinHash:
     """Return a fresh all-max MinHash without regenerating permutations.
 
-    Constructing a MinHash draws the permutation arrays from a numpy random
+    Materializing a MinHash draws the permutation arrays from a numpy random
     stream on every call (~260 µs at 128 perms — most of the import
-    worker's CPU).  Cloning a cached template (deepcopy of two small numpy
-    arrays) is ~15x faster and yields identical permutations (seed
-    :data:`MINHASH_SEED`), so fingerprints are byte-for-byte the same.
+    worker's CPU).  Cloning a cached template (explicit copies of the shape
+    and permutation arrays; see below) avoids that draw and yields identical
+    permutations (seed :data:`MINHASH_SEED`), so fingerprints are
+    byte-for-byte the same.
     """
     from .minhash import MinHash
 

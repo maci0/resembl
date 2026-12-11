@@ -53,9 +53,12 @@ def name_normalize(name: str) -> str:
     it is given while Linux and Windows compose them (NFC), so the same
     ``café.asm`` reaches a database as two different strings and every
     byte-wise lookup against it misses.  Normalizing at ingestion and again
-    at lookup keeps the two platforms talking about one name; rows written
-    before this existed still resolve, because the lookup compares
-    normalized spellings.
+    at lookup keeps the two platforms talking about one name.  A row written
+    before this existed under the decomposed spelling still resolves through
+    ``Snippet.get_by_name`` (which also probes that spelling); lookups
+    through ``Collection.get_by_name`` and ``Snippet.get_by_collection``
+    compare the normalized spelling only, so such a row does not resolve
+    there.
     """
     # A leading BOM (a UTF-8 file read as ``utf-8``) is not part of the
     # name, for the same reason as in ``normalize_unicode``.  Surrounding

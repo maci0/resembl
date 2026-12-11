@@ -94,9 +94,10 @@ _engine_lock = threading.Lock()
 def get_engine() -> Engine:
     """Return the module-level engine, creating it on first use.
 
-    Creating the engine opens a SQLite connection and applies the WAL
-    pragmas (~30-50 ms), so it is deferred until a command actually touches
-    the database — ``--help``, ``version`` and similar never pay for it.
+    Engine creation is deferred until a command actually touches the
+    database, so ``--help``, ``version`` and similar never pay for it; the
+    first connection taken from the engine applies the WAL pragmas
+    (~30-50 ms).
     """
     global _engine
     if _engine is None:
