@@ -151,6 +151,11 @@ class TestSchemaPortability(unittest.TestCase):
     # each time, so the compiled text (never mutated afterwards) is
     # cached alongside the dialects/tables it was compiled from.
     _DDL_TEXT_CACHE: ClassVar[dict[str, tuple[str, ...]]] = {}
+    # Compiled ``CREATE INDEX`` string for the SnippetVersion timestamp
+    # index per dialect name, built once alongside the DDL texts: the
+    # index object and dialect instances are fixed class state, so
+    # recompiling per test only re-paid the compile.
+    _INDEX_TEXT_CACHE: ClassVar[dict[str, str]] = {}
 
     def _ddl(self, dialect):
         from sqlalchemy.dialects import mysql, postgresql, sqlite
@@ -211,23 +216,56 @@ class TestSchemaPortability(unittest.TestCase):
         self.assertIn("checksum VARCHAR(64)", bucket_ddl)
         self.assertNotIn("BLOB", bucket_ddl)
 
+    def _index_ddl(self, dialect: str) -> str:
+        """Compiled ``CREATE INDEX`` for SnippetVersion's timestamp index."""
+        # Text cache checked under the same lock that built the
+        # dialect/table snapshot, as in ``_ddl``: a concurrent first
+        # build cannot publish a half-filled entry another thread reads.
+        with type(self)._DDL_CACHE_LOCK:
+            text = type(self)._INDEX_TEXT_CACHE.get(dialect)
+            if text is not None:
+                return text
+            # Build the dialect/table snapshot first (``_ddl`` takes the
+            # same lock, so it cannot be called while held here): read
+            # the already-published snapshot, or build it the way
+            # ``_ddl`` does when this test runs first.
+            cached = type(self)._DDL_CACHE
+            if cached is None:
+                from sqlalchemy.dialects import mysql, postgresql, sqlite
+
+                from resembl.models import Collection, LSHBucket, Snippet, SnippetVersion
+
+                dialects = {
+                    "mysql": mysql.dialect(),
+                    "postgresql": postgresql.dialect(),
+                    "sqlite": sqlite.dialect(),
+                }
+                tables = tuple(
+                    inspect(model).local_table
+                    for model in (LSHBucket, Snippet, Collection, SnippetVersion)
+                )
+                cached = (dialects, tables)
+                type(self)._DDL_CACHE = cached
+            dialects, _tables = cached
+            from sqlalchemy.schema import CreateIndex
+
+            from resembl.models import SnippetVersion
+
+            index = next(iter(inspect(SnippetVersion).local_table.indexes))
+            text = str(CreateIndex(index).compile(dialect=dialects[dialect]))
+            type(self)._INDEX_TEXT_CACHE[dialect] = text
+            return text
+
     def test_mysql_version_index_bounds_the_text_prefix(self):
         """MySQL can create the timestamp index without changing stored values."""
-        from sqlalchemy.schema import CreateIndex
-
-        from resembl.models import SnippetVersion
-
-        index = next(iter(inspect(SnippetVersion).local_table.indexes))
         # Reuse the dialect instances the DDL cache already built instead
         # of constructing fresh ones: dialect() setup is the repeated
-        # work, the compile itself is the same either way.
-        self._ddl("mysql")
-        dialects, _tables = type(self)._DDL_CACHE or ({}, ())
-        ddl = str(CreateIndex(index).compile(dialect=dialects["mysql"]))
-        self.assertIn("created_at(32)", ddl)
+        # work, the compile itself is the same either way.  The compiled
+        # strings are cached per dialect (see ``_index_ddl``), so a
+        # repeated run re-reads them instead of recompiling.
+        self.assertIn("created_at(32)", self._index_ddl("mysql"))
         for name in ("postgresql", "sqlite"):
-            ddl = str(CreateIndex(index).compile(dialect=dialects[name]))
-            self.assertIn("snippet_checksum, created_at)", ddl)
+            self.assertIn("snippet_checksum, created_at)", self._index_ddl(name))
 
     def test_mysql_long_columns_are_text(self):
         # Unpack by position only after the count is pinned: a bare

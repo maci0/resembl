@@ -53,6 +53,14 @@ def interpreter_mode_args() -> list[str]:
     return args
 
 
+#: Child argv prefix for every timed ``resembl.cli`` spawn, computed once:
+#: ``sys.executable`` and this interpreter's mode flags never change during
+#: a benchmark run, so rebuilding the list (and re-reading ``sys.flags``
+#: via :func:`interpreter_mode_args`) per command only re-paid that setup.
+#: Callers copy it with ``[*prefix, *command]``; nothing mutates it.
+_CLI_ARGV_PREFIX = [sys.executable, *interpreter_mode_args(), "-m", "resembl.cli"]
+
+
 def _numpy_simd_extensions() -> str:
     """Name numpy runtime SIMD extensions this figure ran on.
 
@@ -135,7 +143,7 @@ def run_command(command, extra_env=None):
 
     start_time = time.monotonic()
     result = subprocess.run(
-        [sys.executable, *interpreter_mode_args(), "-m", "resembl.cli", *command],
+        [*_CLI_ARGV_PREFIX, *command],
         shell=False,
         capture_output=True,
         text=True,
@@ -174,7 +182,7 @@ def run_json_command(command, extra_env=None):
     if extra_env:
         env.update(extra_env)
     result = subprocess.run(
-        [sys.executable, *interpreter_mode_args(), "-m", "resembl.cli", *command],
+        [*_CLI_ARGV_PREFIX, *command],
         shell=False,
         capture_output=True,
         text=True,

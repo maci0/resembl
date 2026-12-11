@@ -44,6 +44,7 @@ import urllib.request
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from benchmarks.benchmark import (
+    _CLI_ARGV_PREFIX,
     benchmark_mode_line,
     interpreter_mode_args,
     require_find_work,
@@ -75,7 +76,7 @@ def run_command(command: list[str], extra_env: dict | None = None) -> float:
         env.update(extra_env)
     start = time.monotonic()
     result = subprocess.run(
-        [sys.executable, *interpreter_mode_args(), "-m", "resembl.cli", *command],
+        [*_CLI_ARGV_PREFIX, *command],
         capture_output=True,
         text=True,
         env=env,
@@ -317,7 +318,7 @@ def main() -> None:
 
     serve_err = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     serve_proc = subprocess.Popen(
-        [sys.executable, *interpreter_mode_args(), "-m", "resembl.cli", "--quiet", "serve"],
+        [*_CLI_ARGV_PREFIX, "--quiet", "serve"],
         env=serve_env,
         stdout=subprocess.DEVNULL,
         stderr=serve_err,

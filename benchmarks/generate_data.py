@@ -43,6 +43,14 @@ ALL_REGISTERS = REGISTERS_32 + REGISTERS_8
 #: length is the length every call would otherwise recompute with ``len``.
 _LEN_REGISTERS_32 = len(REGISTERS_32)
 _LEN_REGISTERS_8 = len(REGISTERS_8)
+_LEN_TEST_OPS = len(TEST_OPS)
+_LEN_CONDITIONAL_JUMPS = len(CONDITIONAL_JUMPS)
+
+#: Shift-amount strings for ``generate_bitwise_block``: ``1 + randbelow(7)``
+#: reaches only 1..7, so the seven strings are built once instead of
+#: allocating a fresh ``str`` per instruction.  Indexing by the same draw
+#: value keeps seeded output byte-identical.
+_SHIFT_AMOUNTS = ("1", "2", "3", "4", "5", "6", "7")
 
 #: Arithmetic ops taking no second operand.  A frozenset keeps the
 #: per-instruction membership test off a list built for ``random.choice``
@@ -141,7 +149,7 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
         # allocating a two-element list (and its ``str``) per
         # instruction.  ``randint`` precedes the coin, as it preceded
         # the ``choice`` in the list literal.
-        shift = str(1 + randbelow(7))
+        shift = _SHIFT_AMOUNTS[randbelow(7)]
         amount = shift if randbelow(2) == 0 else "cl"
         append(f"    {op} {reg}, {amount}")
     return lines
@@ -186,9 +194,9 @@ def generate_control_flow_block(
     lines = ["; --- Control Flow Block ---"]
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     operand = get_random_operand
-    op = TEST_OPS[randbelow(len(TEST_OPS))]
+    op = TEST_OPS[randbelow(_LEN_TEST_OPS)]
     lines.append(f"    {op} {operand(rng=rng)}, {operand(rng=rng)}")
-    jump_op = CONDITIONAL_JUMPS[randbelow(len(CONDITIONAL_JUMPS))]
+    jump_op = CONDITIONAL_JUMPS[randbelow(_LEN_CONDITIONAL_JUMPS)]
     lines.append(f"    {jump_op} .label_{label_id}")
 
     lines.extend(generate_arithmetic_block(1 + randbelow(2), rng))
