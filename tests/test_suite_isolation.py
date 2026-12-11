@@ -55,13 +55,31 @@ _GO_DRIVING_RE = re.compile(
     r"(?:-C(?:[ \t]+[^\s;&|]+|=[^\s;&|]*|[^\s;&|]+)[ \t]*)?"
     r"(?:test|build|vet|run|install|generate)\b"
 )
-# ``make`` with its directory/file flags (``make -C service
-# service-check``, ``make -f Makefile service-check``,
-# ``make --directory=service service-check``,
-# ``make --file=Makefile service-check``) drives the same service
-# targets as a bare ``make service-*``: the flag sits between
-# ``make`` and the target, so the bare spelling missed it and its
-# workflow carried no pin check while it ran at the ambient level.
+# ``make`` with flags between the command word and the service
+# target (``make -C service service-check``, ``make -f Makefile
+# service-check``, ``make --directory=service service-check``,
+# ``make -j4 service-check``, ``make -j 4 service-check``,
+# ``make --jobs=4 service-check``, ``make -ks service-bench``,
+# ``make --silent service-check``, ``make FOO=bar service-check``,
+# ``make -fMakefile service-check``) drives the same service
+# targets as a bare ``make service-*``: every flag token sits
+# between ``make`` and the target, so requiring the target (or a
+# ``-C``/``-f`` flag) immediately after ``make[ \t]+`` missed every
+# other spelling and its workflow carried no pin check while it
+# ran at the ambient level. The loop below consumes any sequence
+# of make options and ``VAR=value`` assignments before the target:
+# ``-C``/``--directory`` and ``-f``/``--file`` and ``-j``/``--jobs``
+# take a value (glued, ``=``-joined or separate-word), other short
+# options (``-k``, ``-ks``, ``-B``, ``--silent``) take none, and a
+# variable assignment (``FOO=bar``) precedes the target exactly as
+# a flag does. ``make[ \t]+`` (any run of blanks, including a tab)
+# and the ``gmake``/quoted/pathed spellings (``/usr/bin/make``,
+# ``"make"``) are the same executable, so the leading boundary
+# admits ``/`` and a quote as for the ``go`` regex above; a word
+# merely ending in ``make`` (``makefile``) still does not match. A
+# non-service target behind the
+# same flags (``make -j4 test``, ``make -C . test``) still does
+# not drive: it names no Go service work.
 # ``install``/``generate`` above compile Go exactly as ``build``
 # does (verified go1.27.4: ``GOAMD64=v3 go install`` records
 # GOAMD64=v3), so both drive; ``doc``/``list``/``env`` do not
@@ -69,9 +87,16 @@ _GO_DRIVING_RE = re.compile(
 # ``'go' test``) is the same executable to the shell, so a quote
 # opens the boundary set exactly as ``/`` does.
 _MAKE_DRIVING_RE = re.compile(
-    r"(?m)(?:^|[\s;&|(/\"'])make[ \t]+"
-    r"(?:(?:-C|--directory)(?:[ \t]+[^\s;&|]+|=[^\s;&|]+|[^\s;&|]+)[ \t]+|"
-    r"(?:-f|--file)(?:[ \t]+[^\s;&|]+|=[^\s;&|]+)[ \t]+)+"
+    r"(?m)(?:^|[\s;&|(])"
+    r"(?:[^\s;&|\"']*/)?[\"']?g?make[\"']?[ \t]+"
+    r"(?:"
+    r"(?:-C|--directory)(?:=[^\s;&|]+|[ \t]+[^\s;&|]+|[^\s;&|]+)[ \t]+|"
+    r"(?:-f|--file)(?:=[^\s;&|]+|[ \t]+[^\s;&|]+|[^\s;&|]+)[ \t]+|"
+    r"(?:-j|--jobs)(?:=[^\s;&|]+|[ \t]+[^\s;&|]+|[^\s;&|]+)[ \t]+|"
+    r"-[^\s;&|]+[ \t]+|"
+    r"--[A-Za-z-]+(?:=[^\s;&|]+)?[ \t]+|"
+    r"[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]+[ \t]+"
+    r")*"
     r"(?:service-[\w-]+|coverage)\b"
 )
 # Every ISA-level variable buildinfo names (GOAMD64/GOARM64/GOEXPERIMENT
@@ -807,6 +832,56 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(_is_go_driving(text), text)
         self.assertFalse(_is_go_driving("run: make -C . test"), "make test names no Go work")
+
+    def test_make_option_and_assignment_spellings_count_as_go_driving(self):
+        """``make -j/-k/--jobs/FOO=bar service-*`` drives Go.
+
+        Any make option or variable assignment sits between
+        ``make`` and the target exactly as ``-C``/``-f`` do
+        (``make -j4 service-check``, ``make -j 4 service-check``,
+        ``make --jobs=4 service-check``, ``make -ks
+        service-bench``, ``make --silent service-check``,
+        ``make FOO=bar service-check``, glued ``make -fMakefile
+        service-check``, ``make  service-check`` with two blanks,
+        a tab, ``gmake``, a pathed ``/usr/bin/make`` and quoted
+        ``"make"``), so a gate admitting only ``-C``/``-f`` (or one
+        blank) read every one of these as not driving and its
+        workflow carried no ISA-pin check while it ran at the
+        ambient level. A non-service target behind the same flags
+        (``make -j4 test``) still does not drive. Planted fault:
+        admitting only ``-C``/``-f`` before the target makes every
+        flagged case below read not-driving and this test fails.
+        """
+        for text in (
+            "run: make -j4 service-check",
+            "run: make -j 4 service-check",
+            "run: make --jobs=4 service-check",
+            "run: make --jobs 4 service-check",
+            "run: make -ks service-bench BENCH=X",
+            "run: make -B -k service-check",
+            "run: make --silent service-check",
+            "run: make -C service -j4 service-check",
+            "run: make -C service -j 4 -f Makefile service-check",
+            "run: make FOO=bar service-check",
+            "run: make -fMakefile service-check",
+            "run: make  service-check",
+            "run: make\tservice-check",
+            "run: gmake -j4 service-check",
+            "run: /usr/bin/make -j4 service-check",
+            'run: "make" -j4 service-check',
+            "run: make -j4 coverage",
+            "run: make --directory service service-check",
+            "run: make --file Makefile service-check",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(_is_go_driving(text), text)
+        for text in (
+            "run: make -j4 test",
+            "run: make -j4 check",
+            "run: makefile service-check",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_is_go_driving(text), text)
 
     def test_codeql_go_leg_counts_as_go_driving(self):
         from pathlib import Path
