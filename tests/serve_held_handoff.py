@@ -4,7 +4,8 @@
 ``process_request``, and its caller closes that connection on any exception
 raised there, ``KeyboardInterrupt`` included. Holding the loop in the handoff
 after the handler thread has started, until the stop has been requested, makes
-a stop signal land at that point every run instead of by chance.
+a stop signal land at that point every run instead of by chance. Only the
+first connection claims the hold; later connections dispatch at once.
 
 Usage: ``python tests/serve_held_handoff.py serve --stateless``.
 """
@@ -41,13 +42,26 @@ def _process_request_held(
     request: socket.socket | tuple[bytes, socket.socket],
     client_address: tuple,
 ) -> None:
-    """Start the handler thread, then stay in the handoff until shutdown is requested."""
-    _handoff(self, request, client_address)
+    """Start the handler thread, then stay in the handoff until shutdown is requested.
+
+    The hold is claimed under ``_held_lock`` before dispatch, so exactly
+    one connection holds the loop and the claim cannot be lost between
+    starting its thread and marking it held. The winner's handler thread
+    must start before the wait: the client sends its body only after the
+    server's 100-continue, which that thread produces, so delaying
+    dispatch until the stop would deadlock the handshake. Later
+    connections lose the claim and dispatch at once.
+    """
     global _held
     with _held_lock:
         if _held:
-            return
-        _held = True
+            claim = False
+        else:
+            _held = True
+            claim = True
+    _handoff(self, request, client_address)
+    if not claim:
+        return
     if _stop_requested.wait(timeout=_HOLD_LIMIT_SECONDS):
         return
     # The bound expired with no stop ever requested: the hold did not do

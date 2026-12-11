@@ -8,9 +8,30 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+// logCapture is safe for concurrent log writes and reads: the stdlib
+// logger serializes its own writes, but a bare bytes.Buffer read here
+// would race any goroutine still logging after ServeHTTP returns.
+type logCapture struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *logCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.Write(p)
+}
+
+func (c *logCapture) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
 
 func TestEngineErrorsCannotForgeLogRecords(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -30,7 +51,7 @@ func TestEngineErrorsCannotForgeLogRecords(t *testing.T) {
 	if err := handler.SetCustody(testCustody{}); err != nil {
 		t.Fatal(err)
 	}
-	var captured bytes.Buffer
+	var captured logCapture
 	previous := log.Writer()
 	log.SetOutput(&captured)
 	defer log.SetOutput(previous)
