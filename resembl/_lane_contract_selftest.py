@@ -101,6 +101,19 @@ Contracts pinned here (all stated exact in the package docstrings and
   non-dyadic permutation count, so a float32 or reassociated count
   lane fails from a wheel; a float32 division is asserted to differ
   on this fixture, so the check cannot pass on a cheaper lane form.
+- ``_similarity_estimate`` over a mixed sample (genuine lanes beside
+  a corrupt blob and a stale-permutation blob) equals the exact
+  rational mean over the genuine lanes only, as raw float64 bits,
+  with the sampled count naming only the genuine lanes: the NumPy
+  pairwise lanes join the surviving payloads, so a drop fault that
+  scored a spare/corrupt lane against the wrong row, or a float lane
+  summing per-pair floats, would move the mean while the clean-sample
+  pin above still passes.
+- ``minhash_jaccard_batch`` refuses a malformed candidate in a later
+  chunk with the scalar ``ValueError`` verbatim (genuine lanes before
+  it in earlier chunks are discarded, not returned): a chunk-boundary
+  fault that scored the first chunk and only then hit the bad lane
+  would ship partial scores instead of the scalar refusal.
 - ``minhash_jaccard_batch`` refuses the same malformed candidate the
   scalar path refuses (wrong payload length, wrong permutation
   count), with the same ``ValueError`` message, and hands a
@@ -1028,6 +1041,147 @@ def test_similarity_estimate_lanes_match_exact_rational_mean() -> None:
     assert _float_bits([result]) == _float_bits(
         [expected]
     ), "similarity lanes diverged from the exact rational mean bits"
+
+
+def test_similarity_estimate_mixed_sample_skips_corrupt_and_stale_lanes() -> None:
+    """Mixed-sample similarity lanes equal the genuine-lane rational mean.
+
+    The clean-sample pin above has no dropped lane: a fault in the
+    drop-before-join cut (scoring a corrupt blob's bytes, or a
+    stale-permutation row, as a spare lane) would move the joined
+    lanes' mean while that pin still passes.  Here genuine
+    perm-100 lanes sit beside a corrupt blob and a stale perm-7 blob
+    (checksummed last, so checksum order puts both drops after the
+    genuine rows); the reference is the exact rational mean over the
+    genuine rows only, compared as raw float64 bits, and the sampled
+    count must name only those rows.  Non-vacuity: the naive float
+    mean over the genuine pairs differs in the last bit, and the
+    mean including the stale row as a seventh lane's row differs, so
+    neither a float-lane form nor a scored-stale form can pass.
+    """
+    import json
+
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from resembl.diagnostics import _similarity_estimate
+    from resembl.models import Snippet
+
+    perm = 100
+    rng = random.Random(11)
+    rows = [[rng.randrange(4) for _ in range(perm)] for _ in range(10)]
+    # A shifted copy of the first row ties nowhere against it: the
+    # zero pair the clean pin also carries, forced by construction.
+    rows.append([(value % 4 + 1) % 4 for value in rows[0]])
+    pair_counts = [
+        sum(1 for a, b in zip(rows[i], rows[j], strict=True) if a == b)
+        for i in range(len(rows))
+        for j in range(i + 1, len(rows))
+    ]
+    assert any(
+        0 < count < perm for count in pair_counts
+    ), "no interior pair; mixed-sample check would be vacuous"
+    assert any(
+        count == 0 for count in pair_counts
+    ), "no zero pair; mixed-sample check would be vacuous"
+    expected = float(Fraction(sum(pair_counts), perm * len(pair_counts)))
+    naive = sum(count / perm for count in pair_counts) / len(pair_counts)
+    assert _float_bits([naive]) != _float_bits(
+        [expected]
+    ), "naive float mean already equals the exact mean; mixed-sample bit check would be vacuous"
+    # Scoring the stale row (7 lanes of zeros) as a genuine lane
+    # would move the mean: its pairs against the genuine rows add
+    # counts the genuine-only mean does not carry.
+    stale_row = [0] * 7
+    stale_counts = [
+        sum(1 for a, b in zip(row[:7], stale_row, strict=True) if a == b) for row in rows
+    ]
+    with_stale = float(
+        Fraction(sum(pair_counts) + sum(stale_counts), perm * (len(pair_counts) + len(rows)))
+    )
+    assert _float_bits([with_stale]) != _float_bits(
+        [expected]
+    ), "scoring the stale lane would not move the mean; drop check would be vacuous"
+
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        for index, values in enumerate(rows):
+            session.add(
+                Snippet(
+                    checksum=f"{index:064d}",
+                    names=json.dumps([f"row_{index}"]),
+                    code=f"MOV EAX, {index}",
+                    minhash=_packed_lanes(values),
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        session.add(
+            Snippet(
+                checksum="e" * 64,
+                names=json.dumps(["stale"]),
+                code="MOV EAX, 254",
+                minhash=_packed_lanes(stale_row),
+                tags="[]",
+                collection=None,
+            )
+        )
+        session.add(
+            Snippet(
+                checksum="f" * 64,
+                names=json.dumps(["corrupt"]),
+                code="MOV EAX, 255",
+                minhash=b"not-packed",
+                tags="[]",
+                collection=None,
+            )
+        )
+        session.commit()
+        result, sampled = _similarity_estimate(session, sample_size=1000)
+    assert sampled == len(rows), (
+        f"sampled count {sampled} must name only the genuine lanes ({len(rows)}), "
+        "not the corrupt/stale drops"
+    )
+    assert result is not None
+    assert _float_bits([result]) == _float_bits(
+        [expected]
+    ), "mixed-sample similarity lanes diverged from the genuine-only exact rational mean"
+
+
+def test_batch_refuses_malformed_candidate_in_later_chunk_like_scalar() -> None:
+    """A malformed lane in chunk 2 refuses verbatim; no partial scores ship.
+
+    The malformed pin above drives each bad blob as the sole lane (one
+    chunk).  Production chunks at ``chunk_size`` candidates: a fault
+    that scored and kept the first chunk, then raised (or, worse,
+    returned the scored prefix) on the bad lane in the next chunk
+    would pass the sole-lane pin while shipping partial scores.
+    Genuine lanes fill chunk 1 (``chunk_size=2``), the long blob is
+    the first lane of chunk 2, and the scalar refusal
+    ``(type, message)`` must match verbatim -- a bare NumPy reshape
+    error or a returned prefix both fail here.  The genuine lanes
+    alone stay exact beside the refusal.
+    """
+    from resembl.scoring import minhash_jaccard, minhash_jaccard_batch
+
+    query = _packed_lanes([10, 20, 30, 40])
+    genuine = _packed_lanes([10, 99, 99, 99])
+    long_blob = genuine + b"XX"
+
+    def refusal(run: Callable[[], object]) -> tuple[str, str]:
+        try:
+            run()
+        except ValueError as exc:
+            return (type(exc).__name__, str(exc))
+        raise AssertionError("malformed candidate in a later chunk was scored instead of refused")
+
+    candidates = [genuine, genuine, long_blob, genuine]
+    want = refusal(lambda: minhash_jaccard(query, long_blob))
+    got = refusal(lambda: minhash_jaccard_batch(query, candidates, chunk_size=2))
+    assert got == want, f"later-chunk batch refusal {got!r} diverged from scalar {want!r}"
+    assert _float_bits(minhash_jaccard_batch(query, [genuine, genuine], chunk_size=2)) == (
+        _float_bits([0.25, 0.25])
+    ), "genuine first-chunk lanes beside the refusal must stay exact"
 
 
 def test_optimal_param_lanes_match_scalar_fsum_reference() -> None:
@@ -2587,9 +2741,11 @@ _CHECKS = (
     test_raw_find_jaccards_chunk_independent_and_bit_exact,
     test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes,
     test_jaccard_batch_refuses_malformed_candidates_like_scalar,
+    test_batch_refuses_malformed_candidate_in_later_chunk_like_scalar,
     test_object_jaccard_lanes_match_scalar_bits,
     test_optimal_param_lanes_match_scalar_fsum_reference,
     test_similarity_estimate_lanes_match_exact_rational_mean,
+    test_similarity_estimate_mixed_sample_skips_corrupt_and_stale_lanes,
     test_update_batch_multipass_matches_scalar_update_bits,
     test_band_buckets_slice_lanes_exactly_including_tail,
     test_server_latency_figures_never_render_inf,
