@@ -181,10 +181,13 @@ def avg_time_per_item(time_elapsed: float, item_count: int) -> float:
     also name the clock pin (``clock_pinned`` / ``_echo_format``) or a
     field-only reader passes it as an instant verdict.
     """
-    # A bool is an int subclass (``True`` reads as a one-item count) and a
-    # count beyond float range overflows the division's int-to-float
-    # conversion: both are caller bugs, and both must read 0.0 like the
-    # other unusable readings instead of raising or inventing an average.
+    # A bool is an int subclass (``True`` reads as a one-item count, and
+    # as a one-second elapsed) and a count beyond float range overflows
+    # the division's int-to-float conversion: all are caller bugs, and
+    # all must read 0.0 like the other unusable readings instead of
+    # raising or inventing an average.
+    if isinstance(time_elapsed, bool):
+        return 0.0
     if isinstance(item_count, bool) or not isinstance(item_count, int) or item_count <= 0:
         return 0.0
     try:

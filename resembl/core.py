@@ -604,7 +604,21 @@ def adaptive_worker_count(num_items: int, cpu_count: int) -> int:
 
     Callers pass :func:`available_cpu_count`, not ``os.cpu_count()``,
     so a pinned process caps its pool at the CPUs it may run on.
+
+    A non-integer count is a caller bug: ``250.9 // 100`` is the float
+    ``2.0``, so the float would flow into the pool size typing promises
+    is an ``int``.  Like the other sizing guards here, an unusable
+    reading decides single-process (1) rather than crashing or
+    inventing a fractional workforce; a bool is an ``int`` subclass
+    (``True`` would read as one CPU / one item) and is unusable too.
     """
+    if (
+        isinstance(num_items, bool)
+        or isinstance(cpu_count, bool)
+        or not isinstance(num_items, int)
+        or not isinstance(cpu_count, int)
+    ):
+        return 1
     return max(1, min(cpu_count, num_items // 100 + 1))
 
 
