@@ -26,7 +26,10 @@ of a crash:
   symmetric — the vectorized batch path must agree with the scalar one
   position for position, since the two are used interchangeably on the same
   candidate set, including for non-self queries and short final chunks
-  (``chunk_size=1``) and raw float64 bits (``-0.0`` lanes included);
+  (``chunk_size=1``) and raw float64 bits (``-0.0`` lanes included), and
+  including the non-packed fallback form (a candidate without ``RMLH``
+  magic must refuse with the scalar ``ValueError`` message, never a bare
+  NumPy error or a scored lane);
 * the same bit agreement at a non-dyadic permutation count (97): at the
   control's 128 perms every ``count / 128`` ratio is exact even in
   float32 (128 is a power of two), so a narrower or reassociated lane
@@ -231,6 +234,7 @@ def _check_control() -> None:
         ), "control blob does not round-trip"
         _check_odd_width_lanes_fixed()
         _check_tied_lanes_fixed()
+        _check_nonpacked_batch_refusal()
         _check_pairwise_average()
         _check_pairwise_sampled()
         _check_worker_band_sizing()
@@ -717,6 +721,64 @@ def _check_worker_band_sizing() -> None:
     assert adaptive_worker_count(0, 8) == 1, "empty job must still get one band"
     assert adaptive_worker_count(99, 8) == 1, "sub-threshold job must stay single-process"
     assert adaptive_worker_count(100, 8) == 2, "threshold crossing must add a band"
+
+
+def _check_nonpacked_batch_refusal() -> None:
+    """Assert the non-packed batch fallback refuses exactly like scalar.
+
+    ``minhash_jaccard_batch`` documents that a query or candidate
+    without ``RMLH`` magic falls back to repeated scalar
+    ``minhash_jaccard``.  Those blobs are legacy/hostile payloads
+    (pickles included) that ``minhash_unpack`` refuses without ever
+    deserializing them, so the batch form must surface the scalar
+    ``ValueError`` -- same type, same message -- for a non-packed
+    candidate alone, mid-chunk beside genuine packed lanes, and for
+    a non-packed query, at a chunk size that leaves a short final
+    batch.  A batch that scored such a lane, or raised a bare NumPy
+    reshape/header error instead, fails here even though every
+    all-packed lane above stays bit-exact.  The genuine lane beside
+    each refusal stays exact, so the check cannot pass by refusing
+    everything.
+    """
+
+    def _refusal(run) -> tuple[str, str]:
+        """Return the ``(type, message)`` of the ``ValueError`` *run* raises."""
+        try:
+            run()
+        except ValueError as exc:
+            return (type(exc).__name__, str(exc))
+        raise AssertionError("non-packed blob was scored instead of refused")
+
+    query = _CONTROL
+    genuine = _CONTROL_FLIPPED_LAST
+    nonpacked = b"not-a-packed-fingerprint"
+    assert genuine != query, "genuine lane must differ from the query; refusal check vacuous"
+    want = _refusal(lambda: minhash_jaccard(query, nonpacked))
+    for label, run in (
+        ("candidate alone", lambda: minhash_jaccard_batch(query, [nonpacked])),
+        (
+            "candidate mid-chunk",
+            lambda: minhash_jaccard_batch(query, [genuine, nonpacked, genuine], chunk_size=3),
+        ),
+        (
+            "candidate short-final chunk",
+            lambda: minhash_jaccard_batch(query, [genuine, nonpacked], chunk_size=1),
+        ),
+        ("query", lambda: minhash_jaccard_batch(nonpacked, [genuine])),
+    ):
+        got = _refusal(run)
+        assert got == want, f"non-packed batch refusal ({label}): {got!r} != scalar {want!r}"
+    # Query-side fallback: scalar refuses the non-packed query the same way.
+    want_query = _refusal(lambda: minhash_jaccard(nonpacked, genuine))
+    assert (
+        _refusal(lambda: minhash_jaccard_batch(nonpacked, [genuine])) == want_query
+    ), "non-packed query batch refusal differs from scalar"
+    # The genuine lane beside every refusal stays bit-exact.
+    expected_genuine = struct.pack(">d", minhash_jaccard(query, genuine))
+    assert (
+        struct.pack(">d", minhash_jaccard_batch(query, [genuine], chunk_size=1)[0])
+        == expected_genuine
+    ), "genuine lane beside a non-packed refusal diverged from scalar bits"
 
 
 def _check_scalar_fallback(candidate: bytes, candidates: list[bytes]) -> None:

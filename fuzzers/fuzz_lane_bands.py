@@ -279,12 +279,18 @@ def _check_normalized_find(codes: list[str]) -> None:
 def _check_raw_find(codes: list[str]) -> None:
     """Assert raw-token find lanes are chunk-exact vs scalar bits.
 
-    Every candidate must be scored exactly once, in candidate order,
-    at chunk sizes 1, 3 (short final batch) and the default; each
-    surviving Jaccard must equal scalar ``minhash_jaccard`` over the
-    raw-token fingerprint, compared as raw float64 bits.  A
-    threshold above every score must keep none, pinning the
-    ``jaccard >= threshold`` cut on the raw path.
+    Every surviving candidate must be scored exactly once, in
+    candidate order, at chunk sizes 1, 3 (short final batch) and the
+    default; each surviving Jaccard must equal scalar
+    ``minhash_jaccard`` over the raw-token fingerprint, compared as
+    raw float64 bits.  A vanished checksum (no row: deleted between
+    the index query and the code fetch) inserted inside the chunked
+    range must drop out at every chunk size, exactly as the
+    normalized twin drops it -- a raw lane that scored a spare lane
+    against the wrong row, or kept the vanished key with a shifted
+    Jaccard, fails the key and bit compares.  A threshold above
+    every score must keep none, pinning the ``jaccard >= threshold``
+    cut on the raw path.
     """
     query = codes[-1]
     engine = _reset_engine()
@@ -311,6 +317,14 @@ def _check_raw_find(codes: list[str]) -> None:
         if not any(0.0 < value < 1.0 for value in expected):
             raise _SkipCaseErrorError("no interior expected lane")
         assert 1.0 in expected, "exact-text lane missing; raw parity would be vacuous"
+        # Seed a vanished checksum inside the chunked range (position
+        # 4, as on the normalized twin): with no row behind it the raw
+        # path must drop it, leaving every other lane aligned.  At
+        # chunk size 3 it lands in the second chunk, so a boundary
+        # leak into that chunk's lanes is caught at every size.
+        vanished = "0" * 64
+        assert vanished not in candidates
+        ordered = [*candidates[:4], vanished, *candidates[4:]]
         # ``expected`` is loop-invariant: pack its bits once, not per chunk size.
         expected_bits = _float_bits(expected)
         original: int = _core_module._FIND_RAW_CANDIDATE_CHUNK  # pylint: disable=protected-access
@@ -318,18 +332,17 @@ def _check_raw_find(codes: list[str]) -> None:
             for chunk_size in (1, 3, original):
                 # pylint: disable-next=protected-access
                 _core_module._FIND_RAW_CANDIDATE_CHUNK = chunk_size
-                keys, jaccards = _find_candidate_raw_jaccards(
-                    session, candidates, query, 0.0, 3, 128
-                )
+                keys, jaccards = _find_candidate_raw_jaccards(session, ordered, query, 0.0, 3, 128)
                 assert keys == candidates, (
                     f"chunk_size={chunk_size}: raw keys dropped/duplicated/reordered "
+                    f"or leaked the vanished candidate "
                     f"({len(keys)} of {len(candidates)} kept)"
                 )
                 assert (
                     _float_bits(jaccards) == expected_bits
                 ), f"chunk_size={chunk_size}: raw jaccard lanes diverged from scalar bits"
             _core_module._FIND_RAW_CANDIDATE_CHUNK = 3  # pylint: disable=protected-access
-            keys, jaccards = _find_candidate_raw_jaccards(session, candidates, query, 1.0, 3, 128)
+            keys, jaccards = _find_candidate_raw_jaccards(session, ordered, query, 1.0, 3, 128)
             assert _float_bits(jaccards) == _float_bits(
                 [1.0]
             ), "threshold=1.0 must keep exactly the exact-text lane"
@@ -684,9 +697,11 @@ def _check_controls() -> None:
 
     Fixed distinct codes at the shipped shapes (23 rows with drops
     inside the chunked range; 11 rows at batch 5 / jobs 2 and 3 rows
-    at batch 2 / jobs 8, fewer rows than bands): a fuzzed corpus
-    that never draws a scorable shape must not pass with the lanes
-    or the bands unexamined.
+    at batch 2 / jobs 8, fewer rows than bands; pooled imports at
+    23 files / jobs 4, 19 files / jobs 2 -- a 16-slot window with a
+    4-file short final tail -- and 3 files / jobs 8, fewer files
+    than bands): a fuzzed corpus that never draws a scorable shape
+    must not pass with the lanes or the bands unexamined.
     """
     # The fixed controls cannot change between inputs: prove them once
     # per process (a forked child has a new pid and re-proves them),
@@ -706,6 +721,7 @@ def _check_controls() -> None:
         _check_banded_reindex(_distinct_codes(3), batch_size=2, jobs=8)
         _check_reindex_threshold_boundary()
         _check_pooled_import(_distinct_codes(23), jobs=4)
+        _check_pooled_import(_distinct_codes(19), jobs=2)
         _check_pooled_import(_distinct_codes(3), jobs=8)
         _CONTROL_PID = os.getpid()
 
@@ -740,6 +756,12 @@ def _test_one_input_locked(data) -> None:
     if row_count > 2:
         _check_banded_reindex(codes[:3], batch_size=2, jobs=8)
     _check_pooled_import(codes, jobs=2)
+    # Short final window: 18 files + the empty reject = 19 jobs over a
+    # ``max(jobs * 4, 16)`` = 16-slot window leaves a 3-file tail at
+    # ``jobs=2``, so the refill/drain path runs on every fuzzed input,
+    # not only in the fixed control.
+    if len(codes) >= 18:
+        _check_pooled_import(codes[:18], jobs=2)
 
 
 def main():
