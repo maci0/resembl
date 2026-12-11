@@ -210,6 +210,11 @@ class Collection(SQLModel, table=True):
         # before lookup, so no writer produces it and no lookup reaches
         # it.  Rejecting it at the write keeps the primary key a name.
         CheckConstraint("length(name) > 0", name="ck_collection_name"),
+        # SQLite ignores VARCHAR(128), so the declared length needs its
+        # own CHECK to hold on every backend (PG/MySQL enforce it from
+        # the type alone).  `length()` counts characters on all four
+        # backends, matching VARCHAR(n) character semantics.
+        CheckConstraint("length(name) <= 128", name="ck_collection_name_len"),
         # Empty timestamp is unreachable: the factory always stamps one.
         CheckConstraint("created_at <> ''", name="ck_collection_created_at"),
     )
@@ -262,6 +267,8 @@ class SnippetVersion(SQLModel, table=True):
         # `timestamp_now()`. An empty string would sort as newest/oldest
         # unpredictably in the created_at DESC history ordering.
         CheckConstraint("created_at <> ''", name="ck_snippetversion_created_at"),
+        # SQLite ignores VARCHAR(64); see `ck_collection_name_len`.
+        CheckConstraint("length(snippet_checksum) <= 64", name="ck_snippetversion_checksum_len"),
         # MySQL requires a prefix length when indexing a TEXT column.
         # The trailing `id` matches the `ORDER BY created_at DESC, id DESC`
         # both history readers run (`get_by_checksum`,
@@ -369,6 +376,8 @@ class Snippet(SQLModel, table=True):
         # copy primary keys verbatim, so an empty key is unreachable by
         # `get_by_checksum` and would only poison prefix resolution.
         CheckConstraint("length(checksum) > 0", name="ck_snippet_checksum"),
+        # SQLite ignores VARCHAR(64/128); see `ck_collection_name_len`.
+        CheckConstraint("length(checksum) <= 64", name="ck_snippet_checksum_len"),
         # Whitespace-only code is unreachable by every writer
         # (`_snippet_lex_tokens` returns None for it, `snippet_prepare`
         # then yields no row, and merge skips such source rows): a row
@@ -406,6 +415,10 @@ class Snippet(SQLModel, table=True):
         # read as ungrouped in the `IS NOT NULL` counts while answering
         # no collection query. Reject it at the write; NULL passes
         # because the comparison is UNKNOWN, not false.
+        CheckConstraint(
+            "collection IS NULL OR length(collection) <= 128",
+            name="ck_snippet_collection_len",
+        ),
         CheckConstraint(
             "collection IS NULL OR length(collection) > 0", name="ck_snippet_collection"
         ),
@@ -665,6 +678,9 @@ class LSHBucket(SQLModel, table=True):
         # database invariant, like `lsh_meta`'s ranges.
         CheckConstraint("band >= 0", name="ck_lsh_bucket_band"),
         CheckConstraint("length(bucket) > 0", name="ck_lsh_bucket_bucket"),
+        # SQLite ignores VARCHAR(640/64); see `ck_collection_name_len`.
+        CheckConstraint("length(bucket) <= 640", name="ck_lsh_bucket_bucket_len"),
+        CheckConstraint("length(checksum) <= 64", name="ck_lsh_bucket_checksum_len"),
     )
 
     band: int = Field(primary_key=True)
@@ -728,6 +744,8 @@ class AppMeta(SQLModel, table=True):
         # only be a corrupt or hand-edited row, unreachable by the
         # `IN` lookup that reads the stamps back.
         CheckConstraint("length(key) > 0", name="ck_app_meta_key"),
+        # SQLite ignores VARCHAR(64); see `ck_collection_name_len`.
+        CheckConstraint("length(key) <= 64", name="ck_app_meta_key_len"),
     )
 
     key: str = Field(primary_key=True, max_length=64)

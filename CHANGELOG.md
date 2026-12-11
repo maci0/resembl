@@ -12,6 +12,16 @@ project follows [Semantic Versioning](https://semver.org/).
   keeps weight attributes (bold/dim), so the flag still leaked
   `\x1b[1m` sequences into stats/list/add/config-list output; the
   consoles now also set `color_system=None`.
+- The declared key lengths (`VARCHAR` bounds on collection names,
+  checksums, `lsh_bucket` bands, and `app_meta` keys) are now enforced
+  on SQLite too, where `VARCHAR(n)` alone is unenforced. An overlong
+  key that PostgreSQL/MySQL rejected at the write previously stored
+  silently on SQLite, so the same writer converged on one backend and
+  failed on another. Existing databases gain the checks on the next
+  `db_create`/`serve` startup (SQLite rebuilds the table; other
+  backends gain named constraints); a database already holding an
+  overlong key refuses that migration until the row is rebuilt or
+  removed, exactly as the existing empty-key checks refuse.
 - The Build workflow now names its skipped provenance attestation on
   non-tag runs (a `note:` line in the `dist` job log), so a green
   push or pull-request run no longer reads as attested when the

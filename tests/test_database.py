@@ -97,11 +97,19 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 ),
                 "ALTER TABLE collection ADD CONSTRAINT ck_collection_name CHECK (length(name) > 0)",
                 (
+                    "ALTER TABLE collection ADD CONSTRAINT ck_collection_name_len "
+                    "CHECK (length(name) <= 128)"
+                ),
+                (
                     "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
                     "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
                     "AND CONSTRAINT_TYPE = 'CHECK'"
                 ),
                 "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key CHECK (length(key) > 0)",
+                (
+                    "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key_len "
+                    "CHECK (length(key) <= 64)"
+                ),
                 (
                     "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
                     "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
@@ -122,10 +130,18 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_checksum "
                     "CHECK (length(checksum) > 0)"
                 ),
+                (
+                    "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_checksum_len "
+                    "CHECK (length(checksum) <= 64)"
+                ),
                 (_SNIPPET_CODE_ALTER),
                 (
                     "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_collection "
                     "CHECK (collection IS NULL OR length(collection) > 0)"
+                ),
+                (
+                    "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_collection_len "
+                    "CHECK (collection IS NULL OR length(collection) <= 128)"
                 ),
                 (
                     "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_minhash "
@@ -152,6 +168,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "FROM information_schema.KEY_COLUMN_USAGE "
                     "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s "
                     "AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY ORDINAL_POSITION"
+                ),
+                (
+                    "ALTER TABLE snippetversion ADD CONSTRAINT "
+                    "ck_snippetversion_checksum_len CHECK (length(snippet_checksum) <= 64)"
                 ),
                 (_SNIPPETVERSION_CODE_ALTER),
                 (
@@ -186,6 +206,14 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 (
                     "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_bucket "
                     "CHECK (length(bucket) > 0)"
+                ),
+                (
+                    "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_bucket_len "
+                    "CHECK (length(bucket) <= 640)"
+                ),
+                (
+                    "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_checksum_len "
+                    "CHECK (length(checksum) <= 64)"
                 ),
                 (
                     "ALTER TABLE lsh_bucket ADD CONSTRAINT fk_lsh_bucket_checksum "
@@ -237,11 +265,19 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             ),
             "ALTER TABLE collection ADD CONSTRAINT ck_collection_name CHECK (length(name) > 0)",
             (
+                "ALTER TABLE collection ADD CONSTRAINT ck_collection_name_len "
+                "CHECK (length(name) <= 128)"
+            ),
+            (
                 "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
                 "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
                 "AND CONSTRAINT_TYPE = 'CHECK'"
             ),
             "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key CHECK (length(key) > 0)",
+            (
+                "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key_len "
+                "CHECK (length(key) <= 64)"
+            ),
             (
                 "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
                 "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
@@ -253,10 +289,18 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
             ),
             "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_checksum CHECK (length(checksum) > 0)",
+            (
+                "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_checksum_len "
+                "CHECK (length(checksum) <= 64)"
+            ),
             _SNIPPET_CODE_ALTER,
             (
                 "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_collection "
                 "CHECK (collection IS NULL OR length(collection) > 0)"
+            ),
+            (
+                "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_collection_len "
+                "CHECK (collection IS NULL OR length(collection) <= 128)"
             ),
             (
                 "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_minhash "
@@ -277,6 +321,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE "
                 "FROM information_schema.REFERENTIAL_CONSTRAINTS "
                 "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
+            ),
+            (
+                "ALTER TABLE snippetversion ADD CONSTRAINT "
+                "ck_snippetversion_checksum_len CHECK (length(snippet_checksum) <= 64)"
             ),
             _SNIPPETVERSION_CODE_ALTER,
             (
@@ -303,6 +351,14 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             ),
             "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_band CHECK (band >= 0)",
             "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_bucket CHECK (length(bucket) > 0)",
+            (
+                "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_bucket_len "
+                "CHECK (length(bucket) <= 640)"
+            ),
+            (
+                "ALTER TABLE lsh_bucket ADD CONSTRAINT ck_lsh_bucket_checksum_len "
+                "CHECK (length(checksum) <= 64)"
+            ),
             (
                 "ALTER TABLE lsh_bucket ADD CONSTRAINT fk_lsh_bucket_checksum "
                 "FOREIGN KEY (checksum) REFERENCES snippet (checksum) ON DELETE CASCADE"
