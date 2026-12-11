@@ -47,6 +47,8 @@ import sys
 import atheris
 
 with atheris.instrument_imports():
+    from rich.markup import render as _rich_render
+
     from resembl.cli import _csv_safe, _csv_safe_tree, _display
     from resembl.paths import terminal_text_clean
 
@@ -89,6 +91,11 @@ _INVISIBLE = (
     "\u3000",
     "\u1680",
 )
+
+#: The invisible set as one ``str.lstrip`` argument, built once
+#: instead of re-joining the tuple on every call to
+#: :func:`_spreadsheet_first`.
+_INVISIBLE_JOINED = "".join(_INVISIBLE)
 
 #: Tokens worth spending runs on: formula triggers, invisibles, ANSI /
 #: rich markup, controls, and realistic name shapes.
@@ -157,7 +164,7 @@ def _spreadsheet_first(text: str) -> str:
     """
     stripped = text
     while True:
-        nxt = stripped.strip().lstrip("".join(_INVISIBLE))
+        nxt = stripped.strip().lstrip(_INVISIBLE_JOINED)
         if nxt == stripped:
             break
         stripped = nxt
@@ -240,9 +247,7 @@ def _check_display(text: str) -> None:
     # and rich renders it literally.  The caller's invariant is that
     # rendering the displayed string yields no markup: check that no
     # well-formed ``[tag]`` survives.
-    from rich.markup import render as _render
-
-    _rendered = _render(displayed)
+    _rendered = _rich_render(displayed)
     assert not _rendered.spans, f"rich markup survived _display: {text!r} -> {displayed!r}"
     for ch in displayed:
         code = ord(ch)
@@ -267,7 +272,8 @@ def test_one_input(data):
     _check_tree(tree)
     # A value the guard accepted must not become live after a second
     # pass, and a guarded value stays guarded.
-    assert _csv_safe(_csv_safe(text)) == _csv_safe(text)
+    guarded = _csv_safe(text)
+    assert _csv_safe(guarded) == guarded
 
 
 def main():

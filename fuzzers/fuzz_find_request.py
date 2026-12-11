@@ -40,7 +40,12 @@ import atheris
 with atheris.instrument_imports():
     from resembl.config import ResemblConfig
     from resembl.scoring import MAX_NUM_PERM
-    from resembl.server import BadRequestError, _FindHandler, _parse_find_request
+    from resembl.server import (
+        _MAX_BODY_BYTES,
+        BadRequestError,
+        _FindHandler,
+        _parse_find_request,
+    )
 
 #: The find tunables a caller may send, and the type each one is coerced to.
 _PARAM_NAMES = (
@@ -96,16 +101,21 @@ def _build_body(fdp: atheris.FuzzedDataProvider) -> Any:
     """Return a JSON body, or raw bytes to send verbatim."""
     mode = fdp.ConsumeIntInRange(0, 5)
     if mode == 0:
-        return fdp.ConsumeBytes(fdp.remaining_bytes())
+        # Bounded by the handler's own body cap: past it every byte is
+        # refused unread, so it covers no more branches.
+        return fdp.ConsumeBytes(min(fdp.remaining_bytes(), _MAX_BODY_BYTES))
     if mode == 1:
         # Deeply nested: the JSON decoder recurses per level, so this is how
-        # a small body reaches the interpreter's recursion limit.
-        depth = fdp.ConsumeIntInRange(2, 200_000)
+        # a small body reaches the interpreter's recursion limit.  The
+        # depth is capped at the body cap: 200k levels allocated a
+        # 400 KB string (and a RecursionError traceback) to reach a
+        # limit the handler already refuses at 8 MiB.
+        depth = fdp.ConsumeIntInRange(2, 2000)
         opener, closer = ("[", "]") if fdp.ConsumeBool() else ('{"a":', "}")
         return f"{opener * depth}{closer * depth}".encode()
     if mode == 2:
         # A well-formed document that is not an object.
-        return json.dumps(fdp.ConsumeUnicodeNoSurrogates(fdp.remaining_bytes())).encode()
+        return json.dumps(fdp.ConsumeUnicodeNoSurrogates(min(fdp.remaining_bytes(), 256))).encode()
     body: dict[str, Any] = {"query": fdp.ConsumeUnicodeNoSurrogates(32)}
     if mode == 3:
         body["queries"] = [

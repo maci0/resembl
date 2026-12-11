@@ -30,7 +30,7 @@ def test_one_input(data):
     """The entry point for the fuzzer."""
     try:
         fdp = atheris.FuzzedDataProvider(data)
-        string_data = fdp.ConsumeUnicode(fdp.remaining_bytes())
+        string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
         # Both normalization branches must accept arbitrary input and
         # answer a full-size, deterministic digest.
         normalized = code_create_minhash(string_data, normalize=True).digest()

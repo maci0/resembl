@@ -40,11 +40,15 @@ documented config shape, not from captured traffic.
 """
 
 import math
+import os
 import sys
+import tempfile
+from unittest import mock
 
 import atheris
 
 with atheris.instrument_imports():
+    from resembl import config as _config_module
     from resembl.config import (
         FORMATS,
         VALUE_BOUNDS,
@@ -162,23 +166,23 @@ def _check_config(cfg: ResemblConfig) -> None:
         ), f"{name} out of range: {value!r}"
 
 
+#: One scratch config file reused by every input: creating a
+#: temporary directory per input spent the run on mkdir/rmdir
+#: instead of on the reader.  The harness overwrites the file
+#: before each read, so no state carries between inputs.
+_TMPDIR = tempfile.mkdtemp()
+_CONFIG_PATH = os.path.join(_TMPDIR, "config.toml")
+
+
 def _test_bytes(data: bytes) -> None:
     """Drive ``_read_config_file`` over *data* via a real config file."""
-    import os
-    import tempfile
-    from unittest import mock
-
-    from resembl import config as config_module
-
     # ``_read_config_file`` resolves its path through
     # ``config_path_get``; point it at a scratch file holding the
     # fuzzed bytes so the real reader sees them.
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "config.toml")
-        with open(path, "wb") as fh:
-            fh.write(data)
-        with mock.patch.object(config_module, "config_path_get", return_value=path):
-            config, error = _read_config_file()
+    with open(_CONFIG_PATH, "wb") as fh:
+        fh.write(data)
+    with mock.patch.object(_config_module, "config_path_get", return_value=_CONFIG_PATH):
+        config, error = _read_config_file()
     assert isinstance(config, dict), f"reader returned non-dict: {config!r}"
     assert error is None or isinstance(error, Exception)
     # Keys are strings, values are TOML-typed scalars or tables; a

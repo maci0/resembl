@@ -112,6 +112,9 @@ _RULE_RE = re.compile(
     rf"    condition:\n        \$asm\n\}}\n\n"
 )
 _CHECKSUM = "0" * 64
+#: A rule name is a YARA identifier; checked on every input, so the
+#: pattern is compiled once instead of per call.
+_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _build_text(fdp: atheris.FuzzedDataProvider) -> str:
@@ -242,8 +245,8 @@ def test_one_input(data):
     rule = _yara_rule(snippet)
     match = _RULE_RE.fullmatch(rule)
     assert match is not None, f"exported rule has an unexpected shape: {rule!r}"
-    assert re.fullmatch(
-        r"[A-Za-z_][A-Za-z0-9_]*", match["name"]
+    assert _IDENTIFIER_RE.fullmatch(
+        match["name"]
     ), f"rule name is not an identifier: {match['name']!r}"
     # The stored name is what JSON decoding made of *text* (it pairs
     # surrogates), so the description is held to that.

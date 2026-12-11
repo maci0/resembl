@@ -31,7 +31,9 @@ def test_one_input(data):
     """The entry point for the fuzzer."""
     try:
         fdp = atheris.FuzzedDataProvider(data)
-        string_data = fdp.ConsumeUnicode(fdp.remaining_bytes())
+        # Bounded: without the cap a large corpus input spends the run
+        # tokenizing one huge string instead of covering branches.
+        string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
         normalized = code_tokenize(string_data, normalize=True)
         plain = code_tokenize(string_data, normalize=False)
         # The documented default is the normalized branch.

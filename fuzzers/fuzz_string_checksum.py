@@ -31,7 +31,7 @@ def test_one_input(data):
     """The entry point for the fuzzer."""
     try:
         fdp = atheris.FuzzedDataProvider(data)
-        string_data = fdp.ConsumeUnicode(fdp.remaining_bytes())
+        string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
         digest = string_checksum(string_data)
         assert isinstance(digest, str), f"string_checksum returned non-str: {type(digest)}"
         assert len(digest) == 64 and all(

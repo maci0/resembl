@@ -30,7 +30,7 @@ def test_one_input(data):
     """The entry point for the fuzzer."""
     try:
         fdp = atheris.FuzzedDataProvider(data)
-        string_data = fdp.ConsumeUnicode(fdp.remaining_bytes())
+        string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
         normalized = string_normalize(string_data)
         assert isinstance(normalized, str), f"string_normalize returned non-str: {type(normalized)}"
         # Fixed point: a value already in canonical form is unchanged,

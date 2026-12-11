@@ -37,6 +37,7 @@ a near-miss magic or an implausible count, raw junk bytes, and
 Seeds come from the documented packed shape, not from captured traffic.
 """
 
+import re
 import struct
 import sys
 
@@ -55,6 +56,10 @@ _CONTROL = minhash_pack(code_create_minhash("mov eax, 1\nret"))
 
 #: Counts worth spending runs on: the range bounds and the real configs.
 _INTERESTING_COUNTS = (0, 1, 2, 3, 4, 8, 16, 64, 127, 128, 129, 1024, 4096, 4097)
+
+#: A band key is lowercase hex: one pre-compiled check instead of a
+#: per-character Python generator over ``8 * r`` characters per key.
+_HEX_KEY_RE = re.compile(r"[0-9a-f]*")
 
 
 def _build_blob(fdp: atheris.FuzzedDataProvider) -> bytes:
@@ -104,9 +109,7 @@ def _check_band_buckets(blob: bytes, fdp: atheris.FuzzedDataProvider) -> None:
     assert len(keys) == b_value, f"band count {len(keys)} disagrees with b {b_value}"
     for key in keys:
         assert isinstance(key, str), f"non-string key: {key!r}"
-        assert key == key.lower() and all(
-            ch in "0123456789abcdef" for ch in key
-        ), f"non-hex key: {key!r}"
+        assert _HEX_KEY_RE.fullmatch(key), f"non-hex key: {key!r}"
         assert (
             len(key) == 8 * r_value
         ), f"key length {len(key)} disagrees with r {r_value}: a slice overran the blob"

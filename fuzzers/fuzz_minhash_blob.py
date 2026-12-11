@@ -78,10 +78,12 @@ def _build_candidate(fdp: atheris.FuzzedDataProvider) -> bytes:
     """
     mode = fdp.ConsumeIntInRange(0, 4)
     if mode == 0:
-        return fdp.ConsumeBytes(fdp.remaining_bytes())
+        # Bounded: a valid blob is at most 8 + 4 * MAX_NUM_PERM bytes,
+        # so bytes past that spend the run on a header check alone.
+        return fdp.ConsumeBytes(min(fdp.remaining_bytes(), 8 + 4 * MAX_NUM_PERM))
     if mode == 1:
         # No magic: a payload-only blob, which must be refused by header.
-        return fdp.ConsumeBytes(fdp.remaining_bytes())
+        return fdp.ConsumeBytes(min(fdp.remaining_bytes(), 8 + 4 * MAX_NUM_PERM))
     if fdp.ConsumeBool():
         # An oversized count with a short payload: the header is
         # refused before the length is compared, so no matching

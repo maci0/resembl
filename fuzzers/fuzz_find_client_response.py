@@ -47,12 +47,16 @@ response envelope, not from captured traffic.
 import io
 import json
 import math
+import os
 import sys
+import tempfile
 from typing import Any
+from unittest import mock
 
 import atheris
 
 with atheris.instrument_imports():
+    from resembl import find_client as _find_client_module
     from resembl.find_client import (
         _CFG_DEFAULTS,
         _cfg_number,
@@ -144,7 +148,10 @@ class _ChunkedResponse:
     """A response stub delivering *chunks* through ``read(65536)``."""
 
     def __init__(self, chunks: list[bytes]) -> None:
+        # An index cursor, not ``pop(0)``: popping the head of a list
+        # shifts every remaining chunk on every read.
         self._chunks = list(chunks)
+        self._index = 0
         #: Every byte this stub will deliver, in delivery order.
         self.delivered = b"".join(chunks)
 
@@ -156,8 +163,9 @@ class _ChunkedResponse:
         rather than ending the read early — that empty-means-EOF
         case is the transport, not the reader under test.
         """
-        while self._chunks:
-            chunk = self._chunks.pop(0)
+        while self._index < len(self._chunks):
+            chunk = self._chunks[self._index]
+            self._index += 1
             if chunk:
                 return chunk
         return b""
@@ -215,7 +223,9 @@ def _build_response(fdp: atheris.FuzzedDataProvider) -> tuple[Any, int]:
         limit = fdp.ConsumeIntInRange(1, 512)
         size = limit if fdp.ConsumeBool() else limit + 1
         return _ChunkedResponse([b"y" * size]), limit
-    payload = fdp.ConsumeBytes(fdp.remaining_bytes())
+    # Bounded: the bounded reader refuses past its limit, so a larger
+    # payload only re-proves the same oversize refusal.
+    payload = fdp.ConsumeBytes(min(fdp.remaining_bytes(), 4096))
     stream = io.BytesIO(payload)
     stream.delivered = payload  # type: ignore[attr-defined]
     return stream, fdp.ConsumeIntInRange(0, 512)
@@ -274,25 +284,25 @@ def _build_document(fdp: atheris.FuzzedDataProvider) -> bytes:
     return f"k = {opener * depth}{closer * depth}\n".encode()
 
 
+#: One scratch config file reused by every input: creating a
+#: temporary directory per input spent the run on mkdir/rmdir
+#: instead of on the reader.  The harness overwrites the file
+#: before each read, so no state carries between inputs.
+_TMPDIR = tempfile.mkdtemp()
+_CONFIG_PATH = os.path.join(_TMPDIR, "config.toml")
+
+
 def _test_config_file(fdp: atheris.FuzzedDataProvider) -> None:
     """Drive ``_load_config`` over one fuzzed file."""
-    import os
-    import tempfile
-    from unittest import mock
-
-    from resembl import find_client as find_client_module
-
     data = _build_document(fdp)
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "config.toml")
-        with open(path, "wb") as fh:
-            fh.write(data)
-        with mock.patch.object(find_client_module, "config_path_get", return_value=path):
-            config = _load_config()
-            # The same file read twice yields the same table, compared
-            # through JSON below so a NaN the TOML decoder produced
-            # (nan != nan) does not read as a changed file.
-            again = _load_config()
+    with open(_CONFIG_PATH, "wb") as fh:
+        fh.write(data)
+    with mock.patch.object(_find_client_module, "config_path_get", return_value=_CONFIG_PATH):
+        config = _load_config()
+        # The same file read twice yields the same table, compared
+        # through JSON below so a NaN the TOML decoder produced
+        # (nan != nan) does not read as a changed file.
+        again = _load_config()
     assert isinstance(config, dict), f"config is not a dict: {config!r}"
     for key, value in config.items():
         assert isinstance(key, str), f"non-string key: {key!r}"
