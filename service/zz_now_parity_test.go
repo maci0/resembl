@@ -146,23 +146,27 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		"2024-06-01T12:00:00,5junk+00:00",
 		"2024-06-01T12:00:00,5.5+00:00",
 	}
+	// One stateless allow-all authorizer serves every New below: New only
+	// nil-checks it, so hoisting the closure out of the loops avoids a
+	// fresh allocation per spelling.
+	authority := authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil })
 	// -000000: Python accepts, Go rejects -- asserted separately so
 	// the known divergence names itself instead of hiding in a list.
 	for _, v := range []string{"2024-06-01T12:00:00-000000"} {
 		t.Setenv("RESEMBL_NOW", v)
-		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err == nil {
+		if _, err := New(authority, okEngine{}, "index", 1, time.Second); err == nil {
 			t.Errorf("RESEMBL_NOW=%q accepted; Python accepts unknown offset in this spelling -- update the parity note", v)
 		}
 	}
 	for _, v := range valid {
 		t.Setenv("RESEMBL_NOW", v)
-		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err != nil {
+		if _, err := New(authority, okEngine{}, "index", 1, time.Second); err != nil {
 			t.Errorf("RESEMBL_NOW=%q rejected, Python accepts", v)
 		}
 	}
 	for _, v := range invalid {
 		t.Setenv("RESEMBL_NOW", v)
-		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err == nil {
+		if _, err := New(authority, okEngine{}, "index", 1, time.Second); err == nil {
 			t.Errorf("RESEMBL_NOW=%q accepted, Python rejects", v)
 		}
 	}

@@ -30,6 +30,9 @@ func TestNewAcceptsValidNow(t *testing.T) {
 }
 
 func TestNewAcceptsValidNowForms(t *testing.T) {
+	// Stateless allow-all authorizer, hoisted out of the loop: New only
+	// nil-checks it, so one value serves every spelling.
+	authority := authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil })
 	for _, v := range []string{
 		"2024-06-01T12:00:00+0000",
 		"2024-06-01T12:00:00+000000",
@@ -46,13 +49,14 @@ func TestNewAcceptsValidNowForms(t *testing.T) {
 		"2024-06-01 12:00:00Z",
 	} {
 		t.Setenv("RESEMBL_NOW", v)
-		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err != nil {
+		if _, err := New(authority, okEngine{}, "index", 1, time.Second); err != nil {
 			t.Fatalf("RESEMBL_NOW=%q rejected: %v", v, err)
 		}
 	}
 }
 
 func TestNewRejectsOutOfRangeOffsetNow(t *testing.T) {
+	authority := authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil })
 	for _, v := range []string{
 		"2024-06-01T12:00:00+24:00",
 		"2024-06-01T12:00:00+24",
@@ -64,13 +68,14 @@ func TestNewRejectsOutOfRangeOffsetNow(t *testing.T) {
 		"2024-06-01T12:00:00+000060",
 	} {
 		t.Setenv("RESEMBL_NOW", v)
-		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err == nil {
+		if _, err := New(authority, okEngine{}, "index", 1, time.Second); err == nil {
 			t.Fatalf("RESEMBL_NOW=%q accepted, want rejection", v)
 		}
 	}
 }
 
 func TestNewRejectsUnknownOffsetNow(t *testing.T) {
+	authority := authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil })
 	for _, v := range []string{
 		"2024-06-01T12:00:00-00:00",
 		"2024-06-01T12:00:00-0000",
@@ -78,7 +83,7 @@ func TestNewRejectsUnknownOffsetNow(t *testing.T) {
 		"2024-06-01T12:00:00-00:00:00",
 	} {
 		t.Setenv("RESEMBL_NOW", v)
-		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err == nil {
+		if _, err := New(authority, okEngine{}, "index", 1, time.Second); err == nil {
 			t.Fatalf("RESEMBL_NOW=%q accepted, want rejection", v)
 		}
 	}

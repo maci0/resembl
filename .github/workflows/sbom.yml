@@ -37,7 +37,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job here pushes, so the token is not left in .git/config for a
-          # later step to read and leak.
+          # later step to read and leak. One commit of history is enough:
+          # no step reads git history.
+          fetch-depth: 1
           persist-credentials: false
 
       # python-version 3.15.2, like every other job: the value keys the

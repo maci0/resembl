@@ -285,24 +285,30 @@ class TestPropertyMinHashTemplate(unittest.TestCase):
                     template_clone.update(item)
                     fresh.update(item)
                 batched.update_batch(items)
+                # ``fresh`` is not mutated below, so one conversion of each
+                # lane set serves all four compares instead of re-listing
+                # the same digests/permutations per assert.
+                fresh_lanes = fresh.digest().tolist()
+                fresh_perm_a = fresh.permutations[0].tolist()
+                fresh_perm_b = fresh.permutations[1].tolist()
                 self.assertEqual(
                     template_clone.digest().tolist(),
-                    fresh.digest().tolist(),
+                    fresh_lanes,
                     f"num_perm={num_perm}: minhash_new scalar fold diverged from fresh",
                 )
                 self.assertEqual(
                     batched.digest().tolist(),
-                    fresh.digest().tolist(),
+                    fresh_lanes,
                     f"num_perm={num_perm}: minhash_new batch fold diverged from fresh",
                 )
                 self.assertEqual(
                     template_clone.permutations[0].tolist(),
-                    fresh.permutations[0].tolist(),
+                    fresh_perm_a,
                     f"num_perm={num_perm}: permutation-a lanes diverged",
                 )
                 self.assertEqual(
                     template_clone.permutations[1].tolist(),
-                    fresh.permutations[1].tolist(),
+                    fresh_perm_b,
                     f"num_perm={num_perm}: permutation-b lanes diverged",
                 )
                 # Template isolation, checked before any fold on the

@@ -78,7 +78,9 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         # No job here pushes, so the token is not left in .git/config for a
-        # later step, or a test that shells out, to read and leak.
+        # later step, or a test that shells out, to read and leak. One
+        # commit of history is enough: no step reads git history.
+        fetch-depth: 1
         persist-credentials: false
     # No actions/setup-python step: uv manages the interpreter, so a second
     # copy of CPython on the runner is downloaded and then never used.
