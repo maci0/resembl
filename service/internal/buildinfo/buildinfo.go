@@ -19,8 +19,11 @@
 // below-default levels such as v0 are levels no shipped build
 // takes either, so only the defaults are comparable — or any
 // recorded GOEXPERIMENT — the shipped builds record none, so
-// an experiment such as simd is codegen this tree never shipped)
-// is named "not the shipped mode … timings are not comparable"; an
+// an experiment such as simd is codegen this tree never shipped) or
+// under a non-shipped link (any -ldflags spelling outside the
+// shipped -s/-w/-X/-linkmode=internal allow-list, or a recorded
+// CGO_*FLAGS value) is named "not the shipped mode … timings are
+// not comparable"; an
 // empty settings list is "unknown mode", also not comparable. Only a
 // recorded clean build may claim "optimized (shipped mode …)". A
 // recorded -pgo, -asmflags or DefaultGODEBUG is named too: a
@@ -276,9 +279,22 @@ func optimizationDisabled(gcflags string) bool {
 		if !strings.HasPrefix(field, "-") {
 			if _, flag, ok := strings.Cut(field, "="); ok {
 				field = flag
-			} else if i > 0 && flagName(fields[i-1]) == "-c" {
+			} else if i > 0 && (flagName(fields[i-1]) == "-c" || flagName(fields[i-1]) == "-d") {
 				continue
 			}
+		}
+		// Separate-word -d ("-d checkptr", recorded verbatim --
+		// verified go1.27.4): judged with its next field as one
+		// flag, exactly as "-c 4" is, so a bare "-d" followed by a
+		// codegen subflag cannot pass as no flag at all. The value
+		// field is skipped on the next iteration by the branch
+		// above, extended to -d for exactly this shape.
+		if flagName(field) == "-d" && !strings.Contains(field, "=") &&
+			i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "-") {
+			if !gcflagClean(field + "=" + fields[i+1]) {
+				return true
+			}
+			continue
 		}
 		if !gcflagClean(field) {
 			// "-c" takes its value as the next field ("-c 4"): the
@@ -425,15 +441,26 @@ var diagnosticDebugSubflags = map[string]bool{
 	"wrapglobalmapdbg":      true,
 }
 
-// externalLink reports whether a recorded -ldflags value names an
-// external link. Shipped builds pass only "-s -w" (and an -X value
-// changes a string, not codegen), so those stay clean; any
-// -linkmode other than the internal default, or an -extld*
-// spelling, is a different link whose timings are not comparable.
-// The check is by flag name (up to "="), matching gcflagClean, so a
-// valued "-linkmode=external" and a space-separated "-linkmode
-// external" are both caught; a value merely containing those bytes
-// inside an -X payload is not a linker flag.
+// externalLink reports whether a recorded -ldflags value names a
+// non-shipped link. Shipped builds pass only "-s -w" (and an -X value
+// changes a string, not codegen), so the allow-list is fail-closed
+// like gcflagClean: -s/-w (with their "=false" off-spellings, which
+// only restore symbols/DWARF -- never codegen), -X with its value in
+// either spelling, and -linkmode=internal stay clean; every other
+// linker flag (external linkmode, -extld*, -linkshared, -funcalign,
+// -randlayout, -k, -bindnow, -asan/-msan/-race at the link, layout
+// knobs like -T/-D/-R/-E/-H/-I/-L) names a different link whose
+// timings are not comparable (verified go1.27.4: each records
+// verbatim in -ldflags). A double-dash spelling names the same flag
+// (the linker accepts "--linkmode=external"), so one leading dash is
+// stripped before judging. The check is by flag name (up to "="),
+// matching gcflagClean, so a valued "-linkmode=external" and a
+// space-separated "-linkmode external" are both caught; separate-word
+// values of allow-listed flags that take one (-X's definition) are
+// judged with their flag, never as flags of their own, so an -X
+// payload merely containing flag-shaped bytes cannot misname the
+// build (and a payload hiding a real flag after -X is -X's value, not
+// a linker flag, exactly as the linker reads it).
 func externalLink(ldflags string) bool {
 	fields := strings.Fields(ldflags)
 	for i, field := range fields {
@@ -441,6 +468,8 @@ func externalLink(ldflags string) bool {
 		if !hasEq {
 			name = field
 		}
+		name = strings.TrimPrefix(name, "-")
+		name = "-" + name
 		switch name {
 		case "-linkmode":
 			if hasEq {
@@ -456,9 +485,22 @@ func externalLink(ldflags string) bool {
 				continue
 			}
 			return true
-		case "-extld", "-extldflags":
-			return true
+		case "-s", "-w":
+			// Stripping on, or its "=false" off-spelling restoring
+			// symbols/DWARF: neither changes emitted code.
+			continue
+		case "-X":
+			// "-X def" carries its definition as the next field;
+			// it is -X's value, never a linker flag of its own.
+			continue
 		}
+		// A bare value field is never a flag: it is the separate-word
+		// value of the flag before it (already judged above, e.g.
+		// "-X def" or the clean "-linkmode internal").
+		if !strings.HasPrefix(field, "-") {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -605,8 +647,26 @@ func nonShippedReason(key, value string) (string, bool) {
 		}
 	case "-ldflags":
 		if externalLink(value) {
-			return fmt.Sprintf("external-link build (-ldflags %s)", value), true
+			return fmt.Sprintf("non-shipped-link build (-ldflags %s)", value), true
 		}
+	case "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS":
+		// Recorded only on a cgo build (a CGO_ENABLED=0 build records
+		// none of these alongside CGO_ENABLED=0 -- verified
+		// go1.27.4), and a non-empty value passes flags to the C
+		// compiler/linker that change the code that runs, so a timing
+		// from such a build is not a timing of the shipped build.
+		// The empty recorded spellings stay clean: they are what a
+		// default cgo build records, and CGO_ENABLED itself already
+		// names every cgo build not-shipped.
+		if value != "" {
+			return fmt.Sprintf("cgo-flag build (%s=%s; shipped builds pin CGO_ENABLED=0 and pass none)", key, value), true
+		}
+	case "-gccgoflags":
+		// Recorded only under the gccgo compiler, whose -compiler
+		// setting already names that build not-shipped; judged here
+		// too so a recorded gccgoflags value never reads clean even
+		// if the -compiler record is absent.
+		return fmt.Sprintf("gccgo-flag build (-gccgoflags %s)", value), true
 	case "-pgo":
 		// Recorded only when a profile was applied ("-pgo=off" and
 		// auto-with-no-default.pgo record nothing), so presence is
