@@ -312,6 +312,7 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             for bad in (0, -5, True, 2.0, "3", None):
                 with self.subTest(num_files=bad):
                     with self.assertRaises(ValueError):
+                        # ty: ignore[invalid-argument-type]: non-int probe
                         corpus_digest(data_dir, bad)
 
     def test_timed_json_command_returns_its_own_payload(self):

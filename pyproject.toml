@@ -370,9 +370,8 @@ select = [
     # pytest.raises match=/too broad, teardown yield, fixture scope
     # naming, unittest-style asserts, and parametrize name/value
     # ordering. PT006 stays off (one deliberate string-form
-    # parametrize) and PT009/PT010/PT018/PT027 stay off (unittest
-    # assertion style is the suite's convention); PT013-PT017 and
-    # PT029 are preview-only.
+    # parametrize) and PT009/PT018/PT027 stay off (unittest
+    # assertion style is the suite's convention); PT029 is preview.
     "PT011",
     "PT012",
     # Future-annotations hygiene the tree already passes (FA100, FA102):
@@ -386,10 +385,9 @@ select = [
     "ARG003",
     "ARG004",
     # Pytest-style rules verified clean tree-wide (fixture, mark,
-    # parens and raises shape): PT009/PT010/PT018/PT027 stay off
+    # parens and raises shape): PT009/PT018/PT027 stay off
     # (unittest assertion and composite-assert shapes are deliberate
-    # here), as does PT006 (one parametrize-names shape), and
-    # PT013-PT017 stay off (preview-only, as above).
+    # here), as does PT006 (one parametrize-names shape).
     "PT001",
     "PT002",
     "PT003",
@@ -406,6 +404,50 @@ select = [
     "PT028",
     "PT030",
     "PT031",
+    # Pylint error-level group (PLE): yield-in-init, invalid-encoding,
+    # bad-context-manager and the other error checks the tree already
+    # passes; previously absent from the ruff select entirely, so an
+    # error-level defect in this family merged with no gate on it.
+    "PLE",
+    # Pylint-derived correctness the tree already passes: redefined
+    # argument from a loop/local (PLR1704), explicit StopIteration
+    # raise in a generator (PLR1708), unnecessary direct lambda call
+    # (PLC3002), a lock created and discarded in a `with` (PLW2101),
+    # and nested min/max (PLW3301).
+    "PLR1704",
+    "PLR1708",
+    "PLC3002",
+    "PLW2101",
+    "PLW3301",
+    # Exception-message shape the tree already passes: `.format`
+    # calls inside exception constructors (EM103, alongside the
+    # raw-string/f-string forms TRY401's lane covers), raising the
+    # vanilla `Exception`/`BaseException` classes (TRY002), and a
+    # try/except that only re-raises (TRY203).
+    "EM103",
+    "TRY002",
+    "TRY203",
+    # Runtime string unions in annotations (TC010, alongside the
+    # TC001/TC004-TC007 type-checking-block hygiene already on) and
+    # NamedTuple subclasses without `__slots__` (SLOT002, alongside
+    # SLOT000/SLOT001): both verified clean tree-wide.
+    "TC010",
+    "SLOT002",
+    # `__all__` keeps isort-style ordering (RUF022): verified clean.
+    "RUF022",
+    # Pytest-style rules verified clean tree-wide: raises without an
+    # expected exception (PT010), incorrect pytest import (PT013),
+    # duplicate parametrize cases (PT014), assert-always-false
+    # (PT015), fail without a message (PT016), and assert inside an
+    # except clause (PT017). PT009/PT018/PT027 stay off (unittest
+    # assertion style is the suite's convention), as does PT006
+    # (one deliberate string-form parametrize) and PT029 (preview).
+    "PT010",
+    "PT013",
+    "PT014",
+    "PT015",
+    "PT016",
+    "PT017",
 ]
 
 [tool.ruff.lint.per-file-ignores]

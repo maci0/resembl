@@ -86,6 +86,15 @@ project follows [Semantic Versioning](https://semver.org/).
   The dead `# type: ignore[<mypy-code>]` comments are gone, and
   `make service-check` now runs `gofmt -s`. `make hygiene` also
   parses every workflow YAML. Nothing shipped changes behavior.
+- The static-analysis gate tightens again where the tree was already
+  clean: ruff enables the Pylint error-level group (`PLE`) and the
+  verified-clean `PLR1704`, `PLR1708`, `PLC3002`, `PLW2101`,
+  `PLW3301`, `EM103`, `TRY002`, `TRY203`, `TC010`, `SLOT002`,
+  `RUF022`, `PT010` and `PT013`-`PT017` rules (`PT029` stays off:
+  preview). Three ty probes in the benchmark and database tests
+  carry scoped `# ty: ignore[invalid-argument-type]` comments with
+  reasons, so `ty check --error-on-warning` passes again. Nothing
+  shipped changes behavior.
 - `make test` and `make coverage` now name the suites they skip (the
   PostgreSQL/MySQL and DuckDB integration tests, the Go half of the runtime
   attestation and the microbenchmarks) the way `make check` already did,
