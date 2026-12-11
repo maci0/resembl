@@ -405,8 +405,8 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
                 packed_a = minhash_pack(ours_a)
                 packed_b = minhash_pack(ours_b)
                 self.assertEqual(
-                    bits(ours_b.jaccard(ours_a)),
-                    bits(minhash_jaccard(packed_b, packed_a)),
+                    bits(ours_a.jaccard(ours_b)),
+                    bits(minhash_jaccard(packed_a, packed_b)),
                 )
                 disjoint = MinHash(
                     hashvalues=[(int(v) + 1) % (1 << 32) for v in ours_a.digest().tolist()]

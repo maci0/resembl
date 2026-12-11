@@ -216,7 +216,7 @@ def _fchmod_quiet(fd: int, mode: int, path: str) -> None:
 
 
 @contextlib.contextmanager
-def _db_backup_lock(backup_dir: str) -> Generator[None, None, None]:
+def _db_backup_lock(backup_dir: str) -> Generator[None]:
     """Hold an exclusive lock serializing backups into *backup_dir*.
 
     ``db_backup`` chooses its published name by probing for an unused

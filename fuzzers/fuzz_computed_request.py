@@ -226,7 +226,8 @@ def test_one_input(data):
         # ``{"error": str(exc)}``, so an empty message would answer an
         # empty envelope.  Still a pass for the refusal itself (the
         # control already proves well-formed bodies are accepted).
-        assert str(exc), f"refusal without a message for {body!r}"
+        if not str(exc):
+            raise AssertionError(f"refusal without a message for {body!r}") from exc
         return
 
     _check_scheme(payload)

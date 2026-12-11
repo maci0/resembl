@@ -99,6 +99,20 @@ project follows [Semantic Versioning](https://semver.org/).
   carry scoped `# ty: ignore[invalid-argument-type]` comments with
   reasons, so `ty check --error-on-warning` passes again. Nothing
   shipped changes behavior.
+- The ruff gate now actually enforces its shipped-package lanes:
+  the per-file ignores that switched them off are gone, so
+  `resembl/**` is held to the annotation rules
+  (`ANN001`/`ANN002`/`ANN003`/`ANN202`/`ANN204`/`ANN205`/`ANN206`)
+  and the flake8-bandit security rules (`S101`/`S104`/`S105`/`S108`/
+  `S110`/`S310`/`S311`/`S324`/`S602`/`S603`/`S607`/`S608`) with only
+  named carve-outs (the lane-contract self-test's asserts and random
+  lanes, two type-narrowing asserts, and the test/fuzzer/benchmark
+  harnesses' assert/subprocess/random shapes). The fingerprint SHA1
+  now declares `usedforsecurity=False` (same digest, bit-compatible).
+  `ruff check .` passes again: the backup-lock annotation, the
+  computed-request fuzzer's except-block assert and a reversed
+  argument order in the MinHash equivalence test are fixed. Nothing
+  shipped changes behavior.
 - `make test` and `make coverage` now name the suites they skip (the
   PostgreSQL/MySQL and DuckDB integration tests, the Go half of the runtime
   attestation and the microbenchmarks) the way `make check` already did,

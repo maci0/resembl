@@ -601,7 +601,9 @@ def test_banded_import_matches_one_thread_bytes_every_job_once() -> None:
         def __exit__(self, *exc: object) -> None:
             return None
 
-        def submit(self, fn, arg: tuple[str, int, int]) -> Future:
+        def submit(
+            self, fn: Callable[[tuple[str, int, int]], object], arg: tuple[str, int, int]
+        ) -> Future:
             future: Future = Future()
             self.pending.append((future, fn, arg))
             self.submitted.append(arg)

@@ -56,7 +56,7 @@ def sha1_hash32(data: bytes) -> int:
     """Return the first 4 bytes of SHA1(*data*) as a little-endian uint32."""
     # ``struct.unpack`` already yields a Python ``int``; wrapping it in
     # ``int()`` only re-converts it, on the per-shingle hash hot path.
-    return struct.unpack("<I", hashlib.sha1(data).digest()[:4])[0]
+    return struct.unpack("<I", hashlib.sha1(data, usedforsecurity=False).digest()[:4])[0]
 
 
 def _is_uint32_hashvalue(value: object) -> bool:
