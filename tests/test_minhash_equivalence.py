@@ -15,6 +15,7 @@ fails and forces a deliberate compatibility decision (and a
 """
 
 import random
+import struct
 import unittest
 from typing import Any, cast
 
@@ -373,7 +374,14 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
         expected = theirs_b.jaccard(theirs_a)
         self.assertGreater(expected, 0.0)
         self.assertLess(expected, 1.0)
-        self.assertEqual(ours_b.jaccard(ours_a), expected)
+        # Bit-exact, not ``==``: the value is interior (asserted above),
+        # so this pins the last bit of the shared-element count rather
+        # than a float that merely rounds to the same neighbourhood --
+        # the same discipline the packed-lane pins below apply.
+        self.assertEqual(
+            struct.pack(">d", ours_b.jaccard(ours_a)),
+            struct.pack(">d", expected),
+        )
 
     def test_object_jaccard_lanes_match_packed_scalar_bits(self):
         """Vector jaccard lanes keep packed scalar float bits, sign of zero included.
@@ -684,7 +692,13 @@ class TestConstructorFromHashvalues(unittest.TestCase):
         ours = MinHash(hashvalues=values)
         theirs = DSMinHash(num_perm=len(values), hashvalues=values, scheme=LEGACY_SCHEME)
         np.testing.assert_array_equal(ours.digest(), theirs.digest())
-        self.assertEqual(ours.jaccard(source), theirs.jaccard(oracle_source))
+        # Bit-exact self-jaccard (1.0): ``==`` passes any lane that
+        # compares equal, bits pin the endpoint itself, as in the
+        # packed-lane checks above.
+        self.assertEqual(
+            struct.pack(">d", ours.jaccard(source)),
+            struct.pack(">d", theirs.jaccard(oracle_source)),
+        )
 
     def test_rejects_oversized_num_perm_like_datasketch(self):
         from datasketch import MinHash as DSMinHash

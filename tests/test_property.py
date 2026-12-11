@@ -980,7 +980,13 @@ class TestPropertyJaccardBatch(unittest.TestCase):
                     ),
                     want,
                 )
-                self.assertEqual(minhash_jaccard_batch(query, [genuine]), [0.25])
+                # Bits, not ``==``: the genuine lane is exactly one
+                # match in four (0.25), and the lane must carry those
+                # bits, not merely a float that compares equal to it.
+                self.assertEqual(
+                    _float_bits(minhash_jaccard_batch(query, [genuine])),
+                    _float_bits([0.25]),
+                )
         self.assertEqual(judged, 7, f"judged {judged} malformed blobs, want 7 (table truncated?)")
 
     def test_non_packed_blob_raises_value_error_everywhere(self) -> None:

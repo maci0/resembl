@@ -95,6 +95,11 @@ func isHexDigit(c byte) bool {
 func FuzzServeHTTP(f *testing.F) {
 	f.Add("POST", "/v1/find", "application/json", `{"query":"ret"}`, "Bearer valid")
 	f.Add("POST", "/v1/find-batch", "application/json", `{"queries":["ret"]}`, "Bearer valid")
+	// Query/fragment/percent-encoded spellings that parse to the same
+	// URL.Path the handler routes on: the JSON obligation below keys on
+	// the parsed path, so these seeds must reach it too.
+	f.Add("POST", "/v1/find?x=1", "application/json", `{"query":"ret"}`, "Bearer valid")
+	f.Add("POST", "/v1%2Ffind", "application/json", `{"query":"ret"}`, "Bearer valid")
 	f.Add("GET", "/healthz", "", "", "")
 	f.Add("POST", "/v1/find", "application/json", `{"query":123}`, "Bearer valid")
 	f.Add("POST", "/v1/find", "application/json", `{"query":"ret"}`, "")
@@ -193,8 +198,17 @@ func FuzzServeHTTP(f *testing.F) {
 		}
 		// A 2xx on the find endpoints forwards the engine result verbatim;
 		// it must still be valid JSON. Other 2xx paths (/healthz 204,
-		// /metrics text) carry no JSON obligation.
-		if w.Code < 300 && (path == "/v1/find" || path == "/v1/find-batch") {
+		// /metrics text) carry no JSON obligation. The routed path is
+		// req.URL.Path, the parsed and percent-decoded form ServeHTTP
+		// matches on, not the raw fuzz spelling: "/v1/find?x=1",
+		// "/v1/find#frag" and "/v1%2Ffind" all parse to Path "/v1/find"
+		// and dispatch to the engine, so checking the raw string would
+		// skip the JSON obligation for exactly those delivered shapes.
+		urlPath := ""
+		if req.URL != nil {
+			urlPath = req.URL.Path
+		}
+		if w.Code < 300 && (urlPath == "/v1/find" || urlPath == "/v1/find-batch") {
 			// json.Valid already rejects invalid UTF-8 (its scanner
 			// refuses bytes >= 0x80 outside a string and invalid
 			// escapes inside one), so a separate utf8.Valid pass over
