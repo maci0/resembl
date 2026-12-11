@@ -1342,6 +1342,11 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                     ("popitem", counts.popitem),
                     ("delitem", lambda: counts.__delitem__("select")),
                     ("clear", counts.clear),
+                    # ``__reversed__`` must snapshot like ``__iter__`` and
+                    # ``|=`` must take the lock like ``update``; both
+                    # otherwise reach the live dict unlocked.
+                    ("reversed", lambda: list(reversed(counts))),
+                    ("ior", lambda: counts.__ior__({"select": 1})),
                 ]
                 for name, operation in operations:
                     counts["select"] = 1

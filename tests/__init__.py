@@ -64,6 +64,12 @@ class _SelectCounts(dict):
         with self._lock:
             return iter(list(super().__iter__()))
 
+    def __reversed__(self):  # type: ignore[override]
+        # ``dict.__reversed__`` otherwise iterates the live mapping
+        # unlocked; snapshot under the lock like ``__iter__``.
+        with self._lock:
+            return iter(list(super().__reversed__()))
+
     def __len__(self) -> int:
         with self._lock:
             return super().__len__()
@@ -126,6 +132,13 @@ class _SelectCounts(dict):
     def update(self, *args: object, **kwargs: int) -> None:  # type: ignore[override]
         with self._lock:
             super().update(*args, **kwargs)  # type: ignore[arg-type]
+
+    def __ior__(self, other: object) -> _SelectCounts:
+        # ``dict.__ior__`` otherwise mutates unlocked; ``c |= other``
+        # reaches this slot directly, bypassing ``update``.
+        with self._lock:
+            super().__ior__(other)  # ty: ignore[no-matching-overload]
+        return self
 
     def clear(self) -> None:
         with self._lock:
