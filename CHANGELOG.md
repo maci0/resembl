@@ -6,6 +6,19 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `make dist-verify` now completes its second build: the archived
+  snapshot it rebuilds under `.scratch/` carries no `.git` of its own,
+  so the snapshot build borrowed the parent repository and every
+  archived file read as an untracked path differing from HEAD. The
+  second build now packs the snapshot in place
+  (`RESEMBL_DIST_SNAPSHOT`, with git discovery ceiled off and
+  `SOURCE_DATE_EPOCH` passed explicitly), so the twice-built artifacts
+  compare byte for byte as documented. The SBOM normalization now also
+  sorts JSON object keys, so two exports of one lockfile are
+  byte-identical regardless of key order.
+
 ### Changed
 
 - `make benchmarks SCRIPT=<name>` and `make fuzz FUZZER=<name>` now name

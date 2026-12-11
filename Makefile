@@ -781,13 +781,17 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 	@tar --sort=name --help >/dev/null 2>&1 || { \
 		echo "make dist needs GNU tar (--sort=name); on macOS install gnu-tar"; exit 1; }
 	@set -e; \
-	if ! git rev-parse --verify HEAD >/dev/null 2>&1; then \
+	if [ -n "$${RESEMBL_DIST_SNAPSHOT:-}" ]; then \
+		echo "note: RESEMBL_DIST_SNAPSHOT is set, so this dist build packs the tree in place (the dist-verify snapshot contract)"; \
+		differ=; \
+	elif ! git rev-parse --verify HEAD >/dev/null 2>&1; then \
 		echo "make dist needs a git checkout with a HEAD commit to build from"; exit 1; \
+	else \
+		differ=$$( { git diff --quiet HEAD -- $(DIST_PATHSPEC) || git diff --name-only HEAD -- $(DIST_PATHSPEC); \
+			git ls-files --others --exclude-standard -- $(DIST_PATHSPEC); \
+			git ls-files --others --ignored --exclude-standard -- $(DIST_PATHSPEC); } \
+			| grep -v '__pycache__/' | grep -v '\.py[co]$$' || true); \
 	fi; \
-	differ=$$( { git diff --quiet HEAD -- $(DIST_PATHSPEC) || git diff --name-only HEAD -- $(DIST_PATHSPEC); \
-		git ls-files --others --exclude-standard -- $(DIST_PATHSPEC); \
-		git ls-files --others --ignored --exclude-standard -- $(DIST_PATHSPEC); } \
-		| grep -v '__pycache__/' | grep -v '\.py[co]$$' || true); \
 	if [ -n "$$differ" ]; then \
 		echo "make dist builds the committed tree. These paths differ from HEAD"; \
 		echo "(edited, untracked, or ignored files the artifacts would carry):"; \
@@ -796,9 +800,13 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 	fi
 	rm -rf dist
 	@set -e; mkdir -p .scratch; \
-	snap=$$(mktemp -d .scratch/dist-snap-XXXXXX); \
-	trap 'rm -rf "$$snap"' EXIT; \
-	umask 022; git archive HEAD -- $(DIST_PATHSPEC) | tar -xf - -C "$$snap"; \
+	if [ -n "$${RESEMBL_DIST_SNAPSHOT:-}" ]; then \
+		snap=.; \
+	else \
+		snap=$$(mktemp -d .scratch/dist-snap-XXXXXX); \
+		umask 022; git archive HEAD -- $(DIST_PATHSPEC) | tar -xf - -C "$$snap"; \
+	fi; \
+	trap 'if [ "$$snap" != "." ]; then rm -rf "$$snap"; fi' EXIT; \
 	abs_snap=$$(cd "$$snap" && pwd); \
 	cd "$$snap" && rm -rf build/lib build/bdist.* resembl.egg-info dist && \
 	umask 022; \
@@ -821,8 +829,10 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 		$(UV_RUN) python -c "import sys, zipfile; src, dst = sys.argv[1], sys.argv[2]; zi = zipfile.ZipFile(src); zo = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=9); [exec('ni = zipfile.ZipInfo(i.filename, i.date_time)\nni.compress_type = i.compress_type\nni.create_system = 3\nni.create_version = i.create_version\nni.extract_version = i.extract_version\nni.internal_attr = i.internal_attr\nni.external_attr = (0o100644 << 16)\nni.flag_bits = 0\nzo.writestr(ni, zi.read(i.filename))') for i in sorted(zi.infolist(), key=lambda i: i.filename)]; zo.close(); zi.close()" "$$whl" "$$tmp"; \
 		mv "$$tmp" "$$whl"; \
 	done; \
-	mkdir -p dist; \
-	mv "$$snap"/dist/*.whl "$$snap"/dist/*.tar.gz dist/
+	if [ "$$snap" != "." ]; then \
+		mkdir -p dist; \
+		mv "$$snap"/dist/*.whl "$$snap"/dist/*.tar.gz dist/; \
+	fi
 
 # Proves the claim above instead of asserting it: build twice, compare.  The
 # second build gets no help from the first: `uv build` keeps no artifact cache
@@ -837,6 +847,17 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 # repeated rather than exported.  The sums sit under `.scratch/`, the
 # repository's scratch directory, so a failed comparison leaves nothing behind
 # in the tree a contributor would have to notice and delete.
+# The second build runs with RESEMBL_DIST_SNAPSHOT set (and
+# GIT_CEILING_DIRECTORIES at the snapshot's parent, so no git command in
+# it discovers the parent repository). The archived snapshot has no
+# .git of its own: nested under .scratch/ inside the real worktree, an
+# unmarked build would borrow the parent repo -- its guard would report
+# every archived file as untracked-differing, and its `git archive`
+# step would re-archive the parent tree instead of packing the
+# snapshot. The marker tells `dist` to pack the tree in place, and the
+# ceiling keeps the epoch derivation honest (no parent HEAD to borrow);
+# dist-verify passes SOURCE_DATE_EPOCH explicitly so the stamps match
+# the first build's.
 dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set against the declared deliverables
 	@$(UV_CHECK)
 	@$(MAKE) --no-print-directory dist
@@ -859,7 +880,7 @@ dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set ag
 	if [ -n "$(strip $(findstring n,$(filter-out --%,$(MAKEFLAGS))))" ]; then \
 		echo "make -n dist-verify: second build at $$second (dry run, not built)"; \
 	else \
-		$(MAKE) --no-print-directory -C "$$second" dist; \
+		RESEMBL_DIST_SNAPSHOT=1 GIT_CEILING_DIRECTORIES="$$(dirname "$$(cd "$$second" && pwd)")" $(MAKE) --no-print-directory -C "$$second" dist SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)"; \
 		cp "$$second"/dist/*.whl "$$second"/dist/*.tar.gz dist/; \
 	fi; \
 	rm -rf "$$second"; trap - EXIT
@@ -893,5 +914,5 @@ sbom: sync  ## Write build/sbom.cdx.json, the CycloneDX 1.5 inventory of the run
 	@mkdir -p build
 	uv export --frozen --preview-features sbom-export --format cyclonedx1.5 \
 		--no-dev --quiet --output-file build/sbom.cdx.json
-	@SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" $(UV_RUN) python -c "import json, uuid, hashlib; from datetime import datetime, timezone; p='build/sbom.cdx.json'; d=json.load(open(p)); e=int(__import__('os').environ.get('SOURCE_DATE_EPOCH','0')); d['metadata']['timestamp']=datetime.fromtimestamp(e, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'); d['serialNumber']='urn:uuid:'+str(uuid.UUID(hex=hashlib.sha256(open('uv.lock','rb').read()).hexdigest()[:32])); json.dump(d, open(p,'w'), indent=2); open(p,'a').write('\n')"
+	@SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" $(UV_RUN) python -c "import json, uuid, hashlib; from datetime import datetime, timezone; p='build/sbom.cdx.json'; d=json.load(open(p)); e=int(__import__('os').environ.get('SOURCE_DATE_EPOCH','0')); d['metadata']['timestamp']=datetime.fromtimestamp(e, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'); d['serialNumber']='urn:uuid:'+str(uuid.UUID(hex=hashlib.sha256(open('uv.lock','rb').read()).hexdigest()[:32])); json.dump(d, open(p,'w'), indent=2, sort_keys=True); open(p,'a').write('\n')"
 	@echo "wrote build/sbom.cdx.json"

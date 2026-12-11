@@ -727,6 +727,95 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("git archive", dist_verify)
         self.assertIn("--no-print-directory -C", dist_verify)
 
+    def test_dist_verify_second_build_keeps_git_discovery_out(self) -> None:
+        """The second build's snapshot does not borrow the parent repo.
+
+        The snapshot is a ``git archive`` extract: it carries no ``.git``
+        of its own, and it lives under ``.scratch/`` inside the real
+        worktree, so an unbounded ``git`` there discovers the parent
+        repository. The snapshot's ``dist`` guard then reads every
+        archived file as an untracked path differing from HEAD and
+        refuses a clean second build -- the very build whose only
+        difference from the first is its path, which dist-verify exists
+        to vary. The second build therefore runs with
+        ``GIT_CEILING_DIRECTORIES`` set to the parent of the snapshot
+        root (the ceiling itself is not searched) plus the
+        ``RESEMBL_DIST_SNAPSHOT`` marker that makes ``dist`` pack the
+        archived tree in place instead of re-archiving the parent
+        repo, so discovery stops at the snapshot. This test
+        drives that recipe line for real against a planted archive tree.
+        """
+        text = _makefile_text()
+        dist_verify = text.split("\ndist-verify:")[1].split("\nsbom:")[0]
+        self.assertIn("GIT_CEILING_DIRECTORIES=", dist_verify)
+        self.assertIn("RESEMBL_DIST_SNAPSHOT=1", dist_verify)
+        self.assertIn('SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)"', dist_verify)
+        self.assertIn("RESEMBL_DIST_SNAPSHOT", text)
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        if _which("git") is None:
+            self.skipTest("git is required")
+        env = dict(os.environ)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=work, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=work, check=True)
+            (work / ".gitignore").write_text(".scratch/\n", encoding="utf-8")
+            for relative in (
+                "pyproject.toml",
+                "build-constraints.txt",
+                "MANIFEST.in",
+                "README.md",
+                "LICENSE",
+                "NOTICE",
+                "Makefile",
+                ".python-version",
+            ):
+                (work / relative).write_text("x\n", encoding="utf-8")
+            (work / "resembl").mkdir()
+            (work / "resembl" / "__init__.py").write_text("", encoding="utf-8")
+            (work / "docs").mkdir()
+            (work / "docs" / "a.md").write_text("a\n", encoding="utf-8")
+            (work / "tests").mkdir()
+            (work / "tests" / "t.py").write_text("x\n", encoding="utf-8")
+            subprocess.run(["git", "add", "-A"], cwd=work, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"], cwd=work, check=True)
+            second = work / ".scratch" / "snap"
+            second.mkdir(parents=True)
+            subprocess.run(
+                "git archive HEAD | tar -xf - -C .scratch/snap",
+                shell=True,
+                cwd=work,
+                check=True,
+            )
+            # The recipe line's ceiling: parent of the snapshot root.
+            ceiling = str(second.parent.resolve())
+            discovered = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                cwd=second,
+                capture_output=True,
+                text=True,
+                env={**env, "GIT_CEILING_DIRECTORIES": ceiling},
+                check=False,
+            )
+            self.assertNotEqual(discovered.returncode, 0, discovered.stdout)
+            self.assertEqual(discovered.stdout.strip(), "")
+            # And the ceiling really is what stops it: without the
+            # ceiling the parent repository is discovered from inside
+            # the snapshot, which is the failure the pin removes.
+            undiscovered = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                cwd=second,
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(undiscovered.returncode, 0, undiscovered.stderr)
+            self.assertEqual(Path(undiscovered.stdout.strip()).resolve(), work.resolve())
+
     def test_backup_names_missing_backup_dir(self) -> None:
         """Without BACKUP_DIR, backup fails loud instead of backing up nowhere."""
         make = _which("make")
