@@ -383,9 +383,7 @@ def _as_int(value: object, name: str) -> int:
         raise BadRequestError(f"{name} must be a whole number, got a boolean")
     if isinstance(value, int):
         return value
-    if isinstance(value, float):
-        if not value.is_integer():
-            raise BadRequestError(f"{name} must be a whole number, got {value!r}")
+    if isinstance(value, float) and value.is_integer():
         return int(value)
     if isinstance(value, str):
         # Strict ASCII decimal, like ``_content_length_parse``: bare
@@ -395,17 +393,16 @@ def _as_int(value: object, name: str) -> int:
         # though it had spelled a number it did not.
         text = value.strip()
         digits = text[1:] if text[:1] == "-" else text
-        if not digits or not digits.isascii() or not digits.isdecimal():
-            raise BadRequestError(f"{name} must be a whole number, got {value!r}")
-        try:
-            return int(text)
-        except ValueError:
-            # A digit run past ``sys.get_int_max_str_digits`` (4300)
-            # raises ``ValueError`` from ``int()`` itself: the spelling
-            # is well-formed decimal but names no usable count, and a
-            # caller that only catches ``BadRequestError`` (e.g.
-            # ``/band-keys``) must still answer the clean 400, not 500.
-            raise BadRequestError(f"{name} must be a whole number, got {value!r}") from None
+        if digits and digits.isascii() and digits.isdecimal():
+            try:
+                return int(text)
+            except ValueError:
+                # A digit run past ``sys.get_int_max_str_digits`` (4300)
+                # raises ``ValueError`` from ``int()`` itself: the spelling
+                # is well-formed decimal but names no usable count, and a
+                # caller that only catches ``BadRequestError`` (e.g.
+                # ``/band-keys``) must still answer the clean 400, not 500.
+                pass
     raise BadRequestError(f"{name} must be a whole number, got {value!r}")
 
 

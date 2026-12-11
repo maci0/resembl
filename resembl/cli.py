@@ -1454,6 +1454,11 @@ def _no_backup_option() -> bool:
     )
 
 
+def _force_option() -> bool:
+    """Return the ``--force`` option that skips confirmation prompts."""
+    return typer.Option(False, "--force", help="Skip confirmation prompts.")
+
+
 def _validate_find_params(
     threshold: float, num_perm: int, ngram_size: int, top_n: int | None = None
 ) -> None:
@@ -1872,7 +1877,7 @@ def add(
 @app.command("export")
 def export_cmd(
     directory: str = typer.Argument(help="The directory to export snippets to."),
-    force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
+    force: bool = _force_option(),
 ) -> None:
     """Export all snippets to a directory."""
     _confirm(f"Are you sure you want to export all snippets to '{directory}'?", force)
@@ -1903,7 +1908,7 @@ def export_cmd(
 @app.command("export-yara")
 def export_yara_cmd(
     output_file: str = typer.Argument(help="The output file to save YARA rules to."),
-    force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
+    force: bool = _force_option(),
 ) -> None:
     """Export snippets as YARA string patterns."""
     _confirm(f"Are you sure you want to export YARA rules to '{output_file}'?", force)
@@ -1951,7 +1956,7 @@ def import_cmd(
     path: str = typer.Argument(
         help="A .asm or .txt file, or a directory containing them (searched recursively)."
     ),
-    force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
+    force: bool = _force_option(),
     jobs: int | None = typer.Option(
         None,
         "--jobs",
@@ -2325,7 +2330,7 @@ def show(
 @app.command()
 def rm(
     checksum: str = typer.Argument(help="The checksum of the snippet to remove."),
-    force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
+    force: bool = _force_option(),
     backup_dir: str = _backup_dir_option("delete"),
     no_backup: bool = _no_backup_option(),
 ) -> None:
@@ -2430,7 +2435,7 @@ def verify() -> None:
 
 @app.command()
 def reindex(
-    force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
+    force: bool = _force_option(),
     jobs: int | None = typer.Option(
         None,
         "--jobs",
@@ -2812,7 +2817,7 @@ def compare(
 
 @app.command()
 def clean(
-    force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
+    force: bool = _force_option(),
     backup_dir: str = _backup_dir_option("delete"),
     no_backup: bool = _no_backup_option(),
 ) -> None:
@@ -2837,7 +2842,7 @@ def backup(
         help="Directory to write the backup into (created if missing)."
     ),
     keep: int = typer.Option(7, "--keep", help="Newest backups to retain; older ones are removed."),
-    force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
+    force: bool = _force_option(),
     allow_shared_volume: bool = typer.Option(
         False,
         "--allow-shared-volume",
@@ -2926,7 +2931,7 @@ def restore(
         "--dest",
         help="Destination database path (default: the live SQLite file).",
     ),
-    force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
+    force: bool = _force_option(),
 ) -> None:
     """Restore a verified backup over the live database."""
     if not os.path.isfile(backup_path):
@@ -2963,7 +2968,7 @@ def merge(
         help="Path to the source database file, or a full DATABASE_URL "
         "(e.g. duckdb:///file.db, postgresql+pg8000://...)."
     ),
-    force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
+    force: bool = _force_option(),
     backup_dir: str = _backup_dir_option("merge"),
     no_backup: bool = _no_backup_option(),
 ) -> None:
@@ -3110,7 +3115,7 @@ def collection_create_cmd(
 @collection_app.command("delete")
 def collection_delete_cmd(
     name: str = typer.Argument(help="Name of the collection to delete."),
-    force: bool = typer.Option(False, "--force", help="Skip confirmation prompts."),
+    force: bool = _force_option(),
     backup_dir: str = _backup_dir_option("delete"),
     no_backup: bool = _no_backup_option(),
 ) -> None:

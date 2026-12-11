@@ -298,6 +298,12 @@ def _ensure_indexes(eng: Engine) -> None:
 _MYSQL_INDEX_SETTLED = frozenset({1061, 1091})
 
 
+def _mysql_error_code(exc: Exception) -> object:
+    """Return the driver error code carried by *exc*, or ``None``."""
+    orig = getattr(exc, "orig", None)
+    return orig.args[0] if orig is not None and orig.args else None
+
+
 def _ensure_indexes_mysql(eng: Engine) -> None:
     """:func:`_ensure_indexes` for MySQL and MariaDB.
 
@@ -336,7 +342,7 @@ def _ensure_indexes_mysql(eng: Engine) -> None:
             try:
                 conn.execute(statement)
             except DBAPIError as exc:
-                code = exc.orig.args[0] if exc.orig is not None and exc.orig.args else None
+                code = _mysql_error_code(exc)
                 if code not in _MYSQL_INDEX_SETTLED:
                     raise
         _ensure_constraints_mysql(conn)
@@ -362,7 +368,7 @@ def _mysql_check_names(conn: Connection, table_name: str = "lsh_meta") -> set[st
             {"t": table_name},
         )
     except _DBAPIError as exc:
-        code = exc.orig.args[0] if exc.orig is not None and exc.orig.args else None
+        code = _mysql_error_code(exc)
         if code in _MYSQL_INDEX_SETTLED:
             return set()
         raise
@@ -403,7 +409,7 @@ def _mysql_fk_names(conn: Connection, table_name: str) -> set[tuple]:
         )
         cols = cols_result.all() if cols_result is not None else []
     except _DBAPIError as exc:
-        code = exc.orig.args[0] if exc.orig is not None and exc.orig.args else None
+        code = _mysql_error_code(exc)
         if code in _MYSQL_INDEX_SETTLED:
             return set()
         raise
@@ -462,7 +468,7 @@ def _ensure_constraints_mysql(conn: Connection) -> None:
             try:
                 conn.execute(_add_constraint_sql(table_name, constraint, text=_text))
             except _DBAPIError as exc:
-                code = exc.orig.args[0] if exc.orig is not None and exc.orig.args else None
+                code = _mysql_error_code(exc)
                 if code not in _MYSQL_INDEX_SETTLED:
                     raise
 

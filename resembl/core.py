@@ -687,6 +687,14 @@ def _snippet_collection_cas_update(
     return bool(result.rowcount)
 
 
+def _snippet_or_none(session: Session, checksum: str, quiet: bool = False) -> Snippet | None:
+    """Return the snippet for *checksum*, logging its absence unless *quiet*."""
+    snippet = Snippet.get_by_checksum(session, checksum)
+    if snippet is None and not quiet:
+        logger.error("Snippet with checksum %s not found.", checksum)
+    return snippet
+
+
 def snippet_name_add(
     session: Session, checksum: str, new_name: str, quiet: bool = False
 ) -> Snippet | None:
@@ -707,10 +715,8 @@ def snippet_name_add(
     # a thread that loses repeatedly under sustained contention would
     # otherwise grow one stack frame per loss until RecursionError.
     while True:
-        snippet = Snippet.get_by_checksum(session, checksum)
+        snippet = _snippet_or_none(session, checksum, quiet)
         if not snippet:
-            if not quiet:
-                logger.error("Snippet with checksum %s not found.", checksum)
             return None
 
         name_list = snippet.name_list
@@ -749,10 +755,8 @@ def snippet_name_remove(
     # CAS-loss retry loop (see snippet_name_add): no recursion, so
     # sustained contention cannot exhaust the call stack.
     while True:
-        snippet = Snippet.get_by_checksum(session, checksum)
+        snippet = _snippet_or_none(session, checksum, quiet)
         if not snippet:
-            if not quiet:
-                logger.error("Snippet with checksum %s not found.", checksum)
             return None
 
         # Names are stored in NFC, so the argument is normalized too: passing the
@@ -800,10 +804,8 @@ def snippet_tag_add(
     # CAS-loss retry loop (see snippet_name_add): no recursion, so
     # sustained contention cannot exhaust the call stack.
     while True:
-        snippet = Snippet.get_by_checksum(session, checksum)
+        snippet = _snippet_or_none(session, checksum, quiet)
         if not snippet:
-            if not quiet:
-                logger.error("Snippet with checksum %s not found.", checksum)
             return None
 
         tag_list = snippet.tag_list
@@ -835,10 +837,8 @@ def snippet_tag_remove(
     # CAS-loss retry loop (see snippet_name_add): no recursion, so
     # sustained contention cannot exhaust the call stack.
     while True:
-        snippet = Snippet.get_by_checksum(session, checksum)
+        snippet = _snippet_or_none(session, checksum, quiet)
         if not snippet:
-            if not quiet:
-                logger.error("Snippet with checksum %s not found.", checksum)
             return None
 
         tag_list = snippet.tag_list
@@ -1970,10 +1970,8 @@ def snippet_delete(session: Session, checksum: str, quiet: bool = False) -> bool
 
 def _snippet_delete_locked(session: Session, checksum: str, quiet: bool = False) -> bool:
     """The locked body of :func:`snippet_delete` (see its lock rationale)."""
-    snippet = Snippet.get_by_checksum(session, checksum)
+    snippet = _snippet_or_none(session, checksum, quiet)
     if not snippet:
-        if not quiet:
-            logger.error("Snippet with checksum %s not found.", checksum)
         return False
 
     # The snippet row and its ``lsh_bucket`` rows go in one transaction.
@@ -4263,10 +4261,8 @@ def collection_add_snippet(
             logger.error("Collection '%s' not found.", collection_name)
         return None
 
-    snippet = Snippet.get_by_checksum(session, checksum)
+    snippet = _snippet_or_none(session, checksum, quiet)
     if not snippet:
-        if not quiet:
-            logger.error("Snippet with checksum %s not found.", checksum)
         return None
 
     if not _snippet_collection_cas_update(session, checksum, snippet.collection, collection_name):
@@ -4281,10 +4277,8 @@ def collection_remove_snippet(
     session: Session, checksum: str, quiet: bool = False
 ) -> Snippet | None:
     """Remove a snippet from its collection."""
-    snippet = Snippet.get_by_checksum(session, checksum)
+    snippet = _snippet_or_none(session, checksum, quiet)
     if not snippet:
-        if not quiet:
-            logger.error("Snippet with checksum %s not found.", checksum)
         return None
 
     if not _snippet_collection_cas_update(session, checksum, snippet.collection, None):
