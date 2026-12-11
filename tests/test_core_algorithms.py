@@ -92,7 +92,10 @@ class TestWeightedMinHash(unittest.TestCase):
         sim_with_rare = m1.jaccard(m2)
         sim_without_rare = m1.jaccard(m3)
         self.assertEqual(sim_with_rare, 1.0)
-        self.assertLess(sim_without_rare, 1.0)
+        # Exact, not < 1.0: a bounds check also passed a degenerate
+        # fingerprint scoring 0.0 against everything (the rare-touching
+        # shingles dropped entirely). 67/128 lanes agree.
+        self.assertEqual(sim_without_rare, 0.5234375)
 
 
 # Hybrid Scoring
@@ -305,8 +308,35 @@ class TestCfgExtract(unittest.TestCase):
             code = f.read()
 
         cfg = cfg_extract(code)
-        self.assertGreater(cfg["num_blocks"], 3)
-        self.assertGreater(cfg["num_edges"], 2)
+        # Exact counts, not bounds: >3 / >2 also passed a CFG that
+        # split every line into its own block or dropped most edges.
+        # 118 instructions in 16 blocks; block 14 (RET) and block 15
+        # (trailing) have no successors.
+        self.assertEqual(cfg["num_blocks"], 16)
+        self.assertEqual(cfg["num_edges"], 18)
+        self.assertEqual(cfg["block_sizes"], [10, 8, 17, 3, 5, 3, 9, 3, 6, 5, 2, 3, 22, 6, 8, 8])
+        self.assertEqual(sum(cfg["block_sizes"]), 118)
+        self.assertEqual(
+            cfg["adj"],
+            {
+                0: [1],
+                1: [2],
+                2: [3, 4],
+                3: [4],
+                4: [5],
+                5: [6],
+                6: [7, 8],
+                7: [9],
+                8: [9, 10],
+                9: [11],
+                10: [11],
+                11: [12, 6],
+                12: [13],
+                13: [14],
+                14: [],
+                15: [],
+            },
+        )
         self.assertEqual(len(cfg["block_sizes"]), cfg["num_blocks"])
         self.assertEqual(len(cfg["adj"]), cfg["num_blocks"])
 
@@ -354,7 +384,9 @@ class TestCfgSimilarity(unittest.TestCase):
         cfg1 = {"num_blocks": 1, "num_edges": 0, "block_sizes": [10], "adj": {}}
         cfg2 = {"num_blocks": 10, "num_edges": 15, "block_sizes": [1] * 10, "adj": {}}
         sim = cfg_similarity(cfg1, cfg2)
-        self.assertLess(sim, 0.5)
+        # Exact: a bare < 0.5 also passed 0.0 (every dissimilar pair
+        # scoring zero regardless of how close they are).
+        self.assertAlmostEqual(sim, 1.0 / 30.0)
 
     def test_symmetry(self):
         """cfg_similarity(a, b) should equal cfg_similarity(b, a)."""

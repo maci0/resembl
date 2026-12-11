@@ -1,6 +1,14 @@
-"""Tests for the benchmark scripts."""
+"""Tests for the benchmark scripts.
+
+A benchmark run that prints its headings but times nothing (a failing
+command reported as a result, a figure of 0.000, an import that stored
+fewer snippets than it was given) must not pass as a measurement: every
+figure below is parsed and checked to be a positive number over real
+work, and a missing figure fails instead of passing silently.
+"""
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -9,6 +17,22 @@ import unittest
 from benchmarks.benchmark import REPO_ROOT, benchmark_mode_line
 
 BENCHMARK_SCRIPT = os.path.join(REPO_ROOT, "benchmarks", "benchmark.py")
+
+
+def _timing_seconds(pattern: str, output: str, label: str) -> float:
+    """Return the one timing ``pattern`` names in ``output``, failing if absent or zero.
+
+    A printed ``0.000`` (or a figure missing entirely) is a run that did
+    no timed work; passing it as a measurement would let a dead path
+    stand in for a fast one.
+    """
+    match = re.search(pattern, output)
+    if match is None:
+        raise AssertionError(f"benchmark printed no {label} timing:\n{output}")
+    seconds = float(match.group(1))
+    if seconds <= 0:
+        raise AssertionError(f"benchmark {label} timing is not positive: {seconds}")
+    return seconds
 
 
 class TestBenchmarkModeLine(unittest.TestCase):
@@ -75,6 +99,12 @@ class TestBenchmarkScript(unittest.TestCase):
         self.assertIn("--- Benchmarking 'import'", result.stdout)
         self.assertIn("--- Benchmarking 'find'", result.stdout)
         self.assertIn("Cleanup complete", result.stdout)
+        # Both figures must be present and positive, and the 1000-file
+        # workload must actually have been generated: a script that
+        # prints headings over an empty workload is not a measurement.
+        _timing_seconds(r"Import took: ([0-9.]+) seconds", result.stdout, "import")
+        _timing_seconds(r"Find took: ([0-9.]+) seconds", result.stdout, "find")
+        self.assertIn("Successfully generated 1000", result.stdout)
         self.assertTrue(os.path.exists(kept_file), "The run deleted the repository's data/.")
         self.assertFalse(os.path.exists(os.path.join(REPO_ROOT, "benchmark.db")))
         self.assertFalse(decoy_written, "The run wrote to RESEMBL_DATABASE_URL.")
@@ -115,6 +145,24 @@ class TestBenchmarkScaleScript(unittest.TestCase):
             self.assertIn("resembl bench: python ", result.stdout)
             self.assertIn("Done.", result.stdout)
             self.assertIn("ms amortized", result.stdout)
+            # Every timed stage must print a positive figure over the
+            # 5-file workload: a run over fewer cases than requested,
+            # or a zero timing, is refused here instead of passing as
+            # a scale result.
+            for pattern, label in (
+                (r"Import took: ([0-9.]+)s", "import"),
+                (r"Cold find took: ([0-9.]+)s", "cold find"),
+                (r"Warm find took: ([0-9.]+)s", "warm find"),
+                (r"Reindex took: ([0-9.]+)s", "reindex"),
+            ):
+                _timing_seconds(pattern, result.stdout, label)
+            thin = re.search(
+                r"Thin-client warm find via serve: ([0-9.]+) ms amortized", result.stdout
+            )
+            self.assertIsNotNone(thin, result.stdout)
+            assert thin is not None  # narrow for the type checker
+            self.assertGreater(float(thin.group(1)), 0.0)
+            self.assertIn("Successfully generated 5", result.stdout)
             self.assertFalse(os.path.exists(decoy), "The run wrote to RESEMBL_DATABASE_URL.")
 
     def test_an_existing_data_dir_is_refused_not_replaced(self):

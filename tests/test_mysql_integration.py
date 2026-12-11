@@ -54,7 +54,9 @@ class TestMySQLIntegration(unittest.TestCase):
         num_candidates, matches = snippet_find_matches(
             self.session, "push ebx\nmov eax, 5\npop ebx\nret", top_n=5
         )
-        self.assertGreater(num_candidates, 0)
+        # Every imported row is a candidate on the MySQL path too: a
+        # bare > 0 also passed a bucket index that found one row.
+        self.assertEqual(num_candidates, 50)
         self.assertEqual(len(matches), 5)
         self.assertIsNotNone(lsh_meta_get(self.session))
 

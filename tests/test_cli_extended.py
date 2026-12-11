@@ -1258,8 +1258,15 @@ class TestCLIServeLifecycle(BaseCLITest):
             **serve_stop_flags(),
         )
 
-    def _wait_for_port_file(self, port_file, timeout=30):
-        """Block until the serve process writes its port file."""
+    def _wait_for_port_file(self, port_file, timeout=30, proc=None):
+        """Block until the serve process writes its port file.
+
+        Polls on a monotonic deadline.  If *proc* is given, a process that
+        exits before writing the file fails immediately with its exit
+        code, instead of burning the whole budget and reporting a plain
+        timeout: the verdict must say the serve never advertised, not
+        that it was merely slow.
+        """
         import time
 
         deadline = time.monotonic() + timeout
@@ -1271,6 +1278,10 @@ class TestCLIServeLifecycle(BaseCLITest):
                     return int(port)
             except OSError:
                 pass
+            if proc is not None and proc.poll() is not None:
+                raise AssertionError(
+                    f"serve exited with {proc.returncode} before writing {port_file}"
+                )
             time.sleep(0.05)
         raise AssertionError(f"serve did not write {port_file} within {timeout}s")
 
@@ -1284,7 +1295,7 @@ class TestCLIServeLifecycle(BaseCLITest):
             port_file = os.path.join(cache_dir, f"server_{digest}.port")
             proc = self._start_serve(cache_dir)
             try:
-                port = self._wait_for_port_file(port_file)
+                port = self._wait_for_port_file(port_file, proc=proc)
                 self.assertGreater(port, 0)
 
                 # A find subprocess routes through the running server.
@@ -1346,7 +1357,7 @@ class TestCLIServeLifecycle(BaseCLITest):
             port_file = os.path.join(cache_dir, f"server_{digest}.port")
             first = self._start_serve(cache_dir)
             try:
-                self._wait_for_port_file(port_file)
+                self._wait_for_port_file(port_file, proc=first)
                 # Second serve must refuse (already running) with a clean error.
                 second = subprocess.run(
                     [sys.executable, "-m", "resembl.cli", "serve"],

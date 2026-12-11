@@ -54,7 +54,11 @@ class TestHttpApiDoc(unittest.TestCase):
             and isinstance(node.args[0].value, int)
             and node.args[0].value >= 400
         }
+        # Both directions: an answered-but-undocumented status hides a
+        # verdict from readers, and a documented-but-never-answered one
+        # promises an error the server cannot produce.
         self.assertEqual(answered - documented, set())
+        self.assertEqual(documented - answered, set())
 
 
 if __name__ == "__main__":
