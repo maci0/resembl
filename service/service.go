@@ -376,15 +376,14 @@ type serviceMetrics struct {
 	// reads 0.00010000000000013679s), so render prefers the exact
 	// integer total, formatted from nanoseconds without a float.
 	sumsNs map[[2]string]int64
-	// sumsNsFrac carries the sub-nanosecond remainder of float-lane
-	// samples per series, in (-0.5, 0.5] ns: rounding each float
-	// sample to whole nanoseconds before summing dropped every
-	// sample below 0.5ns (2500 x 0.4ns rendered 0.000000), while
-	// the float sum and the Python Fraction mirror accumulated
-	// them. Error feedback carries the remainder so the integer
-	// total tracks the measured sum; the clock lane never uses it.
-	sumsNsFrac map[[2]string]float64
-	counts     map[[2]string]int64
+	// floatRem holds, per series, the sub-nanosecond remainder (in
+	// nanoseconds, within [-0.5, 0.5]) that record()'s half-even
+	// rounding of the previous float sample left uncounted, so the
+	// next float sample rounds against the carried total instead of
+	// discarding its fraction. Lazily allocated: series that only
+	// ever see recordDuration never touch it.
+	floatRem map[[2]string]float64
+	counts   map[[2]string]int64
 	// now is the clock read by render and Service.now. Set once at
 	// construction (or by a test before the first request) and never
 	// mutated afterwards: reader goroutines resolve it without mu, so
@@ -410,47 +409,10 @@ func (m *serviceMetrics) recordBusy() {
 }
 
 func (m *serviceMetrics) record(path string, status int, seconds float64) {
-	// Convert the float sample to integer nanoseconds with bounds
-	// checked before the cast: Go defines an out-of-range float-to-int
-	// conversion as implementation-specific (on amd64 it yields
-	// MinInt64), so a finite sample above ~292 years (e.g. MaxFloat64)
-	// would seed sumsNs with MinInt64 and permanently poison every
-	// later total for the series -- appendDurationSeconds guarantees
-	// ns >= 0, and a negative total both breaks that proof and renders
-	// a negative duration sum. Saturate at MaxInt64 instead, the same
-	// cap recordSample applies to accumulated totals and the Python
-	// server applies to its float ceiling. The float-to-ns cast
-	// rounds half-even instead of truncating: truncating dropped
-	// every sub-nanosecond remainder, so a series of sub-ns samples
-	// (1112 x 0.9ns) accumulated zero in sumsNs and rendered
-	// 0.000000 while the float lane and the Python mirror
-	// (Fraction total, f"{total:.6f}") render 0.000001. Rounding
-	// per sample matches the render's half-even step -- with error
-	// feedback: a sample below 0.5ns rounds to 0 alone, so rounding
-	// it away on every call dropped the whole series (2500 x 0.4ns
-	// stayed 0 while the float total reached 1us). Carrying the
-	// sub-nanosecond remainder per series (`sumsNsFrac`, added
-	// before rounding) accumulates those samples to the total they
-	// measured, and stays in (-0.5, 0.5] so long series do not drift.
-	ns := int64(0)
-	if seconds > 0 {
-		key := [2]string{latencyLabels[latencyLabelIndex(path)], latencyClasses[statusClassIndex(status)]}
-		m.mu.Lock()
-		if m.sumsNsFrac == nil {
-			m.sumsNsFrac = make(map[[2]string]float64)
-		}
-		scaled := seconds*1e9 + m.sumsNsFrac[key]
-		rounded := math.RoundToEven(scaled)
-		if rounded >= 9223372036854775807.0 {
-			ns = math.MaxInt64
-			m.sumsNsFrac[key] = 0
-		} else {
-			ns = int64(rounded)
-			m.sumsNsFrac[key] = scaled - rounded
-		}
-		m.mu.Unlock()
-	}
-	m.recordSample(path, status, seconds, ns, true)
+	// The float sample enters the exact total through
+	// recordSampleFloat, which rounds the carried sub-nanosecond
+	// remainder (see floatRem) instead of rounding this sample alone.
+	m.recordSampleFloat(path, status, seconds)
 }
 
 // recordDuration is the clock path: it records an elapsed
@@ -466,7 +428,56 @@ func (m *serviceMetrics) recordDuration(path string, status int, elapsed time.Du
 	m.recordSample(path, status, elapsed.Seconds(), int64(elapsed), true)
 }
 
+// recordSampleFloat is record()'s path into recordSampleMode: the
+// integer-nanosecond increment is derived under mu from the carried
+// sub-nanosecond remainder, so concurrent float samples cannot lose
+// a remainder between a read outside the lock and the add inside it.
+func (m *serviceMetrics) recordSampleFloat(path string, status int, seconds float64) {
+	m.recordSampleMode(path, status, seconds, 0, true, true)
+}
+
 func (m *serviceMetrics) recordSample(path string, status int, seconds float64, ns int64, hasNs bool) {
+	m.recordSampleMode(path, status, seconds, ns, hasNs, false)
+}
+
+// floatNsDeltaLocked converts one finite float sample to the integer
+// nanosecond increment to add to sumsNs, consuming the series'
+// carried remainder. The caller holds mu and has already refused
+// negative/non-finite samples, so seconds >= 0 here. Bounds are
+// checked before the float-to-int cast: Go defines an out-of-range
+// conversion as implementation-specific (MinInt64 on amd64), so a
+// finite sample above ~292 years (MaxFloat64 scales to +Inf) would
+// seed sumsNs negative and poison every later total — saturate at
+// MaxInt64 instead, the same cap the accumulation below applies.
+// Rounding is half-even against the carried remainder, not per
+// sample: per-sample rounding dropped every 0.4ns fraction, so
+// 2000 x 0.4ns accumulated 0ns and rendered 0.000000 while the exact
+// 800ns total (Python's Fraction sum) renders 0.000001; truncating
+// dropped sub-nanosecond samples entirely (1112 x 0.9ns read zero).
+// A single sample still rounds half-even on its own (1.5ns → 2,
+// 2.5ns → 2) because the remainder starts at zero.
+func (m *serviceMetrics) floatNsDeltaLocked(key [2]string, seconds float64) int64 {
+	if m.floatRem == nil {
+		m.floatRem = make(map[[2]string]float64)
+	}
+	combined := m.floatRem[key] + seconds*1e9
+	rounded := math.RoundToEven(combined)
+	if rounded >= 9223372036854775807.0 {
+		m.floatRem[key] = 0
+		return math.MaxInt64
+	}
+	if rounded <= 0 {
+		// A zero increment still carries its fraction forward
+		// (combined within [-0.5, 0.5] here); a later sample's
+		// increment must round against it, as the exact total does.
+		m.floatRem[key] = combined
+		return 0
+	}
+	m.floatRem[key] = combined - rounded
+	return int64(rounded)
+}
+
+func (m *serviceMetrics) recordSampleMode(path string, status int, seconds float64, ns int64, hasNs bool, fromFloat bool) {
 	labelIdx := latencyLabelIndex(path)
 	label := latencyLabels[labelIdx]
 	classIdx := statusClassIndex(status)
@@ -496,9 +507,16 @@ func (m *serviceMetrics) recordSample(path string, status int, seconds float64, 
 	// duration, so a mismatch can only seed sumsNs negative (the
 	// saturation branch below covers ns > 0 overflow only), which
 	// the render then spells as a negative or garbage duration.
-	if seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) || (hasNs && ns < 0) {
+	if seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) || (hasNs && !fromFloat && ns < 0) {
 		m.latencyUnknown++
 		return
+	}
+	if fromFloat {
+		// Derive the increment only for a sample that will be
+		// recorded: a refused or pinned sample above must leave the
+		// carried remainder untouched, or a rejected reading would
+		// shift the rounding of every later genuine one.
+		ns = m.floatNsDeltaLocked(key, seconds)
 	}
 	next := m.sums[key] + seconds
 	if math.IsInf(next, 0) {
@@ -1317,17 +1335,100 @@ func isISO8601Instant(s string) bool {
 	if len(rfcCandidate) > 10 && rfcCandidate[10] == ' ' {
 		rfcCandidate = rfcCandidate[:10] + "T" + rfcCandidate[11:]
 	}
-	if _, err := time.Parse(time.RFC3339Nano, rfcCandidate); err == nil {
-		return true
+	// Python's fromisoformat accepts hour 24 only as end-of-day:
+	// 24:00:00 with an all-zero (or absent) fraction names the next
+	// day's midnight, while 24:00:01, 24:01:00, 24:00:00.5 and hour 25
+	// reject. Go's parser rejects every hour-24 spelling, so a pin
+	// Python accepts failed fast here alone. Rewrite the one accepted
+	// shape to next-day 00:00:00 (fraction digits kept: an all-zero
+	// tail parses to the same midnight) and let the UTC year-range
+	// check below refuse the 9999-12-31 spelling, whose next day is
+	// year 10000 — Python's fromisoformat raises the same overflow.
+	rfcCandidate = normalizeHour24(rfcCandidate)
+	if parsed, err := time.Parse(time.RFC3339Nano, rfcCandidate); err == nil {
+		return instantYearInRange(parsed)
 	}
 	// Naive (offset-less) candidates: RFC3339Nano without an offset
 	// fails ("missing time zone offset"), so try the naive layouts.
 	// RFC3339Nano's layout with the offset dropped accepts both the
 	// fractional-seconds and whole-seconds spellings in one parse.
-	if _, err := time.Parse("2006-01-02T15:04:05.999999999", rfcCandidate); err == nil {
-		return true
+	if parsed, err := time.Parse("2006-01-02T15:04:05.999999999", rfcCandidate); err == nil {
+		return instantYearInRange(parsed)
 	}
 	return false
+}
+
+// normalizeHour24 rewrites an end-of-day hour-24 candidate to the
+// next day's hour 00 (see isISO8601Instant), leaving every other
+// spelling untouched for the parser to accept or reject. The date
+// fields must be ASCII digits — the shape gate pins separators only,
+// so a non-digit date falls through to the parse rejection it got
+// before. The fraction tail (after the '.' the comma rewrite above
+// produced, up to the offset sign) must be empty or all zeros, which
+// is Python's minute/second/microsecond-all-zero rule for hour 24.
+func normalizeHour24(candidate string) string {
+	if len(candidate) < 19 || candidate[10] != 'T' ||
+		candidate[11] != '2' || candidate[12] != '4' ||
+		candidate[14] != '0' || candidate[15] != '0' ||
+		candidate[17] != '0' || candidate[18] != '0' {
+		return candidate
+	}
+	for _, i := range []int{0, 1, 2, 3, 5, 6, 8, 9} {
+		if candidate[i] < '0' || candidate[i] > '9' {
+			return candidate
+		}
+	}
+	if len(candidate) > 19 && candidate[19] == '.' {
+		end := len(candidate)
+		for i := 20; i < len(candidate); i++ {
+			if candidate[i] == '+' || candidate[i] == '-' {
+				end = i
+				break
+			}
+		}
+		if end == 20 {
+			return candidate
+		}
+		for i := 20; i < end; i++ {
+			if candidate[i] != '0' {
+				return candidate
+			}
+		}
+	}
+	year := int(candidate[0]-'0')*1000 + int(candidate[1]-'0')*100 +
+		int(candidate[2]-'0')*10 + int(candidate[3]-'0')
+	month := int(candidate[5]-'0')*10 + int(candidate[6]-'0')
+	day := int(candidate[8]-'0')*10 + int(candidate[9]-'0')
+	next := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+	if next.Year() != year || int(next.Month()) != month || next.Day() != day {
+		// time.Date normalizes an impossible date (2024-02-30) into
+		// March instead of refusing it; the parser below would then
+		// accept the rewritten candidate Python rejects. Leave the
+		// hour at 24 so both parsers refuse the spelling as written.
+		return candidate
+	}
+	next = next.AddDate(0, 0, 1)
+	if next.Year() > 9999 {
+		// Leave the hour at 24: both parsers reject it (Go outright,
+		// Python on the year-10000 overflow), so the verdict matches
+		// without a five-digit year shifting every later position.
+		return candidate
+	}
+	return next.Format("2006-01-02") + "T00:00:00" + candidate[19:]
+}
+
+// instantYearInRange reports whether parsed names an instant Python's
+// datetime can hold once converted to UTC: parse_instant converts an
+// aware value with astimezone(UTC), which raises OverflowError (→
+// None) when the UTC year leaves 0001..9999 — e.g. 9999-12-31T23:59:59
+// at -01:00 is already year 10000 in UTC, and 0001-01-01T00:00:00 at
+// +01:00 is year 0000. Go's parser accepts both, so the range check
+// must ride on the parsed value, not the spelled one. A naive parse
+// lands in UTC already, so its year is the spelled year (0000 was
+// refused by the shape gate above).
+func instantYearInRange(parsed time.Time) bool {
+	year := parsed.UTC().Year()
+	return year >= 1 && year <= 9999
 }
 
 func validateNow(v string) error {

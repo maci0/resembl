@@ -333,8 +333,16 @@ def _check_enabled(benchmark, expected_rounds: int | None = None) -> None:
     # as a harness crash instead of a refused figure: a missing
     # ``.stats``/``.data`` chain has no rounds behind it either way.
     inner = getattr(stats, "stats", None) if stats is not None else None
-    data = getattr(inner, "data", None) or []
-    rounds = len(data)
+    data = getattr(inner, "data", None)
+    # Only a real sample sequence counts rounds: a reshaped payload
+    # that is truthy but not a sequence of timed samples must read
+    # as zero rounds (refused by name below), never as its len() —
+    # a five-character string passed the _MIN_ROUNDS floor with no
+    # round timed, and a bare int raised TypeError from len() as a
+    # harness crash instead of the named refusal. pytest-benchmark
+    # records samples as a list; str/bytes are sequences of the
+    # wrong unit (characters), so they count as none.
+    rounds = 0 if isinstance(data, (str, bytes)) or not isinstance(data, list) else len(data)
     benchmark.extra_info["rounds_timed"] = str(rounds)
     assert rounds >= 1, (
         "benchmark enabled but no rounds recorded: the timed call did not run; "
@@ -974,6 +982,20 @@ def _check_harness_pins() -> None:
     with pytest.raises(AssertionError, match="no rounds recorded"):
         _check_enabled(_bad2)
     assert _bad2.extra_info["rounds_timed"] == "0"
+    # A reshaped payload with a len() of the wrong unit counts no
+    # rounds: a string of _MIN_ROUNDS characters timed nothing and
+    # previously passed the floor on character count alone, and a
+    # bare int crashed len() instead of refusing by name.
+    _bad3 = _FakeBenchmark(_MIN_ROUNDS)
+    _bad3.stats.stats.data = "12345"  # ty: ignore[invalid-assignment]: reshaped-stats probe
+    with pytest.raises(AssertionError, match="no rounds recorded"):
+        _check_enabled(_bad3)
+    assert _bad3.extra_info["rounds_timed"] == "0"
+    _bad4 = _FakeBenchmark(_MIN_ROUNDS)
+    _bad4.stats.stats.data = 12345  # ty: ignore[invalid-assignment]: reshaped-stats probe
+    with pytest.raises(AssertionError, match="no rounds recorded"):
+        _check_enabled(_bad4)
+    assert _bad4.extra_info["rounds_timed"] == "0"
     # Direct GC writes go through _gc_set_enabled, not gc.enable()/
     # disable() bare: the process GC switch is the same shared state
     # _gc_paused guards, and a bare write re-enabled GC inside an

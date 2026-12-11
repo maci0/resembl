@@ -242,6 +242,106 @@ func TestNowValidationMatchesPythonParseInstant(t *testing.T) {
 // TestRecordDurationSumsExactNanoseconds pins the integer total:
 // 100000 x 1ns through the float sum reads 0.00010000000000013679s,
 // while the rendered sum must read the exact 0.000100.
+//
+// TestNowHour24AndUTCRangeMatchPythonParseInstant pins the two range
+// spellings TestNowValidationMatchesPythonParseInstant missed:
+// Python's fromisoformat accepts 24:00:00 (all-zero fraction) as the
+// next day's midnight and rejects 24:00:01 / 24:01:00 / 24:00:00.5 /
+// hour 25, while Go's parser rejects every hour-24 spelling; and
+// parse_instant's astimezone(UTC) overflow (None) refuses instants
+// whose UTC year leaves 0001..9999 (9999-12-31T23:59:59-01:00,
+// 0001-01-01T00:00:00+01:00) that Go's parser accepts. Checked
+// against resembl.clock.parse_instant. TestRecordFloatSubNanosecond
+// Carry pins the carried-remainder rounding for float samples:
+// 2000 x 0.4ns rounded per sample to zero under the old conversion
+// and rendered 0.000000, while the exact 800ns total (Python's
+// Fraction sum) renders 0.000001; a refused NaN between samples
+// must not consume the carry.
+func TestNowHour24AndUTCRangeMatchPythonParseInstant(t *testing.T) {
+	valid := []string{
+		"2024-06-01T24:00:00+00:00",
+		"2024-06-01T24:00:00",
+		"2024-06-01T24:00:00.0+00:00",
+		"2024-06-01T24:00:00.000000+00:00",
+		"2024-06-01T24:00:00,0+00:00",
+		"2024-06-01T24:00:00+00:00:00.5",
+		"2024-06-01 24:00:00+00:00",
+		"2024-06-01t24:00:00z",
+		"2024-06-01T24:00:00+05:00",
+		"2024-02-28T24:00:00+00:00",
+		"9999-12-31T23:59:59+00:00",
+		"9999-12-31T00:00:00-23:59",
+		"0001-01-01T00:00:00+00:00",
+		"0001-01-01T24:00:00+23:59",
+		"0001-01-02T24:00:00+23:59",
+	}
+	for _, v := range valid {
+		t.Setenv("RESEMBL_NOW", v)
+		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err != nil {
+			t.Fatalf("RESEMBL_NOW=%q rejected, Python accepts: %v", v, err)
+		}
+	}
+	invalid := []string{
+		"2024-06-01T24:00:00.5+00:00",
+		"2024-06-01T24:00:00,5+00:00",
+		"2024-06-01T24:00:01+00:00",
+		"2024-06-01T24:01:00+00:00",
+		"2024-06-01T24:00:00.",
+		"2024-06-01T24:00:00.+00:00",
+		"2024-06-01T25:00:00+00:00",
+		"2024-02-30T24:00:00+00:00",
+		"2024-06-01T24:00:00-00:00",
+		"9999-12-31T24:00:00+00:00",
+		"9999-12-31T24:00:00-23:59",
+		"9999-12-31T23:59:59-01:00",
+		"0001-01-01T00:00:00+01:00",
+	}
+	for _, v := range invalid {
+		t.Setenv("RESEMBL_NOW", v)
+		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err == nil {
+			t.Fatalf("RESEMBL_NOW=%q accepted, Python rejects", v)
+		}
+	}
+}
+
+func TestRecordFloatSubNanosecondCarry(t *testing.T) {
+	key := [2]string{"/v1/find", "2xx"}
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		sumsNs:   make(map[[2]string]int64),
+		counts:   make(map[[2]string]int64),
+		started:  time.Unix(0, 0),
+		now:      func() time.Time { return time.Unix(0, 0) },
+	}
+	for i := 0; i < 2000; i++ {
+		m.record("/v1/find", 200, 0.4e-9)
+	}
+	if got, ok := m.snapshotNs(key); !ok || got < 799 || got > 801 {
+		t.Fatalf("2000 x 0.4ns total = %d ns (recorded=%v), want ~800 (exact 800ns within float carry drift)", got, ok)
+	}
+	if out := m.render(); !strings.Contains(out, "} 0.000001\n") {
+		t.Fatalf("2000 x 0.4ns sum must render 0.000001 like the exact total:\n%s", out)
+	}
+	m2 := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		sumsNs:   make(map[[2]string]int64),
+		counts:   make(map[[2]string]int64),
+		started:  time.Unix(0, 0),
+		now:      func() time.Time { return time.Unix(0, 0) },
+	}
+	m2.record("/v1/find", 200, 0.4e-9)
+	m2.record("/v1/find", 200, math.NaN())
+	m2.record("/v1/find", 200, 0.4e-9)
+	m2.record("/v1/find", 200, 0.4e-9)
+	if got, ok := m2.snapshotNs(key); !ok || got != 1 {
+		t.Fatalf("3 x 0.4ns with a refused NaN between = %d ns (recorded=%v), want 1 (carry 0.4+0.4+0.4 rounds to 1)", got, ok)
+	}
+}
+
 func TestRecordDurationSumsExactNanoseconds(t *testing.T) {
 	m := &serviceMetrics{
 		requests: make(map[[2]string]int64),
