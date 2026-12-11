@@ -1343,6 +1343,133 @@ func TestPinnedBatchRepeatedQueriesRunEveryJobOnce(t *testing.T) {
 	}
 }
 
+// TestPinnedBatchMaxQueriesJoinWavesInQueryOrder pins the wave
+// join at the admission cap: exactly maxBatchQueries distinct
+// queries span 63 waves (62 full waves of maxBatchFanOut plus a
+// short final wave), and the assembled envelope must equal the
+// one-thread reference -- the per-query entries of scalar Find
+// joined in query order -- byte for byte, with every job
+// dispatched exactly once. The wave pins above span at most two
+// waves, so a join fault that only shows after many waves (a
+// reused wave slot leaking a stale entry into a later wave, a
+// separator charged against the wrong wave's buffer, an entry
+// read back in completion order) passes them all and fails here.
+// Distinct queries with distinct echoes make any positional shift
+// visible in the byte compare; the call count is the
+// every-job-once check at the cap. The backend answers
+// concurrently exactly as the fan-out drives it, so a fallback to
+// serial dispatch would still pass the bytes but is excluded by
+// the wave structure itself (62 full waves must all dispatch).
+func TestPinnedBatchMaxQueriesJoinWavesInQueryOrder(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	var mu sync.Mutex
+	calls := 0
+	seen := make(map[string]int, maxBatchQueries)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
+			t.Errorf("decode: %v", err)
+			mu.Unlock()
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		calls++
+		seen[body.Query]++
+		mu.Unlock()
+		quoted, _ := json.Marshal(body.Query)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	queries := make([]string, maxBatchQueries)
+	for i := range queries {
+		queries[i] = fmt.Sprintf("cap-%04d", i)
+	}
+	// One-thread reference: scalar Find per query, entries joined
+	// in query order under the same envelope the batch assembles.
+	entries := make([]json.RawMessage, 0, len(queries))
+	for _, q := range queries {
+		quoted, mErr := json.Marshal(q)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		single, mErr := engine.Find(context.Background(), json.RawMessage(`{"query":`+string(quoted)+`}`))
+		if mErr != nil {
+			t.Fatalf("scalar reference for %q: %v", q, mErr)
+		}
+		var result map[string]json.RawMessage
+		if mErr := json.Unmarshal(single, &result); mErr != nil {
+			t.Fatalf("scalar reference for %q: %v", q, mErr)
+		}
+		if string(result["echo"]) != string(quoted) {
+			t.Fatalf("scalar reference for %q returned %s (fixture does not echo)", q, single)
+		}
+		result["query"] = quoted
+		entry, mErr := json.Marshal(result)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entries = append(entries, entry)
+	}
+	want, mErr := json.Marshal(map[string]any{"results": entries})
+	if mErr != nil {
+		t.Fatal(mErr)
+	}
+	if waves := (len(queries) + maxBatchFanOut - 1) / maxBatchFanOut; waves <= 2 {
+		t.Fatalf("fixture: %d queries span only %d waves; multi-wave join check would be vacuous", len(queries), waves)
+	}
+	mu.Lock()
+	calls = 0
+	seen = make(map[string]int, maxBatchQueries)
+	mu.Unlock()
+	rawQueries, mErr := json.Marshal(queries)
+	if mErr != nil {
+		t.Fatal(mErr)
+	}
+	got, mErr := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	if mErr != nil {
+		t.Fatalf("max-cap batch: %v", mErr)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("max-cap batch bytes differ from one-thread reference (first diff at byte %d of %d):\n got %.200s...\nwant %.200s...", firstDiff(got, want), len(want), got, want)
+	}
+	mu.Lock()
+	total, distinct := calls, len(seen)
+	dups := 0
+	for q, n := range seen {
+		if n != 1 {
+			dups++
+			t.Errorf("query %q dispatched %d times at the cap, want exactly once", q, n)
+		}
+	}
+	mu.Unlock()
+	if total != len(queries) || distinct != len(queries) || dups != 0 {
+		t.Fatalf("max-cap batch dispatched %d jobs over %d distinct queries (%d duplicated), want %d over %d",
+			total, distinct, dups, len(queries), len(queries))
+	}
+}
+
+// firstDiff returns the index of the first byte where a and b
+// differ, or the shorter length when one is a prefix of the other.
+func firstDiff(a, b []byte) int {
+	n := min(len(a), len(b))
+	for i := range n {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	return n
+}
+
 // TestPinnedBatchEdgeSizesDispatchNoJobs pins the two banded-batch
 // sizes that must never fan out: an empty queries list and a list over
 // maxBatchQueries. The empty batch bytes must equal the scalar

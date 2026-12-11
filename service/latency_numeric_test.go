@@ -395,6 +395,62 @@ func TestLatencyBucketJustBelowEachBound(t *testing.T) {
 	}
 }
 
+// TestSubNanosecondRemainderStaysPerSeries pins the fractional
+// carry in record(): sumsNsFrac is keyed per (path, class), so one
+// series' sub-nanosecond remainder must never complete another
+// series' sample. The single-series pins (1112 x 0.9ns and
+// 2500 x 0.4ns, both in the pinned-clock tests) cannot see a carry
+// shared across series, a carry keyed by path alone (the 2xx and
+// 4xx lanes of one path merging), or a carry reset by an
+// intervening sample on another series: each faults only when
+// lanes interleave. The oracle is the scalar recurrence per
+// series -- scaled = seconds*1e9 + carry, carry = scaled -
+// RoundToEven(scaled) -- accumulated in record order, compared as
+// exact integers. At 0.4ns per lane the per-series totals run
+// 0, 1, 1 after one, two and three samples (round(0.4)=0,
+// round(0.8)=1, round(1.2)=1); a shared carry completes the
+// second series in the first round, and a path-only key completes
+// the 4xx lane of /v1/find in the first round.
+func TestSubNanosecondRemainderStaysPerSeries(t *testing.T) {
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	keyA := [2]string{"/v1/find", "2xx"}
+	keyB := [2]string{"/v1/find-batch", "2xx"}
+	keyC := [2]string{"/v1/find", "4xx"}
+	const lane = 0.4e-9
+	series := []struct {
+		k    [2]string
+		text string
+	}{{keyA, "A"}, {keyB, "B"}, {keyC, "C"}}
+	// Interleave A, B, C twice, then a third time. After round i
+	// each series has i+1 samples; the exact per-series total is
+	// RoundToEven(0.4*(i+1)) carried through the recurrence: 0
+	// after round one, 1 after rounds two and three.
+	wantByRound := []int64{0, 1, 1}
+	for round, want := range wantByRound {
+		m.record(keyA[0], 200, lane)
+		m.record(keyB[0], 200, lane)
+		m.record(keyC[0], 404, lane)
+		for _, key := range series {
+			if got, ok := m.snapshotNs(key.k); !ok || got != want {
+				t.Fatalf("after round %d: series %s ns = %d (recorded=%v), want %d (carry must stay per series)",
+					round+1, key.text, got, ok, want)
+			}
+		}
+	}
+	// Non-vacuity: a lone 0.4ns lane rounds to 0, so the totals
+	// above are the carry's doing, not a fixture that rounds each
+	// sample to a whole nanosecond by itself; and two lanes carry
+	// to 1, so the round-two total is not vacuous either.
+	if math.RoundToEven(lane*1e9) != 0 || math.RoundToEven(lane*1e9+0.4) != 1 {
+		t.Fatalf("fixture lane %v does not straddle the rounding lanes; per-series check would be vacuous", lane)
+	}
+}
+
 // TestRecordSaturatesNsExactlyAtThresholdLane pins the float64
 // seconds-to-nanoseconds threshold lane record() guards before its
 // cast: scaled >= float64(MaxInt64) saturates. float64(MaxInt64) is
