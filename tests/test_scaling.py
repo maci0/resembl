@@ -498,6 +498,96 @@ class TestTemplateCloneParity(BaseScalingTest):
                 )
 
 
+class TestUpdateBatchPassBoundary(BaseScalingTest):
+    """``update_batch`` lanes stay exact across its internal pass boundary.
+
+    ``update_batch`` folds ``_BATCH_PASS`` elements per pass (a
+    ``(elements, num_perm)`` numpy temporary).  The clone-parity pin
+    above folds only five items, so it proves the within-pass lanes
+    but never reaches the second pass: a pass loop that dropped the
+    short tail (``itertools.batched`` without the final chunk), reset
+    lanes between passes, or transposed a later pass would still
+    match a fresh draw on five items.  This pin uses distinct items
+    sized to cross one boundary -- ``_BATCH_PASS - 1``, a full pass,
+    a full pass plus one -- and compares every lane as integer bits
+    against folding the same items one by one through scalar
+    ``update``.  Distinctness plus a digest check against
+    ``_BATCH_PASS + 1`` items alone keeps the tail lane
+    non-vacuous: dropping it must change the digest.
+
+    Exact-output contract: ``update_batch`` documents "identical
+    result to repeated ``update``", so equality is bit-for-bit on the
+    integer lanes, never a reducing checksum or a tolerance.
+    """
+
+    def test_update_batch_matches_scalar_across_pass_boundary(self):
+        """Batched fold equals scalar fold past ``_BATCH_PASS`` items."""
+        from resembl.minhash import _BATCH_PASS, MinHash
+        from resembl.scoring import MINHASH_SEED, minhash_new
+
+        # Small perm width keeps the covered boundary cheap: the pass
+        # count is over elements, not lanes, so perm=2 crosses the same
+        # boundary this pin exists for.
+        num_perm = 2
+        rng = random.Random(20261211)
+        base_items = [
+            f"shingle-{i}-{rng.randrange(2**32):08x}".encode() for i in range(_BATCH_PASS)
+        ]
+        # Non-vacuity: every item distinct, so a dropped or duplicated
+        # tail lane cannot hide behind a duplicate fold.
+        self.assertEqual(len(set(base_items)), len(base_items))
+
+        def scalar_digest(items: list[bytes]) -> list[int]:
+            fresh = MinHash(num_perm=num_perm, seed=MINHASH_SEED)
+            for item in items:
+                fresh.update(item)
+            return fresh.digest().tolist()
+
+        def batched_digest(items: list[bytes]) -> list[int]:
+            clone = minhash_new(num_perm)
+            clone.update_batch(items)
+            return clone.digest().tolist()
+
+        # Tail item searched to win at least one lane over the full
+        # first pass, so a second pass that dropped it changes the
+        # digest (a random tail item almost surely wins nothing over
+        # 4096 minima and the pin would be vacuous).
+        full_pass_digest = scalar_digest(base_items)
+        tail_item = next(
+            candidate
+            for candidate in (
+                f"tail-{i}-{rng.randrange(2**32):08x}".encode() for i in itertools.count()
+            )
+            if any(
+                value < current
+                for value, current in zip(scalar_digest([candidate]), full_pass_digest, strict=True)
+            )
+        )
+        base_items.append(tail_item)
+
+        for count in (_BATCH_PASS - 1, _BATCH_PASS, _BATCH_PASS + 1):
+            with self.subTest(count=count):
+                items = base_items[:count]
+                self.assertEqual(
+                    batched_digest(items),
+                    scalar_digest(items),
+                    f"count={count}: batched lanes diverged from scalar fold",
+                )
+        # The tail lane is load-bearing: an item past one full pass
+        # must move the digest, or the boundary compares above prove
+        # nothing about the second pass.
+        self.assertNotEqual(
+            batched_digest(base_items[:_BATCH_PASS]),
+            batched_digest(base_items),
+            "items past one full pass did not move any lane; boundary pin would be vacuous",
+        )
+        self.assertEqual(
+            batched_digest(base_items),
+            scalar_digest(base_items),
+            "full-pass-plus-tail lanes diverged from scalar fold",
+        )
+
+
 class TestBatchConsistency(BaseScalingTest):
     """code_create_minhash_batch must agree with code_create_minhash."""
 
