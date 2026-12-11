@@ -46,16 +46,18 @@ class TestSchema(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        # One drive serves both schema-document tests: the document is
-        # the same under the minimal env and the inherited one (it
-        # needs no config either way), so re-running it per test only
-        # re-pays the drive. Empty env: no DATABASE_URL, no config dir.
+        # One drive and one parse serve both schema-document tests: the
+        # document is the same under the minimal env and the inherited
+        # one (it needs no config either way), so re-running it per test
+        # only re-pays the drive, and re-parsing only re-pays the decode.
+        # Empty env: no DATABASE_URL, no config dir.
         cls._schema_result = CliRunner().invoke(cli.app, ["schema"], env={}, catch_exceptions=False)
+        cls._schema_document = json.loads(cls._schema_result.stdout)
 
     def test_resembl_schema_needs_no_config(self) -> None:
         result = self._schema_result
         self.assertEqual(result.exit_code, 0, result.stderr)
-        document = json.loads(result.stdout)
+        document = self._schema_document
         self.assertEqual(document["clispec"], "0.3")
         self.assertEqual(document["name"], "resembl")
         self.assertEqual(document["output"], {"tty": "text", "piped": "text"})
@@ -119,7 +121,7 @@ class TestSchema(unittest.TestCase):
         # here naming its exit and stderr, not as a JSONDecodeError
         # that reads as a malformed schema document.
         self.assertEqual(self._schema_result.exit_code, 0, self._schema_result.stderr)
-        document = json.loads(self._schema_result.stdout)
+        document = self._schema_document
         (error,) = [e for e in document["errors"] if e["kind"] == "confirmation_required"]
         asking = [c["name"] for c in document["commands"] if "confirmation_bypass_arg" in c]
         self.assertIn("restore", asking)

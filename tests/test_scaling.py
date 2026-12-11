@@ -2299,23 +2299,14 @@ class TestIndexBuild(BaseScalingTest):
             )
         self.session.commit()
         n = len(blobs)
-        # Hoist the format string out of the pairwise loop: ``>100I`` is
-        # fixed for every blob here (perm is 100 by construction above),
-        # so binding it once -- and slicing each payload once -- spends
-        # one unpack-format build instead of one per pair. Same tuples,
-        # same count, same Fraction.
+        # Unpack each payload once: ``>100I`` is fixed for every blob
+        # here (perm is 100 by construction above), so materializing
+        # the lanes spends one unpack per blob instead of two per pair
+        # (190 pairs at n=20). Same tuples, same count, same Fraction.
         fmt = ">100I"
-        payloads = [blob[8:] for blob in blobs]
+        lanes = [struct.unpack(fmt, blob[8:]) for blob in blobs]
         total = sum(
-            sum(
-                1
-                for a, b in zip(
-                    struct.unpack(fmt, payloads[i]),
-                    struct.unpack(fmt, payloads[j]),
-                    strict=True,
-                )
-                if a == b
-            )
+            sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
             for i in range(n)
             for j in range(i + 1, n)
         )
