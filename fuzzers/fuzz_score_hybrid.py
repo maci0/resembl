@@ -34,6 +34,7 @@ path would never be reached.
 
 import math
 import os
+import struct
 import sys
 import threading
 
@@ -41,6 +42,17 @@ import atheris
 
 with atheris.instrument_imports():
     from resembl.scoring import score_hybrid
+
+#: Raw big-endian float64 bits: ``==`` conflates ``-0.0`` with ``0.0``,
+#: but the two serialize to different JSON bytes (``-0.0`` vs ``0.0``),
+#: so an equality-only oracle cannot see a signed-zero flip.
+_DOUBLE_PACK = struct.Struct(">d").pack
+
+
+def _bits(value: float) -> bytes:
+    """Return the big-endian float64 bits of *value*, sign of zero included."""
+    return _DOUBLE_PACK(value)
+
 
 #: Values that are legal floats/ints in Python but hostile to the
 #: domain checks, plus the range edges each parameter is checked
@@ -188,11 +200,37 @@ def test_one_input(data):
         expected = 100.0
     elif jaccard == 0 and levenshtein == 0:
         expected = 0.0
-    assert score == expected, f"score {score!r} is not the documented weighted sum"
+    # Bit-exact, not ``==``: a signed-zero flip (``-0.0`` accepted where
+    # ``0.0`` is documented, or vice-versa) compares equal yet serializes
+    # to different JSON bytes downstream.  The edge set draws ``-0.0``
+    # for both inputs and the weight, so the sign is reachable.
+    assert _bits(score) == _bits(
+        expected
+    ), f"score {score!r} is not the documented weighted sum ({expected!r})"
 
-    # The documented endpoints: weight 0.0 is pure Levenshtein, 1.0 pure Jaccard.
-    assert score_hybrid(jaccard, levenshtein, 0.0) == levenshtein
-    assert score_hybrid(jaccard, levenshtein, 1.0) == jaccard * 100
+    # The documented endpoints: weight 0.0 is pure Levenshtein, 1.0 pure
+    # Jaccard.  Compared bit-exact against the same clamped/snap formula
+    # at the endpoint weight, never against the raw input: at a signed
+    # zero the formula's ``+ 0.0`` term yields ``+0.0`` where the raw
+    # ``-0.0`` input would survive an ``==`` compare undetected.
+    for endpoint_weight in (0.0, 1.0):
+        endpoint_expected = min(
+            100.0,
+            max(
+                0.0,
+                (jaccard * 100 * endpoint_weight) + (levenshtein * (1 - endpoint_weight)),
+            ),
+        )
+        if jaccard == 1 and levenshtein == 100:
+            endpoint_expected = 100.0
+        elif jaccard == 0 and levenshtein == 0:
+            endpoint_expected = 0.0
+        endpoint_score = score_hybrid(jaccard, levenshtein, endpoint_weight)
+        assert _bits(endpoint_score) == _bits(endpoint_expected), (
+            f"weight={endpoint_weight}: score {endpoint_score!r} is not the "
+            f"documented pure endpoint ({endpoint_expected!r}) for "
+            f"jaccard={jaccard!r}, levenshtein={levenshtein!r}"
+        )
 
     # Monotonicity in each input over its domain: a better input never
     # lowers the score, which is what keeps ranking stable.

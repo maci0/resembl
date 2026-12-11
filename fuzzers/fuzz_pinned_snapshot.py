@@ -399,9 +399,15 @@ _EDGE_FLOATS = (
     1.7976931348623157e308,
 )
 
-#: Integer values worth spending runs on: zero, the sign edges, and
-#: the 64-bit bounds SQLite integers live in.
-_EDGE_INTS = (0, 1, -1, 2, -(1 << 63), (1 << 63) - 1, 1 << 62)
+#: Integer values worth spending runs on: zero, the sign edges, the
+#: 64-bit bounds SQLite integers live in, and the first integer a
+#: float64 cannot represent (``2**53 + 1`` rounds to ``2**53``): an
+#: encoder that routed the payload through a float (or a JSON consumer
+#: reading it as a double) would silently move that integer by one
+#: while every smaller edge stays exact.  ``-(2**53 + 1)`` pins the
+#: negative side, where the rounding is symmetric but the sign edge
+#: is distinct.
+_EDGE_INTS = (0, 1, -1, 2, -(1 << 63), (1 << 63) - 1, 1 << 62, (1 << 53) + 1, -((1 << 53) + 1))
 
 
 def _encoder_value(fdp: atheris.FuzzedDataProvider):
@@ -688,9 +694,15 @@ def _test_digest_locked(fdp: atheris.FuzzedDataProvider) -> None:
         )
         placed = True
     elif isinstance(candidate, memoryview):
+        # ``ck_app_meta_value`` requires ``length(value) > 0``: an
+        # empty draw would fail at INSERT here (a harness crash, not
+        # a digest verdict -- the ``_blob_value`` pattern), so place
+        # a stand-in byte and let ``_placed_row_present`` confirm the
+        # row landed; the pure-value lane above still encodes the
+        # empty blob itself.
         connection.exec_driver_sql(
             "INSERT INTO app_meta (key, value) VALUES (?, ?)",
-            ("fuzz-key", bytes(candidate)),
+            ("fuzz-key", bytes(candidate) or b"x"),
         )
         placed = True
     elif isinstance(candidate, bool):
@@ -739,10 +751,17 @@ def _test_digest_locked(fdp: atheris.FuzzedDataProvider) -> None:
     elif isinstance(candidate, (str, bytes)):
         # A bytes candidate read back as TEXT would hash as
         # ``str(b"...")``, never the blob arm, so bytes go in as the
-        # blob itself; str stays in the TEXT column.
+        # blob itself; str stays in the TEXT column.  An empty
+        # candidate fails ``ck_app_meta_value`` at INSERT (same
+        # harness-crash class as the empty memoryview above), so a
+        # non-empty stand-in of the same type is placed instead; the
+        # pure-value lane still encodes the empty value itself.
         connection.exec_driver_sql(
             "INSERT INTO app_meta (key, value) VALUES (?, ?)",
-            ("fuzz-key", candidate),
+            (
+                "fuzz-key",
+                candidate or type(candidate)(b"x" if isinstance(candidate, bytes) else "x"),
+            ),
         )
         placed = True
     else:  # pragma: no cover - _encoder_value returns only the shapes above

@@ -406,6 +406,33 @@ def _test_config_file_locked(fdp: atheris.FuzzedDataProvider) -> None:
     ), "config read is not deterministic"
 
 
+def _expected_cfg_number(key: str, cast: type, raw: Any) -> Any:
+    """Return the documented ``_cfg_number`` result for a drawn *raw* value.
+
+    Mirrors the documented fallback chain without calling the production
+    cast under test: booleans and ``"true"``/``"false"`` spellings fall
+    back, an unparseable value falls back, a non-integral float for an
+    ``int`` key falls back (never truncates), and an out-of-bounds
+    result falls back; otherwise the cast value stands.  *raw* is the
+    JSON-round-tripped drawn value (or the default when *key* is
+    absent), so it carries only JSON types.
+    """
+    default = _CFG_DEFAULTS[key]
+    if isinstance(raw, bool):
+        return cast(default)
+    if isinstance(raw, str) and raw.strip().lower() in ("true", "false"):
+        return cast(default)
+    try:
+        number = cast(raw)
+    except TypeError, ValueError, OverflowError:
+        return cast(default)
+    if cast is int and isinstance(raw, float) and not float(raw).is_integer():
+        return cast(default)
+    if not _within_bounds(key, number):
+        return cast(default)
+    return number
+
+
 def _test_cfg_number(fdp: atheris.FuzzedDataProvider) -> None:
     """Drive ``_cfg_number`` with one fuzzed config value."""
     cfg: dict[str, Any] = {}
@@ -428,6 +455,21 @@ def _test_cfg_number(fdp: atheris.FuzzedDataProvider) -> None:
         assert isinstance(number, cast), f"{key} coerced to {type(number)}"
         assert isinstance(number, int) or math.isfinite(number), f"{key} accepted as non-finite"
         assert _within_bounds(key, number), f"{key} out of range: {number!r}"
+        # Exact-value oracle, not bounds alone: a truncating ``int()``
+        # cast turns the drawn ``1.5`` into ``1`` (in bounds for every
+        # int key) and a ``True`` into ``1`` the same way, so shape and
+        # bounds pass over a silently truncated config value.  The
+        # documented rule here is: a boolean, an unparseable value, a
+        # non-integral float for an int key, or an out-of-bounds value
+        # all fall back to the default; anything else is the cast
+        # value itself.  Recompute that rule from the drawn input
+        # (independent of the production cast) and compare exactly:
+        # ``1.5`` for ``top_n`` must answer the default, never ``1``.
+        raw = body.get(key, _CFG_DEFAULTS[key])
+        expected = _expected_cfg_number(key, cast, raw)
+        assert (
+            number == expected
+        ), f"{key}={raw!r} coerced to {number!r}, documented result is {expected!r}"
     # A second coercion of the same body is a fixed point.
     assert _cfg_number(body, "top_n", int) == _cfg_number(body, "top_n", int)
 
