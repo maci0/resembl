@@ -214,10 +214,72 @@ func TestLatencyHistogramSplitsByPath(t *testing.T) {
 	}
 }
 
-// TestLatencyHistogramConcurrentRecordRender exercises the same maps
-// from many goroutines as concurrent handlers do: record writes the
-// four maps while render reads them, and the interleaved calls here
-// would race (or lose counts) if either side dropped the mutex.
+// TestLatencyHistogramConcurrentSubNsBandsMatchSerial pins the
+// carried-remainder lane under handler goroutines in the render
+// surface: the sibling concurrent test below records only whole-
+// nanosecond samples (0.4s, 0.001s), where a per-goroutine or
+// unlocked floatRem loses nothing. Here every band records only
+// 0.4ns samples (4e-10s), so the exact ns total exists solely in
+// the shared carried remainder: 8*2505 samples = 8016ns serially
+// (2004.0ns per band). A remainder kept outside mu, per goroutine,
+// or dropped between bands rounds each 0.4ns to 0 and renders
+// 0.000000 while counts still read every job once -- the render
+// line below, not just snapshotNs, must carry 0.000008. The float
+// sum is order-dependent under concurrent addition, so it is
+// judged only within rounding; the integer ns lane and the
+// rendered sum (which prefers sumsNs) are exact.
+func TestLatencyHistogramConcurrentSubNsBandsMatchSerial(t *testing.T) {
+	newMetrics := func() *serviceMetrics {
+		return &serviceMetrics{
+			requests: make(map[[2]string]int64),
+			buckets:  make(map[[3]interface{}]int64),
+			sums:     make(map[[2]string]float64),
+			counts:   make(map[[2]string]int64),
+		}
+	}
+	key := [2]string{"/v1/find", "2xx"}
+	const workers = 8
+	const perWorker = 2505
+	serial := newMetrics()
+	for i := 0; i < workers*perWorker; i++ {
+		serial.record("/v1/find", 200, 0.4e-9)
+	}
+	wantNs, wantOK := serial.snapshotNs(key)
+	if !wantOK || wantNs != 8016 {
+		t.Fatalf("serial ns sum = %d (recorded=%v), want 8016", wantNs, wantOK)
+	}
+	concurrent := newMetrics()
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < perWorker; i++ {
+				concurrent.record("/v1/find", 200, 0.4e-9)
+			}
+		}()
+	}
+	wg.Wait()
+	if workers != 8 || perWorker != 2505 {
+		t.Fatalf("concurrent case shrank: workers=%d perWorker=%d, want 8/2505", workers, perWorker)
+	}
+	gotNs, gotOK := concurrent.snapshotNs(key)
+	if !gotOK || gotNs != wantNs {
+		t.Fatalf("concurrent ns sum = %d (recorded=%v), serial = %d (recorded=%v); banded carry must equal one-thread ns lane", gotNs, gotOK, wantNs, wantOK)
+	}
+	_, gotCount, gotRecorded := concurrent.snapshot(key)
+	if !gotRecorded || gotCount != workers*perWorker {
+		t.Fatalf("concurrent count = %d (recorded=%v), want %d samples (every job once)", gotCount, gotRecorded, workers*perWorker)
+	}
+	if out := concurrent.render(); !strings.Contains(out, "resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"2xx\"} 0.000008\n") {
+		t.Fatalf("concurrent render missing exact ns-preferred sum 0.000008:\n%s", out)
+	}
+}
+
+// TestLatencyHistogramConcurrentRecordRender exercises the same maps from many
+// goroutines as concurrent handlers do: record writes the four maps while render
+// reads them, and the interleaved calls here would race (or lose counts) if
+// either side dropped the mutex.
 func TestLatencyHistogramConcurrentRecordRender(t *testing.T) {
 	m := &serviceMetrics{
 		requests: make(map[[2]string]int64),
