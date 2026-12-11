@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +77,57 @@ func TestNewServerRejectsBadConfiguration(t *testing.T) {
 	} {
 		if _, _, err := newServer(args(t, overrides)); err == nil {
 			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+// TestVersionFlagNamesWideInstructionSetLevel pins at the shipped
+// entry point that a binary built above the shipped level
+// (GOAMD64=v1 / GOARM64=v8.0) names itself not-the-shipped-mode,
+// while a default-level build keeps the shipped claim. A timing
+// from a wide-level build is codegen for instructions older CPUs
+// fault on, so reading it as the shipped level understates the
+// shipped binary's cost. Both binaries are built for real, so a
+// parser that only matches one spelling fails here.
+func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
+	level := map[string]string{
+		"amd64": "GOAMD64",
+		"arm64": "GOARM64",
+	}[runtime.GOARCH]
+	if level == "" {
+		t.Skipf("shipped instruction-set level not named for GOARCH=%s", runtime.GOARCH)
+	}
+	shippedLevel := "v1"
+	if level == "GOARM64" {
+		shippedLevel = "v8.0"
+	}
+	wideLevel := map[string]string{"GOAMD64": "v2", "GOARM64": "v8.2"}[level]
+	for name, build := range map[string]struct {
+		value string
+		mode  string
+	}{
+		"shipped level": {shippedLevel, "optimized (shipped mode"},
+		"wide level":    {wideLevel, "instruction-set level " + level + "="},
+	} {
+		bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
+		command := exec.Command("go", "build", "-o", bin, ".")
+		command.Env = append(os.Environ(),
+			"GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local",
+			level+"="+build.value)
+		if out, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("%s: go build: %v\n%s", name, err, out)
+		}
+		for _, arg := range []string{"-version", "--version"} {
+			out, err := exec.Command(bin, arg).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s %s: %v\n%s", name, arg, err, out)
+			}
+			if !strings.Contains(string(out), build.mode) {
+				t.Fatalf("%s %s: output does not name mode %q: %q", name, arg, build.mode, out)
+			}
+			if name == "wide level" && !strings.Contains(string(out), "not the shipped mode") {
+				t.Fatalf("%s %s: wide-level build reads as shipped: %q", name, arg, out)
+			}
 		}
 	}
 }
