@@ -168,10 +168,20 @@ func newServer(args []string) (*http.Server, *service.PinnedSQLiteEngine, error)
 	if writeTimeout < *timeout {
 		writeTimeout = time.Duration(math.MaxInt64)
 	}
+	// Cap the header-read window at the per-request timeout: with a
+	// -timeout below 5s a fixed 5s ReadHeaderTimeout would stretch the
+	// header phase past the deadline the operator asked for (http.Server
+	// reads headers under ReadHeaderTimeout, not ReadTimeout).  At and
+	// above 5s the window stays 5s.  *timeout is positive here --
+	// service.New above rejected zero and negative values.
+	readHeaderTimeout := 5 * time.Second
+	if *timeout < readHeaderTimeout {
+		readHeaderTimeout = *timeout
+	}
 	return &http.Server{
 		Addr:              *address,
 		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
+		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       *timeout,
 		WriteTimeout:      writeTimeout,
 		IdleTimeout:       30 * time.Second,

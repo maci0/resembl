@@ -20,6 +20,76 @@ from resembl.runtime_attestation import _MAX_MANIFEST_BYTES, verify_runtime
 _LEADING_DIGITS = re.compile(r"[0-9]*")
 
 
+def _go_version_too_old(token: str) -> bool:
+    """Whether a ``go version`` token names a toolchain older than 1.27.
+
+    ``token`` is one whitespace-separated field of ``go version`` output
+    (``go1.27.0``, ``go1.26rc1``, a bare ``go1``/``go2``, or a non-version
+    field such as ``devel``).  Non-version fields and fields without a
+    digit after ``go`` decide nothing (``False``) and let ``go test``
+    answer for itself, loudly.  A bare major (``go1``, ``go2``) has no
+    minor component: reading it as minor 0 makes ``go1`` too old and
+    ``go2`` new enough, where requiring two components left ``go1``
+    undecided and turned a clean skip into a hard ``go test`` failure
+    against go.mod's ``go 1.27``.  Compare ``(major, minor)`` as
+    integers so ``go1.9`` reads older than ``go1.27`` (a lexical compare
+    would invert them) and ``go10.0`` reads newer.  Leading digit runs
+    only, so ``go1.26rc1`` is 1.26.
+    """
+    if len(token) < 3 or not token.startswith("go") or not token[2].isdigit():
+        return False
+    parts = token[2:].split(".")[:2]
+
+    def _leading(component: str) -> str:
+        match = _LEADING_DIGITS.match(component)
+        assert match is not None  # [0-9]* matches even the empty string
+        return match.group()
+
+    def _capped(digits: str) -> int:
+        # ``int()`` on a >4300-digit run raises ValueError (the
+        # int-string conversion limit), so a wrapped/shim toolchain
+        # printing ``go1.<5000 digits>`` crashed this gate instead of
+        # deciding.  Strip leading zeros, then cap: any run still
+        # longer than six digits exceeds both 1 and 27 after
+        # zero-stripping (major 0 is the one sub-1 case, kept exact
+        # because "0" stays length 1), so the ``< (1, 27)`` verdict
+        # is unchanged for every input.
+        stripped = digits.lstrip("0") or "0"
+        return int(stripped) if len(stripped) <= 6 else 10**6
+
+    major_digits = _leading(parts[0])
+    if not major_digits:
+        return False
+    minor_digits = _leading(parts[1]) if len(parts) > 1 else ""
+    major = _capped(major_digits)
+    minor = _capped(minor_digits) if minor_digits else 0
+    return (major, minor) < (1, 27)
+
+
+def test_go_version_gate_reads_bare_major_and_components() -> None:
+    # Bare majors decide as minor 0: go1 (1.0) is too old, go2 is not.
+    # The pre-fix gate required len(token) > 3 and two components, so
+    # ``go version go1 linux/amd64`` left token empty, skipped the
+    # verdict, and failed hard inside ``go test`` instead of skipping.
+    assert _go_version_too_old("go1") is True
+    assert _go_version_too_old("go2") is False
+    assert _go_version_too_old("go0") is True
+    # Ordinary dotted forms, integer (not lexical) component compare.
+    assert _go_version_too_old("go1.26") is True
+    assert _go_version_too_old("go1.27") is False
+    assert _go_version_too_old("go1.9") is True
+    assert _go_version_too_old("go1.27.0") is False
+    assert _go_version_too_old("go10.0") is False
+    assert _go_version_too_old("go1.26rc1") is True
+    assert _go_version_too_old("go1.27rc1") is False
+    assert _go_version_too_old("go0.9") is True
+    # Non-version fields decide nothing.
+    assert _go_version_too_old("") is False
+    assert _go_version_too_old("go") is False
+    assert _go_version_too_old("devel") is False
+    assert _go_version_too_old("linux/amd64") is False
+
+
 def _file_sha256(path: str | Path) -> str:
     """Streamed SHA-256 hex digest of one file.
 
@@ -140,40 +210,11 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
             (
                 part
                 for part in parts
-                if len(part) > 3 and part.startswith("go") and part[2].isdigit()
+                if len(part) >= 3 and part.startswith("go") and part[2].isdigit()
             ),
             "",
         )
-
-        # Leading digit run of each component, as the Makefile's sed gate
-        # extracts it: ``go1.26rc1`` is 1.26 (too old), not unparseable --
-        # requiring the whole component to be digits let an rc toolchain
-        # through to a hard ``go test`` failure instead of this skip.
-        def _leading_digits(component: str) -> str:
-            match = _LEADING_DIGITS.match(component)
-            assert match is not None  # [0-9]* matches even the empty string
-            return match.group()
-
-        minor = [_leading_digits(c) for c in token[2:].split(".")[:2]]
-
-        def _capped_component(digits: str) -> int:
-            # ``int()`` on a >4300-digit run raises ValueError (the
-            # int-string conversion limit), so a wrapped/shim toolchain
-            # printing ``go1.<5000 digits>`` crashed this gate instead
-            # of deciding.  Strip leading zeros, then cap: any run
-            # still longer than six digits exceeds both 1 and 27 after
-            # zero-stripping (major 0 is the one sub-1 case, kept exact
-            # because "0" stays length 1), so the ``< (1, 27)`` verdict
-            # is unchanged for every input.
-            stripped = digits.lstrip("0") or "0"
-            return int(stripped) if len(stripped) <= 6 else 10**6
-
-        too_old = (
-            len(minor) >= 2
-            and minor[0] != ""
-            and minor[1] != ""
-            and (_capped_component(minor[0]), _capped_component(minor[1])) < (1, 27)
-        )
+        too_old = _go_version_too_old(token)
         if too_old:
             print(
                 f"note: the Go half of this test was skipped (found {found!r},"

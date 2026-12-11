@@ -80,7 +80,49 @@ func TestWriteTimeoutSaturatesAtMaxDuration(t *testing.T) {
 			t.Fatalf("timeout %s: WriteTimeout %v wrapped", timeout, server.WriteTimeout)
 		}
 		if server.WriteTimeout != time.Duration(math.MaxInt64) {
-			t.Fatalf("timeout %s: WriteTimeout %v, want saturated max", timeout, server.WriteTimeout)
+			t.Fatalf(
+				"timeout %s: WriteTimeout %v, want saturated max", timeout, server.WriteTimeout,
+			)
+		}
+	}
+}
+
+// TestReadHeaderTimeoutNeverExceedsRequestTimeout pins the header-read
+// bound against the per-request timeout: the fixed 5s header window is
+// a ceiling for ordinary timeouts, but a -timeout below 5s (here 1s)
+// must not let the header phase outlive the per-request deadline the
+// operator asked for -- http.Server uses ReadHeaderTimeout in place of
+// ReadTimeout for the header phase, so 5s there silently stretches a
+// 1s request bound to 5s.  At and above 5s the window stays exactly 5s.
+func TestReadHeaderTimeoutNeverExceedsRequestTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		timeout string
+		want    time.Duration
+	}{
+		{"1s", time.Second},
+		{"5s", 5 * time.Second},
+		{"30s", 5 * time.Second},
+	} {
+		server, engine, err := newServer(args(t, map[string]string{
+			"listen": "127.0.0.1:9", "timeout": tc.timeout,
+		}))
+		if engine != nil {
+			defer engine.CloseIdleConnections()
+		}
+		if err != nil {
+			t.Fatalf("timeout %s rejected: %v", tc.timeout, err)
+		}
+		if server.ReadHeaderTimeout != tc.want {
+			t.Fatalf(
+				"timeout %s: ReadHeaderTimeout %v, want %v (never above the per-request timeout, capped at 5s)",
+				tc.timeout, server.ReadHeaderTimeout, tc.want,
+			)
+		}
+		if server.ReadHeaderTimeout > server.ReadTimeout {
+			t.Fatalf(
+				"timeout %s: ReadHeaderTimeout %v exceeds ReadTimeout %v",
+				tc.timeout, server.ReadHeaderTimeout, server.ReadTimeout,
+			)
 		}
 	}
 }
