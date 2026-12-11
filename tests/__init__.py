@@ -14,6 +14,32 @@ def require_value[T](value: T | None) -> T:
     return value
 
 
+class _SelectCounts(dict):
+    """Count mapping whose reads synchronize with the listener's writes.
+
+    The listener increments under ``counts_lock`` on whichever thread
+    executes the cursor; a caller reading the yielded plain dict
+    (``counts["select"]``) without that lock races the increment.  On a
+    free-threaded build that read can tear against the write, and even
+    under the GIL it can observe a mid-body value while worker threads
+    are still in flight.  Routing every read through the same lock --
+    and freezing on teardown, below -- makes the post-``with`` verdict
+    a snapshot taken after the last increment, not a racer.
+    """
+
+    def __init__(self, lock: threading.Lock) -> None:
+        super().__init__(select=0)
+        self._lock = lock
+
+    def __getitem__(self, key: str) -> int:
+        with self._lock:
+            return super().__getitem__(key)
+
+    def get(self, key: object, default: int | None = None) -> int | None:
+        with self._lock:
+            return super().get(key, default)  # type: ignore[arg-type]
+
+
 @contextlib.contextmanager
 def counting_selects(engine) -> Generator[dict[str, int]]:
     """Count SELECTs issued on *engine* for the ``with`` body.
@@ -21,16 +47,24 @@ def counting_selects(engine) -> Generator[dict[str, int]]:
     Yields a dict whose ``"select"`` entry increments per SELECT, so a
     batching test can assert the count stays bounded (and above zero,
     proving the listener fired) instead of issuing one query per row.
+    The yielded mapping synchronizes reads with the listener's locked
+    increments, and teardown freezes the count before unregistering:
+    a dispatch already in flight when the ``with`` body exits cannot
+    increment after the caller has read the verdict (the listener
+    checks the frozen flag under the same lock, so the freeze either
+    precedes the increment -- and the increment is dropped -- or
+    follows it -- and the read sees it; never neither).
     """
     import sqlalchemy.event
 
-    counts = {"select": 0}
     # The listener fires on whichever thread executes the cursor, so a
     # body that queries from several threads (a threaded merge/reindex)
     # increments concurrently: bare ``+= 1`` is a read-modify-write that
     # loses counts (and can tear the dict on a free-threaded build), which
     # would let a per-row SELECT regress pass the bounded-count verdict.
     counts_lock = threading.Lock()
+    counts = _SelectCounts(counts_lock)
+    closed = False
 
     @sqlalchemy.event.listens_for(engine, "after_cursor_execute")
     # Fixed SQLAlchemy listener signature; only `statement` is needed.
@@ -39,11 +73,19 @@ def counting_selects(engine) -> Generator[dict[str, int]]:
     ):
         if statement.lstrip().upper().startswith("SELECT"):
             with counts_lock:
-                counts["select"] += 1
+                if not closed:
+                    dict.__setitem__(counts, "select", dict.__getitem__(counts, "select") + 1)
 
     try:
         yield counts
     finally:
+        # Freeze under the lock first: an in-flight dispatch that already
+        # passed the SELECT test but has not taken the lock yet is then
+        # dropped deterministically, instead of landing after
+        # ``event.remove`` returns and the caller reads the verdict.
+        # ``closed`` is written and read only under ``counts_lock``.
+        with counts_lock:
+            closed = True
         sqlalchemy.event.remove(engine, "after_cursor_execute", _count_selects)
 
 

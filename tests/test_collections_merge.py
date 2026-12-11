@@ -1195,5 +1195,68 @@ class TestDBMergeFailure(unittest.TestCase):
             os.unlink(source_path)
 
 
+class TestCountingSelectsFreeze(unittest.TestCase):
+    """``counting_selects`` verdicts must not move after the ``with`` exits.
+
+    The listener increments on the executing thread while the caller
+    reads after the context manager has removed it.  Without the
+    teardown freeze an in-flight dispatch (worker thread still inside
+    its SELECT when the body returns) lands after ``remove`` and
+    changes the verdict under the caller; with it, the frozen count
+    is stable however long the workers keep running.
+    """
+
+    def test_count_is_frozen_after_context_exit_while_workers_run(self):
+        import threading
+        import time
+
+        from sqlalchemy.pool import StaticPool
+
+        engine = create_engine(
+            "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+        )
+        SQLModel.metadata.create_all(engine)
+        stop = threading.Event()
+
+        def _work() -> None:
+            # A connection-level ``SELECT 1`` (the file's DROP TABLE
+            # precedent): ``Session.exec(text(...))`` matches no
+            # overload, and the listener keys on the statement text
+            # either way.  Consume lazily: ``.all()`` on a scalar
+            # select raises in the worker, which pytest would surface
+            # as an unhandled thread exception rather than a failure
+            # at the verdict.
+            with engine.connect() as worker:
+                while not stop.is_set():
+                    worker.execute(text("SELECT 1")).all()
+
+        workers = [threading.Thread(target=_work, daemon=True) for _ in range(2)]
+        try:
+            with counting_selects(engine) as counts:
+                for worker in workers:
+                    worker.start()
+                # Bounded spin for the verdict to be live (proves the
+                # listener fired), not a fixed sleep: the count must
+                # be > 0 before the freeze is asked to hold it.
+                deadline = time.monotonic() + 5
+                while counts["select"] == 0 and time.monotonic() < deadline:
+                    time.sleep(0.001)
+                self.assertGreater(counts["select"], 0, "SELECT counter never fired")
+            frozen = counts["select"]
+            # Workers still running and still selecting: every later
+            # read must return the frozen verdict.
+            time.sleep(0.1)
+            self.assertEqual(counts["select"], frozen)
+            self.assertEqual(counts.get("select"), frozen)
+        finally:
+            stop.set()
+            for worker in workers:
+                worker.join(timeout=5)
+            self.assertFalse(
+                any(worker.is_alive() for worker in workers), "worker thread outlived its test"
+            )
+            engine.dispose()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -33,10 +33,15 @@ class TestDuckDBIntegration(unittest.TestCase):
     def setUp(self):
         from sqlmodel import Session, SQLModel, create_engine
 
-        _fd, self._db = tempfile.mkstemp(suffix=".duckdb")
-        os.close(_fd)
-        # DuckDB refuses a pre-existing empty file (see test_scaling).
-        os.unlink(self._db)
+        # A private directory whose database path does not exist yet:
+        # DuckDB refuses a pre-existing empty file (see test_scaling),
+        # and ``mkstemp`` + ``unlink`` would free the exclusive name
+        # for another process to plant a file (or symlink) in the
+        # window before DuckDB creates it.  Inside a ``mkdtemp``
+        # directory (mode 0700) the absent path stays absent until
+        # DuckDB creates it, with no unlink window to race.
+        self._db_dir = tempfile.mkdtemp(suffix=".duckdb-dir")
+        self._db = os.path.join(self._db_dir, "test.duckdb")
         self.engine = create_engine(f"duckdb:///{self._db}")
         SQLModel.metadata.create_all(self.engine)
         self.session = Session(self.engine)
@@ -44,8 +49,11 @@ class TestDuckDBIntegration(unittest.TestCase):
     def tearDown(self):
         self.session.close()
         self.engine.dispose()
-        if os.path.exists(self._db):
-            os.remove(self._db)
+        # DuckDB leaves a ``.wal`` sidecar beside the database; remove
+        # the whole private directory so neither file survives the test.
+        import shutil
+
+        shutil.rmtree(self._db_dir, ignore_errors=True)
 
     def test_import_build_find_reindex_cycle(self):
         from resembl.core import (
