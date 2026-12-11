@@ -1,0 +1,101 @@
+package service
+
+import (
+	"context"
+	"io"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// stepClock advances by step on every read: each now() call is a
+// tick, so a record that reads the clock after the drain sees a
+// strictly larger elapsed than one captured at handler return.
+type stepClock struct {
+	mu   sync.Mutex
+	t    time.Time
+	step time.Duration
+}
+
+func (c *stepClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := c.t
+	c.t = c.t.Add(c.step)
+	return r
+}
+
+// slowDrainBody sleeps in Read, so the handler's bounded body-drain
+// cleanup runs after handler return and a post-drain clock read
+// would include it.
+type slowDrainBody struct{ r io.Reader }
+
+func (b *slowDrainBody) Read(p []byte) (int, error) {
+	time.Sleep(50 * time.Millisecond)
+	return b.r.Read(p)
+}
+
+func (b *slowDrainBody) Close() error { return nil }
+
+// TestLatencyExcludesBodyDrainCleanup pins the timed region: the
+// latency recorded for a request must be the handler's work, not the
+// post-return drain of an unread body. The step clock advances 5s
+// per read, so a record that reads the clock only after the drain
+// records at least two extra steps (>=10s) over the capture at
+// handler return; the recorded sum must stay at the handler-return
+// figure (<5s identifies exactly one extra step: started + capture).
+func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
+	s, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCustody(testCustody{}); err != nil {
+		t.Fatal(err)
+	}
+	clock := &stepClock{t: time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC), step: 5 * time.Second}
+	s.metrics.now = clock.now // started already read the real clock at New; re-pin for the request
+	// Re-pin started so the request's started and captures share the step clock.
+	s.metrics.started = clock.now()
+	req := httptest.NewRequest("GET", "/healthz", &slowDrainBody{r: strings.NewReader("left-unread")})
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != 204 {
+		t.Fatalf("status %d, want 204", w.Code)
+	}
+	key := [2]string{"/healthz", "2xx"}
+	sum, ok := s.metrics.sums[key]
+	if !ok {
+		t.Fatal("no /healthz latency recorded: the region vanished instead of being bounded")
+	}
+	if sum >= 10 {
+		t.Fatalf("recorded latency %vs includes post-return drain cleanup, want handler-return capture (<10s)", sum)
+	}
+	if n := s.metrics.counts[key]; n != 1 {
+		t.Fatalf("/healthz count %d, want 1", n)
+	}
+}
+
+// TestLatencyStillRecordsHandlerWork guards the other direction: the
+// capture must not drop or zero real work. Completed finds record
+// under their class and count.
+func TestLatencyStillRecordsHandlerWork(t *testing.T) {
+	s, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCustody(testCustody{}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("POST", "/v1/find", strings.NewReader(`{"query":"ret"}`)))
+		if w.Code != 200 {
+			t.Fatalf("status %d, want 200", w.Code)
+		}
+	}
+	if n := s.metrics.counts[[2]string{"/v1/find", "2xx"}]; n != 2 {
+		t.Fatalf("/v1/find count %d, want 2 (recorded, not dropped)", n)
+	}
+}

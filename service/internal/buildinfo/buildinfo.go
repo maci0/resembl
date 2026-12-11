@@ -7,12 +7,25 @@
 // stripped, race-instrumented or plain build being compared as if it
 // were the shipped mode. Race mode is reported from the build itself
 // (the race detector cannot be removed at runtime), never guessed.
+//
+// Naming is fail-closed: any recorded setting that makes code run
+// slower than the shipped build (race, address sanitizer, coverage
+// instrumentation, -gcflags -N/-l/-B/…) or on a different
+// instruction-set level (GOAMD64/GOARM64 above the shipped default)
+// is named "not the shipped mode … timings are not comparable"; no
+// build settings at all is "unknown mode", also not comparable. Only
+// a recorded clean build may claim "optimized (shipped mode …)".
+// The shipped instruction-set levels are the Go defaults (GOAMD64=v1,
+// GOARM64=v8.0): the Dockerfile and Makefile builds set neither, so
+// they record the default, and a v2/v3 or arm64 level above v8.0 is a
+// different build measured on different code.
 package buildinfo
 
 import (
 	"fmt"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 )
 
@@ -43,9 +56,12 @@ func String() string {
 		mode = "unknown mode (no build settings recorded; not known to be the shipped mode)"
 	default:
 		mode = "optimized (shipped mode: no race detector)"
+		// First recorded reason wins. Order is fixed so the line is
+		// stable for a given build regardless of setting order.
 		for _, setting := range info.Settings {
-			if setting.Key == "-gcflags" && optimizationDisabled(setting.Value) {
-				mode = fmt.Sprintf("unoptimized (-gcflags %s; not the shipped mode; timings are not comparable)", setting.Value)
+			if reason, bad := nonShippedReason(setting.Key, setting.Value); bad {
+				mode = fmt.Sprintf("%s (not the shipped mode; timings are not comparable)", reason)
+				break
 			}
 		}
 	}
@@ -54,16 +70,94 @@ func String() string {
 }
 
 // optimizationDisabled reports whether a recorded -gcflags value turns
-// off optimization (-N) or inlining (-l) for any package pattern
-// ("all=-N -l", "-N", "example.com/pkg=-l").
+// off optimization (-N), inlining (-l) or bounds checking (-B) for any
+// package pattern ("all=-N -l", "-N", "example.com/pkg=-l"). All three
+// change the code that runs, so a timing from such a build is not a
+// timing of the shipped build.
 func optimizationDisabled(gcflags string) bool {
 	for _, field := range strings.Fields(gcflags) {
 		if _, flag, found := strings.Cut(field, "="); found {
 			field = flag
 		}
-		if field == "-N" || field == "-l" {
+		if field == "-N" || field == "-l" || field == "-B" {
 			return true
 		}
 	}
 	return false
+}
+
+// nonShippedReason names why a recorded build setting makes this build
+// not the shipped mode, if it does. Settings with no recorded value
+// (a value-less "-asan"/"-race" survives only as an empty value) still
+// count: presence, not truthiness, is what matters — but only for the
+// boolean instrumentation flags, never for -gcflags=-l, where an
+// empty value disables nothing. GOAMD64/GOARM64 compare against the
+// shipped defaults (v1 / v8.0); unparseable levels are named rather
+// than guessed. Every other setting (-trimpath, -ldflags, CGO, tags,
+// …) leaves codegen unchanged and is ignored.
+func nonShippedReason(key, value string) (string, bool) {
+	switch key {
+	case "-gcflags":
+		if optimizationDisabled(value) {
+			return fmt.Sprintf("unoptimized (-gcflags %s)", value), true
+		}
+	case "-asan":
+		return "address-sanitizer-instrumented (-asan=true)", true
+	case "-msan":
+		return "memory-sanitizer-instrumented (-msan=true)", true
+	case "-cover":
+		return "coverage-instrumented (-cover=true)", true
+	case "-race":
+		// Defensive: race is a build tag too, so raceEnabled normally
+		// wins above; a recorded -race=false (or empty) is not a race
+		// build and must not misname a shipped build.
+		if value == "true" {
+			return "race-instrumented", true
+		}
+	case "GOAMD64":
+		if levelAbove(value, "v1") {
+			return fmt.Sprintf("instruction-set level GOAMD64=%s (shipped level is v1)", value), true
+		}
+	case "GOARM64":
+		if levelAbove(value, "v8.0") {
+			return fmt.Sprintf("instruction-set level GOARM64=%s (shipped level is v8.0)", value), true
+		}
+	}
+	return "", false
+}
+
+// levelAbove reports whether an instruction-set level ("v3", "v8.2")
+// is above the shipped default ("v1", "v8.0"): numeric major, then
+// minor. An unparseable level reports true, so an unrecognized level
+// is named not-shipped rather than silently read as the default.
+func levelAbove(level, shipped string) bool {
+	major, minor, ok := parseLevel(level)
+	if !ok {
+		return true
+	}
+	shipMajor, shipMinor, _ := parseLevel(shipped)
+	if major != shipMajor {
+		return major > shipMajor
+	}
+	return minor > shipMinor
+}
+
+func parseLevel(level string) (major, minor int, ok bool) {
+	rest, found := strings.CutPrefix(level, "v")
+	if !found {
+		return 0, 0, false
+	}
+	maj, min, hasMinor := strings.Cut(rest, ".")
+	major, err := strconv.Atoi(maj)
+	if err != nil {
+		return 0, 0, false
+	}
+	if !hasMinor {
+		return major, 0, true
+	}
+	minor, err = strconv.Atoi(min)
+	if err != nil {
+		return 0, 0, false
+	}
+	return major, minor, true
 }

@@ -1,0 +1,56 @@
+package buildinfo
+
+import "testing"
+
+// TestNonShippedReasonPinsFailClosedModeNaming pins the verdict the
+// -version/startup line gives a timing: every recorded setting that
+// changes the code that runs (or the instruction-set level it runs
+// on) must be named not-the-shipped-mode, and a clean, default-level
+// build must keep the shipped claim. A regression here reads an
+// instrumented or differently-leveled build's figure as the shipped
+// build's — the comparison §1/§6 forbids.
+func TestNonShippedReasonPinsFailClosedModeNaming(t *testing.T) {
+	cases := []struct {
+		name string
+		key  string
+		val  string
+		want bool
+	}{
+		{"clean gcflags empty", "-gcflags", "", false},
+		{"clean gcflags benign", "-gcflags", "all=-c=1", false},
+		{"unoptimized N", "-gcflags", "all=-N -l", true},
+		{"unoptimized N only", "-gcflags", "all=-N", true},
+		{"unoptimized l only", "-gcflags", "-l", true},
+		{"pkg-scoped l", "-gcflags", "example.com/pkg=-l", true},
+		{"bounds-check off", "-gcflags", "all=-B", true},
+		{"bounds-check off with l", "-gcflags", "all=-B -l", true},
+		{"asan true", "-asan", "true", true},
+		{"asan recorded empty", "-asan", "", true},
+		{"msan recorded", "-msan", "true", true},
+		{"cover true", "-cover", "true", true},
+		{"race true", "-race", "true", true},
+		{"race false is not a race build", "-race", "false", false},
+		{"goamd64 default", "GOAMD64", "v1", false},
+		{"goamd64 v2", "GOAMD64", "v2", true},
+		{"goamd64 v3", "GOAMD64", "v3", true},
+		{"goamd64 v0 below default", "GOAMD64", "v0", false},
+		{"goamd64 unparseable named", "GOAMD64", "bogus", true},
+		{"goarm64 default", "GOARM64", "v8.0", false},
+		{"goarm64 above", "GOARM64", "v8.2", true},
+		{"goarm64 major above", "GOARM64", "v9.0", true},
+		{"goarm64 below", "GOARM64", "v8", false},
+		{"trimpath clean", "-trimpath", "true", false},
+		{"ldflags clean", "-ldflags", "-s -w", false},
+		{"cgo clean", "CGO_ENABLED", "0", false},
+	}
+	for _, tc := range cases {
+		if _, got := nonShippedReason(tc.key, tc.val); got != tc.want {
+			t.Errorf("%s: nonShippedReason(%q, %q) bad=%v, want %v", tc.name, tc.key, tc.val, got, tc.want)
+		}
+	}
+	// The reason text must keep the not-comparable contract visible.
+	reason, bad := nonShippedReason("-gcflags", "all=-N -l")
+	if !bad || reason != "unoptimized (-gcflags all=-N -l)" {
+		t.Fatalf("unoptimized reason = %q bad=%v", reason, bad)
+	}
+}

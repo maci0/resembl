@@ -99,13 +99,23 @@ func hasControlRune(p string) bool {
 // exposures answer the same latency questions.
 var latencyBuckets = []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 30.0}
 
-// requestKey is the metrics request-counter key: the canonical path
-// label and the numeric status. Keeping the status numeric (formatting
-// to its decimal string only at render) avoids a strconv.Itoa
-// allocation and a string-keyed map entry on every answered request.
-type requestKey struct {
-	label  string
-	status int
+// statusClassOf folds a status into its class label ("2xx", "4xx",
+// "5xx"): the bounded set of outcome classes a latency percentile
+// must be read within. Pooling them lets a timeout-heavy error share
+// slide a path's tail while its successful requests are unchanged,
+// and lets a fast error share pull the tail down while successes
+// regress — a percentile over the pool answers neither question.
+func statusClassOf(status int) string {
+	switch {
+	case status >= 200 && status < 300:
+		return "2xx"
+	case status >= 400 && status < 500:
+		return "4xx"
+	case status >= 500 && status < 600:
+		return "5xx"
+	default:
+		return "other"
+	}
 }
 
 // serviceMetrics holds in-process counters exposed at GET /metrics.
@@ -113,16 +123,15 @@ type requestKey struct {
 // and status codes, mirroring the Python server.
 type serviceMetrics struct {
 	mu       sync.Mutex
-	requests map[requestKey]int64
-	// buckets holds, per label, non-cumulative counts indexed like
-	// latencyBuckets: buckets[label][i] counts observations whose first
-	// bound (in ascending order) reaching them is latencyBuckets[i].
-	// render prefix-sums them into the cumulative histogram Prometheus
-	// expects, so record touches one array element instead of hashing
-	// an interface-keyed map entry per bound on every request.
-	buckets map[string][]int64
-	sums    map[string]float64
-	counts  map[string]int64
+	requests map[[2]string]int64
+	// buckets holds, per (label, class, bound), non-cumulative counts:
+	// an observation increments only the first bound (in ascending
+	// order) reaching it. render prefix-sums them into the cumulative
+	// histogram Prometheus expects, so record touches one map entry
+	// instead of one entry per bound on every request.
+	buckets map[[3]interface{}]int64
+	sums    map[[2]string]float64
+	counts  map[[2]string]int64
 	started time.Time
 	now     func() time.Time
 	busy    int64
@@ -141,16 +150,13 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.requests[requestKey{label, status}]++
-	m.sums[label] += seconds
-	m.counts[label]++
+	class := statusClassOf(status)
+	key := [2]string{label, class}
+	m.requests[[2]string{label, strconv.Itoa(status)}]++
+	m.sums[key] += seconds
+	m.counts[key]++
 	if idx := sort.SearchFloat64s(latencyBuckets, seconds); idx < len(latencyBuckets) {
-		rows, ok := m.buckets[label]
-		if !ok {
-			rows = make([]int64, len(latencyBuckets))
-			m.buckets[label] = rows
-		}
-		rows[idx]++
+		m.buckets[[3]interface{}{label, class, latencyBuckets[idx]}]++
 	}
 }
 
@@ -168,43 +174,47 @@ func (m *serviceMetrics) render() string {
 	b.WriteString("# HELP resembl_service_busy_total Requests refused because every concurrency slot was held.\n# TYPE resembl_service_busy_total counter\n")
 	fmt.Fprintf(&b, "resembl_service_busy_total %d\n", m.busy)
 	b.WriteString("# HELP resembl_service_requests_total Requests answered, by path and status.\n# TYPE resembl_service_requests_total counter\n")
-	requestKeys := make([]requestKey, 0, len(m.requests))
+	requestKeys := make([][2]string, 0, len(m.requests))
 	for key := range m.requests {
 		requestKeys = append(requestKeys, key)
 	}
 	sort.Slice(requestKeys, func(i, j int) bool {
-		if requestKeys[i].label != requestKeys[j].label {
-			return requestKeys[i].label < requestKeys[j].label
+		if requestKeys[i][0] != requestKeys[j][0] {
+			return requestKeys[i][0] < requestKeys[j][0]
 		}
-		// Match the previous string-keyed order exactly: status compared
-		// as its decimal spelling, not numerically.
-		return strconv.Itoa(requestKeys[i].status) < strconv.Itoa(requestKeys[j].status)
+		// Status compared as its decimal spelling, exactly as the
+		// string-keyed map has always ordered it.
+		return requestKeys[i][1] < requestKeys[j][1]
 	})
 	for _, key := range requestKeys {
 		count := m.requests[key]
-		fmt.Fprintf(&b, "resembl_service_requests_total{path=%q,status=%q} %d\n", key.label, strconv.Itoa(key.status), count)
+		fmt.Fprintf(&b, "resembl_service_requests_total{path=%q,status=%q} %d\n", key[0], key[1], count)
 	}
-	b.WriteString("# HELP resembl_service_request_duration_seconds Answered-request latency, by path.\n# TYPE resembl_service_request_duration_seconds histogram\n")
-	labels := make([]string, 0, len(m.counts))
-	for label := range m.counts {
-		labels = append(labels, label)
+	b.WriteString("# HELP resembl_service_request_duration_seconds Answered-request latency, by path and status class.\n# TYPE resembl_service_request_duration_seconds histogram\n")
+	keys := make([][2]string, 0, len(m.counts))
+	for key := range m.counts {
+		keys = append(keys, key)
 	}
-	sort.Strings(labels)
-	for _, label := range labels {
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][0] != keys[j][0] {
+			return keys[i][0] < keys[j][0]
+		}
+		return keys[i][1] < keys[j][1]
+	})
+	for _, key := range keys {
+		label, class := key[0], key[1]
 		// buckets are stored non-cumulatively; prefix-sum into the
-		// cumulative counts the exposition format requires. A label
+		// cumulative counts the exposition format requires. A key
 		// with no finite-bucket observation (e.g. every latency above
 		// the top bound, or NaN) renders zeros here, as before.
 		var cumulative int64
-		for i, bound := range latencyBuckets {
-			if rows := m.buckets[label]; rows != nil {
-				cumulative += rows[i]
-			}
-			fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,le=%q} %d\n", label, strconv.FormatFloat(bound, 'f', -1, 64), cumulative)
+		for _, bound := range latencyBuckets {
+			cumulative += m.buckets[[3]interface{}{label, class, bound}]
+			fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,status_class=%q,le=%q} %d\n", label, class, strconv.FormatFloat(bound, 'f', -1, 64), cumulative)
 		}
-		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,le=%q} %d\n", label, "+Inf", m.counts[label])
-		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_sum{path=%q} %.6f\n", label, m.sums[label])
-		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_count{path=%q} %d\n", label, m.counts[label])
+		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_bucket{path=%q,status_class=%q,le=%q} %d\n", label, class, "+Inf", m.counts[key])
+		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_sum{path=%q,status_class=%q} %.6f\n", label, class, m.sums[key])
+		fmt.Fprintf(&b, "resembl_service_request_duration_seconds_count{path=%q,status_class=%q} %d\n", label, class, m.counts[key])
 	}
 	return b.String()
 }
@@ -231,7 +241,7 @@ func New(authority Authorizer, engine Engine, resource string, concurrency int, 
 			return nil, fmt.Errorf("RESEMBL_SEED=%q is not an integer", seed)
 		}
 	}
-	return &Service{Authority: authority, Engine: engine, Resource: resource, slots: make(chan struct{}, concurrency), timeout: timeout, metrics: &serviceMetrics{requests: make(map[requestKey]int64), buckets: make(map[string][]int64), sums: make(map[string]float64), counts: make(map[string]int64), started: now(), now: now}}, nil
+	return &Service{Authority: authority, Engine: engine, Resource: resource, slots: make(chan struct{}, concurrency), timeout: timeout, metrics: &serviceMetrics{requests: make(map[[2]string]int64), buckets: make(map[[3]interface{}]int64), sums: make(map[[2]string]float64), counts: make(map[[2]string]int64), started: now(), now: now}}, nil
 }
 
 // SetCustody installs an owner-supplied durable capacity store before serving.
@@ -562,12 +572,25 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Request-Id", reqID)
 	rec := &statusRecorder{ResponseWriter: w}
+	// Elapsed/status are captured by the defer registered after the
+	// body-drain defer below, so LIFO unwinding captures them at
+	// handler return — before the drain runs — and the record defer
+	// here (registered first, run last) reports that captured figure.
+	// Reading the clock here instead would charge the drain (bounded
+	// cleanup of up to 8 MiB the handler left unread, not this
+	// request's work) to this request's latency.
+	var capturedElapsed time.Duration
+	var capturedStatus int
+	captured := false
 	defer func() {
 		status := rec.status
 		if status == 0 {
 			status = http.StatusOK
 		}
 		elapsed := s.now().Sub(started)
+		if captured {
+			status, elapsed = capturedStatus, capturedElapsed
+		}
 		if s.metrics != nil {
 			s.metrics.record(r.URL.Path, status, elapsed.Seconds())
 		}
@@ -586,6 +609,16 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 8<<20))
 			_ = r.Body.Close()
 		}
+	}()
+	// Capture defer: registered last, so it runs first on unwinding,
+	// ahead of the drain above and ahead of the record defer.
+	defer func() {
+		capturedStatus = rec.status
+		if capturedStatus == 0 {
+			capturedStatus = http.StatusOK
+		}
+		capturedElapsed = s.now().Sub(started)
+		captured = true
 	}()
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
