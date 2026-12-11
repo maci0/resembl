@@ -154,6 +154,7 @@ func BenchmarkServeHealthz(b *testing.B) {
 func BenchmarkServeUnknownPath(b *testing.B) {
 	s, eng := benchSvcLog(b)
 	b.ReportAllocs()
+	var lastBody string
 	for i := 0; i < b.N; i++ {
 		req, _ := http.NewRequest("GET", "http://x/nope", nil)
 		req.URL.Path = "/nope\x01evil"
@@ -162,9 +163,16 @@ func BenchmarkServeUnknownPath(b *testing.B) {
 		if w.Code != http.StatusNotFound {
 			b.Fatalf("status %d, want 404 (timing a wrong path, not the unknown-path echo)", w.Code)
 		}
+		lastBody = w.Body.String()
 	}
 	if got := eng.calls.Load(); got != 0 {
 		b.Fatalf("unknown path dispatched to the engine %d times (timing find, not the echo)", got)
+	}
+	// The subject is the sanitized echo, not any 404: a path that
+	// echoed the control byte would time a different body while the
+	// status still reads 404.
+	if want := "unknown path: /nopeevil"; !strings.Contains(lastBody, want) {
+		b.Fatalf("timed 404 body %q, want it to contain %q (the sanitized echo)", lastBody, want)
 	}
 }
 
@@ -228,6 +236,14 @@ func BenchmarkMetricsRecord(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		s.metrics.record("/v1/find", 200, 0.001)
+	}
+	// record has no return value to sink, so prove its work landed
+	// instead: the (path, class) count must equal b.N exactly (this
+	// service recorded nothing before the loop). A refactor that
+	// dropped the write (or folded it away as dead) would otherwise
+	// time an empty lock-and-return and read as a speed-up.
+	if _, n, _ := s.metrics.snapshot([2]string{"/v1/find", "2xx"}); n != int64(b.N) {
+		b.Fatalf("metrics recorded %d samples in %d iterations (timing a path that skips the record)", n, b.N)
 	}
 }
 

@@ -935,7 +935,12 @@ class MakefileShellTests(unittest.TestCase):
         assert ran is not None
         modes = re.findall(r"^resembl bench: python \S+; (\S+) ", result.stderr, re.MULTILINE)
         expected_count = int(ran.group(1))
-        self.assertEqual(expected_count, 6, result.stdout + result.stderr)
+        # The count is the case list, not a relative check: a dropped
+        # or deselected bench shrinks `passed` and `modes` together, so
+        # only the written 6 refuses a run that timed fewer cases than
+        # the suite declares. Adding a bench case moves this number.
+        bench_cases = 6
+        self.assertEqual(expected_count, bench_cases, result.stdout + result.stderr)
         self.assertEqual(modes, ["benchmark-disable"] * expected_count, result.stderr)
         # The stderr line names the interpreter and the
         # interpreted-code caveat beside the mode word: a figure
@@ -978,11 +983,15 @@ class MakefileShellTests(unittest.TestCase):
         named = re.search(r"(\d+) passed", enabled.stdout)
         self.assertIsNotNone(named, enabled.stdout)
         assert named is not None
-        self.assertEqual(int(named.group(1)), 6, enabled.stdout + enabled.stderr)
+        # Same written case list as the disabled-run check above: a
+        # bench dropped from test_bench.py shrinks both counts together
+        # and would pass a relative check having timed nothing.
+        bench_cases = 6
+        self.assertEqual(int(named.group(1)), bench_cases, enabled.stdout + enabled.stderr)
         self.assertNotIn("skipped", enabled.stdout, enabled.stdout)
         self.assertNotIn("deselected", enabled.stdout, enabled.stdout)
-        self.assertIn("benchmark: 6 tests", enabled.stdout, enabled.stdout)
-        self.assertEqual(enabled.stderr.count("benchmark-enable"), 6, enabled.stderr)
+        self.assertIn(f"benchmark: {bench_cases} tests", enabled.stdout, enabled.stdout)
+        self.assertEqual(enabled.stderr.count("benchmark-enable"), bench_cases, enabled.stderr)
         self.assertNotIn("benchmark-disable", enabled.stderr)
 
     def test_service_bench_modes_are_named_not_shipped(self) -> None:

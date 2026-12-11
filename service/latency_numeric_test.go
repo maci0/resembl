@@ -62,8 +62,13 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 			// rejects +Inf spellings only via range error wrapping --
 			// so check finiteness on the parsed value itself.  The
 			// signbit check catches -0.000000, which compares >= 0.
+			// Fail when no sum line matched at all: a render that
+			// dropped the series (or renamed it) would otherwise pass
+			// this loop having checked nothing.
+			foundSum := false
 			for _, line := range strings.Split(out, "\n") {
 				if strings.HasPrefix(line, "resembl_service_request_duration_seconds_sum") {
+					foundSum = true
 					val := line[strings.LastIndex(line, " ")+1:]
 					parsed, err := strconv.ParseFloat(val, 64)
 					if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || math.Signbit(parsed) {
@@ -71,9 +76,14 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 					}
 				}
 			}
+			if !foundSum {
+				t.Fatalf("no request_duration_seconds_sum line for %v sample:\n%s", tc.seconds, out)
+			}
 		})
 	}
 	// +Inf/NaN observations must count only in the +Inf bucket.
+	// The bucket lines carry the path and status labels, so the
+	// checks below pin this series, not any other class's.
 	m := &serviceMetrics{
 		requests: make(map[[2]string]int64),
 		buckets:  make(map[[3]interface{}]int64),
@@ -82,10 +92,10 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 	}
 	m.record("/v1/find", 200, math.NaN())
 	out := m.render()
-	if !strings.Contains(out, `le="0.001"} 0`) {
+	if !strings.Contains(out, `path="/v1/find",status_class="2xx",le="0.001"} 0`) {
 		t.Fatalf("NaN landed in a finite bucket:\n%s", out)
 	}
-	if !strings.Contains(out, `le="+Inf"} 1`) {
+	if !strings.Contains(out, `path="/v1/find",status_class="2xx",le="+Inf"} 1`) {
 		t.Fatalf("NaN missing from +Inf bucket:\n%s", out)
 	}
 }
