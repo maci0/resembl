@@ -158,6 +158,82 @@ class TestBatchMinhashEdgeCases(BaseDBTest):
                     # set comparison but not this position check.
                     self.assertTrue((got_digests[2] == got_digests[5]).all())
 
+    def test_update_batch_and_object_jaccard_match_scalar_lanes(self):
+        """Vector lanes equal scalar integer lanes, bit-for-bit, past one pass.
+
+        ``MinHash.update_batch`` folds ``_BATCH_PASS`` elements per pass
+        through a ``(elements, num_perm)`` matrix and must land the
+        same digest as repeated scalar ``update`` (its docstring states
+        the identity); ``MinHash.jaccard`` counts equal lanes via
+        ``count_nonzero`` and must land the same float64 bits as the
+        scalar packed ``minhash_jaccard``.  A size-1 ``jaccard == 1.0``
+        check (above) reduces lanes first and passes even if a later
+        pass is dropped or a lane drifts, so compare every lane as
+        integers at a non-dyadic perm over more than one pass, with
+        edge values (empty, NUL/0xFF, long) and a short final pass --
+        a dropped, duplicated or reset-between-passes lane shows here.
+        """
+        import struct as _struct
+
+        from resembl.minhash import _BATCH_PASS
+        from resembl.models import minhash_jaccard, minhash_pack
+
+        edges = [b"", b"\x00\xff\xfe", b"a" * 100, b"MOV EAX, 1", b"\xff" * 17]
+        # More than two passes plus a short final pass: 2*_BATCH_PASS + 5
+        # inputs, so a first-pass-only or reset-between-passes fault
+        # changes the digest while a single-pass test would not see it.
+        # Repeating the edge values alone would saturate every lane in
+        # the first pass (a per-lane minimum cannot move past a repeat),
+        # so the tail carries distinct tokens that move every pass.
+        values = edges + [f"token-{i}".encode() for i in range(2 * _BATCH_PASS + 5 - len(edges))]
+        self.assertGreater(len(values), 2 * _BATCH_PASS)
+        for num_perm in (7, 128):
+            with self.subTest(num_perm=num_perm):
+                scalar = MinHash(num_perm=num_perm)
+                for value in values:
+                    scalar.update(value)
+                batched = MinHash(num_perm=num_perm)
+                batched.update_batch(iter(values))
+                want = scalar.digest()
+                got = batched.digest()
+                self.assertTrue(
+                    bool((got == want).all()),
+                    f"update_batch lanes differ from scalar update at num_perm={num_perm}",
+                )
+                # Non-vacuity: the full fold moved past every single
+                # pass, so dropping a pass cannot reproduce it.
+                for start in range(0, len(values), _BATCH_PASS):
+                    one_pass = MinHash(num_perm=num_perm)
+                    for value in values[start : start + _BATCH_PASS]:
+                        one_pass.update(value)
+                    self.assertFalse(
+                        bool((got == one_pass.digest()).all()),
+                        f"full fold equals pass at {start} alone; multi-pass check vacuous",
+                    )
+                # Object jaccard (count_nonzero lane) vs scalar packed
+                # ratio: raw float64 bits, sign of zero included, over
+                # a superset fold (interior/zero lanes, not only 1.0).
+                superset = MinHash(num_perm=num_perm)
+                superset.update_batch(iter(values + edges))
+                other = MinHash(num_perm=num_perm)
+                other.update_batch(iter(edges))
+                empty = MinHash(num_perm=num_perm)
+                for first, second in ((scalar, batched), (scalar, superset), (scalar, other)):
+                    self.assertEqual(
+                        _struct.pack(">d", first.jaccard(second)),
+                        _struct.pack(
+                            ">d", minhash_jaccard(minhash_pack(first), minhash_pack(second))
+                        ),
+                    )
+                self.assertEqual(
+                    _struct.pack(">d", empty.jaccard(other)),
+                    _struct.pack(">d", minhash_jaccard(minhash_pack(empty), minhash_pack(other))),
+                )
+                self.assertFalse(
+                    bool((empty.digest() == other.digest()).all()),
+                    "empty and edge folds collided; zero-lane check would be vacuous",
+                )
+
 
 # snippet_find_matches with empty DB — covers line 496
 
