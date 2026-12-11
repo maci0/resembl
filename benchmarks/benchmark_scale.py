@@ -47,6 +47,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from benchmarks.benchmark import (
     _CLI_ARGV_PREFIX,
+    _named_number,
     _require_measurable_elapsed,
     benchmark_mode_line,
     corpus_digest,
@@ -95,23 +96,40 @@ def _lex_kth_generated_index(rank: int, num_files: int) -> int:
     ``randrange`` spends, and ``num_files=5.5`` truncated the corpus
     the rank ranges over.
     """
+    # Name a huge int by bit length, never by its decimal spelling
+    # (``_named_number``): past CPython's 4300-digit conversion limit
+    # ``repr`` raises a bare ``ValueError`` about
+    # ``sys.set_int_max_str_digits`` instead of this refusal.
     if isinstance(num_files, bool) or not isinstance(num_files, int) or num_files < 1:
-        raise ValueError(f"num_files must be a positive int, got {num_files!r}")
+        raise ValueError(f"num_files must be a positive int, got {_named_number(num_files)}")
     if isinstance(rank, bool) or not isinstance(rank, int) or not 0 <= rank < num_files:
-        raise ValueError(f"rank must be an int in [0, {num_files}), got {rank!r}")
+        raise ValueError(
+            f"rank must be an int in [0, {_named_number(num_files)}), got {_named_number(rank)}"
+        )
+    # A corpus past 4300 digits has no reachable spelling for the walk
+    # below (``str``/``int`` conversions cap there, and the trie walk is
+    # quadratic in the digit count): refuse it by name instead of dying
+    # on CPython's conversion limit or grinding. No filesystem holds
+    # 10**4300 files; ``argparse``'s ``int()`` refuses the CLI spelling
+    # long before this direct-call guard matters.
+    if num_files > 10**4300:
+        raise ValueError(f"num_files must be at most 10**4300, got {_named_number(num_files)}")
     max_index = num_files - 1
-    max_len = max(4, len(str(max_index)))
-    # Powers of ten up to the widest name, built once: ``count_prefix``
-    # runs per digit per level and recomputed ``10 ** k`` (and
-    # ``len(prefix)`` / ``int(prefix)`` / the leading-zero test) on every
-    # length iteration -- all fixed for a given prefix. Same integers,
-    # so the walk returns the identical index.
-    powers_of_ten = [10**k for k in range(max_len + 1)]
+    # Digit count and powers of ten by repeated multiplication, never
+    # ``len(str(max_index))``: that conversion is exactly what the cap
+    # above keeps the walk away from needing a spelling change for.
+    # The prefix's numeric value is threaded through the walk instead
+    # of re-parsing its spelling per level.
+    powers_of_ten = [1]
+    while powers_of_ten[-1] <= max_index:
+        powers_of_ten.append(powers_of_ten[-1] * 10)
+    max_len = max(4, len(powers_of_ten) - 1)
+    while len(powers_of_ten) <= max_len:
+        powers_of_ten.append(powers_of_ten[-1] * 10)
 
-    def count_prefix(prefix: str) -> int:
+    def count_prefix(prefix: str, base: int) -> int:
         total = 0
         prefix_len = len(prefix)
-        base = int(prefix) if prefix else 0
         has_leading_zero = prefix.startswith("0")
         for length in range(max(prefix_len, 4), max_len + 1):
             span = powers_of_ten[length - prefix_len]
@@ -126,12 +144,13 @@ def _lex_kth_generated_index(rank: int, num_files: int) -> int:
         return total
 
     prefix = ""
+    prefix_value = 0
     while True:
         # A terminal at this prefix (length >= 4, value < num_files)
         # sorts before every extension of it, as in string order.
         prefix_len = len(prefix)
         if prefix_len >= 4:
-            value = int(prefix)
+            value = prefix_value
             is_terminal = value < num_files and (
                 value < 10000 if prefix_len == 4 else prefix[0] != "0"
             )
@@ -141,9 +160,11 @@ def _lex_kth_generated_index(rank: int, num_files: int) -> int:
                 rank -= 1
         for digit in "0123456789":
             child = prefix + digit
-            count = count_prefix(child)
+            child_value = prefix_value * 10 + (ord(digit) - ord("0"))
+            count = count_prefix(child, child_value)
             if rank < count:
                 prefix = child
+                prefix_value = child_value
                 break
             rank -= count
         else:  # pragma: no cover - rank is drawn in range by the caller
@@ -279,7 +300,7 @@ def _import_rate_files_per_second(num_files: int, elapsed: float) -> float:
     if isinstance(elapsed, int) and abs(elapsed) > 2**53:
         elapsed_measurable = False
     if not (count_measurable and elapsed_measurable):
-        raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s")
+        raise RuntimeError(f"import timing is not measurable: elapsed {_named_number(elapsed)}s")
     # ``num_files / elapsed`` on huge ints raises OverflowError from
     # the float conversion (``10**400 / 1.0``) where the quotient
     # overflows float, and underflows to ``0.0`` where a huge-int
@@ -290,9 +311,11 @@ def _import_rate_files_per_second(num_files: int, elapsed: float) -> float:
     try:
         rate = num_files / elapsed
     except OverflowError:
-        raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s") from None
+        raise RuntimeError(
+            f"import timing is not measurable: elapsed {_named_number(elapsed)}s"
+        ) from None
     if not _math.isfinite(rate) or rate <= 0 or rate <= 0.5:
-        raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s")
+        raise RuntimeError(f"import timing is not measurable: elapsed {_named_number(elapsed)}s")
     return rate
 
 

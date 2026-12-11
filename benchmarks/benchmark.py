@@ -364,6 +364,20 @@ _PERFECT_SCORE_TOLERANCE = 4 * math.ulp(100.0)
 _MIN_MEASURABLE_ELAPSED_S = 0.0005
 
 
+def _named_number(value) -> str:
+    """Return *value* named for a refusal message, spelling-safe.
+
+    ``repr`` on an int past CPython's 4300-digit conversion limit
+    raises a bare ``ValueError`` about ``sys.set_int_max_str_digits``
+    instead of the refusal the caller is raising (``elapsed=10**5000``),
+    so a huge int is named by bit length and every other value keeps
+    its ``repr``.
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 64:
+        return f"<{value.bit_length()}-bit int>"
+    return repr(value)
+
+
 def _require_measurable_elapsed(command, elapsed) -> None:
     """Refuse an elapsed a printed figure would round to zero.
 
@@ -390,7 +404,9 @@ def _require_measurable_elapsed(command, elapsed) -> None:
         and elapsed >= _MIN_MEASURABLE_ELAPSED_S
     )
     if not measurable:
-        raise RuntimeError(f"'resembl {' '.join(command)}' timing is not measurable: {elapsed!r}s")
+        raise RuntimeError(
+            f"'resembl {' '.join(command)}' timing is not measurable: {_named_number(elapsed)}s"
+        )
 
 
 def _is_perfect_score(value) -> bool:

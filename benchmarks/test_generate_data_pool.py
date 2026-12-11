@@ -115,6 +115,12 @@ class TestImportRateOverflow(unittest.TestCase):
             with self.subTest(num_files=num_files, elapsed=elapsed):
                 with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
                     _import_rate_files_per_second(num_files, elapsed)
+        # Past the 4300-digit conversion limit the refusal message
+        # itself must not spell the elapsed: ``{elapsed!r}`` raised a
+        # bare ``ValueError`` about ``set_int_max_str_digits`` where
+        # every other unmeasurable timing names RuntimeError.
+        with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
+            _import_rate_files_per_second(5, 10**5000)
 
     def test_rate_below_the_print_boundary_is_refused(self):
         """``:,.0f`` prints a rate under 0.5 files/s as ``0 files/s``.
@@ -181,6 +187,23 @@ class TestLexKthGeneratedIndex(unittest.TestCase):
             _lex_kth_generated_index(-1, 5)
         with self.assertRaisesRegex(ValueError, "num_files must be"):
             _lex_kth_generated_index(0, 0)
+
+    def test_huge_ints_are_named_not_digit_limit_errors(self):
+        # Past CPython's 4300-digit int<->str conversion limit the
+        # refusal message itself must not spell the value: ``repr``
+        # raised a bare ``ValueError`` about ``set_int_max_str_digits``
+        # for ``rank=10**5000`` and ``len(str(max_index))`` died the
+        # same way on a valid ``num_files=10**4301`` before any refusal
+        # could name it. The largest in-cap corpus still walks.
+        self.assertEqual(_lex_kth_generated_index(0, 10**4300), 0)
+        for rank, num_files, pattern in (
+            (10**5000, 5, "rank must be"),
+            (0, 10**4301, "num_files must be at most"),
+            (0, 10**5000, "num_files must be at most"),
+        ):
+            with self.subTest(pattern=pattern):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    _lex_kth_generated_index(rank, num_files)
 
 
 class TestThinClientAvgMs(unittest.TestCase):
@@ -571,12 +594,10 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
         verdict every other dead clock names. A measurable float
         still passes.
         """
-        for elapsed in (True, False, 10**400, "1", None):
+        for elapsed in (True, False, 10**400, 10**5000, "1", None):
             with self.subTest(elapsed=elapsed):
                 with self.assertRaisesRegex(RuntimeError, "not measurable"):
-                    _require_measurable_elapsed(
-                        ["find"], elapsed
-                    )
+                    _require_measurable_elapsed(["find"], elapsed)
         _require_measurable_elapsed(["find"], 0.01)
 
     def test_minhash_footprint_refuses_no_stored_blob(self):
