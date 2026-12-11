@@ -1915,6 +1915,296 @@ class TestBandedImportExactness(unittest.TestCase):
             self.assertEqual(twin_names, ("s00", "s16"), "alias merge order flipped")
 
 
+class TestObjectJaccardLaneBits(unittest.TestCase):
+    """``MinHash.jaccard`` count lanes equal scalar bits, signed zero included.
+
+    The object form counts equal lanes with ``count_nonzero`` lanes and
+    divides in float64; the scalar oracle is ``minhash_jaccard`` over the
+    packed blobs.  Small-domain lanes (0..3) at a non-dyadic width (97)
+    force interior counts where a float32 or reassociated count lane
+    changes the bits -- endpoints (1.0 self, +0.0 disjoint) alone cannot.
+    A float32 division is asserted to differ on this fixture, and the
+    zero lane is compared as raw bits so a flipped sign of zero fails.
+    """
+
+    def test_object_jaccard_matches_scalar_bits_on_tied_lanes(self):
+        """Object count lanes equal scalar packed bits on tied/interior lanes."""
+        import numpy as np  # pylint: disable=import-outside-toplevel
+
+        from resembl.minhash import MinHash
+        from resembl.scoring import minhash_jaccard
+
+        perm = 97
+        rng = random.Random(29)
+        lane_rows = [[rng.randrange(4) for _ in range(perm)] for _ in range(6)]
+        lane_rows.append([(value % 4 + 1) % 4 for value in lane_rows[0]])
+        objects = [MinHash(num_perm=perm, seed=1, hashvalues=row) for row in lane_rows]
+        packed = [_packed_lanes(row) for row in lane_rows]
+        self.assertEqual(len(set(packed)), len(packed), "lane rows collapsed; vacuous")
+        counts = [
+            sum(1 for a, b in zip(lane_rows[0], row, strict=True) if a == b) for row in lane_rows
+        ]
+        self.assertEqual(counts[0], perm)
+        self.assertEqual(counts[-1], 0)
+        self.assertTrue(any(0 < count < perm for count in counts), "no interior lane; vacuous")
+        float32_lane = float(np.float32(counts[1]) / np.float32(perm))
+        self.assertNotEqual(
+            struct.pack(">d", float32_lane),
+            struct.pack(">d", counts[1] / perm),
+            "float32 lane already matches scalar bits; bit check would be vacuous",
+        )
+        for index, (obj, blob) in enumerate(zip(objects, packed, strict=True)):
+            self.assertEqual(
+                struct.pack(">d", objects[0].jaccard(obj)),
+                struct.pack(">d", minhash_jaccard(packed[0], blob)),
+                f"lane {index}: object jaccard bits diverged from scalar bits",
+            )
+        self.assertEqual(
+            struct.pack(">d", objects[0].jaccard(objects[-1])),
+            struct.pack(">d", 0.0),
+            "zero-match lane must be +0.0 on the object path",
+        )
+
+
+class TestBatchJaccardMalformedRefusal(unittest.TestCase):
+    """Batch lanes refuse the same malformed candidate as the scalar path.
+
+    The vectorized pass validates each chunk blob's length/header before
+    the strided reshape, falling back to the full header parse for a
+    mismatch; a bare NumPy reshape error or a silently scored spare lane
+    would ship a wrong or cryptic verdict.  Long, short and
+    wrong-permutation-count candidates must raise the scalar
+    ``ValueError`` verbatim (type and message) from the batch too, the
+    genuine lane beside each refusal must stay exact, and a non-packed
+    candidate must hand the whole list to the scalar path.
+    """
+
+    def test_batch_refuses_malformed_candidates_like_scalar(self):
+        """Long/short/wrong-perm/non-packed refusals match scalar verbatim."""
+        from resembl.scoring import minhash_jaccard, minhash_jaccard_batch
+
+        query = _packed_lanes([10, 20, 30, 40])
+        genuine = _packed_lanes([10, 99, 99, 99])
+        malformed = (genuine + b"XX", genuine[:-4], _packed_lanes([10, 20, 30]))
+
+        def refusal(run):  # type: ignore[no-untyped-def]
+            try:
+                run()
+            except ValueError as exc:
+                return (type(exc).__name__, str(exc))
+            self.fail("malformed candidate was scored instead of refused")
+
+        for blob in malformed:
+            with self.subTest(blob_len=len(blob)):
+                want = refusal(lambda blob=blob: minhash_jaccard(query, blob))
+                got = refusal(lambda blob=blob: minhash_jaccard_batch(query, [blob]))
+                self.assertEqual(got, want)
+                self.assertEqual(
+                    struct.pack(">d", minhash_jaccard_batch(query, [genuine])[0]),
+                    struct.pack(">d", 0.25),
+                    "genuine lane beside the refusal must stay exact",
+                )
+        want = refusal(lambda: minhash_jaccard(query, b"not-packed"))
+        got = refusal(lambda: minhash_jaccard_batch(query, [genuine, b"not-packed"]))
+        self.assertEqual(got, want)
+        self.assertEqual(minhash_jaccard_batch(query, []), [])
+
+
+class TestBandBucketsLaneSlicing(unittest.TestCase):
+    """``band_buckets`` keys equal independent re-packing of the lanes.
+
+    Shapes keep an ignored tail (``b * r < num_perm``) so a stride/base
+    fault in the slicing -- or tail lanes leaking into the last band --
+    cannot hide; the reference re-packs each band big-endian from the
+    unpacked uint32 lanes.  Distinct blobs and distinct full key lists
+    at every shape keep a replayed band's keys from passing.
+    """
+
+    def test_band_buckets_slice_lanes_exactly_including_tail(self):
+        """Band keys equal re-packed lanes at default, odd and wide shapes."""
+        from resembl.lsh import band_buckets, banding_params
+        from resembl.minhash import MinHash
+        from resembl.scoring import minhash_pack
+
+        rng = random.Random(23)
+        blobs_by_perm: dict[int, list[bytes]] = {}
+        for num_perm in (128, 97):
+            blobs: list[bytes] = []
+            for index in range(12):
+                m = MinHash(num_perm=num_perm, seed=1)
+                for j in range(20):
+                    m.update(f"band-compact-{index}-{j}-{rng.randrange(1000)}".encode())
+                blobs.append(minhash_pack(m))
+            self.assertEqual(len(set(blobs)), len(blobs), "blobs collapsed; vacuous")
+            blobs_by_perm[num_perm] = blobs
+
+        for threshold, num_perm, want_banding in (
+            (0.5, 128, (25, 5)),
+            (0.5, 97, (19, 5)),
+            (0.8, 128, (9, 13)),
+        ):
+            with self.subTest(num_perm=num_perm, want_banding=want_banding):
+                bands, rows = banding_params(threshold, num_perm)
+                self.assertEqual((bands, rows), want_banding)
+                self.assertLess(bands * rows, num_perm, "pinned shape lost its tail lanes")
+                blobs = blobs_by_perm[num_perm]
+                lanes = [
+                    struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm]) for blob in blobs
+                ]
+                band_format = f">{rows}I"
+                expected = [
+                    [
+                        struct.pack(band_format, *band).hex()
+                        for band in (lane[i * rows : (i + 1) * rows] for i in range(bands))
+                    ]
+                    for lane in lanes
+                ]
+                self.assertEqual(
+                    len({tuple(keys) for keys in expected}), len(expected), "keys collapsed"
+                )
+                for blob, want in zip(blobs, expected, strict=True):
+                    self.assertEqual(band_buckets(blob, num_perm, bands, rows), want)
+
+
+class TestOptimalParamLaneWinner(unittest.TestCase):
+    """Quadrature-lane banding winner equals the scalar ``fsum`` winner.
+
+    ``optimal_param`` builds every candidate's FP/FN terms in NumPy lanes
+    and reduces each with ``math.fsum`` (not a BLAS matmul reassociation);
+    the reference recomputes the same terms with a plain-Python scalar
+    loop over the cached nodes/weights and keeps the first minimum in
+    ``(b`` ascending, ``r`` ascending) order.  Cases include the near-tie
+    flip at thresholds 9e-7 apart and the all-zero-weight tie; swapping
+    FP/FN weights must move the winner or the pairing check is vacuous.
+    """
+
+    def test_optimal_param_matches_scalar_fsum_reference(self):
+        """Lane winner equals scalar fsum winner, near-tie flip included."""
+        import math  # pylint: disable=import-outside-toplevel
+
+        from resembl.minhash import _quad_nodes_weights, optimal_param
+
+        nodes, weights = _quad_nodes_weights()
+        node_list = nodes.tolist()
+        weight_list = weights.tolist()
+
+        def scalar_best(threshold: float, num_perm: int, w_fp: float, w_fn: float):
+            s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list]
+            s_neg_list = [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
+            fp_factor = [weight * (threshold / 2.0) for weight in weight_list]
+            fn_factor = [weight * ((1.0 - threshold) / 2.0) for weight in weight_list]
+            inners = {
+                r: (
+                    [1.0 - s_pos**r for s_pos in s_pos_list],
+                    [1.0 - s_neg**r for s_neg in s_neg_list],
+                )
+                for r in range(1, num_perm + 1)
+            }
+            best_pair = None
+            best_err = None
+            for b in range(1, num_perm + 1):
+                for r in range(1, num_perm // b + 1):
+                    fp_inner, fn_inner = inners[r]
+                    fp_terms = [
+                        fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(len(node_list))
+                    ]
+                    fn_terms = [
+                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b))
+                        for i in range(len(node_list))
+                    ]
+                    err = math.fsum(fp_terms) * w_fp + math.fsum(fn_terms) * w_fn
+                    if best_err is None or err < best_err:
+                        best_err = err
+                        best_pair = (b, r)
+            assert best_pair is not None
+            return best_pair
+
+        cases = (
+            (0.5, 128, 0.5, 0.5),
+            (0.1406, 128, 0.5, 0.5),
+            (0.1406009, 128, 0.5, 0.5),
+            (0.05, 64, 0.2, 0.8),
+            (0.37, 32, 0.9, 0.1),
+            (0.8, 16, 1.0, 0.0),
+            (0.5, 128, 0.0, 0.0),
+        )
+        for threshold, num_perm, w_fp, w_fn in cases:
+            with self.subTest(threshold=threshold, num_perm=num_perm, weights=(w_fp, w_fn)):
+                self.assertEqual(
+                    optimal_param(threshold, num_perm, w_fp, w_fn),
+                    scalar_best(threshold, num_perm, w_fp, w_fn),
+                )
+        self.assertEqual(optimal_param(0.1406, 128, 0.5, 0.5), (59, 2))
+        self.assertEqual(optimal_param(0.1406009, 128, 0.5, 0.5), (58, 2))
+        self.assertEqual(optimal_param(0.5, 128, 0.0, 0.0), (1, 1))
+        self.assertNotEqual(
+            scalar_best(0.37, 32, 0.9, 0.1),
+            scalar_best(0.37, 32, 0.1, 0.9),
+            "swapped weights keep the winner; FP/FN pairing check would be vacuous",
+        )
+
+
+class TestUpdateBatchMultipassLanes(unittest.TestCase):
+    """Multipass ``update_batch`` equals repeated scalar ``update``.
+
+    Folds ``_BATCH_PASS + tail`` items (one full pass plus a short final
+    batch) through the batched NumPy lanes and through scalar ``update``
+    at odd and default widths, comparing digests lane-for-lane as
+    integers.  The tail is drawn until it beats the first pass's minima
+    at every lane, so dropping the tail -- a pass-boundary or
+    short-final-batch fault -- changes every lane and fails here.
+    """
+
+    def test_update_batch_multipass_matches_scalar_update_bits(self):
+        """Batched multipass digest equals scalar bits; tail moves every lane."""
+        from resembl.minhash import _BATCH_PASS, MinHash
+
+        first_pass = [b"alpha"] * _BATCH_PASS
+        tails: dict[int, list[bytes]] = {}
+        for num_perm in (97, 128):
+            pool_start = MinHash(num_perm=num_perm, seed=1)
+            for item in first_pass:
+                pool_start.update(item)
+            baseline = pool_start.digest().tolist()
+            tail: list[bytes] = []
+            beaten = [False] * num_perm
+            candidate_index = 0
+            while not all(beaten):
+                item = f"tail-marker-{candidate_index}".encode()
+                candidate_index += 1
+                probe = MinHash(num_perm=num_perm, seed=1)
+                probe.update(item)
+                for lane, value in enumerate(probe.digest().tolist()):
+                    if value < baseline[lane]:
+                        beaten[lane] = True
+                tail.append(item)
+                self.assertLess(candidate_index, 100_000, "tail search exhausted; vacuous")
+            tails[num_perm] = tail
+        digests: list[list[int]] = []
+        for num_perm in (97, 128):
+            with self.subTest(num_perm=num_perm):
+                items = first_pass + tails[num_perm]
+                self.assertGreater(len(items), _BATCH_PASS, "fixture fits one pass; vacuous")
+                batched = MinHash(num_perm=num_perm, seed=1)
+                batched.update_batch(iter(items))
+                scalar = MinHash(num_perm=num_perm, seed=1)
+                for item in items:
+                    scalar.update(item)
+                partial = MinHash(num_perm=num_perm, seed=1)
+                partial.update_batch(iter(first_pass))
+                self.assertNotEqual(
+                    scalar.digest().tolist(),
+                    partial.digest().tolist(),
+                    "tail moves no lane; dropping the tail would pass undetected",
+                )
+                self.assertEqual(batched.digest().tolist(), scalar.digest().tolist())
+                self.assertNotEqual(
+                    scalar.digest().tolist(), [2**32 - 1] * num_perm, "empty sentinel; vacuous"
+                )
+                digests.append(scalar.digest().tolist())
+        self.assertNotEqual(digests[0], digests[1], "widths collapsed; vacuous")
+
+
 class TestWorkerBandSizing(unittest.TestCase):
     """Worker-band sizing caps at affinity CPUs, never below 1.
 
