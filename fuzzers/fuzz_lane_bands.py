@@ -1276,6 +1276,102 @@ def _check_banded_reindex_past_commit_interval_locked() -> None:
         assert noise not in stored.values(), "noise survived past the periodic commit"
 
 
+def _check_banded_reindex_nondefault_params() -> None:
+    """Assert banded reindex forwards non-default params to every band.
+
+    Every other banded shape here runs the shipped defaults
+    (``ngram_size=3, num_perm=128``): a pooled submit that dropped
+    the caller's ``ngram_size``/``num_perm`` (or hardened the job
+    tuple to the defaults) would still land the default-width bytes
+    those shapes expect, while a configured ``db_reindex`` wrote
+    wrong-width fingerprints onto every row.  Drive ``jobs=2`` at
+    ``ngram_size=5, num_perm=97`` over noise-filled destinations:
+    every submitted job tuple must carry ``(codes, 5, 97)``, every
+    batch must run exactly once in keyset order, and stored blobs
+    must equal the sequential recomputation at those params
+    byte-for-byte (a defaults-hardened band writes a 128-wide blob
+    and fails the byte compare; a dropped band leaves noise).
+    """
+    codes = _distinct_codes(7)
+    ngram_size, num_perm, batch_size, jobs = 5, 97, 3, 2
+    assert len(codes) > batch_size, "fixture never crosses the parallel threshold"
+    assert len(set(codes)) == len(codes), "distinctness: codes collapsed; check vacuous"
+    with _CASE_LOCK:
+        engine = _reset_engine()
+        with Session(engine) as session:
+            noise = b"noise-not-a-fingerprint"
+            expected: dict[str, bytes] = {}
+            for index, code in enumerate(codes):
+                item = snippet_prepare(f"nondefault_{index}", code, ngram_size, num_perm)
+                assert item is not None
+                checksum, name, stored_code, fingerprint = item
+                expected[checksum] = fingerprint
+                session.add(
+                    Snippet(
+                        checksum=checksum,
+                        names=json.dumps([name]),
+                        code=stored_code,
+                        minhash=noise,
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+            session.commit()
+            assert len(set(expected.values())) == len(
+                codes
+            ), "expected blobs collapsed; byte compare would be vacuous"
+            # Non-default width is load-bearing: a default-width band
+            # blob is a different length, so the byte compare can see it.
+            assert all(
+                len(blob) == 8 + 4 * num_perm for blob in expected.values()
+            ), "expected blobs are not at the non-default width; check would be vacuous"
+            ordered_rows = list(session.exec(select(Snippet).order_by(Snippet.checksum)).all())
+            seq_codes = [row.code for row in ordered_rows]
+            seq_blobs = _reindex_prepare((seq_codes, ngram_size, num_perm))
+            assert seq_blobs == [
+                expected[row.checksum] for row in ordered_rows
+            ], "sequential worker already diverges; non-default check would be vacuous"
+            counting = _InlineCountingExecutor()
+            with patch(
+                "concurrent.futures.ProcessPoolExecutor",
+                lambda *a, _c=counting, **k: _c,
+            ):
+                result = db_reindex(
+                    session,
+                    ngram_size=ngram_size,
+                    batch_size=batch_size,
+                    jobs=jobs,
+                    num_perm=num_perm,
+                )
+            assert result.get("error") is None, f"non-default banded reindex failed: {result}"
+            assert result["num_reindexed"] == len(
+                codes
+            ), "every row must be reindexed exactly once at non-default params"
+            expected_batches = -(-len(codes) // batch_size)
+            assert len(counting.submitted) == expected_batches, (
+                f"{len(counting.submitted)} batches submitted, {expected_batches} "
+                "expected (silent fallback or dropped/duplicated job)"
+            )
+            submitted_codes: list[str] = []
+            for job in counting.submitted:
+                assert isinstance(job, tuple) and len(job) == 3, f"malformed job: {job!r}"
+                assert job[1:] == (ngram_size, num_perm), (
+                    f"banded job dropped non-default params: {job[1:]!r} "
+                    f"!= {(ngram_size, num_perm)!r}"
+                )
+                job_codes = job[0]
+                assert isinstance(job_codes, list)
+                submitted_codes.extend(job_codes)
+            assert submitted_codes == seq_codes, "banded jobs not in row order / not every row once"
+            session.expire_all()
+            stored = dict(session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+            assert stored == expected, (
+                "banded bytes differ from sequential at non-default params "
+                "(noise left = unwritten row; wrong width = params not forwarded)"
+            )
+            assert noise not in stored.values(), "noise survived: a row was never written"
+
+
 #: Pid of the process that has proved the fixed controls (a forked
 #: child has a new pid and re-proves them).
 _CONTROL_PID = -1
@@ -1343,6 +1439,7 @@ def _check_controls() -> None:
         _check_banded_reindex(_distinct_codes(3), batch_size=2, jobs=8)
         _check_banded_reindex_at_cap(_distinct_codes(12))
         _check_banded_reindex_past_commit_interval()
+        _check_banded_reindex_nondefault_params()
         _check_reindex_threshold_boundary()
         _check_banded_reindex_pool_failure(_distinct_codes(7))
         _check_pooled_import_pool_failure(_distinct_codes(7))
