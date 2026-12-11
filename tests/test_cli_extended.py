@@ -1556,8 +1556,14 @@ class TestCLIServeLifecycle(BaseCLITest):
                 # escaped this loop instead of polling on) and
                 # non-ASCII decimal spellings the ASCII port file a
                 # serve writes can never contain.
-                if port.isascii() and port.isdigit():
-                    advertised = int(port)
+                # Length first: a port is at most 5 digits (65535), so a
+                # longer digit run can never be an allowed port -- and
+                # ``int()`` on a >4300-digit run raises ValueError
+                # instead of polling. Leading zeros on a short run
+                # still parse as before.
+                digits = port.lstrip("0") or "0"
+                if port.isascii() and port.isdigit() and len(digits) <= 5:
+                    advertised = int(digits)
                     # ``isdigit`` alone admits ``0`` and any value past
                     # 65535 (``99999`` parses fine); a stale/planted port
                     # file naming one is not a live serve, and returning
@@ -1574,6 +1580,27 @@ class TestCLIServeLifecycle(BaseCLITest):
                 )
             time.sleep(0.05)
         raise AssertionError(f"serve did not write {port_file} within {timeout:g}s")
+
+    def test_wait_for_port_file_oversized_digits_poll_to_timeout(self):
+        """A >4300-digit port file polls to the verdict, never crashes.
+
+        ``int()`` refuses digit runs past ``sys.get_int_max_str_digits``
+        (4300) with ``ValueError``; the helper caught only ``OSError``,
+        so a planted 5000-digit file escaped as a bare ValueError
+        instead of the timeout AssertionError every other
+        unpublished/out-of-range spelling gets. A port is at most
+        5 digits, so the overlong run is never parsed at all.
+        """
+        with tempfile.TemporaryDirectory() as cache_dir:
+            port_file = os.path.join(cache_dir, "server_x.port")
+            with open(port_file, "w", encoding="utf-8") as f:
+                f.write("9" * 5000)
+            with self.assertRaisesRegex(AssertionError, "did not write"):
+                self._wait_for_port_file(port_file, timeout=1)
+            # A short leading-zero spelling still parses to its port.
+            with open(port_file, "w", encoding="utf-8") as f:
+                f.write("0001024")
+            self.assertEqual(self._wait_for_port_file(port_file, timeout=1), 1024)
 
     def test_serve_subprocess_answers_find_and_shuts_down(self):
         import hashlib

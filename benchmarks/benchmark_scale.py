@@ -262,7 +262,7 @@ def main() -> None:
     # subprocess that ran cannot take no time, so this is a clock that
     # cannot measure the run -- refuse the rate rather than crash on it
     # after the import already happened (or worse, print inf files/s).
-    if t <= 0:
+    if t <= 0 or not _math.isfinite(t):
         raise RuntimeError(f"import timing is not measurable: elapsed {t!r}s")
     # Untimed work-count check: stored rows must equal files timed,
     # or files/s names a corpus the import never stored.
@@ -360,7 +360,14 @@ def main() -> None:
                 # those forms must poll, not dial.
                 if not (port_text.isascii() and port_text.isdigit()):
                     raise ValueError(port_text)
-                advertised = int(port_text)
+                # Length first, as in the test helper: a port is at
+                # most 5 digits, and ``int()`` on a >4300-digit run
+                # raises (caught below, but only after paying for a
+                # huge-int parse every poll for up to 120s).
+                digits = port_text.lstrip("0") or "0"
+                if len(digits) > 5:
+                    raise ValueError(port_text)
+                advertised = int(digits)
                 if server_port_allowed(advertised) and _serve_health_ok(advertised):
                     # Accept only once our own serve answers on the
                     # advertised port (see _serve_health_ok): a previous
