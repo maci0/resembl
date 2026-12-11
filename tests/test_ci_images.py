@@ -112,6 +112,8 @@ _JUNITXML_WRITE_RE = re.compile(r"--junitxml=(\S+)")
 _STEP_NAME_RE = re.compile(r"(?m)^\s+name: (.+?)\s*$")
 _DRIFTING_UV_SYNC_RE = re.compile(r"uv sync\b(?! --locked\b)[^`\n]*")
 _PYTHON_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+_USES_RE = re.compile(r"uses:\s*(\S+)")
+_COMMIT_PIN_RE = re.compile(r"@[0-9a-f]{40}$")
 # Per-path compiled upload-path patterns, memoized: the timing-artifacts
 # test asserts one per (workflow, path) pair, and building the f-string
 # pattern per pair paid re.escape + re-cache lookup on every run.
@@ -274,13 +276,13 @@ class CiImagePinTests(unittest.TestCase):
         floor keeps a workflow whose action lines the finder missed from
         passing on the other workflows' pins.
         """
-        pinned_re = re.compile(r"@[0-9a-f]{40}$")
+        pinned_re = _COMMIT_PIN_RE
         checked = 0
         for workflow in _WORKFLOWS:
             lines = _cached_lines(workflow)
             found = 0
             for number, line in enumerate(lines, 1):
-                match = re.search(r"uses:\s*(\S+)", line)
+                match = _USES_RE.search(line)
                 if match is None or match.group(1).startswith("./"):
                     continue
                 found += 1
@@ -293,7 +295,7 @@ class CiImagePinTests(unittest.TestCase):
                     )
             if found:
                 checked += 1
-            elif "uses:" in "\n".join(lines):
+            elif any("uses:" in line for line in lines):
                 self.fail(f"{workflow.name}: uses: lines present but none checked")
         self.assertGreater(checked, 0, "no workflow actions found to check")
 
@@ -495,10 +497,19 @@ class CiImagePinTests(unittest.TestCase):
                 # failed on that prose instead of on a build spelling.
                 # Strip only lines whose first non-space char is ``#``;
                 # trailing comments and every code spelling still scan.
-                code = "\n".join(
-                    line for line in text.splitlines() if not line.lstrip().startswith("#")
+                # Search per line: wide_level has no multiline construct
+                # spanning lines (no ``^``/``$`` anchors, no ``.``), so the
+                # join-then-search verdict is identical per line.
+                widened_match = next(
+                    (
+                        match
+                        for line in text.splitlines()
+                        if not line.lstrip().startswith("#")
+                        if (match := wide_level.search(line))
+                    ),
+                    None,
                 )
-                self.assertIsNone(wide_level.search(code), f"{name} widens the shipped ISA level")
+                self.assertIsNone(widened_match, f"{name} widens the shipped ISA level")
         # Planted faults: each spelling below widens the level and must
         # be caught, or the check above passes a widened build as the
         # shipped one and its figures read as comparable when they are
@@ -629,10 +640,15 @@ class CiImagePinTests(unittest.TestCase):
         self.assertIn('touch -d "@${SOURCE_DATE_EPOCH}"', text, "Dockerfile mtime normalization")
         # Executable lines only: the comment above the RUN names the old
         # form to explain why it went.
-        executable = "\n".join(
-            line for line in text.splitlines() if not line.lstrip().startswith("#")
+        bad_line = next(
+            (
+                line
+                for line in _cached_lines(_ROOT / "service" / "Dockerfile")
+                if not line.lstrip().startswith("#") and "date -u -d" in line
+            ),
+            None,
         )
-        self.assertNotIn("date -u -d", executable, "Dockerfile uses GNU-only `date -d`")
+        self.assertIsNone(bad_line, f"Dockerfile uses GNU-only `date -d`: {bad_line!r}")
 
     def test_db_service_wiring_agrees_between_workflows(self) -> None:
         """tests.yml and coverage.yml declare the same PostgreSQL/MySQL services.
@@ -1531,12 +1547,12 @@ class CiImagePinTests(unittest.TestCase):
         """
         checked = 0
         for workflow in _WORKFLOWS:
-            text = _cached_text(workflow)
-            strategies = sum(1 for line in text.splitlines() if line.strip() == "strategy:")
+            lines = _cached_lines(workflow)
+            strategies = sum(1 for line in lines if line.strip() == "strategy:")
             if not strategies:
                 continue
             checked += 1
-            opt_outs = sum(1 for line in text.splitlines() if line.strip() == "fail-fast: false")
+            opt_outs = sum(1 for line in lines if line.strip() == "fail-fast: false")
             with self.subTest(workflow=workflow.name):
                 self.assertEqual(
                     opt_outs,
