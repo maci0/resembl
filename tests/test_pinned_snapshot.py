@@ -27,7 +27,11 @@ def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monke
     engine = create_engine(f"sqlite:///{db}")
     SQLModel.metadata.create_all(engine)
     httpd = server.serve(f"sqlite:///{db}", port=0)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    # poll_interval=0.01: shutdown() blocks until the serve loop notices, so
+    # the 0.5s default added ~0.5s of teardown to every server test here.
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     try:
         with Session(httpd.engine) as session:
@@ -117,7 +121,11 @@ def test_pinned_query_executes_real_engine(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{db}")
     SQLModel.metadata.create_all(engine)
     httpd = server.serve(f"sqlite:///{db}", port=0)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    # poll_interval=0.01: shutdown() blocks until the serve loop notices, so
+    # the 0.5s default added ~0.5s of teardown to every server test here.
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     try:
         with Session(httpd.engine) as session:
@@ -155,7 +163,11 @@ def test_pinned_query_rejects_other_process_generation(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{db}")
     SQLModel.metadata.create_all(engine)
     httpd = server.serve(f"sqlite:///{db}", port=0)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    # poll_interval=0.01: shutdown() blocks until the serve loop notices, so
+    # the 0.5s default added ~0.5s of teardown to every server test here.
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     try:
         with Session(httpd.engine) as session:
@@ -196,7 +208,9 @@ def test_warm_restart_rejects_previous_generation(tmp_path, monkeypatch):
     old = first.runtime_generation
     first.server_close()
     second = server.serve(f"sqlite:///{db}", port=0)
-    thread = threading.Thread(target=second.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=second.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     try:
         assert second.runtime_generation != old
@@ -332,7 +346,11 @@ def pinned_server_fixture(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{tmp_path / 'fixture.db'}")
     SQLModel.metadata.create_all(engine)
     httpd = server.serve(f"sqlite:///{tmp_path / 'fixture.db'}", port=0)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    # poll_interval=0.01: shutdown() blocks until the serve loop notices, so
+    # the 0.5s default added ~0.5s of teardown to every server test here.
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     with Session(httpd.engine) as session:
         digest = index_digest(session.connection())

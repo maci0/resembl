@@ -35,7 +35,7 @@ class TestSha1Hash32(unittest.TestCase):
 
         rng = random.Random(11)
         for _ in range(50):
-            data = bytes(rng.getrandbits(8) for _ in range(rng.randint(0, 64)))
+            data = rng.randbytes(rng.randint(0, 64))
             self.assertEqual(sha1_hash32(data), ds_sha1_hash32(data))
 
     def test_known_vector(self):
@@ -68,10 +68,7 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
             ours = MinHash(num_perm=num_perm)
             theirs = DSMinHash(num_perm=num_perm, scheme=LEGACY_SCHEME)
             for _ in range(rng.randint(0, 6)):
-                batch = [
-                    bytes(rng.getrandbits(8) for _ in range(rng.randint(0, 30)))
-                    for _ in range(rng.randint(1, 40))
-                ]
+                batch = [rng.randbytes(rng.randint(0, 30)) for _ in range(rng.randint(1, 40))]
                 if rng.random() < 0.5:
                     for item in batch:
                         ours.update(item)
@@ -123,10 +120,7 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
         rng = random.Random(20261211)
         odd_widths = (1, 2, 3, 7, 31, 63, 127, 129, 255)
         for num_perm in odd_widths:
-            items = [
-                bytes(rng.getrandbits(8) for _ in range(rng.randint(0, 40)))
-                for _ in range(rng.randint(1, 9))
-            ]
+            items = [rng.randbytes(rng.randint(0, 40)) for _ in range(rng.randint(1, 9))]
             # Edge elements: empty (hash of ""), maximal bytes, duplicates
             # (min is idempotent, but a lane must not drop or double-count).
             items.extend([b"", b"\xff" * 64, items[0], items[0]])
