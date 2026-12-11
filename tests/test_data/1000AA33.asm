@@ -13,4 +13,4 @@
         nop                                             ; 1000AA4C _ 90
         nop                                             ; 1000AA4D _ 90
         nop                                             ; 1000AA4E _ 90
-        nop                                             ; 1000AA4F _ 90
+        int3                                            ; 1000AA4F _ CC

@@ -4,5 +4,7 @@
         push    1                                       ; 1001A683 _ 6A, 01
         push    dword [esp+0CH]                         ; 1001A685 _ FF. 74 24, 0C
         call    ?_3088                                  ; 1001A689 _ E8, 00000013
-        add     esp, 12                                 ; 1001A68E _ 83. C4, 0C
+        pop     eax                                     ; 1001A68E _ 58
+        pop     eax                                     ; 1001A68F _ 58
+        pop     eax                                     ; 1001A690 _ 58
         ret                                             ; 1001A691 _ C3
