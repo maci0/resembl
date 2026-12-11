@@ -362,6 +362,8 @@ def generate_control_flow_block(
         with _module_rng_lock:
             return generate_control_flow_block(label_id, function_names, rng=_default_rng())
     lines = ["; --- Control Flow Block ---"]
+    append = lines.append
+    extend = lines.extend
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     rand = rng.random
     operand = _operand32
@@ -371,21 +373,25 @@ def generate_control_flow_block(
     # branch below read it twice (truthiness, then the draw bound).
     # Same value, same ``_randbelow`` draw, byte-identical output.
     num_function_names = len(function_names)
-    op = TEST_OPS[randbelow(_LEN_TEST_OPS)]
-    lines.append(f"    {op} {operand(rand, randbelow)}, {operand(rand, randbelow)}")
-    jump_op = CONDITIONAL_JUMPS[randbelow(_LEN_CONDITIONAL_JUMPS)]
-    lines.append(f"    {jump_op} .label_{label_id}")
+    # ``TEST_OPS``/``CONDITIONAL_JUMPS`` are never mutated in this
+    # module, so binding them once is verbatim, as in the blocks above.
+    test_ops = TEST_OPS
+    jump_ops = CONDITIONAL_JUMPS
+    op = test_ops[randbelow(_LEN_TEST_OPS)]
+    append(f"    {op} {operand(rand, randbelow)}, {operand(rand, randbelow)}")
+    jump_op = jump_ops[randbelow(_LEN_CONDITIONAL_JUMPS)]
+    append(f"    {jump_op} .label_{label_id}")
 
-    lines.extend(generate_arithmetic_block(1 + randbelow(2), rng))
+    extend(generate_arithmetic_block(1 + randbelow(2), rng))
 
-    if rng.random() < 0.5 and num_function_names:
-        lines.append(f"    call {function_names[randbelow(num_function_names)]}")
+    if rand() < 0.5 and num_function_names:
+        append(f"    call {function_names[randbelow(num_function_names)]}")
     else:
-        lines.append(f"    jmp .end_{label_id}")
+        append(f"    jmp .end_{label_id}")
 
-    lines.append(f".label_{label_id}:")
-    lines.extend(generate_data_block(1, rng))
-    lines.append(f".end_{label_id}:")
+    append(f".label_{label_id}:")
+    extend(generate_data_block(1, rng))
+    append(f".end_{label_id}:")
     return lines
 
 
