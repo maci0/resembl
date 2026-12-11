@@ -1493,15 +1493,41 @@ def fingerprints_need_reindex(session: Session, ngram_size: int, num_permutation
         # Every fingerprint writer stamps its count, so this is exact — no
         # reliance on which single blob the legacy probe below samples.
         return True
-    # Probe one blob: a non-default stored count, or a corrupt blob, means
-    # the database must be reindexed before queries can mix formats safely.
-    blob = session.exec(select(Snippet.minhash).limit(1)).first()
-    if blob is None:
+    # Probe one blob's header: a non-default stored count, or a corrupt blob,
+    # means the database must be reindexed before queries can mix formats
+    # safely.  Only the 8-byte header (magic + count) and the blob length are
+    # read — the full ~520-byte fingerprint used to cross the wire on every
+    # legacy-database find just to parse those 8 bytes.  ``minhash_num_perm``
+    # accepts exactly the blobs whose magic matches, whose count is in range,
+    # and whose length is ``8 + 4 * count``; the header+length check below is
+    # that same verdict computed from the two narrow reads, padding any
+    # short read with ``b""`` so a truncated blob fails the length compare
+    # instead of raising.
+    if session.get_bind().dialect.name == "duckdb":
+        # DuckDB has no blob ``substr``; the 1-based slice reads the same
+        # 8 bytes (verified: ``minhash[1:8]`` returns the header).
+        header_row = OrmSession.execute(
+            session, text("SELECT minhash[1:8], octet_length(minhash) FROM snippet LIMIT 1")
+        ).first()
+    else:
+        # ``substr`` on a blob/BYTEA reads bytes on SQLite, PostgreSQL and
+        # MySQL alike; ``octet_length`` is the byte length on all three (the
+        # same function the ``ck_snippet_minhash`` constraint uses).
+        header_row = session.exec(
+            select(func.substr(Snippet.minhash, 1, 8), func.octet_length(Snippet.minhash)).limit(1)
+        ).first()
+    if header_row is None:
         return False
-    try:
-        return minhash_num_perm(blob) != num_permutations
-    except ValueError:
-        return True  # corrupt blob — a reindex heals it
+    header, blob_len = header_row
+    header = bytes(header or b"")
+    if not header.startswith(MINHASH_MAGIC) or len(header) < 8:
+        return True
+    if not isinstance(blob_len, int) or isinstance(blob_len, bool):
+        return True
+    count = int.from_bytes(header[4:8], "big")
+    if count < 2 or count > MAX_NUM_PERM or blob_len != 8 + 4 * count:
+        return True
+    return count != num_permutations
 
 
 def _hybrid_upper_bound(jaccard: float, jaccard_weight: float) -> float:

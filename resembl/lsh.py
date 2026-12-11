@@ -34,6 +34,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
+from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, col, select, text
@@ -352,6 +353,43 @@ def _ensure_tables_once(session: Session) -> None:
 _BUILD_LOCKS: weakref.WeakValueDictionary[object, threading.RLock] = weakref.WeakValueDictionary()
 _BUILD_LOCKS_GUARD = threading.Lock()
 
+#: Per-bind SQLite lock keys, resolved once per engine.  ``index_build_lock``
+#: runs on every snippet add/delete, so its ``PRAGMA database_list`` probe
+#: (a round trip plus a ``realpath``) used to tax each one only to rediscover
+#: the same key.  The URL-derived key is fixed for an engine's lifetime —
+#: an engine never changes which file it opens — so caching it per bind is
+#: exact, not a heuristic: two engines over the same file still resolve to
+#: the same realpath key and share one fence.  Weak keys keep disposed
+#: engines collectable, like ``_TABLES_ENSURED``.
+_BUILD_LOCK_KEYS: weakref.WeakKeyDictionary[object, object] = weakref.WeakKeyDictionary()
+_BUILD_LOCK_KEYS_GUARD = threading.Lock()
+
+
+def _sqlite_build_lock_key(bind: Engine | Connection) -> object:
+    """Return the rebuild-lock key for one SQLite bind.
+
+    File databases key by the main database's real path (so two engines —
+    or two spellings of one path — share a fence); filename-less databases
+    (``:memory:``, shared-cache memory names, a bare ``sqlite://``) share
+    the one ``("sqlite", None)`` fence.  Derived from the engine URL
+    instead of a ``PRAGMA database_list`` round trip: the URL's database is
+    the file the engine opens, and ``realpath`` collapses the relative /
+    absolute / symlinked spellings the same way the pragma readout did.
+    """
+    engine: Engine = bind if isinstance(bind, Engine) else bind.engine
+    url = engine.url
+    database = url.database
+    if not database or database == ":memory:":
+        return ("sqlite", None)
+    # ``file:<name>`` URIs with ``mode=memory`` name a shared in-memory
+    # database, not a file: the pragma keyed those by their (empty)
+    # filename, i.e. the shared fence.  A ``mode=ro``/``rwc`` URI names a
+    # real file and keys by path below.
+    query = url.query or {}
+    if database.startswith("file:") and query.get("mode") == "memory":
+        return ("sqlite", None)
+    return os.path.realpath(database.removeprefix("file:"))
+
 
 @contextmanager
 def index_build_lock(session: Session) -> Generator[None]:
@@ -375,14 +413,14 @@ def index_build_lock(session: Session) -> Generator[None]:
     bind = session.get_bind()
     key: object = bind
     if bind.dialect.name == "sqlite":
-        # shortcut: one filename-less SQLite rebuild per process, split when stable IDs exist.
-        key = ("sqlite", None)
-        for _sequence, name, filename in (
-            session.connection().exec_driver_sql("PRAGMA database_list").all()
-        ):
-            if name == "main" and filename:
-                key = os.path.realpath(filename)
-                break
+        # The key is fixed for an engine's lifetime, so resolve it once
+        # (from the URL — no round trip) and reuse it: this lock wraps
+        # every snippet add/delete, and re-probing per entry taxed each.
+        with _BUILD_LOCK_KEYS_GUARD:
+            key = _BUILD_LOCK_KEYS.get(bind)
+            if key is None:
+                key = _sqlite_build_lock_key(bind)
+                _BUILD_LOCK_KEYS[bind] = key
     with _BUILD_LOCKS_GUARD:
         lock = _BUILD_LOCKS.get(key)
         if lock is None:
