@@ -156,7 +156,7 @@ _TEMPLATE_CONTROL_PERMS: tuple[int, ...] = (2, 97, 128, 4096)
 #: so a reassociation that flips a winner on any of them fails here
 #: even on a run whose draw reaches no edge.  The tuples are constants,
 #: so running them per accepted input re-ran the identical scalar
-#: ``fsum`` search (~0.57 s measured for the six) and starved the
+#: ``fsum`` search (~0.57 s measured for the six normal-weight cases) and starved the
 #: fuzzed draws; the per-input fuzzed banding lane below still runs.
 _OPTIMAL_CONTROL_CASES: tuple[tuple[float, int, float, float], ...] = (
     (0.5, 128, 0.5, 0.5),
@@ -165,6 +165,13 @@ _OPTIMAL_CONTROL_CASES: tuple[tuple[float, int, float, float], ...] = (
     (0.5, 2, 0.5, 0.5),
     (0.8, 97, 0.25, 0.75),
     (0.4, 97, 1.0, 0.0),
+    # Subnormal weights: ``fsum * weight`` at this scale underflows
+    # every candidate error to 0.0 in an unnormalized oracle, so the
+    # oracle's best stays (1, 1) and any production pick passes within
+    # the noise floor.  Production normalizes by the larger weight
+    # (see ``optimal_param``); the oracle must mirror that scaling or
+    # this lane is vacuous exactly where production needed the fix.
+    (0.5, 128, 5e-324, 5e-324),
 )
 
 
@@ -210,6 +217,19 @@ def _check_optimal_param_lanes(
     fp_half = thr / 2.0
     fn_half = (1.0 - thr) / 2.0
     one_minus_thr = 1.0 - thr
+    # Mirror production's weight normalization (``resembl.minhash``):
+    # dividing both weights by the larger one is scale-invariant for
+    # the argmin and keeps the scaled errors in normal float range.
+    # Without it, a subnormal weight (``5e-324``) underflows every
+    # candidate error to 0.0 here, the oracle best stays ``(1, 1)``,
+    # and the noise check below passes for any production pick.
+    weight_scale = max(float(fp_weight), float(fn_weight))
+    if weight_scale > 0.0:
+        oracle_fp_weight = float(fp_weight) / weight_scale
+        oracle_fn_weight = float(fn_weight) / weight_scale
+    else:
+        oracle_fp_weight = 0.0
+        oracle_fn_weight = 0.0
     shifted_nodes = [float(x) + 1.0 for x in nodes]
     float_weights = [float(w) for w in weights]
     for b in range(1, num_perm + 1):
@@ -222,7 +242,7 @@ def _check_optimal_param_lanes(
                 w * fn_half * (1.0 - (1.0 - (1.0 - (thr + one_minus_thr * x / 2.0) ** r) ** b))
                 for x, w in zip(shifted_nodes, float_weights, strict=True)
             ]
-            error = math.fsum(fp_terms) * fp_weight + math.fsum(fn_terms) * fn_weight
+            error = math.fsum(fp_terms) * oracle_fp_weight + math.fsum(fn_terms) * oracle_fn_weight
             if (b, r) == result:
                 result_error = error
             if best_error is None or error < best_error:
