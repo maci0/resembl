@@ -108,8 +108,13 @@ func TestMainDrainsBeforeExit(t *testing.T) {
 	client := &http.Client{Timeout: 20 * time.Second}
 	ready := false
 	var lastStatus int
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
+	// Elapsed-time bound, not a wall-clock deadline: time.Since reads
+	// the monotonic clock, so a backward NTP step cannot extend this
+	// probe without bound (a stuck child waited on forever) and a
+	// forward step cannot truncate it before a slow-starting child
+	// is ready (a false "did not start" failure).
+	started := time.Now()
+	for time.Since(started) < 20*time.Second {
 		response, err := client.Get("http://" + address + "/healthz")
 		if err == nil {
 			// Only the served 204 proves this child is the one

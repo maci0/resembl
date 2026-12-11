@@ -32,6 +32,8 @@ from tests import require_value
 TEST_DATA_DIR = os.path.join(os.path.dirname(__file__), "test_data")
 
 _REGISTER_RE = re.compile(r"\$?[a-z][a-z0-9]*")
+# Ranges in the doc use an en dash between endpoints (U+2013).
+_REGISTER_RANGE_RE = re.compile(r"`([a-z]+)(\d+)`?\s*[\u2013-]\s*`?([a-z]+)(\d+)")
 _BACKTICK_RE = re.compile(r"`([^`]+)`")
 _SUPPORTS_RE = re.compile(r"Supports .*?\.(?:\s|$)", re.DOTALL)
 
@@ -1262,7 +1264,27 @@ class TestDocumentedRegistersNormalize(unittest.TestCase):
             for name in span.split("/")
             if register_re.fullmatch(name)
         }
+        # The doc names most registers only as range endpoints
+        # (``r0`` to ``r15``), so the literal spans above tested 29 of
+        # the 209 promised names: a normalization table that dropped
+        # an interior register (``r7``, ``x17``, ``ft5`` ...) passed
+        # here.  Expand every en-dash range between backticked
+        # endpoints to each register it names; a range whose prefix
+        # changes or whose start exceeds its end fails instead of
+        # silently testing fewer names than the doc promises.
+        for lo_prefix, lo_text, hi_prefix, hi_text in _REGISTER_RANGE_RE.findall(supported):
+            self.assertEqual(
+                lo_prefix, hi_prefix, f"range {lo_prefix}{lo_text}..{hi_prefix}{hi_text}"
+            )
+            lo, hi = int(lo_text), int(hi_text)
+            self.assertLessEqual(lo, hi, f"range {lo_prefix}{lo_text}..{hi_prefix}{hi_text}")
+            names.update(f"{lo_prefix}{value}" for value in range(lo, hi + 1))
         self.assertIn("sp", names)
+        # Endpoint-only extraction once found 29 names; the ranges the
+        # doc actually promises cover far more.  Pin a floor so a
+        # future doc rewording that shrinks the extracted set cannot
+        # pass having tested only a handful of registers.
+        self.assertGreater(len(names), 100)
         for name in sorted(names):
             with self.subTest(register=name):
                 self.assertEqual(code_tokenize(f"mov {name}, r0"), ["MOV", "REG", "REG"])
