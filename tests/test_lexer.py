@@ -19,6 +19,7 @@ import os
 import sys
 import threading
 import unittest
+from itertools import zip_longest
 
 from pygments.lexers.asm import NasmLexer
 from pygments.token import Comment, Token, Whitespace
@@ -42,14 +43,20 @@ class TestReorderedLexerEquivalence(unittest.TestCase):
         fast = get_lexer()
         files = _sample_files()
         self.assertGreater(len(files), 0, "test corpus is missing")
+        # Stream both token sequences pairwise instead of materializing two
+        # lists per file: the corpus peaks at ~13 MB of token tuples held
+        # at once that way, versus a bounded two-token window here, and the
+        # comparison still covers every token (the work is the lexing).
+        # ``zip_longest`` with a sentinel also pins equal lengths, which a
+        # bare ``zip`` would silently truncate.
+        missing = object()
         for name in files:
             with open(os.path.join(_TEST_DATA, name), encoding="utf-8", errors="replace") as f:
                 code = f.read()
-            self.assertEqual(
-                list(fast.get_tokens(code)),
-                list(stock.get_tokens(code)),
-                f"token mismatch in {name}",
-            )
+            for fast_token, stock_token in zip_longest(
+                fast.get_tokens(code), stock.get_tokens(code), fillvalue=missing
+            ):
+                self.assertEqual(fast_token, stock_token, f"token mismatch in {name}")
 
     def test_whitespace_rules_are_tried_first(self):
         """The reorder must have applied, or the speedup silently disappears."""
