@@ -1328,6 +1328,100 @@ class TestFindCandidateJaccardsChunkAlignment(unittest.TestCase):
             engine.dispose()
 
 
+class TestFindRankingAcrossChunkBands(unittest.TestCase):
+    """Find ranking/pruning equal the one-pass order across chunk bands.
+
+    ``snippet_find_matches`` walks candidates in ``_FIND_CANDIDATE_CHUNK``
+    fetches, re-sorts lanes by descending Jaccard, then scores in
+    64-wide batches behind a top-n heap whose bound prunes later
+    batches.  The chunk-alignment pins above stop at the
+    ``(keys, jaccards)`` lanes and the tie pin in ``test_scaling``
+    ranks only six rows in one chunk/batch, so a heap that evicted
+    the earliest tied candidate, a bound that pruned a genuine
+    top-n row in a later batch, or a chunk seam that dropped a
+    band\'s lanes would pass while shipped finds (20,000-wide
+    chunks) drift.  Here 70 identically scoring rows (byte-identical
+    fingerprints, one exact hybrid score, so every eviction is a
+    tie) span several fetches at chunk size 3 (23 fetches plus a
+    1-row tail) and several 64-wide scoring batches at the shipped
+    chunk size; every truncated ``top_n`` must be the stable prefix
+    of the full ranking, bit-identical across chunk sizes, and the
+    candidate count must name every row once.  Ruled out: the
+    all-tied fixture cannot distinguish score order, so the exact
+    single-score pin and the stable-prefix checks are what bite --
+    a fault that kept the wrong tied rows fails the prefix, a fault
+    that dropped a band fails the count/length.
+    """
+
+    def test_tied_ranking_is_stable_prefix_across_chunks_and_batches(self):
+        """Tied top-n is chunk-invariant stable prefix; no row lost/duplicated."""
+        from sqlmodel import Session, SQLModel, create_engine
+
+        from resembl import core as core_module
+        from resembl.core import snippet_add_batch, snippet_find_matches, snippet_prepare
+
+        labels = [f"aaa{i:02d}" for i in range(70)]
+        self.assertEqual(len(labels), 70, f"judged {len(labels)} tied rows, want 70")
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        session = Session(engine)
+        try:
+            items = [snippet_prepare(lbl, f"{lbl}:\n    ret", 3) for lbl in labels]
+            snippet_add_batch(session, [i for i in items if i])
+            session.commit()
+            query = "ggg:\n    ret"
+            # pylint: disable-next=protected-access  # chunk size is the knob under test
+            original = core_module._FIND_CANDIDATE_CHUNK
+            judged_chunks = 0
+            full_orders: list[list[str]] = []
+            try:
+                for chunk_size in (3, original):
+                    judged_chunks += 1
+                    with self.subTest(chunk_size=chunk_size):
+                        # pylint: disable-next=protected-access
+                        core_module._FIND_CANDIDATE_CHUNK = chunk_size
+                        count, full = snippet_find_matches(session, query, top_n=len(labels))
+                        self.assertEqual(count, len(labels), "candidate count lost rows")
+                        self.assertEqual(len(full), len(labels))
+                        checksums = [snippet.checksum for snippet, _score in full]
+                        self.assertEqual(
+                            len(set(checksums)),
+                            len(labels),
+                            "a tied row was duplicated or dropped across bands",
+                        )
+                        scores = [struct.pack(">d", score) for _snippet, score in full]
+                        self.assertEqual(
+                            len(set(scores)),
+                            1,
+                            "fixture scores diverged; tie eviction would be vacuous",
+                        )
+                        full_orders.append(checksums)
+                        for top_n in (1, 2, 3, 64, 65):
+                            _, matches = snippet_find_matches(session, query, top_n=top_n)
+                            self.assertEqual(
+                                [snippet.checksum for snippet, _score in matches],
+                                checksums[:top_n],
+                                f"top_n={top_n} at chunk={chunk_size} is not the stable "
+                                "prefix of the full ranking",
+                            )
+                            self.assertEqual(
+                                [struct.pack(">d", score) for _snippet, score in matches],
+                                scores[:top_n],
+                            )
+                self.assertEqual(judged_chunks, 2, f"judged {judged_chunks} chunks, want 2")
+            finally:
+                # pylint: disable-next=protected-access
+                core_module._FIND_CANDIDATE_CHUNK = original
+            self.assertEqual(
+                full_orders[0],
+                full_orders[1],
+                "full tied ranking diverged between chunk sizes 3 and shipped",
+            )
+        finally:
+            session.close()
+            engine.dispose()
+
+
 class TestDbUrlMask(unittest.TestCase):
     """db_url_mask hides credentials before URLs reach output/messages."""
 
