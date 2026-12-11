@@ -185,6 +185,37 @@ def _lex_kth_generated_index(rank: int, num_files: int) -> int:
 # is single-threaded by construction in every caller here.
 _health_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
+#: Whether the undecided-probe note below has printed yet. The poll
+#: loop re-probes on a doubling interval (up to 120 polls), so naming
+#: the health-decides fallback on every poll would bury the figures
+#: under one warning per retry; naming it once keeps the saved log
+#: honest -- a reader sees the fallback decided nothing here --
+#: without the spam. Import-time construction (single-threaded, as
+#: for ``_health_opener`` above) avoids a check-then-set race between
+#: concurrent first callers racing to print it.
+_advertisement_probe_noted = False  # pylint: disable=invalid-name
+
+
+def _note_advertisement_probe_undecided(lock_path: str) -> None:
+    """Name, once, that the advertisement-lock probe decided nothing.
+
+    Only the no-locking-API fallbacks in :func:`_advertisement_held`
+    call this (an fcntl platform always answers): there health alone
+    decides whether the answering server is this run's child, so a
+    figure timed on that fallback must not read as timed behind the
+    lock proof. Printed to stderr once per process, not per poll.
+    """
+    global _advertisement_probe_noted
+    if _advertisement_probe_noted:
+        return
+    _advertisement_probe_noted = True
+    print(
+        f"resembl bench: advertisement lock probe undecided for {lock_path!r} "
+        "(no locking API on this platform); health alone decides, "
+        "thin-client figure decides nothing on that proof",
+        file=sys.stderr,
+    )
+
 
 def _serve_health_ok(
     port: int, *, child_pid=None, port_file=None, pre_spawn_port_file=None
@@ -310,12 +341,26 @@ def _advertisement_held(lock_path: str) -> bool:
         # ``O_CREAT`` before flocking). Without fcntl there is no
         # such proof on this platform, so health decides as before.
         try:
-            import fcntl  # pylint: disable=unused-import,import-outside-toplevel
+            import fcntl  # pylint: disable=import-outside-toplevel
         except ImportError:
+            _note_advertisement_probe_undecided(lock_path)
             return True
         return False
     except OSError:
-        return True
+        # Unopenable for another reason (EACCES, EISDIR on a planted
+        # directory at the sidecar path): on an fcntl platform the
+        # probe can decide, so fail closed -- ``False`` keeps the
+        # poll loop waiting and refuses the run rather than letting
+        # a foreign survivor's health answer pass as this child's,
+        # which the old unconditional ``True`` allowed silently.
+        # Without fcntl there is no proof either way, so health
+        # decides -- named, never silent.
+        try:
+            import fcntl  # pylint: disable=import-outside-toplevel
+        except ImportError:
+            _note_advertisement_probe_undecided(lock_path)
+            return True
+        return False
     try:
         try:
             import fcntl
@@ -337,10 +382,16 @@ def _advertisement_held(lock_path: str) -> bool:
             try:
                 msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             except OSError:
-                return True  # msvcrt refusals conflate held/unprobeable
+                # msvcrt refusals conflate held/unprobeable: health
+                # decides, named so a saved log does not read the
+                # fallback as a proof this child's serve answered.
+                _note_advertisement_probe_undecided(lock_path)
+                return True
             return False
         except ImportError:
-            return True  # no locking API: serve runs unlocked, health decides
+            # No locking API: serve runs unlocked, health decides.
+            _note_advertisement_probe_undecided(lock_path)
+            return True
     finally:
         os.close(fd)
 
@@ -707,6 +758,13 @@ def main() -> None:
     # payload document entirely (see cli._echo_format).
     t_cold, cold_payload = run_timed_json_command(["-o", "json", "find", "--file", query_file], env)
     require_find_work(cold_payload, "cold find", expected_name=query_stem)
+    # The printed digest must span every figure it names: rechecked
+    # after import above, a corpus swapped during the find phases
+    # would otherwise time different bytes under the printed name
+    # (the stored-count and self-match checks pass over the already
+    # imported rows and a token-preserving mutation). Untimed,
+    # before the figure prints, as for import.
+    require_corpus_unchanged(args.data_dir, num_files, corpus_sha)
     # Single samples, named as such: one wall-time sample has no spread
     # and cannot separate a change from load noise on a shared machine
     # (the gated microbenchmarks refuse fewer than their minimum
@@ -719,6 +777,7 @@ def main() -> None:
     print("\n--- Find (warm cache) ---")
     t_warm, warm_payload = run_timed_json_command(["-o", "json", "find", "--file", query_file], env)
     require_find_work(warm_payload, "warm find", expected_name=query_stem)
+    require_corpus_unchanged(args.data_dir, num_files, corpus_sha)
     print(f"Warm find took: {t_warm:.3f}s (single sample; decides nothing alone)")
 
     # Warm find through a `serve` process, measured with the stdlib-only thin
@@ -956,6 +1015,11 @@ def main() -> None:
         # sub-0.05 ms mean printed ``0.0`` at ``%.1f`` -- both refuse
         # or measure in the helper now.
         avg_ms = _thin_client_avg_ms(run_elapsed)
+        # Digest spans the thin-client figure too (see the cold
+        # recheck): the query text was read from the corpus before
+        # the timed loop, so a swap since then times different bytes
+        # under the printed name.
+        require_corpus_unchanged(args.data_dir, num_files, corpus_sha)
         per_run_ms = ",".join(f"{elapsed * 1000:.1f}" for elapsed in run_elapsed)
         print(
             f"Thin-client warm find via serve: {avg_ms:.1f} ms amortized "
@@ -1004,6 +1068,7 @@ def main() -> None:
         "post-reindex find",
         expected_name=query_stem,
     )
+    require_corpus_unchanged(args.data_dir, num_files, corpus_sha)
     print(f"Reindex took: {t_reindex:.3f}s (single sample; decides nothing alone)")
 
     if not args.keep:

@@ -559,5 +559,71 @@ class TestLockProbeTimeoutNaming(unittest.TestCase):
             probe.require_all_reached(timeout=0.01)
 
 
+class TestAdvertisementProbeFailClosed(unittest.TestCase):
+    """An unopenable sidecar must not read as held on an fcntl platform.
+
+    Planted fault: a directory at the ``<port>.lock`` path makes
+    ``os.open(..., O_RDWR)`` fail with ``IsADirectoryError``. The probe
+    used to return ``True`` (held, health decides) for every non-ENOENT
+    open failure, so a foreign survivor's health answer passed as this
+    child's behind it. On fcntl the probe decides, so it fails closed
+    (``False``: keep polling, refuse the run); without fcntl there is
+    no proof, health decides, and the fallback is named once.
+    """
+
+    def test_unopenable_sidecar_is_not_held_on_fcntl(self):
+        import benchmarks.benchmark_scale as scale_mod
+
+        try:
+            import fcntl  # noqa: F401  # pylint: disable=unused-import
+        except ImportError:
+            self.skipTest("no fcntl on this platform; probe cannot decide")
+        with tempfile.TemporaryDirectory() as work:
+            # A directory where the sidecar file belongs.
+            self.assertFalse(
+                scale_mod._advertisement_held(work),
+                "unopenable sidecar must read as not held where fcntl proves it",
+            )
+
+    def test_unopenable_sidecar_fallback_is_named_without_fcntl(self):
+        """Without fcntl the fallback prints that it decides nothing, once.
+
+        Simulated by blocking the ``fcntl`` import: the missing-sidecar
+        probe then falls back to health-decides, and the stderr note
+        must name that undecided state exactly once however often the
+        poll loop re-probes.
+        """
+        import io as _io
+
+        import benchmarks.benchmark_scale as scale_mod
+
+        saved = scale_mod._advertisement_probe_noted
+        scale_mod._advertisement_probe_noted = False
+        real_import = (
+            __builtins__["__import__"]
+            if isinstance(__builtins__, dict)
+            else __builtins__.__import__
+        )
+
+        def fake_import(name, *a, **kw):
+            if name == "fcntl":
+                raise ImportError("blocked for test")
+            return real_import(name, *a, **kw)
+
+        try:
+            with (
+                unittest.mock.patch("builtins.__import__", fake_import),
+                unittest.mock.patch("sys.stderr", new=_io.StringIO()) as err,
+            ):
+                with tempfile.TemporaryDirectory() as work:
+                    missing = os.path.join(work, "absent.lock")
+                    self.assertTrue(scale_mod._advertisement_held(missing))
+                    self.assertTrue(scale_mod._advertisement_held(missing))
+                noted = err.getvalue()
+            self.assertEqual(noted.count("decides nothing on that proof"), 1, noted)
+        finally:
+            scale_mod._advertisement_probe_noted = saved
+
+
 if __name__ == "__main__":
     unittest.main()

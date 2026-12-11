@@ -731,6 +731,11 @@ def main():
             "find",
             expected_name=os.path.splitext(os.path.basename(query_file_path))[0],
         )
+        # Digest spans the find figure too, as for import above: a
+        # corpus swapped after the import recheck (token-preserving,
+        # so the self-match still passes over imported rows) would
+        # otherwise print a cold figure under the original digest.
+        require_corpus_unchanged(data_dir, NUM_FILES, corpus_sha)
         print(
             f"Cold find took: {find_time:.4f} seconds "
             "(single cold sample; no spread, decides nothing alone)"
