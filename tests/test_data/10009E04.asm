@@ -1,19 +1,19 @@
 ; ---- 10009E04 ----
-?_1038: ; Local function
-    call ?_2765 ; 10009E04 _ E8, 0000E2C7
-    call ?_1158 ; 10009E09 _ E8, 00001232
-    mov ecx, dword [?_5775] ; 10009E0E _ 8B. 0D, 11764088(d)
-    push ecx ; 10009E14 _ 51
-    call ?_1040 ; 10009E15 _ E8, 00000046
-    add esp, 4 ; 10009E1A _ 83. C4, 04
-    cmp eax, -1 ; 10009E1D _ 83. F8, FF
-    mov dword [?_5759], eax ; 10009E20 _ A3, 101DEAEC(d)
-    jnz ?_1039 ; 10009E25 _ 75, 20
-    push 1 ; 10009E27 _ 6A, 01
-    push ?_5219 ; 10009E29 _ 68, 10029948(d)
-    push 987 ; 10009E2E _ 68, 000003DB
-    push ?_5209 ; 10009E33 _ 68, 100298B0(d)
-    call ?_0267 ; 10009E38 _ E8, FFFF9803
-    add esp, 16 ; 10009E3D _ 83. C4, 10
-    add esp, 1284 ; 10009E40 _ 81. C4, 00000504
-    ret ; 10009E46 _ C3
+?_1038:
+    call ?_2765
+    call ?_1158
+    mov ecx, dword [?_5775]
+    push ecx
+    call ?_1040
+    add esp, 4
+    cmp eax, -1
+    mov dword [?_5759], eax
+    jnz ?_1039
+    push 1
+    push ?_5219
+    push 987
+    push ?_5209
+    call ?_0267
+    add esp, 16
+    add esp, 1284
+    ret

@@ -1,38 +1,37 @@
 ; ---- 100035E3 ----
-?_0264: ; Local function
-    mov eax, dword [?_5512] ; 100035E3 _ A1, 10034618(d)
-    test eax, eax ; 100035E8 _ 85. C0
-    jz ?_0266 ; 100035EA _ 74, 49
-    mov esi, dword [esp+8H] ; 100035EC _ 8B. 74 24, 08
-    test al, 0DH ; 100035F0 _ A8, 0D
-    jz ?_0265 ; 100035F2 _ 74, 2A
-    push esi ; 100035F4 _ 56
-    push ?_5111 ; 100035F5 _ 68, 10027438(d)
-    push ?_5787 ; 100035FA _ 68, 117640E0(d)
-    call ?_3039 ; 100035FF _ E8, 00016C95
-    mov eax, dword [?_5512] ; 10003604 _ A1, 10034618(d)
-    push 1 ; 10003609 _ 6A, 01
-    push eax ; 1000360B _ 50
-    push ?_5787 ; 1000360C _ 68, 117640E0(d)
-    call ?_0154 ; 10003611 _ E8, FFFFF02A
-    mov eax, dword [?_5512] ; 10003616 _ A1, 10034618(d)
-    add esp, 24 ; 1000361B _ 83. C4, 18
-?_0265: test al, 02H ; 1000361E _ A8, 02
-    jz ?_0266 ; 10003620 _ 74, 13
-    push 4144 ; 10003622 _ 68, 00001030
-    push ?_5110 ; 10003627 _ 68, 1002742C(d)
-    push esi ; 1000362C _ 56
-    push 0 ; 1000362D _ 6A, 00
-    call near [imp_MessageBoxA] ; 1000362F _ FF. 15, 10024148(d)
-?_0266: pop esi ; 10003635 _ 5E
-    ret ; 10003636 _ C3
-
-    nop ; 10003637 _ 90
-    nop ; 10003638 _ 90
-    nop ; 10003639 _ 90
-    nop ; 1000363A _ 90
-    nop ; 1000363B _ 90
-    nop ; 1000363C _ 90
-    nop ; 1000363D _ 90
-    nop ; 1000363E _ 90
-    nop ; 1000363F _ 90
+?_0264:
+    mov eax, dword [?_5512]
+    test eax, eax
+    jz ?_0266
+    mov esi, dword [esp+8H]
+    test al, 0DH
+    jz ?_0265
+    push esi
+    push ?_5111
+    push ?_5787
+    call ?_3039
+    mov eax, dword [?_5512]
+    push 1
+    push eax
+    push ?_5787
+    call ?_0154
+    mov eax, dword [?_5512]
+    add esp, 24
+?_0265: test al, 02H
+    jz ?_0266
+    push 4144
+    push ?_5110
+    push esi
+    push 0
+    call near [imp_MessageBoxA]
+?_0266: pop esi
+    ret
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop

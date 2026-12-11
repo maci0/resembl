@@ -1,35 +1,34 @@
 ; ---- 10014747 ----
-?_2243: ; Local function
-    test ecx, ecx ; 10014747 _ 85. C9
-    mov dword [esi+264210H], ecx ; 10014749 _ 89. 8E, 00264210
-    jz ?_2244 ; 1001474F _ 74, 05
-    or ah, 08H ; 10014751 _ 80. CC, 08
-    jmp ?_2245 ; 10014754 _ EB, 03
-
-?_2244: and ah, 0FFFFFFF7H ; 10014756 _ 80. E4, F7
-?_2245: mov dword [esi], eax ; 10014759 _ 89. 06
-    mov esi, ?_5761 ; 1001475B _ BE, 101DEB00(d)
-?_2246: mov eax, dword [esi] ; 10014760 _ 8B. 06
-    test al, 01H ; 10014762 _ A8, 01
-    jz ?_2247 ; 10014764 _ 74, 14
-    test ah, 02H ; 10014766 _ F6. C4, 02
-    jz ?_2247 ; 10014769 _ 74, 0F
-    push edi ; 1001476B _ 57
-    push esi ; 1001476C _ 56
-    call ?_1110 ; 1001476D _ E8, FFFF622E
-    add esp, 8 ; 10014772 _ 83. C4, 08
-    cmp eax, -1 ; 10014775 _ 83. F8, FF
-    jz ?_2248 ; 10014778 _ 74, 2C
-?_2247: add esi, 2507364 ; 1001477A _ 81. C6, 00264264
-    cmp esi, ?_5770 ; 10014780 _ 81. FE, 114FFE20(d)
-    jl ?_2246 ; 10014786 _ 7C, D8
-    push 1 ; 10014788 _ 6A, 01
-    push ?_5360 ; 1001478A _ 68, 1002D758(d)
-    push 652 ; 1001478F _ 68, 0000028C
-    push ?_5358 ; 10014794 _ 68, 1002D70C(d)
-    call ?_0267 ; 10014799 _ E8, FFFEEEA2
-    add esp, 16 ; 1001479E _ 83. C4, 10
-    xor eax, eax ; 100147A1 _ 33. C0
-    pop edi ; 100147A3 _ 5F
-    pop esi ; 100147A4 _ 5E
-    ret ; 100147A5 _ C3
+?_2243:
+    test ecx, ecx
+    mov dword [esi+264210H], ecx
+    jz ?_2244
+    or ah, 08H
+    jmp ?_2245
+?_2244: and ah, 0FFFFFFF7H
+?_2245: mov dword [esi], eax
+    mov esi, ?_5761
+?_2246: mov eax, dword [esi]
+    test al, 01H
+    jz ?_2247
+    test ah, 02H
+    jz ?_2247
+    push edi
+    push esi
+    call ?_1110
+    add esp, 8
+    cmp eax, -1
+    jz ?_2248
+?_2247: add esi, 2507364
+    cmp esi, ?_5770
+    jl ?_2246
+    push 1
+    push ?_5360
+    push 652
+    push ?_5358
+    call ?_0267
+    add esp, 16
+    xor eax, eax
+    pop edi
+    pop esi
+    ret

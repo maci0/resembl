@@ -1,33 +1,31 @@
 ; ---- 10003140 ----
-?_0229: ; Local function
-    mov eax, dword [esp+4H] ; 10003140 _ 8B. 44 24, 04
-    mov ecx, dword [esp+8H] ; 10003144 _ 8B. 4C 24, 08
-    cmp ecx, dword [eax+4H] ; 10003148 _ 3B. 48, 04
-    jnc ?_0231 ; 1000314B _ 73, 11
-    add eax, 16 ; 1000314D _ 83. C0, 10
-    test ecx, ecx ; 10003150 _ 85. C9
-    jbe ?_0232 ; 10003152 _ 76, 0C
-?_0230: mov edx, dword [eax] ; 10003154 _ 8B. 10
-    dec ecx ; 10003156 _ 49
-    lea eax, [eax+edx+4H] ; 10003157 _ 8D. 44 10, 04
-    jnz ?_0230 ; 1000315B _ 75, F7
-    ret ; 1000315D _ C3
-
-?_0231: xor eax, eax ; 1000315E _ 33. C0
-?_0232: ret ; 10003160 _ C3
-
-    nop ; 10003161 _ 90
-    nop ; 10003162 _ 90
-    nop ; 10003163 _ 90
-    nop ; 10003164 _ 90
-    nop ; 10003165 _ 90
-    nop ; 10003166 _ 90
-    nop ; 10003167 _ 90
-    nop ; 10003168 _ 90
-    nop ; 10003169 _ 90
-    nop ; 1000316A _ 90
-    nop ; 1000316B _ 90
-    nop ; 1000316C _ 90
-    nop ; 1000316D _ 90
-    nop ; 1000316E _ 90
-    nop ; 1000316F _ 90
+?_0229:
+    mov eax, dword [esp+4H]
+    mov ecx, dword [esp+8H]
+    cmp ecx, dword [eax+4H]
+    jnc ?_0231
+    add eax, 16
+    test ecx, ecx
+    jbe ?_0232
+?_0230: mov edx, dword [eax]
+    dec ecx
+    lea eax, [eax+edx+4H]
+    jnz ?_0230
+    ret
+?_0231: xor eax, eax
+?_0232: ret
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop

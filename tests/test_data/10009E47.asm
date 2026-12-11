@@ -1,14 +1,13 @@
 ; ---- 10009E47 ----
-?_1039: ; Local function
-    mov dword [?_5777], 0 ; 10009E47 _ C7. 05, 11764090(d), 00000000
-    add esp, 1284 ; 10009E51 _ 81. C4, 00000504
-    ret ; 10009E57 _ C3
-
-    nop ; 10009E58 _ 90
-    nop ; 10009E59 _ 90
-    nop ; 10009E5A _ 90
-    nop ; 10009E5B _ 90
-    nop ; 10009E5C _ 90
-    nop ; 10009E5D _ 90
-    nop ; 10009E5E _ 90
-    nop ; 10009E5F _ 90
+?_1039:
+    mov dword [?_5777], 0
+    add esp, 1284
+    ret
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop

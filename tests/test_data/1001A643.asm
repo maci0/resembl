@@ -1,14 +1,14 @@
 ; ---- 1001A643 ----
-?_3083: ; Local function
-    mov eax, dword [?_5444] ; 1001A643 _ A1, 100317D8(d)
-    test eax, eax ; 1001A648 _ 85. C0
-    jz ?_3084 ; 1001A64A _ 74, 02
-    call eax ; 1001A64C _ FF. D0
-?_3084: push ?_5050 ; 1001A64E _ 68, 10027014(d)
-    push ?_5049 ; 1001A653 _ 68, 10027008(d)
-    call ?_3098 ; 1001A658 _ E8, 000000FB
-    push ?_5048 ; 1001A65D _ 68, 10027004(d)
-    push ?_5047 ; 1001A662 _ 68, 10027000(d)
-    call ?_3098 ; 1001A667 _ E8, 000000EC
-    add esp, 16 ; 1001A66C _ 83. C4, 10
-    ret ; 1001A66F _ C3
+?_3083:
+    mov eax, dword [?_5444]
+    test eax, eax
+    jz ?_3084
+    call eax
+?_3084: push ?_5050
+    push ?_5049
+    call ?_3098
+    push ?_5048
+    push ?_5047
+    call ?_3098
+    add esp, 16
+    ret

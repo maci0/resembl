@@ -1,17 +1,16 @@
 ; ---- 1001567F ----
-?_2377: ; Local function
-    mov word [ecx+4H], si ; 1001567F _ 66: 89. 71, 04
-    pop esi ; 10015683 _ 5E
-    ret ; 10015684 _ C3
-
-    nop ; 10015685 _ 90
-    nop ; 10015686 _ 90
-    nop ; 10015687 _ 90
-    nop ; 10015688 _ 90
-    nop ; 10015689 _ 90
-    nop ; 1001568A _ 90
-    nop ; 1001568B _ 90
-    nop ; 1001568C _ 90
-    nop ; 1001568D _ 90
-    nop ; 1001568E _ 90
-    nop ; 1001568F _ 90
+?_2377:
+    mov word [ecx+4H], si
+    pop esi
+    ret
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop

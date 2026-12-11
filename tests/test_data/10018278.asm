@@ -1,219 +1,188 @@
 ; ---- 10018278 ----
-?_2795: ; Local function
-    xor eax, eax ; 10018278 _ 33. C0
-    ret ; 1001827A _ C3
-
-    nop ; 1001827B _ 90
-
-?_2796: ; switch/case jump table
-    dd ?_2795 ; 1001827C _ 10018278 (d)
-    dd ?_2779 ; 10018280 _ 10018218 (d)
-    dd ?_2780 ; 10018284 _ 1001821E (d)
-    dd ?_2781 ; 10018288 _ 10018224 (d)
-    dd ?_2782 ; 1001828C _ 1001822A (d)
-    dd ?_2783 ; 10018290 _ 10018230 (d)
-    dd ?_2784 ; 10018294 _ 10018236 (d)
-    dd ?_2785 ; 10018298 _ 1001823C (d)
-    dd ?_2786 ; 1001829C _ 10018242 (d)
-    dd ?_2787 ; 100182A0 _ 10018248 (d)
-    dd ?_2788 ; 100182A4 _ 1001824E (d)
-    dd ?_2789 ; 100182A8 _ 10018254 (d)
-    dd ?_2790 ; 100182AC _ 1001825A (d)
-    dd ?_2791 ; 100182B0 _ 10018260 (d)
-    dd ?_2792 ; 100182B4 _ 10018266 (d)
-    dd ?_2794 ; 100182B8 _ 10018272 (d)
-    dd ?_2793 ; 100182BC _ 1001826C (d)
-    dd ?_2795 ; 100182C0 _ 10018278 (d)
-
-?_2797: db 00H, 01H, 01H, 01H, 01H, 01H, 01H, 02H ; 100182C4 _ ........
-    db 02H, 02H, 02H, 02H, 02H, 03H, 03H, 03H ; 100182CC _ ........
-    db 03H, 03H, 03H, 04H, 04H, 04H, 04H, 04H ; 100182D4 _ ........
-    db 04H, 05H, 05H, 05H, 05H, 05H, 05H, 06H ; 100182DC _ ........
-    db 06H, 06H, 07H, 07H, 07H, 07H, 07H, 07H ; 100182E4 _ ........
-    db 08H, 08H, 08H, 08H, 08H, 08H, 09H, 09H ; 100182EC _ ........
-    db 09H, 09H, 09H, 09H, 0AH, 0AH, 0AH, 0AH ; 100182F4 _ ........
-    db 0AH, 0AH, 0BH, 0BH, 0BH, 0BH, 0BH, 0BH ; 100182FC _ ........
-    db 0CH, 0CH, 0CH, 0CH, 0CH, 0CH, 0DH, 0DH ; 10018304 _ ........
-    db 0DH, 0DH, 0DH, 0DH, 0EH, 0EH, 0EH, 0EH ; 1001830C _ ........
-    db 0EH, 0EH, 11H, 0FH, 0FH, 0FH, 0FH, 0FH ; 10018314 _ ........
-    db 0FH, 10H, 10H, 10H, 10H, 10H, 10H, 90H ; 1001831C _ ........
-    db 90H, 90H, 90H, 90H, 90H, 90H, 90H, 90H ; 10018324 _ ........
-    db 90H, 90H, 90H, 90H ; 1001832C _ ....
-?_2798: mov ecx, dword [esp+4H] ; 10018330 _ 8B. 4C 24, 04
-    xor eax, eax ; 10018334 _ 33. C0
-    cmp ecx, 1 ; 10018336 _ 83. F9, 01
-    jl ?_2799 ; 10018339 _ 7C, 0D
-    cmp ecx, 6 ; 1001833B _ 83. F9, 06
-    jg ?_2799 ; 1001833E _ 7F, 08
-    mov eax, 7 ; 10018340 _ B8, 00000007
-    sub eax, ecx ; 10018345 _ 2B. C1
-    ret ; 10018347 _ C3
-
-?_2799: cmp ecx, 7 ; 10018348 _ 83. F9, 07
-    jl ?_2800 ; 1001834B _ 7C, 0D
-    cmp ecx, 12 ; 1001834D _ 83. F9, 0C
-    jg ?_2800 ; 10018350 _ 7F, 08
-    mov eax, 13 ; 10018352 _ B8, 0000000D
-    sub eax, ecx ; 10018357 _ 2B. C1
-    ret ; 10018359 _ C3
-
-?_2800: cmp ecx, 34 ; 1001835A _ 83. F9, 22
-    jl ?_2801 ; 1001835D _ 7C, 0D
-    cmp ecx, 39 ; 1001835F _ 83. F9, 27
-    jg ?_2801 ; 10018362 _ 7F, 08
-    mov eax, 40 ; 10018364 _ B8, 00000028
-    sub eax, ecx ; 10018369 _ 2B. C1
-    ret ; 1001836B _ C3
-
-?_2801: cmp ecx, 40 ; 1001836C _ 83. F9, 28
-    jl ?_2802 ; 1001836F _ 7C, 0D
-    cmp ecx, 45 ; 10018371 _ 83. F9, 2D
-    jg ?_2802 ; 10018374 _ 7F, 08
-    mov eax, 46 ; 10018376 _ B8, 0000002E
-    sub eax, ecx ; 1001837B _ 2B. C1
-    ret ; 1001837D _ C3
-
-?_2802: cmp ecx, 46 ; 1001837E _ 83. F9, 2E
-    jl ?_2803 ; 10018381 _ 7C, 0D
-    cmp ecx, 51 ; 10018383 _ 83. F9, 33
-    jg ?_2803 ; 10018386 _ 7F, 08
-    mov eax, 52 ; 10018388 _ B8, 00000034
-    sub eax, ecx ; 1001838D _ 2B. C1
-    ret ; 1001838F _ C3
-
-?_2803: cmp ecx, 58 ; 10018390 _ 83. F9, 3A
-    jl ?_2804 ; 10018393 _ 7C, 0D
-    cmp ecx, 63 ; 10018395 _ 83. F9, 3F
-    jg ?_2804 ; 10018398 _ 7F, 08
-    mov eax, 64 ; 1001839A _ B8, 00000040
-    sub eax, ecx ; 1001839F _ 2B. C1
-    ret ; 100183A1 _ C3
-
-?_2804: cmp ecx, 64 ; 100183A2 _ 83. F9, 40
-    jl ?_2805 ; 100183A5 _ 7C, 0D
-    cmp ecx, 69 ; 100183A7 _ 83. F9, 45
-    jg ?_2805 ; 100183AA _ 7F, 08
-    mov eax, 70 ; 100183AC _ B8, 00000046
-    sub eax, ecx ; 100183B1 _ 2B. C1
-    ret ; 100183B3 _ C3
-
-?_2805: cmp ecx, 70 ; 100183B4 _ 83. F9, 46
-    jl ?_2806 ; 100183B7 _ 7C, 0D
-    cmp ecx, 75 ; 100183B9 _ 83. F9, 4B
-    jg ?_2806 ; 100183BC _ 7F, 08
-    mov eax, 76 ; 100183BE _ B8, 0000004C
-    sub eax, ecx ; 100183C3 _ 2B. C1
-    ret ; 100183C5 _ C3
-
-?_2806: cmp ecx, 13 ; 100183C6 _ 83. F9, 0D
-    jl ?_2807 ; 100183C9 _ 7C, 0D
-    cmp ecx, 18 ; 100183CB _ 83. F9, 12
-    jg ?_2807 ; 100183CE _ 7F, 08
-    mov eax, 19 ; 100183D0 _ B8, 00000013
-    sub eax, ecx ; 100183D5 _ 2B. C1
-    ret ; 100183D7 _ C3
-
-?_2807: cmp ecx, 52 ; 100183D8 _ 83. F9, 34
-    jl ?_2808 ; 100183DB _ 7C, 0D
-    cmp ecx, 57 ; 100183DD _ 83. F9, 39
-    jg ?_2808 ; 100183E0 _ 7F, 08
-    mov eax, 58 ; 100183E2 _ B8, 0000003A
-    sub eax, ecx ; 100183E7 _ 2B. C1
-    ret ; 100183E9 _ C3
-
-?_2808: cmp ecx, 25 ; 100183EA _ 83. F9, 19
-    jl ?_2809 ; 100183ED _ 7C, 0D
-    cmp ecx, 30 ; 100183EF _ 83. F9, 1E
-    jg ?_2809 ; 100183F2 _ 7F, 08
-    mov eax, 31 ; 100183F4 _ B8, 0000001F
-    sub eax, ecx ; 100183F9 _ 2B. C1
-    ret ; 100183FB _ C3
-
-?_2809: cmp ecx, 19 ; 100183FC _ 83. F9, 13
-    jl ?_2810 ; 100183FF _ 7C, 0D
-    cmp ecx, 24 ; 10018401 _ 83. F9, 18
-    jg ?_2810 ; 10018404 _ 7F, 08
-    mov eax, 25 ; 10018406 _ B8, 00000019
-    sub eax, ecx ; 1001840B _ 2B. C1
-    ret ; 1001840D _ C3
-
-?_2810: cmp ecx, 76 ; 1001840E _ 83. F9, 4C
-    jl ?_2811 ; 10018411 _ 7C, 0D
-    cmp ecx, 81 ; 10018413 _ 83. F9, 51
-    jg ?_2811 ; 10018416 _ 7F, 08
-    mov eax, 82 ; 10018418 _ B8, 00000052
-    sub eax, ecx ; 1001841D _ 2B. C1
-    ret ; 1001841F _ C3
-
-?_2811: cmp ecx, 89 ; 10018420 _ 83. F9, 59
-    jl ?_2812 ; 10018423 _ 7C, 0D
-    cmp ecx, 94 ; 10018425 _ 83. F9, 5E
-    jg ?_2812 ; 10018428 _ 7F, 08
-    mov eax, 95 ; 1001842A _ B8, 0000005F
-    sub eax, ecx ; 1001842F _ 2B. C1
-    ret ; 10018431 _ C3
-
-?_2812: cmp ecx, 83 ; 10018432 _ 83. F9, 53
-    jl ?_2813 ; 10018435 _ 7C, 0C
-    cmp ecx, 88 ; 10018437 _ 83. F9, 58
-    jg ?_2813 ; 1001843A _ 7F, 07
-    mov eax, 89 ; 1001843C _ B8, 00000059
-    sub eax, ecx ; 10018441 _ 2B. C1
-?_2813: ret ; 10018443 _ C3
-
-; Filling space: 0CH
-; Filler type: NOP
-;       db 90H, 90H, 90H, 90H, 90H, 90H, 90H, 90H
-;       db 90H, 90H, 90H, 90H
-
+?_2795:
+    xor eax, eax
+    ret
+    nop
+?_2796:
+    dd ?_2795
+    dd ?_2779
+    dd ?_2780
+    dd ?_2781
+    dd ?_2782
+    dd ?_2783
+    dd ?_2784
+    dd ?_2785
+    dd ?_2786
+    dd ?_2787
+    dd ?_2788
+    dd ?_2789
+    dd ?_2790
+    dd ?_2791
+    dd ?_2792
+    dd ?_2794
+    dd ?_2793
+    dd ?_2795
+?_2797: db 00H, 01H, 01H, 01H, 01H, 01H, 01H, 02H
+    db 02H, 02H, 02H, 02H, 02H, 03H, 03H, 03H
+    db 03H, 03H, 03H, 04H, 04H, 04H, 04H, 04H
+    db 04H, 05H, 05H, 05H, 05H, 05H, 05H, 06H
+    db 06H, 06H, 07H, 07H, 07H, 07H, 07H, 07H
+    db 08H, 08H, 08H, 08H, 08H, 08H, 09H, 09H
+    db 09H, 09H, 09H, 09H, 0AH, 0AH, 0AH, 0AH
+    db 0AH, 0AH, 0BH, 0BH, 0BH, 0BH, 0BH, 0BH
+    db 0CH, 0CH, 0CH, 0CH, 0CH, 0CH, 0DH, 0DH
+    db 0DH, 0DH, 0DH, 0DH, 0EH, 0EH, 0EH, 0EH
+    db 0EH, 0EH, 11H, 0FH, 0FH, 0FH, 0FH, 0FH
+    db 0FH, 10H, 10H, 10H, 10H, 10H, 10H, 90H
+    db 90H, 90H, 90H, 90H, 90H, 90H, 90H, 90H
+    db 90H, 90H, 90H, 90H
+?_2798: mov ecx, dword [esp+4H]
+    xor eax, eax
+    cmp ecx, 1
+    jl ?_2799
+    cmp ecx, 6
+    jg ?_2799
+    mov eax, 7
+    sub eax, ecx
+    ret
+?_2799: cmp ecx, 7
+    jl ?_2800
+    cmp ecx, 12
+    jg ?_2800
+    mov eax, 13
+    sub eax, ecx
+    ret
+?_2800: cmp ecx, 34
+    jl ?_2801
+    cmp ecx, 39
+    jg ?_2801
+    mov eax, 40
+    sub eax, ecx
+    ret
+?_2801: cmp ecx, 40
+    jl ?_2802
+    cmp ecx, 45
+    jg ?_2802
+    mov eax, 46
+    sub eax, ecx
+    ret
+?_2802: cmp ecx, 46
+    jl ?_2803
+    cmp ecx, 51
+    jg ?_2803
+    mov eax, 52
+    sub eax, ecx
+    ret
+?_2803: cmp ecx, 58
+    jl ?_2804
+    cmp ecx, 63
+    jg ?_2804
+    mov eax, 64
+    sub eax, ecx
+    ret
+?_2804: cmp ecx, 64
+    jl ?_2805
+    cmp ecx, 69
+    jg ?_2805
+    mov eax, 70
+    sub eax, ecx
+    ret
+?_2805: cmp ecx, 70
+    jl ?_2806
+    cmp ecx, 75
+    jg ?_2806
+    mov eax, 76
+    sub eax, ecx
+    ret
+?_2806: cmp ecx, 13
+    jl ?_2807
+    cmp ecx, 18
+    jg ?_2807
+    mov eax, 19
+    sub eax, ecx
+    ret
+?_2807: cmp ecx, 52
+    jl ?_2808
+    cmp ecx, 57
+    jg ?_2808
+    mov eax, 58
+    sub eax, ecx
+    ret
+?_2808: cmp ecx, 25
+    jl ?_2809
+    cmp ecx, 30
+    jg ?_2809
+    mov eax, 31
+    sub eax, ecx
+    ret
+?_2809: cmp ecx, 19
+    jl ?_2810
+    cmp ecx, 24
+    jg ?_2810
+    mov eax, 25
+    sub eax, ecx
+    ret
+?_2810: cmp ecx, 76
+    jl ?_2811
+    cmp ecx, 81
+    jg ?_2811
+    mov eax, 82
+    sub eax, ecx
+    ret
+?_2811: cmp ecx, 89
+    jl ?_2812
+    cmp ecx, 94
+    jg ?_2812
+    mov eax, 95
+    sub eax, ecx
+    ret
+?_2812: cmp ecx, 83
+    jl ?_2813
+    cmp ecx, 88
+    jg ?_2813
+    mov eax, 89
+    sub eax, ecx
+?_2813: ret
 ALIGN 16
-?_2814: push ebx ; 10018450 _ 53
-    mov bl, byte [esp+8H] ; 10018451 _ 8A. 5C 24, 08
-    test bl, bl ; 10018455 _ 84. DB
-    jnz ?_2815 ; 10018457 _ 75, 0E
-    push 42 ; 10018459 _ 6A, 2A
-    call ?_3022 ; 1001845B _ E8, 00001C70
-    add esp, 4 ; 10018460 _ 83. C4, 04
-    add al, 21 ; 10018463 _ 04, 15
-    pop ebx ; 10018465 _ 5B
-    ret ; 10018466 _ C3
-
-?_2815: mov eax, dword [esp+8H] ; 10018467 _ 8B. 44 24, 08
-    and eax, 0FFH ; 1001846B _ 25, 000000FF
-    mov dword [esp+8H], eax ; 10018470 _ 89. 44 24, 08
-    fild dword [esp+8H] ; 10018474 _ DB. 44 24, 08
-    fcomp dword [?_4933] ; 10018478 _ D8. 1D, 100257BC(d)
-    fnstsw ax ; 1001847E _ DF. E0
-    test ah, 01H ; 10018480 _ F6. C4, 01
-    mov eax, 11 ; 10018483 _ B8, 0000000B
-    jz ?_2816 ; 10018488 _ 74, 05
-    mov eax, 6 ; 1001848A _ B8, 00000006
-?_2816: push eax ; 1001848F _ 50
-    call ?_3022 ; 10018490 _ E8, 00001C3B
-    add esp, 4 ; 10018495 _ 83. C4, 04
-    add bl, al ; 10018498 _ 02. D8
-    mov al, bl ; 1001849A _ 8A. C3
-    pop ebx ; 1001849C _ 5B
-    ret ; 1001849D _ C3
-
-; Filling space: 2H
-; Filler type: NOP
-;       db 90H, 90H
-
+?_2814: push ebx
+    mov bl, byte [esp+8H]
+    test bl, bl
+    jnz ?_2815
+    push 42
+    call ?_3022
+    add esp, 4
+    add al, 21
+    pop ebx
+    ret
+?_2815: mov eax, dword [esp+8H]
+    and eax, 0FFH
+    mov dword [esp+8H], eax
+    fild dword [esp+8H]
+    fcomp dword [?_4933]
+    fnstsw ax
+    test ah, 01H
+    mov eax, 11
+    jz ?_2816
+    mov eax, 6
+?_2816: push eax
+    call ?_3022
+    add esp, 4
+    add bl, al
+    mov al, bl
+    pop ebx
+    ret
 ALIGN 8
-?_2817: mov edx, dword [esp+4H] ; 100184A0 _ 8B. 54 24, 04
-    xor ecx, ecx ; 100184A4 _ 33. C9
-    mov eax, ?_5634 ; 100184A6 _ B8, 100358A4(d)
+?_2817: mov edx, dword [esp+4H]
+    xor ecx, ecx
+    mov eax, ?_5634
 ?_2818:
-; Note: Immediate operand could be made smaller by sign extension
-; Note: Length-changing prefix causes delay on Intel processors
-    cmp word [eax-4H], -1 ; 100184AB _ 66: 81. 78, FC, FFFF
-    jz ?_2819 ; 100184B1 _ 74, 04
-    cmp dword [eax], edx ; 100184B3 _ 39. 10
-    jz ?_2820 ; 100184B5 _ 74, 10
-?_2819: add eax, 540 ; 100184B7 _ 05, 0000021C
-    inc ecx ; 100184BC _ 41
-    cmp eax, ?_5658 ; 100184BD _ 3D, 1009ACA4(d)
-    jl ?_2818 ; 100184C2 _ 7C, E7
-    xor eax, eax ; 100184C4 _ 33. C0
-    ret ; 100184C6 _ C3
+    cmp word [eax-4H], -1
+    jz ?_2819
+    cmp dword [eax], edx
+    jz ?_2820
+?_2819: add eax, 540
+    inc ecx
+    cmp eax, ?_5658
+    jl ?_2818
+    xor eax, eax
+    ret

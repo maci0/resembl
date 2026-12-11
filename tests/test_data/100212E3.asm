@@ -1,63 +1,60 @@
 ; ---- 100212E3 ----
-?_4400: ; Local function
-    push ebx ; 100212E3 _ 53
-    mov ebx, dword [esp+8H] ; 100212E4 _ 8B. 5C 24, 08
-    xor eax, eax ; 100212E8 _ 33. C0
-    push ebp ; 100212EA _ 55
-    test bl, 01H ; 100212EB _ F6. C3, 01
-    push edi ; 100212EE _ 57
-    jz ?_4401 ; 100212EF _ 74, 03
-    push 16 ; 100212F1 _ 6A, 10
-    pop eax ; 100212F3 _ 58
-?_4401: test bl, 04H ; 100212F4 _ F6. C3, 04
-    jz ?_4402 ; 100212F7 _ 74, 02
-    or al, 08H ; 100212F9 _ 0C, 08
-?_4402: test bl, 08H ; 100212FB _ F6. C3, 08
-    jz ?_4403 ; 100212FE _ 74, 02
-    or al, 04H ; 10021300 _ 0C, 04
-?_4403: test bl, 10H ; 10021302 _ F6. C3, 10
-    jz ?_4404 ; 10021305 _ 74, 02
-    or al, 02H ; 10021307 _ 0C, 02
-?_4404: test bl, 20H ; 10021309 _ F6. C3, 20
-    jz ?_4405 ; 1002130C _ 74, 02
-    or al, 01H ; 1002130E _ 0C, 01
-?_4405: test bl, 02H ; 10021310 _ F6. C3, 02
-    jz ?_4406 ; 10021313 _ 74, 05
-    or eax, 80000H ; 10021315 _ 0D, 00080000
-?_4406: movzx ecx, bx ; 1002131A _ 0F B7. CB
-    push esi ; 1002131D _ 56
-    mov edx, ecx ; 1002131E _ 8B. D1
-    mov esi, 3072 ; 10021320 _ BE, 00000C00
-    mov edi, 768 ; 10021325 _ BF, 00000300
-    and edx, esi ; 1002132A _ 23. D6
-    mov ebp, 512 ; 1002132C _ BD, 00000200
-    jz ?_4409 ; 10021331 _ 74, 1F
-    cmp edx, 1024 ; 10021333 _ 81. FA, 00000400
-    jz ?_4408 ; 10021339 _ 74, 14
-    cmp edx, 2048 ; 1002133B _ 81. FA, 00000800
-    jz ?_4407 ; 10021341 _ 74, 08
-    cmp edx, esi ; 10021343 _ 3B. D6
-    jnz ?_4409 ; 10021345 _ 75, 0B
-    or eax, edi ; 10021347 _ 0B. C7
-    jmp ?_4409 ; 10021349 _ EB, 07
-
-?_4407: or eax, ebp ; 1002134B _ 0B. C5
-    jmp ?_4409 ; 1002134D _ EB, 03
-
-?_4408: or ah, 01H ; 1002134F _ 80. CC, 01
-?_4409: and ecx, edi ; 10021352 _ 23. CF
-    pop esi ; 10021354 _ 5E
-    jz ?_4410 ; 10021355 _ 74, 0B
-    cmp ecx, ebp ; 10021357 _ 3B. CD
-    jnz ?_4411 ; 10021359 _ 75, 0C
-    or eax, 10000H ; 1002135B _ 0D, 00010000
-    jmp ?_4411 ; 10021360 _ EB, 05
-
-?_4410: or eax, 20000H ; 10021362 _ 0D, 00020000
-?_4411: pop edi ; 10021367 _ 5F
-    pop ebp ; 10021368 _ 5D
-    test bh, 10H ; 10021369 _ F6. C7, 10
-    pop ebx ; 1002136C _ 5B
-    jz ?_4412 ; 1002136D _ 74, 05
-    or eax, 40000H ; 1002136F _ 0D, 00040000
-?_4412: ret ; 10021374 _ C3
+?_4400:
+    push ebx
+    mov ebx, dword [esp+8H]
+    xor eax, eax
+    push ebp
+    test bl, 01H
+    push edi
+    jz ?_4401
+    push 16
+    pop eax
+?_4401: test bl, 04H
+    jz ?_4402
+    or al, 08H
+?_4402: test bl, 08H
+    jz ?_4403
+    or al, 04H
+?_4403: test bl, 10H
+    jz ?_4404
+    or al, 02H
+?_4404: test bl, 20H
+    jz ?_4405
+    or al, 01H
+?_4405: test bl, 02H
+    jz ?_4406
+    or eax, 80000H
+?_4406: movzx ecx, bx
+    push esi
+    mov edx, ecx
+    mov esi, 3072
+    mov edi, 768
+    and edx, esi
+    mov ebp, 512
+    jz ?_4409
+    cmp edx, 1024
+    jz ?_4408
+    cmp edx, 2048
+    jz ?_4407
+    cmp edx, esi
+    jnz ?_4409
+    or eax, edi
+    jmp ?_4409
+?_4407: or eax, ebp
+    jmp ?_4409
+?_4408: or ah, 01H
+?_4409: and ecx, edi
+    pop esi
+    jz ?_4410
+    cmp ecx, ebp
+    jnz ?_4411
+    or eax, 10000H
+    jmp ?_4411
+?_4410: or eax, 20000H
+?_4411: pop edi
+    pop ebp
+    test bh, 10H
+    pop ebx
+    jz ?_4412
+    or eax, 40000H
+?_4412: ret

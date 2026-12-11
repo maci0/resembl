@@ -1,11 +1,11 @@
 ; ---- 10003640 ----
-?_0267: ; Local function
-    mov eax, dword [?_5510] ; 10003640 _ A1, 10034610(d)
-    test eax, eax ; 10003645 _ 85. C0
-    jnz ?_0268 ; 10003647 _ 75, 18
-    push 65584 ; 10003649 _ 68, 00010030
-    push ?_5109 ; 1000364E _ 68, 10027424(d)
-    push ?_5108 ; 10003653 _ 68, 100273FC(d)
-    push 0 ; 10003658 _ 6A, 00
-    call near [imp_MessageBoxA] ; 1000365A _ FF. 15, 10024148(d)
-    ret ; 10003660 _ C3
+?_0267:
+    mov eax, dword [?_5510]
+    test eax, eax
+    jnz ?_0268
+    push 65584
+    push ?_5109
+    push ?_5108
+    push 0
+    call near [imp_MessageBoxA]
+    ret

@@ -1,19 +1,18 @@
 ; ---- 1001851F ----
-?_2823: ; Local function
-    test eax, eax ; 1001851F _ 85. C0
-    ret ; 10018521 _ C3
-
-    nop ; 10018522 _ 90
-    nop ; 10018523 _ 90
-    nop ; 10018524 _ 90
-    nop ; 10018525 _ 90
-    nop ; 10018526 _ 90
-    nop ; 10018527 _ 90
-    nop ; 10018528 _ 90
-    nop ; 10018529 _ 90
-    nop ; 1001852A _ 90
-    nop ; 1001852B _ 90
-    nop ; 1001852C _ 90
-    nop ; 1001852D _ 90
-    nop ; 1001852E _ 90
-    nop ; 1001852F _ 90
+?_2823:
+    test eax, eax
+    ret
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop

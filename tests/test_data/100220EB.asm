@@ -1,9 +1,9 @@
 ; ---- 100220EB ----
-?_4576: ; Local function
-    cmp dword [?_5818], 0 ; 100220EB _ 83. 3D, 11767590(d), 00
-    jnz ?_4577 ; 100220F2 _ 75, 12
-    push -3 ; 100220F4 _ 6A, FD
-    call ?_4527 ; 100220F6 _ E8, FFFFFC18
-    pop ecx ; 100220FB _ 59
-    mov dword [?_5818], 1 ; 100220FC _ C7. 05, 11767590(d), 00000001
-?_4577: ret ; 10022106 _ C3
+?_4576:
+    cmp dword [?_5818], 0
+    jnz ?_4577
+    push -3
+    call ?_4527
+    pop ecx
+    mov dword [?_5818], 1
+?_4577: ret
