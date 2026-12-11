@@ -1637,13 +1637,15 @@ class TestCountingSelectsFreeze(unittest.TestCase):
         dict.__setitem__(first, "select", 1)
         dict.__setitem__(second, "select", 2)
         errors: list[BaseException] = []
+        errors_lock = threading.Lock()
 
         def cross(src: _SelectCounts, dst: _SelectCounts) -> None:
             try:
                 for _ in range(200):
                     src.update(dst)
             except BaseException as exc:  # re-raised below
-                errors.append(exc)
+                with errors_lock:
+                    errors.append(exc)
 
         workers = [
             threading.Thread(target=cross, args=(first, second), daemon=True),

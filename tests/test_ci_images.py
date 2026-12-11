@@ -116,14 +116,22 @@ _PYTHON_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 # test asserts one per (workflow, path) pair, and building the f-string
 # pattern per pair paid re.escape + re-cache lookup on every run.
 _UPLOADED_PATH_RES: dict[str, re.Pattern[str]] = {}
+_UPLOADED_PATH_RES_LOCK = threading.Lock()
 
 
 def _uploaded_path_re(uploaded_path: str) -> re.Pattern[str]:
-    """Compiled ``path: <uploaded_path>`` line pattern, memoized per path."""
-    pattern = _UPLOADED_PATH_RES.get(uploaded_path)
-    if pattern is None:
-        pattern = re.compile(rf"(?m)^\s+path: {re.escape(uploaded_path)}\s*$")
-        _UPLOADED_PATH_RES[uploaded_path] = pattern
+    """Compiled ``path: <uploaded_path>`` line pattern, memoized per path.
+
+    The check-then-set runs under ``_UPLOADED_PATH_RES_LOCK``: unlocked,
+    concurrent first callers for one path each compile (and on a
+    free-threaded build race the dict resize of the competing insert,
+    the same hazard ``_TEXT_CACHE`` below locks against).
+    """
+    with _UPLOADED_PATH_RES_LOCK:
+        pattern = _UPLOADED_PATH_RES.get(uploaded_path)
+        if pattern is None:
+            pattern = re.compile(rf"(?m)^\s+path: {re.escape(uploaded_path)}\s*$")
+            _UPLOADED_PATH_RES[uploaded_path] = pattern
     return pattern
 
 
@@ -169,8 +177,10 @@ def _cached_lines(path: Path) -> list[str]:
     scan the same workflow two or three times (the image-pin test counts
     image lines and then re-scans for expression values). Memoizing
     beside _TEXT_CACHE, with the same lock and single-publication rule,
-    pays the split once per path instead of once per scan. Callers must
-    not mutate the returned list.
+    pays the split once per path instead of once per scan. Returns a
+    copy: handing out the memoized list itself let one caller's
+    mutation (append/sort/pop) corrupt every later caller's scan,
+    and a concurrent mutation raced another thread's iteration.
     """
     with _TEXT_CACHE_LOCK:
         lines = _TEXT_CACHE_LINES.get(path)
@@ -181,7 +191,7 @@ def _cached_lines(path: Path) -> list[str]:
                 _TEXT_CACHE[path] = text
             lines = text.splitlines()
             _TEXT_CACHE_LINES[path] = lines
-    return lines
+        return list(lines)
 
 
 #: The uv release CI installs and each installer's SHA-256 as astral-sh/uv
@@ -478,7 +488,17 @@ class CiImagePinTests(unittest.TestCase):
         wide_level = _WIDE_LEVEL_RE
         for name, text in texts.items():
             with self.subTest(file=name):
-                self.assertIsNone(wide_level.search(text), f"{name} widens the shipped ISA level")
+                # Full-line comments cannot widen a build (``make``,
+                # ``docker build`` and YAML all ignore them), but the
+                # Makefile's own prose names the refused ambient levels
+                # (``go env -w GOAMD64=v3``) in comments, and a raw scan
+                # failed on that prose instead of on a build spelling.
+                # Strip only lines whose first non-space char is ``#``;
+                # trailing comments and every code spelling still scan.
+                code = "\n".join(
+                    line for line in text.splitlines() if not line.lstrip().startswith("#")
+                )
+                self.assertIsNone(wide_level.search(code), f"{name} widens the shipped ISA level")
         # Planted faults: each spelling below widens the level and must
         # be caught, or the check above passes a widened build as the
         # shipped one and its figures read as comparable when they are
