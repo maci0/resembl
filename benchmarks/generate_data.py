@@ -584,7 +584,15 @@ def _generate_files_body(
                 # ``list(...)`` held one dead entry per file (the pool
                 # path is the >50k-file path) only to surface worker
                 # exceptions, which iterating raises the same way.
-                for _ in executor.map(_generate_one, args):
+                # Chunked dispatch: the ``Executor.map`` default
+                # ``chunksize=1`` sends one IPC task per file (50k+
+                # round trips on the pooled path); grouping ~20 files
+                # per task cuts dispatch overhead while each file still
+                # runs the identical ``_generate_one`` job in order --
+                # jobs are uniform, independent, and exceptions still
+                # surface on iteration exactly as unchunked.
+                chunksize = max(1, num_files // (jobs * 20)) if num_files > jobs * 20 else 1
+                for _ in executor.map(_generate_one, args, chunksize=chunksize):
                     pass
         except Exception as pool_error:  # pool faults degrade to a serial run, below
             # The pool is unavailable (e.g. spawned from a stdin script):

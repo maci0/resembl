@@ -463,6 +463,48 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                 generate_files(data_dir=os.path.join(work, "pooled"), num_files=4, jobs=2, seed=3)
         self.assertEqual(submitted_fns, [_generate_one])
 
+    def test_pooled_dispatch_is_chunked_only_for_large_runs(self) -> None:
+        """Large pooled runs batch dispatch; small ones keep chunksize=1.
+
+        ``Executor.map`` defaults to one IPC task per file. On the
+        pooled path (>50k files by default, or an explicit ``jobs>1``)
+        that is one round trip per file for uniform independent jobs;
+        chunking (~20 tasks per worker) cuts dispatch without changing
+        which jobs run or their order -- verified here against the
+        counting executor's recorded submissions at a size large enough
+        to chunk, and bytes still equal the serial corpus. Small runs
+        stay unchunked so a short final batch is never stranded behind
+        an oversized chunk.
+        """
+        seen_chunksizes: list[int] = []
+
+        class _ChunkRecordingExecutor(_CountingExecutor):
+            def map(self, fn, iterable, *iterables, timeout=None, chunksize=1):
+                seen_chunksizes.append(chunksize)
+                return super().map(fn, iterable, *iterables, timeout=timeout, chunksize=chunksize)
+
+        # 200 files / 2 workers: 200 > 40, so dispatch chunks (>1) and
+        # every job still runs exactly once, in order.
+        with tempfile.TemporaryDirectory() as work:
+            counting = _ChunkRecordingExecutor()
+            with patch(
+                "concurrent.futures.ProcessPoolExecutor",
+                lambda *a, _c=counting, **k: _c,
+            ):
+                generate_files(data_dir=os.path.join(work, "pooled"), num_files=200, jobs=2, seed=5)
+            self.assertEqual(len(counting.submitted), 200)
+            self.assertGreater(seen_chunksizes[0], 1, seen_chunksizes)
+        # Small run: no chunking benefit to buy, chunksize stays 1.
+        seen_chunksizes.clear()
+        with tempfile.TemporaryDirectory() as work:
+            counting = _ChunkRecordingExecutor()
+            with patch(
+                "concurrent.futures.ProcessPoolExecutor",
+                lambda *a, _c=counting, **k: _c,
+            ):
+                generate_files(data_dir=os.path.join(work, "pooled"), num_files=4, jobs=2, seed=5)
+            self.assertEqual(seen_chunksizes, [1])
+
     def test_seed_streams_do_not_overlap(self) -> None:
         """(seed, index) pairs never share a stream: seed+index collided.
 

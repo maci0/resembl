@@ -1547,10 +1547,14 @@ class TestCLIServeLifecycle(BaseCLITest):
         # overflows ``monotonic() + timeout`` (and the ``:g`` verdict).
         timeout = min(timeout, 86_400.0)
         deadline = time.monotonic() + timeout
+        poll_interval = 0.05
         while time.monotonic() < deadline:
             try:
                 with open(port_file, encoding="utf-8") as f:
-                    port = f.read().strip()
+                    # Bounded read, as in benchmarks/benchmark_scale.py:
+                    # a valid port file is short, so an oversized planted
+                    # file must not cost a full read+strip per poll.
+                    port = f.read(64).strip()
                 # ASCII digits only: ``str.isdigit`` also admits
                 # superscripts (``int('²³')`` raises ValueError, which
                 # escaped this loop instead of polling on) and
@@ -1578,7 +1582,12 @@ class TestCLIServeLifecycle(BaseCLITest):
                 raise AssertionError(
                     f"serve exited with {proc.returncode} before writing {port_file}"
                 )
-            time.sleep(0.05)
+            # Doubling poll (0.05s up to 0.5s), as in benchmark_scale:
+            # the file appears within the first second in practice, so
+            # this adds at most ~25ms mean latency while spending ~10x
+            # fewer syscalls when startup stalls to the full budget.
+            time.sleep(poll_interval)
+            poll_interval = min(poll_interval * 2, 0.5)
         raise AssertionError(f"serve did not write {port_file} within {timeout:g}s")
 
     def test_wait_for_port_file_oversized_digits_poll_to_timeout(self):

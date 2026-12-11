@@ -353,7 +353,14 @@ def main() -> None:
         while time.monotonic() < deadline:
             try:
                 with open(port_file, encoding="utf-8") as f:
-                    port_text = f.read().strip()
+                    # Bounded read: a valid port file is at most 5 digits
+                    # plus whitespace/newline; an unbounded read pays a
+                    # planted multi-MB file's full read+strip on every
+                    # poll for up to 120s. 64 bytes keeps every valid
+                    # spelling (leading zeros included) intact while an
+                    # oversized file still fails the digit/length checks
+                    # below and polls to the verdict, as before.
+                    port_text = f.read(64).strip()
                 # ASCII digits only, as the test helper does: int()
                 # also accepts "+1024", "1_024" and non-ASCII digits,
                 # spellings serve never writes -- a planted file in
