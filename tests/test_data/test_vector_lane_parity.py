@@ -1224,6 +1224,87 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                         [scalar_bits[i][j]],
                     )
 
+    def test_object_jaccard_lanes_match_scalar_bits_at_non_dyadic_width(self):
+        """Object lanes keep scalar bits at 97 lanes, where float32 diverges.
+
+        The sibling corpus test above runs at the default 128 lanes:
+        ``count / 128`` is a dyadic ratio, exactly representable in
+        float32 for every count below 128, so a lane form that
+        divided (or accumulated) in float32 would still match the
+        scalar float64 bits there and that test could not catch it.
+        At 97 lanes the same counts land on non-dyadic quotients whose
+        float32 rounding differs from float64 (pinned below as the
+        non-vacuity guard), so a float32 lane finally moves a bit
+        this check compares.  Each corpus pair is compared lane by
+        lane as raw float64 bits against integer-count
+        ``Fraction`` -- never through a rounded ratio -- and the
+        fixture must contain interior counts, a zero lane and a full
+        lane, so a collapsed corpus cannot pass vacuously.
+        """
+        from fractions import Fraction
+
+        import numpy as np
+
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        picked = files[::61]
+        perm = 97
+        objects = _corpus_minhashes(picked, num_perm=perm)
+        lanes = [obj.digest().tolist() for obj in objects]
+        self.assertEqual(
+            len({tuple(row) for row in lanes}),
+            len(lanes),
+            "picked corpus lanes are not distinct; parity would be vacuous",
+        )
+        counts = [
+            [
+                sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
+                for j in range(len(lanes))
+            ]
+            for i in range(len(lanes))
+        ]
+        flat = [count for row in counts for count in row]
+        self.assertTrue(
+            any(0 < count < perm for count in flat),
+            "no interior count lane at 97; float32 parity would be vacuous",
+        )
+        self.assertTrue(
+            any(count == 0 for count in flat),
+            "no zero-match lane at 97; signed-zero lane untested",
+        )
+        self.assertTrue(
+            any(count == perm for count in flat),
+            "no full-match lane at 97; unity lane untested",
+        )
+        interior = next(count for count in flat if 0 < count < perm)
+        self.assertNotEqual(
+            _float_bits([float(np.float32(interior) / np.float32(perm))]),
+            _float_bits([float(Fraction(interior, perm))]),
+            "float32 quotient already matches scalar bits at 97; "
+            "this width would not catch a float32 lane form",
+        )
+        expected_bits = [
+            [_float_bits([float(Fraction(count, perm))])[0] for count in row] for row in counts
+        ]
+        for i, first in enumerate(objects):
+            for j, second in enumerate(objects):
+                with self.subTest(pair=(i, j)):
+                    self.assertEqual(
+                        _float_bits([first.jaccard(second)]),
+                        [expected_bits[i][j]],
+                    )
+        # The zero lane is +0.0 on the object path (``0.0 == -0.0``
+        # would pass a lane form that flipped the sign).
+        zero_pair = next(
+            (i, j) for i, row in enumerate(counts) for j, count in enumerate(row) if count == 0
+        )
+        self.assertEqual(
+            _float_bits([objects[zero_pair[0]].jaccard(objects[zero_pair[1]])]),
+            _float_bits([0.0]),
+            "zero-match lane at 97 must be +0.0 on the object path",
+        )
+
     def test_update_batch_matches_scalar_update_on_corpus_tokens(self):
         """Batched folds over real tokens equal repeated scalar ``update``.
 
