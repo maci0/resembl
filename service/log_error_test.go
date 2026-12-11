@@ -210,3 +210,44 @@ func TestSafeLogPathLanesMatchScalarMapOracle(t *testing.T) {
 		}
 	}
 }
+
+// TestQuotedLabelsOfHalfMatchFallsBackToQuoteBoth pins the
+// quotedLabelsOf lane the existing table loop misses. That loop
+// only passes fully-matching (label, class, li, ci) tuples plus one
+// foreign probe that mismatches BOTH lanes, so a fault returning
+// the table spelling for the matching half only (qLabel from
+// latencyLabelQuoted, qClass quoted, or vice versa) still passes.
+// The resolver's contract is a fused test: the table lane is taken
+// only when BOTH lanes match at the supplied indices; a half-match
+// must Quote both. Indices are the valid-range precondition render
+// supplies (latencyLabelIndex 0..4, statusClassIndexOfLabel 0..3);
+// out-of-range indices are outside that contract and not probed.
+func TestQuotedLabelsOfHalfMatchFallsBackToQuoteBoth(t *testing.T) {
+	for li, label := range latencyLabels {
+		for ci, class := range latencyClasses {
+			qLabel, qClass := quotedLabelsOf(label, "foreign-class", li, ci)
+			if qLabel != strconv.Quote(label) || qClass != strconv.Quote("foreign-class") {
+				t.Fatalf("half-match (label ok) at (%d,%d) = (%q,%q), want both Quote", li, ci, qLabel, qClass)
+			}
+			qLabel, qClass = quotedLabelsOf("foreign\"label", class, li, ci)
+			if qLabel != strconv.Quote("foreign\"label") || qClass != strconv.Quote(class) {
+				t.Fatalf("half-match (class ok) at (%d,%d) = (%q,%q), want both Quote", li, ci, qLabel, qClass)
+			}
+			otherLabel := latencyLabels[(li+1)%len(latencyLabels)]
+			otherClass := latencyClasses[(ci+1)%len(latencyClasses)]
+			qLabel, qClass = quotedLabelsOf(otherLabel, otherClass, li, ci)
+			if qLabel != strconv.Quote(otherLabel) || qClass != strconv.Quote(otherClass) {
+				t.Fatalf("crossed pair at (%d,%d) = (%q,%q), want both Quote", li, ci, qLabel, qClass)
+			}
+			// Matching pair stays on the table lane (both Quote
+			// spellings, identical bytes — pinned so a half-match
+			// fault cannot hide by quoting the matching half too
+			// in a way that changes nothing observable here; the
+			// half-match cases above are the discriminators).
+			qLabel, qClass = quotedLabelsOf(label, class, li, ci)
+			if qLabel != latencyLabelQuoted[li] || qClass != latencyClassQuoted[ci] {
+				t.Fatalf("match at (%d,%d) = (%q,%q), want table spellings", li, ci, qLabel, qClass)
+			}
+		}
+	}
+}

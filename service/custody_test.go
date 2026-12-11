@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -826,6 +827,118 @@ func TestPinnedBatchRepeatedQueryOccurrencesMatchSerialFindBytes(t *testing.T) {
 	for q, wantCount := range map[string]int{"repeat-q": 3, "other-q": 2} {
 		if perQuery[q] != wantCount {
 			t.Fatalf("query %q dispatched %d times, want %d (every occurrence exactly once): %v", q, perQuery[q], wantCount, perQuery)
+		}
+	}
+}
+
+// TestDecodeLowerHex32MatchesEncodingHexOracle pins every
+// decodeLowerHex32 lane (both nibbles of every byte, all 256 byte
+// values) to encoding/hex, the scalar oracle the byte lane must
+// match bit-for-bit. The end-to-end Allow/NewTokenAuthority tests
+// cannot see a nibble-constant fault (e.g. 'a' decoding to 9 or 11
+// instead of 10): constructor and Allow share decodeLowerHex32, so a
+// wrong constant collides with itself and the same credential still
+// admits while every other spelling of that byte (the oracle's) is
+// refused. Only a direct oracle compare catches it. Every byte lane
+// is asserted, and every non-lowercase-hex input must refuse: all
+// 256 single-byte values in each nibble position outside
+// 0-9a-f, wrong lengths, and uppercase spellings.
+func TestDecodeLowerHex32MatchesEncodingHexOracle(t *testing.T) {
+	for b := 0; b < 256; b++ {
+		text := fmt.Sprintf("%02x%02x", b, 255-b) + strings.Repeat("00", 30)
+		got, ok := decodeLowerHex32(text)
+		if !ok {
+			t.Fatalf("decodeLowerHex32(%q) refused, want ok", text)
+		}
+		want, err := hex.DecodeString(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got[:], want) {
+			t.Fatalf("decodeLowerHex32(%q) = %x, want hex oracle %x", text, got, want)
+		}
+		hi, okHi := lowerHexVal(text[0])
+		lo, okLo := lowerHexVal(text[1])
+		if !okHi || !okLo || got[0] != byte(b) || hi<<4|lo != byte(b) {
+			t.Fatalf("byte %02x nibble lanes hi=%d lo=%d decoded=%02x", b, hi, lo, got[0])
+		}
+	}
+	const digits = "0123456789abcdef"
+	for i := 0; i < 16; i++ {
+		for pos := 0; pos < 32; pos++ {
+			buf := []byte(strings.Repeat("0", 64))
+			buf[pos] = digits[i]
+			got, ok := decodeLowerHex32(string(buf))
+			if !ok {
+				t.Fatalf("digit %q at pos %d refused", digits[i], pos)
+			}
+			byteIdx, nibble := pos/2, pos%2
+			wantByte := byte(i << 4)
+			if nibble == 1 {
+				wantByte = byte(i)
+			}
+			for j := range got {
+				want := byte(0)
+				if j == byteIdx {
+					want = wantByte
+				}
+				if got[j] != want {
+					t.Fatalf("digit %q at pos %d: byte %d = %02x, want %02x", digits[i], pos, j, got[j], want)
+				}
+			}
+		}
+		if v, ok := lowerHexVal(digits[i]); !ok || v != byte(i) {
+			t.Fatalf("lowerHexVal(%q) = %d,%v, want %d,true", digits[i], v, ok, i)
+		}
+	}
+	for b := 0; b < 256; b++ {
+		c := byte(b)
+		if ('0' <= c && c <= '9') || ('a' <= c && c <= 'f') {
+			continue
+		}
+		for _, text := range []string{
+			string([]byte{c}) + strings.Repeat("0", 63),
+			strings.Repeat("0", 63) + string([]byte{c}),
+			strings.Repeat("0", 31) + string([]byte{c}) + strings.Repeat("0", 32),
+		} {
+			if _, ok := decodeLowerHex32(text); ok {
+				t.Fatalf("decodeLowerHex32(%q) accepted non-hex byte %02x", text, c)
+			}
+			if _, ok := lowerHexVal(c); ok {
+				t.Fatalf("lowerHexVal(%02x) accepted, want refuse", c)
+			}
+		}
+	}
+	for _, bad := range []string{
+		"", strings.Repeat("0", 63), strings.Repeat("0", 65),
+		strings.Repeat("A", 64), strings.Repeat("F", 64), "AB" + strings.Repeat("0", 62),
+	} {
+		if _, ok := decodeLowerHex32(bad); ok {
+			t.Fatalf("decodeLowerHex32(%q) accepted, want refuse", bad)
+		}
+	}
+	for _, probe := range []string{
+		strings.Repeat("a1", 32),
+		strings.Repeat("9a", 32),
+		"0123456789abcdef" + strings.Repeat("0123456789abcdef", 3),
+	} {
+		raw, err := hex.DecodeString(probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		auth := &TokenAuthority{resource: "index"}
+		copy(auth.token[:], raw)
+		if got, err := auth.Allow(context.Background(), "Bearer "+probe, "index", "query"); err != nil || !got {
+			t.Fatalf("oracle-stored authority refuses its own credential %q: %v,%v", probe, got, err)
+		}
+		off := []byte(probe)
+		if off[0] == '0' {
+			off[0] = '1'
+		} else {
+			off[0] = '0'
+		}
+		if got, err := auth.Allow(context.Background(), "Bearer "+string(off), "index", "query"); err != nil || got {
+			t.Fatalf("oracle-stored authority admits one-nibble-off credential %q: %v,%v", off, got, err)
 		}
 	}
 }

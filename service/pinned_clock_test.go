@@ -653,3 +653,91 @@ func TestAppendDurationSecondsRoundsHalfEven(t *testing.T) {
 		}
 	}
 }
+
+// TestAppendDurationMsNegativeClampAndSignedZeroPin covers lanes
+// the half-even tables do not: the millisecond render lane's
+// negative clamp (appendDurationSecondsMs has its own negativity
+// test, so a fault there renders garbage digits only on the ms
+// path, while appendDurationSeconds' clamp is pinned separately),
+// a full ms half-even sweep mirroring the seconds table, and the
+// float sample lane's signed zero: -0.0 is neither negative nor
+// non-finite (seconds < 0 is false for -0.0), so record() must
+// accept it as a known zero duration — bucketed, summed, counted —
+// never as unknown, and render it as 0.000000, never -0.000000.
+// Numeric equality conflates -0.0 and 0.0, so the sign bit itself
+// is asserted via math.Signbit before the record checks.
+func TestAppendDurationMsNegativeClampAndSignedZeroPin(t *testing.T) {
+	for _, ns := range []int64{-1, -1999999, -1500000, -9223372036854775807} {
+		got := string(appendDurationSecondsMs(nil, ns))
+		if got != "0.000" {
+			t.Fatalf("appendDurationSecondsMs(%d) = %q, want 0.000 (negative clamp)", ns, got)
+		}
+		if strings.Contains(got, "-") {
+			t.Fatalf("appendDurationSecondsMs(%d) rendered negative sign: %q", ns, got)
+		}
+	}
+	for _, tc := range []struct {
+		ns   int64
+		want string
+	}{
+		{499999, "0.000"},
+		{500000, "0.000"},
+		{1499999, "0.001"},
+		{1500000, "0.002"},
+		{2500000, "0.002"},
+		{3500000, "0.004"},
+		{4500000, "0.004"},
+		{1999999, "0.002"},
+		{999499999, "0.999"},
+		{999500000, "1.000"},
+		{9223372036854775807, "9223372036.855"},
+	} {
+		if got := string(appendDurationSecondsMs(nil, tc.ns)); got != tc.want {
+			t.Fatalf("appendDurationSecondsMs(%d) = %q, want %q", tc.ns, got, tc.want)
+		}
+	}
+	negZero := math.Copysign(0, -1)
+	if !math.Signbit(negZero) || negZero != 0 {
+		t.Fatal("planted -0.0 lost its sign bit")
+	}
+	if math.Signbit(0.0) {
+		t.Fatal("planted +0.0 gained a sign bit")
+	}
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+		started:  time.Unix(0, 0),
+		now:      func() time.Time { return time.Unix(0, 0) },
+	}
+	m.record("/v1/find", 200, negZero)
+	if m.latencyUnknown != 0 {
+		t.Fatalf("-0.0 counted unknown (%d), want known zero", m.latencyUnknown)
+	}
+	key := [2]string{"/v1/find", "2xx"}
+	sum, count, recorded := m.snapshot(key)
+	if !recorded || count != 1 || sum != 0 || math.Signbit(sum) {
+		t.Fatalf("-0.0 snapshot sum=%v count=%d recorded=%v signbit=%v, want +0/1/true/false", sum, count, recorded, math.Signbit(sum))
+	}
+	out := m.render()
+	if !strings.Contains(out, "} 0.000000\n") {
+		t.Fatalf("-0.0 sum must render 0.000000:\n%s", out)
+	}
+	if strings.Contains(out, "-0.000") {
+		t.Fatalf("-0.0 rendered a signed zero:\n%s", out)
+	}
+	// +0.0 through the same lane renders identically.
+	m2 := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+		started:  time.Unix(0, 0),
+		now:      func() time.Time { return time.Unix(0, 0) },
+	}
+	m2.record("/v1/find", 200, 0.0)
+	if out2 := m2.render(); !strings.Contains(out2, "} 0.000000\n") || strings.Contains(out2, "-0.000") {
+		t.Fatalf("+0.0 render mismatch:\n%s", out2)
+	}
+}
