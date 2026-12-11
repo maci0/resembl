@@ -128,9 +128,6 @@ def _seed_current_stamps(session: Session) -> None:
     fingerprint_perm_set(session, 128)
 
 
-# Collection tests
-
-
 class TestCollections(BaseDBTest):
     """Tests for collection CRUD operations."""
 
@@ -197,9 +194,6 @@ class TestCollections(BaseDBTest):
         self.assertIsNone(result)
 
 
-# Tag tests (core functions, not CLI)
-
-
 class TestTagCore(BaseDBTest):
     """Tests for tag add/remove core functions."""
 
@@ -245,9 +239,6 @@ class TestTagCore(BaseDBTest):
         """Removing a tag from a nonexistent snippet should return None."""
         result = snippet_tag_remove(self.session, "nope", "tag", quiet=True)
         self.assertIsNone(result)
-
-
-# Search tests
 
 
 class TestSearch(BaseDBTest):
@@ -297,9 +288,6 @@ class TestSearch(BaseDBTest):
                 self.assertIsNone(Snippet.get_by_name(self.session, "needle"))
                 self.assertEqual(snippet_search_by_name(self.session, "", limit=1), [good])
                 self.assertEqual(corrupt.names, stored)
-
-
-# Timestamp normalization tests
 
 
 class TestTimestampNormalize(unittest.TestCase):
@@ -557,9 +545,6 @@ class TestTimestampNow(unittest.TestCase):
                 # ``==`` cannot distinguish 0.0 from -0.0: pin the sign
                 # bit so a ``-0.0`` guard value cannot ship as "-0.0".
                 self.assertEqual(math.copysign(1.0, result), 1.0)
-
-
-# DB Merge tests
 
 
 class TestDBMerge(BaseDBTest):
@@ -877,9 +862,6 @@ class TestDBMerge(BaseDBTest):
             os.unlink(source_path)
 
 
-# Snippet versioning tests
-
-
 class TestVersioning(BaseDBTest):
     """Tests for snippet version history."""
 
@@ -903,9 +885,6 @@ class TestVersioning(BaseDBTest):
         versions = snippet_version_list(self.session, snippet.checksum)
         self.assertEqual(len(versions), 1)
         self.assertEqual(versions[0]["snippet_checksum"], snippet.checksum)
-
-
-# ResemblConfig dict-compat tests
 
 
 class TestResemblConfig(unittest.TestCase):
@@ -939,9 +918,6 @@ class TestResemblConfig(unittest.TestCase):
         d = cfg.to_dict()
         self.assertIsInstance(d, dict)
         self.assertEqual(d["top_n"], 5)
-
-
-# Model method tests
 
 
 class TestModelMethods(BaseDBTest):

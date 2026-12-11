@@ -142,7 +142,6 @@ class TestResembl(unittest.TestCase):
         _num_candidates, matches = snippet_find_matches(self.session, query, top_n=1)
 
         self.assertEqual(len(matches), 1)
-        # The key of the match should be the checksum
         self.assertEqual(matches[0][0].checksum, snippet1_checksum)
 
     def test_large_and_unicode_snippets(self):

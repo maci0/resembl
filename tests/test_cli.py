@@ -562,21 +562,28 @@ class TestCLICommands(BaseCLITest):
 class TestCLIConfig(BaseCLITest):
     """Tests for the `config` subcommand and environment variable overrides."""
 
+    @staticmethod
+    def _default_home_env(home: str) -> dict[str, str]:
+        """Env pinning the documented ``~/.config`` default under *home*.
+
+        Empty ``XDG_CONFIG_HOME`` pins that branch even on hosts exporting
+        an XDG base dir.  ``HOME`` and ``USERPROFILE`` both point at the
+        temp home because expanduser reads the first on POSIX and the
+        second on Windows: with only ``HOME`` the child wrote into the
+        runner's real home, so this test read a file that did not exist
+        and left a config behind for later tests.
+        """
+        return {
+            "HOME": home,
+            "USERPROFILE": home,
+            "XDG_CONFIG_HOME": "",
+            "RESEMBL_CONFIG_DIR": "",
+        }
+
     def test_config_set_preserves_existing_settings(self):
         """`config set` should update a single key without losing others."""
         with tempfile.TemporaryDirectory() as home:
-            # Empty XDG_CONFIG_HOME pins the documented ~/.config default
-            # branch even on hosts exporting an XDG base dir.  HOME and
-            # USERPROFILE both point at the temp home because expanduser reads
-            # the first on POSIX and the second on Windows: with only HOME the
-            # child wrote into the runner's real home, so this test read a file
-            # that did not exist and left a config behind for later tests.
-            env = {
-                "HOME": home,
-                "USERPROFILE": home,
-                "XDG_CONFIG_HOME": "",
-                "RESEMBL_CONFIG_DIR": "",
-            }
+            env = self._default_home_env(home)
             self.run_command("config set lsh_threshold 0.7", extra_env=env)
             self.run_command("config set top_n 10", extra_env=env)
 
@@ -619,18 +626,7 @@ class TestCLIConfig(BaseCLITest):
     def test_config_set_and_list(self):
         """`config list` should show values set via `config set`."""
         with tempfile.TemporaryDirectory() as home:
-            # Empty XDG_CONFIG_HOME pins the documented ~/.config default
-            # branch even on hosts exporting an XDG base dir.  HOME and
-            # USERPROFILE both point at the temp home because expanduser reads
-            # the first on POSIX and the second on Windows: with only HOME the
-            # child wrote into the runner's real home, so this test read a file
-            # that did not exist and left a config behind for later tests.
-            env = {
-                "HOME": home,
-                "USERPROFILE": home,
-                "XDG_CONFIG_HOME": "",
-                "RESEMBL_CONFIG_DIR": "",
-            }
+            env = self._default_home_env(home)
             self.run_command("config set lsh_threshold 0.6", extra_env=env)
             list_result = self.run_command("config list", extra_env=env)
             self.assertIn("0.6", list_result.stdout)
@@ -708,18 +704,7 @@ class TestCLIConfig(BaseCLITest):
     def test_config_get(self):
         """`config get` should retrieve a specific value."""
         with tempfile.TemporaryDirectory() as home:
-            # Empty XDG_CONFIG_HOME pins the documented ~/.config default
-            # branch even on hosts exporting an XDG base dir.  HOME and
-            # USERPROFILE both point at the temp home because expanduser reads
-            # the first on POSIX and the second on Windows: with only HOME the
-            # child wrote into the runner's real home, so this test read a file
-            # that did not exist and left a config behind for later tests.
-            env = {
-                "HOME": home,
-                "USERPROFILE": home,
-                "XDG_CONFIG_HOME": "",
-                "RESEMBL_CONFIG_DIR": "",
-            }
+            env = self._default_home_env(home)
             self.run_command("config set top_n 15", extra_env=env)
             result = self.run_command("config get top_n", extra_env=env)
             self.assertEqual(result.returncode, 0)
@@ -728,18 +713,7 @@ class TestCLIConfig(BaseCLITest):
     def test_config_get_nonexistent_key(self):
         """`config get` on a nonexistent key should show the default."""
         with tempfile.TemporaryDirectory() as home:
-            # Empty XDG_CONFIG_HOME pins the documented ~/.config default
-            # branch even on hosts exporting an XDG base dir.  HOME and
-            # USERPROFILE both point at the temp home because expanduser reads
-            # the first on POSIX and the second on Windows: with only HOME the
-            # child wrote into the runner's real home, so this test read a file
-            # that did not exist and left a config behind for later tests.
-            env = {
-                "HOME": home,
-                "USERPROFILE": home,
-                "XDG_CONFIG_HOME": "",
-                "RESEMBL_CONFIG_DIR": "",
-            }
+            env = self._default_home_env(home)
             result = self.run_command("config get top_n", extra_env=env)
             self.assertEqual(result.returncode, 0)
             # Exact default, not substring: "5" also matches 15/50/5.x,
@@ -749,23 +723,11 @@ class TestCLIConfig(BaseCLITest):
     def test_config_unset(self):
         """`config unset` should remove a key from the config file."""
         with tempfile.TemporaryDirectory() as home:
-            # Empty XDG_CONFIG_HOME pins the documented ~/.config default
-            # branch even on hosts exporting an XDG base dir.  HOME and
-            # USERPROFILE both point at the temp home because expanduser reads
-            # the first on POSIX and the second on Windows: with only HOME the
-            # child wrote into the runner's real home, so this test read a file
-            # that did not exist and left a config behind for later tests.
-            env = {
-                "HOME": home,
-                "USERPROFILE": home,
-                "XDG_CONFIG_HOME": "",
-                "RESEMBL_CONFIG_DIR": "",
-            }
+            env = self._default_home_env(home)
             self.run_command("config set top_n 20", extra_env=env)
             result = self.run_command("config unset top_n", extra_env=env)
             self.assertEqual(result.returncode, 0)
 
-            # Verify that the key is gone
             list_result = self.run_command("config list", extra_env=env)
             self.assertNotIn("20", list_result.stdout)
             self.assertIn("top_n", list_result.stdout)  # Shows default
@@ -869,7 +831,6 @@ class TestCLIImport(BaseCLITest):
             with open(file_path, "w", encoding="utf-8") as f:
                 f.write("PUSH EBP; MOV EBP, ESP; POP EBP; RET")
 
-            # First import - should report 1 new snippet
             result = self.run_command(f"--format json import --force {import_dir}")
             self.assertEqual(result.returncode, 0)
             import json

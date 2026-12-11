@@ -43,8 +43,6 @@ from resembl.minhash import MinHash
 from tests import require_value
 from tests.test_collections_merge import BaseDBTest
 
-# Tag edge cases
-
 
 class TestTagEdgeCases(BaseDBTest):
     """Tests for tag add/remove edge cases (empty tags, quiet mode)."""
@@ -79,9 +77,6 @@ class TestTagEdgeCases(BaseDBTest):
         with self.assertLogs("resembl.core", level="ERROR"):
             result = snippet_tag_remove(self.session, "bad_checksum", "tag", quiet=False)
         self.assertIsNone(result)
-
-
-# Batch MinHash edge cases
 
 
 class TestBatchMinhashEdgeCases(BaseDBTest):
@@ -235,9 +230,6 @@ class TestBatchMinhashEdgeCases(BaseDBTest):
                 )
 
 
-# snippet_find_matches with empty DB
-
-
 class TestFindMatchesEmpty(BaseDBTest):
     """snippet_find_matches edge cases."""
 
@@ -355,9 +347,6 @@ class TestExportYara(BaseDBTest):
             self.assertIn("\\n", content)
         finally:
             os.unlink(out_path)
-
-
-# Average similarity
 
 
 class TestAverageSimilarity(BaseDBTest):
@@ -601,9 +590,6 @@ class TestSnippetExport(BaseDBTest):
             self.assertEqual(os.listdir(sibling), [])
 
 
-# Collection error paths
-
-
 class TestCollectionErrorPaths(BaseDBTest):
     """Tests for collection functions error handling in non-quiet mode."""
 
@@ -634,9 +620,6 @@ class TestCollectionErrorPaths(BaseDBTest):
         with self.assertLogs("resembl.core", level="ERROR"):
             result = collection_remove_snippet(self.session, "bad_checksum", quiet=False)
         self.assertIsNone(result)
-
-
-# snippet_name_add / snippet_name_remove edge cases
 
 
 class TestNameOperations(BaseDBTest):
@@ -690,9 +673,6 @@ class TestNameOperations(BaseDBTest):
         self.assertIsNone(result)
 
 
-# Merge edge cases
-
-
 class TestMergeEdgeCases(BaseDBTest):
     """Additional merge tests for collection assignment and coverage."""
 
@@ -740,9 +720,6 @@ class TestMergeEdgeCases(BaseDBTest):
             self.assertEqual(result, {"error": f"merge failed for {tmpdir}"})
 
 
-# Cache functions — index build corrupt-fingerprint handling
-
-
 class TestCacheBuildCorruptFingerprints(BaseDBTest):
     """A corrupt stored fingerprint must not abort an index build."""
 
@@ -759,9 +736,6 @@ class TestCacheBuildCorruptFingerprints(BaseDBTest):
         keys = lsh.query(good.minhash)
         self.assertIn(good.checksum, keys)
         self.assertNotIn(bad.checksum, keys)
-
-
-# Database module
 
 
 class TestDatabaseModule(unittest.TestCase):
@@ -791,25 +765,26 @@ class TestDatabaseModule(unittest.TestCase):
                 engine.dispose()
 
 
-# db_stats — covers stat retrieval
-
-
 class TestDBStats(BaseDBTest):
     """Tests for db_stats."""
 
     def test_stats_empty_db(self):
         """Stats on empty DB should return zeros."""
         stats = db_stats(self.session)
-        # ``0`` (the empty branch's literal), not ``0.0``: equality is
-        # the pin here because the non-empty branch returns a float, so
-        # a type pin would fail whichever branch a future fix chooses.
+        # ``0`` (the empty branch's literal), not ``0.0``, for the size
+        # fields: equality is the pin here because the non-empty branch
+        # returns floats, so a type pin would fail whichever branch a
+        # future fix chooses.  ``avg_jaccard_similarity`` is ``None``, not
+        # ``0.0``: no pair was compared, so a measured zero would lie.
         self.assertEqual(
             stats,
             {
                 "num_snippets": 0,
                 "avg_snippet_size": 0,
                 "vocabulary_size": 0,
-                "avg_jaccard_similarity": 0.0,
+                "vocabulary_sampled": 0,
+                "avg_jaccard_similarity": None,
+                "similarity_sampled": 0,
             },
         )
 
@@ -826,9 +801,6 @@ class TestDBStats(BaseDBTest):
         # NOP and RET share no MinHash positions.
         self.assertIs(type(stats["avg_jaccard_similarity"]), float)
         self.assertEqual(stats["avg_jaccard_similarity"], 0.0)
-
-
-# snippet_delete edge cases
 
 
 class TestSnippetDeleteEdge(BaseDBTest):
@@ -898,9 +870,6 @@ class TestSnippetDeleteEdge(BaseDBTest):
         return int(row[0])
 
 
-# snippet_add deduplication
-
-
 class TestSnippetAddDedup(BaseDBTest):
     """Tests for snippet_add deduplication behavior."""
 
@@ -912,9 +881,6 @@ class TestSnippetAddDedup(BaseDBTest):
         refreshed = require_value(snippet_get(self.session, s1.checksum))
         self.assertIn("name_a", refreshed.name_list)
         self.assertIn("name_b", refreshed.name_list)
-
-
-# LSH cache lifecycle
 
 
 class TestLSHCacheLifecycle(BaseDBTest):

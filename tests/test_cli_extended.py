@@ -974,10 +974,8 @@ class TestCLITagEdgeCases(BaseCLITest):
 
             s = require_value(Snippet.get_by_name(session, "test_snippet"))
             checksum = s.checksum
-        # First add
         result1 = self.run_command(f"tag add {checksum} 'crypto'")
         self.assertEqual(result1.returncode, 0)
-        # Second add (should be idempotent)
         result2 = self.run_command(f"tag add {checksum} 'crypto'")
         self.assertEqual(result2.returncode, 0)
         # Idempotent means one stored tag, not a second append.

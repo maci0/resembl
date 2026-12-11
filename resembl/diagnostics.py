@@ -287,15 +287,6 @@ def db_calculate_average_similarity(session: Session, sample_size: int = 100) ->
     return 1.0 if result is None else result
 
 
-def _similarity_or_none(session: Session) -> tuple[float | None, int]:
-    """Return the similarity estimate and its compared count for ``db_stats``.
-
-    Thin wrapper over :func:`_similarity_estimate` at the default sample
-    size, kept so ``db_stats`` names one entry point for the pair.
-    """
-    return _similarity_estimate(session)
-
-
 _VOCABULARY_SAMPLE_SIZE = 2000
 
 
@@ -341,7 +332,7 @@ def db_stats(session: Session) -> dict:
     for code in sample_codes:
         all_tokens.update(code_tokenize(code))
 
-    similarity, similarity_sampled = _similarity_or_none(session)
+    similarity, similarity_sampled = _similarity_estimate(session)
     return {
         "num_snippets": num_snippets,
         "avg_snippet_size": avg_snippet_size,
