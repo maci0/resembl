@@ -1629,10 +1629,24 @@ class _FindHandler(BaseHTTPRequestHandler):
 
         The request counts as in flight from here (its request line is read)
         until :meth:`handle_one_request` returns, so a drain waits for it.
+        A line read after :meth:`_FindServer.drain` has returned is not
+        counted and refuses with 503 here: the drain is over and
+        ``server_close`` is disposing (or has disposed) the engine, so
+        dispatching it would race that dispose.  Answering without touching
+        the engine keeps the keep-alive tail honest instead of a torn 500.
         """
         if not self._in_flight:
             self._in_flight = True
-            cast("_FindServer", self.server).request_started()
+            if not cast("_FindServer", self.server).request_started():
+                self._in_flight = False
+                self.close_connection = True
+                self._respond(
+                    503,
+                    {"error": "server is shutting down"},
+                    extra_headers={"Connection": "close"},
+                    send_body=True,
+                )
+                return False
         if not super().parse_request():
             return False
         # Start the latency clock here, once the request line is read, not
@@ -2588,13 +2602,34 @@ class _FindServer(
         )
         self._in_flight = 0
         self._in_flight_changed = threading.Condition()
-        #: Set by :meth:`drain`; every answer from then on closes its connection.
+        #: Set by :meth:`drain` under ``_in_flight_changed``; every answer
+        #: from then on closes its connection.  Holding the condition when
+        #: flipping it makes the drain gate atomic with counting: a request
+        #: whose line was read just before the drain either incremented the
+        #: counter first (drain waits for it, and the count reaching zero
+        #: is what closes the gate) or arrives while the drain is still
+        #: waiting and is counted too (a keep-alive tail the drain must
+        #: also wait out).  Only once the drain has returned — the count
+        #: reached zero under the flip — does counting stop: a line read
+        #: after that is refused without touching the engine that
+        #: ``server_close`` is disposing.
         self.draining = False
+        self._drain_done = False
 
-    def request_started(self) -> None:
-        """Count one request whose request line has been read."""
+    def request_started(self) -> bool:
+        """Count one request whose request line has been read.
+
+        Returns whether the request was counted.  After :meth:`drain` has
+        returned (``_drain_done``), a request line read in that instant is
+        refused by the handler without engine-backed dispatch; until then
+        every line — including keep-alive requests arriving during the
+        drain — is counted so drain waits for it.
+        """
         with self._in_flight_changed:
+            if self._drain_done:
+                return False
             self._in_flight += 1
+            return True
 
     def request_finished(self) -> None:
         """Uncount a request counted by :meth:`request_started`."""
@@ -2611,10 +2646,21 @@ class _FindServer(
         meanwhile is answered with ``Connection: close``.  Returns whether
         every request finished.
         """
-        self.draining = True  # before the close: a refused connect means draining
-        self.socket.close()
+        # Flip under the condition before the close: a refused connect means
+        # draining.  Counting stays open while the drain waits, so a
+        # keep-alive request landing mid-drain is waited for too; the gate
+        # closes (``_drain_done``) only inside the same critical section
+        # that observed the count at zero, so a request can never increment
+        # after drain returned True and race ``server_close``'s dispose.
+        # Splitting the check from the wait let drain observe a zero count
+        # for a request that then incremented outside it.
         with self._in_flight_changed:
-            return self._in_flight_changed.wait_for(lambda: self._in_flight == 0, timeout)
+            self.draining = True
+            self.socket.close()
+            drained = self._in_flight_changed.wait_for(lambda: self._in_flight == 0, timeout)
+            if drained:
+                self._drain_done = True
+            return drained
 
     #: ``Host`` values this generation answers to; empty means unrestricted
     #: (a non-loopback bind — see :func:`_loopback_allowed_hosts`).
