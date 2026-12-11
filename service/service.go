@@ -356,7 +356,13 @@ type serviceMetrics struct {
 	// key needs no interface boxing (and its hash) on every record.
 	buckets map[[3]interface{}]int64
 	sums    map[[2]string]float64
-	counts  map[[2]string]int64
+	// sumsNs is the exact integer-nanosecond companion of sums for
+	// values that entered through the clock (recordDuration): the
+	// float sum accumulates binary error over long runs (100k x 1ns
+	// reads 0.00010000000000013679s), so render prefers the exact
+	// integer total, formatted from nanoseconds without a float.
+	sumsNs map[[2]string]int64
+	counts map[[2]string]int64
 	// now is the clock read by render and Service.now. Set once at
 	// construction (or by a test before the first request) and never
 	// mutated afterwards: reader goroutines resolve it without mu, so
@@ -382,6 +388,23 @@ func (m *serviceMetrics) recordBusy() {
 }
 
 func (m *serviceMetrics) record(path string, status int, seconds float64) {
+	m.recordSample(path, status, seconds, 0, false)
+}
+
+// recordDuration is the clock path: it records an elapsed
+// time.Duration in integer nanoseconds, never through float
+// seconds for the total. Routing elapsed.Seconds() (float64,
+// 53-bit mantissa) into the sum rounded sub-microsecond readings
+// and accumulated binary error (100k x 1ns read
+// 0.00010000000000013679s in float). The float sample is still
+// computed for bucket placement, matching Python which compares
+// float seconds against float bounds; the exact integer total
+// is what render prefers when present.
+func (m *serviceMetrics) recordDuration(path string, status int, elapsed time.Duration) {
+	m.recordSample(path, status, elapsed.Seconds(), int64(elapsed), true)
+}
+
+func (m *serviceMetrics) recordSample(path string, status int, seconds float64, ns int64, hasNs bool) {
 	labelIdx := latencyLabelIndex(path)
 	label := latencyLabels[labelIdx]
 	classIdx := statusClassIndex(status)
@@ -400,12 +423,12 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 		return
 	}
 	// Refuse non-finite and negative samples as unknown, exactly as
-	// Python's record_request: elapsed is a time.Time difference, so
+	// Python record_request: elapsed is a time.Time difference, so
 	// a backwards wall-clock step between started and capture makes
 	// it negative, and a NaN/+Inf sample would poison sums forever.
 	// Clamping to 0 (or counting only in +Inf) would ship a fake
 	// instant/huge latency beside genuine measurements. Counted in
-	// requests_total and latency_unknown only — no bucket/sum/count.
+	// requests_total and latency_unknown only -- no bucket/sum/count.
 	if seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
 		m.latencyUnknown++
 		return
@@ -413,11 +436,26 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	next := m.sums[key] + seconds
 	if math.IsInf(next, 0) {
 		// Saturate finite overflow (only reachable with synthetic
-		// samples near MaxFloat64; a real Duration is <= ~9.2e9s):
-		// a finite ceiling beats rendering +Inf.
+		// samples near MaxFloat64; a real Duration is at most
+		// ~9.2e9s): a finite ceiling beats rendering +Inf.
 		next = math.MaxFloat64
 	}
 	m.sums[key] = next
+	if hasNs {
+		if m.sumsNs == nil {
+			m.sumsNs = make(map[[2]string]int64)
+		}
+		// Saturate at MaxInt64 ns (~292 years of summed latency):
+		// a wrapped negative total would render as a negative
+		// duration sum. Real elapsed values are <= ~9.2e9s each,
+		// so reaching the cap needs ~1e9 maximal requests.
+		total := m.sumsNs[key]
+		if ns > 0 && total > math.MaxInt64-ns {
+			m.sumsNs[key] = math.MaxInt64
+		} else {
+			m.sumsNs[key] = total + ns
+		}
+	}
 	m.counts[key]++
 	if seconds <= latencyTopBound {
 		if idx := sort.SearchFloat64s(latencyBuckets, seconds); idx < len(latencyBuckets) {
@@ -487,7 +525,7 @@ func (m *serviceMetrics) render() string {
 		uptime = 0
 	}
 	buf = append(buf, "resembl_service_uptime_seconds "...)
-	buf = strconv.AppendFloat(buf, uptime.Seconds(), 'f', 3, 64)
+	buf = appendDurationSecondsMs(buf, int64(uptime))
 	buf = append(buf, '\n')
 	buf = append(buf, "# HELP resembl_service_busy_total Requests refused because every concurrency slot was held.\n# TYPE resembl_service_busy_total counter\n"...)
 	buf = append(buf, "resembl_service_busy_total "...)
@@ -575,7 +613,11 @@ func (m *serviceMetrics) render() string {
 		buf = append(buf, ",status_class="...)
 		buf = append(buf, qClass...)
 		buf = append(buf, "} "...)
-		buf = strconv.AppendFloat(buf, m.sums[key], 'f', 6, 64)
+		if nsTotal, ok := m.sumsNs[key]; ok {
+			buf = appendDurationSeconds(buf, nsTotal)
+		} else {
+			buf = strconv.AppendFloat(buf, m.sums[key], 'f', 6, 64)
+		}
 		buf = append(buf, '\n')
 		buf = append(buf, "resembl_service_request_duration_seconds_count{path="...)
 		buf = append(buf, qLabel...)
@@ -586,6 +628,51 @@ func (m *serviceMetrics) render() string {
 		buf = append(buf, '\n')
 	}
 	return string(buf)
+}
+
+// appendDurationSeconds appends ns nanoseconds as decimal seconds
+// with exactly six fractional digits, computed in integers:
+// whole = ns / 1e9, frac = ns % 1e9 zero-padded to six digits by
+// truncating past microseconds (the same 'f', 6 rendering the
+// float sum used, without binary rounding of the total).
+// Callers guarantee ns >= 0 (recordDuration refuses negatives;
+// uptime is clamped at zero in render).
+func appendDurationSeconds(buf []byte, ns int64) []byte {
+	whole := ns / 1_000_000_000
+	fracMicros := (ns % 1_000_000_000) / 1_000
+	buf = strconv.AppendInt(buf, whole, 10)
+	buf = append(buf, '.')
+	var frac [6]byte
+	v := fracMicros
+	for i := 5; i >= 0; i-- {
+		frac[i] = byte('0' + v%10)
+		v /= 10
+	}
+	return append(buf, frac[:]...)
+}
+
+// appendDurationSecondsMs appends ns nanoseconds as decimal seconds
+// with exactly three fractional digits (whole milliseconds,
+// truncating sub-millisecond), integer-only. This replaces
+// uptime.Seconds() float formatting, which rounded a max-duration
+// uptime (9223372036854775807ns = 9223372036.854775807s) through
+// float64 and could print a millisecond the integer value never
+// had on large readings.
+func appendDurationSecondsMs(buf []byte, ns int64) []byte {
+	if ns < 0 {
+		ns = 0
+	}
+	whole := ns / 1_000_000_000
+	fracMs := (ns % 1_000_000_000) / 1_000_000
+	buf = strconv.AppendInt(buf, whole, 10)
+	buf = append(buf, '.')
+	var frac [3]byte
+	v := fracMs
+	for i := 2; i >= 0; i-- {
+		frac[i] = byte('0' + v%10)
+		v /= 10
+	}
+	return append(buf, frac[:]...)
 }
 
 // appendQuoted appends s double-quoted exactly as fmt's %q verb spells
@@ -630,7 +717,7 @@ func New(authority Authorizer, engine Engine, resource string, concurrency int, 
 			return nil, fmt.Errorf("RESEMBL_SEED=%q is not an integer", seed)
 		}
 	}
-	return &Service{authority: authority, engine: engine, resource: resource, slots: make(chan struct{}, concurrency), timeout: timeout, metrics: &serviceMetrics{requests: make(map[[2]string]int64), buckets: make(map[[3]interface{}]int64), sums: make(map[[2]string]float64), counts: make(map[[2]string]int64), started: now(), now: now, pinned: pinned}}, nil
+	return &Service{authority: authority, engine: engine, resource: resource, slots: make(chan struct{}, concurrency), timeout: timeout, metrics: &serviceMetrics{requests: make(map[[2]string]int64), buckets: make(map[[3]interface{}]int64), sums: make(map[[2]string]float64), sumsNs: make(map[[2]string]int64), counts: make(map[[2]string]int64), started: now(), now: now, pinned: pinned}}, nil
 }
 
 // SetCustody installs an owner-supplied durable capacity store before serving.
@@ -779,7 +866,11 @@ func m_started_fixed() time.Time { return mStartedFixed }
 // (hour > 23, minute > 59, second > 59) are rejected: Go's time.Parse
 // accepts +24:00 and +23:60, which the Python parse_instant this
 // mirrors rejects, so a pin would validate in one process and fail
-// fast in the other.
+// fast in the other. A fractional offset, when present, must be
+// digits only after its '.'/',' separator (an empty or non-digit
+// tail such as ".abc", ".5junk", or ".5.5" rejects, matching
+// fromisoformat): truncating at the first dot without checking the
+// tail accepted spellings Python refuses.
 func normalizeOffset(candidate string) (string, bool) {
 	sign := byte(0)
 	offsetStart := -1
@@ -806,13 +897,20 @@ func normalizeOffset(candidate string) (string, bool) {
 			}
 		}
 		hourStr, minuteStr := parts[0], parts[1]
+		// A fractional offset second is only valid on the three-part
+		// HH:MM:SS spelling; a fraction on HH:MM (e.g. +00:00.5 is
+		// two parts) reaches here with the dot inside minuteStr and
+		// fails the length/digit gates below, matching fromisoformat.
 		if len(hourStr) != 2 || len(minuteStr) != 2 {
 			return candidate, false
 		}
 		digits = hourStr + minuteStr
 		if len(parts) == 3 {
 			secondStr := parts[2]
-			if dot := strings.IndexByte(secondStr, '.'); dot >= 0 {
+			if dot := fractionSep(secondStr); dot >= 0 {
+				if !isFractionTail(secondStr[dot+1:]) {
+					return candidate, false
+				}
 				secondStr = secondStr[:dot]
 			}
 			if len(secondStr) != 2 {
@@ -822,8 +920,16 @@ func normalizeOffset(candidate string) (string, bool) {
 		}
 	} else {
 		rest := offset
-		if dot := strings.IndexByte(rest, '.'); dot >= 0 {
+		if dot := fractionSep(rest); dot >= 0 {
+			if !isFractionTail(rest[dot+1:]) {
+				return candidate, false
+			}
 			rest = rest[:dot]
+			// Python accepts a fractional offset only on the
+			// HHMMSS spelling (+000000.5), not on +00.5/+0000.5.
+			if len(rest) != 6 {
+				return candidate, false
+			}
 		}
 		digits = rest
 		switch len(digits) {
@@ -853,6 +959,69 @@ func normalizeOffset(candidate string) (string, bool) {
 		digits += "00"
 	}
 	return candidate[:offsetStart] + string(sign) + digits[:2] + ":" + digits[2:4], true
+}
+
+// fractionSep returns the index of the first fractional-second
+// separator (dot or comma) in s, or -1. Python fromisoformat accepts
+// either spelling, so the offset fraction gate must name both.
+func fractionSep(s string) int {
+	dot := strings.IndexByte(s, '.')
+	comma := strings.IndexByte(s, ',')
+	switch {
+	case dot < 0:
+		return comma
+	case comma < 0:
+		return dot
+	case dot < comma:
+		return dot
+	default:
+		return comma
+	}
+}
+
+// isFractionTail reports whether tail is a non-empty run of ASCII
+// digits: the digits after a fractional separator. An empty tail
+// (dot alone) or any non-digit (including a second separator)
+// rejects, matching fromisoformat.
+func isFractionTail(tail string) bool {
+	if tail == "" {
+		return false
+	}
+	for i := 0; i < len(tail); i++ {
+		if tail[i] < '0' || tail[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// commaFractionIndex returns the index of a comma fractional-second
+// separator in the time part of s (position 19 onward is the offset,
+// already normalized to +HH:MM without a fraction) when the tail
+// after it, up to the offset sign or end of string, is a non-empty
+// run of ASCII digits; otherwise -1. The time part is fixed-width
+// HH:MM:SS at bytes 11..19, so a comma at byte 19 starts the
+// fraction. Python accepts 12:00:00,5(+offset); Go does not.
+func commaFractionIndex(s string) int {
+	if len(s) <= 19 || s[19] != ',' {
+		return -1
+	}
+	end := len(s)
+	for i := 20; i < len(s); i++ {
+		if s[i] == '+' || s[i] == '-' {
+			end = i
+			break
+		}
+	}
+	if end == 20 {
+		return -1
+	}
+	for i := 20; i < end; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return -1
+		}
+	}
+	return 19
 }
 
 // isASCII reports whether s is all ASCII, so the byte-indexed shape gate in
@@ -922,6 +1091,13 @@ func isISO8601Instant(s string) bool {
 	if s[13] != ':' || s[16] != ':' {
 		return false
 	}
+	// Python datetime years run 0001..9999; Go time.Parse accepts
+	// year 0000 (proleptic year zero), so a 0000 pin validated in Go
+	// and failed in Python. Reject it here, where digits are already
+	// gated ASCII by isASCII above.
+	if s[0] == '0' && s[1] == '0' && s[2] == '0' && s[3] == '0' {
+		return false
+	}
 	candidate := s
 	if strings.HasSuffix(candidate, "z") || strings.HasSuffix(candidate, "Z") {
 		candidate = candidate[:len(candidate)-1] + "+00:00"
@@ -960,6 +1136,15 @@ func isISO8601Instant(s string) bool {
 	// need their own parse -- but the fractional and whole-second
 	// layouts are one RFC3339Nano parse, not two).
 	rfcCandidate := candidate
+	// Python fromisoformat accepts a comma fractional separator in
+	// the time part (12:00:00,5); Go RFC3339Nano accepts only '.'.
+	// Rewrite the time-part comma to a dot when its tail up to the
+	// offset (or end) is digits only; a non-digit tail rejects via
+	// the parse below falling through unchanged -- normalize it
+	// away only for the digit-tailed spelling Python accepts.
+	if comma := commaFractionIndex(rfcCandidate); comma >= 0 {
+		rfcCandidate = rfcCandidate[:comma] + "." + rfcCandidate[comma+1:]
+	}
 	if len(rfcCandidate) > 10 && rfcCandidate[10] == ' ' {
 		rfcCandidate = rfcCandidate[:10] + "T" + rfcCandidate[11:]
 	}
@@ -1189,7 +1374,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = capturedStatus
 		}
 		if s.metrics != nil {
-			s.metrics.record(r.URL.Path, status, elapsed.Seconds())
+			s.metrics.recordDuration(r.URL.Path, status, elapsed)
 		}
 		if status >= 500 {
 			log.Printf("[%s] %s %s -> %d in %v", reqID, safeLogPath(r.Method), safeLogPath(r.URL.Path), status, elapsed)

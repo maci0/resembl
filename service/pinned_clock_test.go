@@ -153,3 +153,87 @@ func TestSeedParsingMatchesPythonInt(t *testing.T) {
 		t.Fatal("New with RESEMBL_SEED=0x10 accepted, want rejection")
 	}
 }
+
+// TestNowValidationMatchesPythonParseInstant pins numeric spellings
+// where Go and Python disagreed: year 0000, comma fractional
+// separator, fractional-offset tails. Checked against
+// resembl.clock.parse_instant.
+func TestNowValidationMatchesPythonParseInstant(t *testing.T) {
+	valid := []string{
+		"2024-06-01T12:00:00,5+00:00",
+		"2024-06-01T12:00:00+00:00:00,5",
+		"2024-06-01T12:00:00+000000,5",
+		"2024-06-01T12:00:00+00:00:00.5",
+		"2024-06-01T12:00:00+000000.5",
+	}
+	for _, v := range valid {
+		t.Setenv("RESEMBL_NOW", v)
+		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err != nil {
+			t.Fatalf("RESEMBL_NOW=%q rejected, Python accepts: %v", v, err)
+		}
+	}
+	invalid := []string{
+		"0000-01-01T00:00:00+00:00",
+		"2024-06-01T12:00:00+00:00:00.abc",
+		"2024-06-01T12:00:00+000000.abc",
+		"2024-06-01T12:00:00+00:00:00.5junk",
+		"2024-06-01T12:00:00+00:00:00.5.5",
+		"2024-06-01T12:00:00+00:00:00..5",
+		"2024-06-01T12:00:00+00:00:00.",
+		"2024-06-01T12:00:00+00.5",
+		"2024-06-01T12:00:00+0000.5",
+		"2024-06-01T12:00:00,abc+00:00",
+	}
+	for _, v := range invalid {
+		t.Setenv("RESEMBL_NOW", v)
+		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err == nil {
+			t.Fatalf("RESEMBL_NOW=%q accepted, Python rejects", v)
+		}
+	}
+}
+
+// TestRecordDurationSumsExactNanoseconds pins the integer total:
+// 100000 x 1ns through the float sum reads 0.00010000000000013679s,
+// while the rendered sum must read the exact 0.000100.
+func TestRecordDurationSumsExactNanoseconds(t *testing.T) {
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		sumsNs:   make(map[[2]string]int64),
+		counts:   make(map[[2]string]int64),
+		started:  time.Unix(0, 0),
+		now:      func() time.Time { return time.Unix(0, 0) },
+	}
+	for i := 0; i < 100000; i++ {
+		m.recordDuration("/v1/find", 200, time.Nanosecond)
+	}
+	if out := m.render(); !strings.Contains(out, "} 0.000100\n") {
+		t.Fatalf("exact ns sum missing from render:\n%s", out)
+	}
+	m2 := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		sumsNs:   make(map[[2]string]int64),
+		counts:   make(map[[2]string]int64),
+		started:  time.Unix(0, 0),
+		now:      func() time.Time { return time.Unix(0, 0) },
+	}
+	m2.recordDuration("/v1/find", 200, 1500*time.Millisecond)
+	if out := m2.render(); !strings.Contains(out, "} 1.500000\n") {
+		t.Fatalf("1.5s sum missing from render:\n%s", out)
+	}
+	m3 := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+		started:  time.Unix(0, 0),
+		now:      func() time.Time { return time.Unix(0, 0) },
+	}
+	m3.record("/v1/find", 200, 0.25)
+	if out := m3.render(); !strings.Contains(out, "} 0.250000\n") {
+		t.Fatalf("float-only sum missing from render:\n%s", out)
+	}
+}

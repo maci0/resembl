@@ -65,13 +65,21 @@ func NewTokenAuthority(path, resource string) (*TokenAuthority, error) {
 	if err != nil || !os.SameFile(before, info) || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("credential changed")
 	}
-	data, err := io.ReadAll(io.LimitReader(f, 66))
+	// Read one byte past the longest well-formed file
+	// (64 hex + CRLF = 66) so trailing garbage beyond the newline
+	// cannot hide past the limit: 64 hex + CRLF + one extra byte
+	// previously read as exactly 66 bytes, trimmed to a valid
+	// token, silently accepting a padded credential file.
+	data, err := io.ReadAll(io.LimitReader(f, 67))
 	if err != nil {
 		return nil, errors.New("credential unavailable")
 	}
+	if len(data) == 67 {
+		return nil, errors.New("credential must be 64 lowercase hexadecimal characters")
+	}
 	// One trailing newline (LF or CRLF, as a Windows editor writes)
 	// is file framing, not credential: strip it before the exact
-	// length gate. Still bounded by the 66-byte read above, so a
+	// length gate. Still bounded by the 67-byte read above, so a
 	// padded file cannot smuggle trailing whitespace past the gate.
 	token := strings.TrimSuffix(string(data), "\n")
 	token = strings.TrimSuffix(token, "\r")
