@@ -105,6 +105,20 @@ _JUNITXML_WRITE_RE = re.compile(r"--junitxml=(\S+)")
 _STEP_NAME_RE = re.compile(r"(?m)^\s+name: (.+?)\s*$")
 _DRIFTING_UV_SYNC_RE = re.compile(r"uv sync\b(?! --locked\b)[^`\n]*")
 _PYTHON_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+# Per-path compiled upload-path patterns, memoized: the timing-artifacts
+# test asserts one per (workflow, path) pair, and building the f-string
+# pattern per pair paid re.escape + re-cache lookup on every run.
+_UPLOADED_PATH_RES: dict[str, re.Pattern[str]] = {}
+
+
+def _uploaded_path_re(uploaded_path: str) -> re.Pattern[str]:
+    """Compiled ``path: <uploaded_path>`` line pattern, memoized per path."""
+    pattern = _UPLOADED_PATH_RES.get(uploaded_path)
+    if pattern is None:
+        pattern = re.compile(rf"(?m)^\s+path: {re.escape(uploaded_path)}\s*$")
+        _UPLOADED_PATH_RES[uploaded_path] = pattern
+    return pattern
+
 
 #: Memoized ``read_text`` for the checkout's small config/docs files.
 #: Many tests in this module read the same workflow/Makefile files; the
@@ -1278,10 +1292,7 @@ class CiImagePinTests(unittest.TestCase):
                     with self.subTest(junitxml=written_path):
                         if not written_path.endswith(".json"):
                             self.assertIn(f"--junitxml={written_path}", writer_text)
-                        self.assertRegex(
-                            text,
-                            rf"(?m)^\s+path: {re.escape(uploaded_path)}\s*$",
-                        )
+                        self.assertRegex(text, _uploaded_path_re(uploaded_path))
                         # The upload block naming this path must carry
                         # the error setting within its first lines
                         # (before retention-days / the next step).

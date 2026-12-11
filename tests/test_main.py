@@ -235,8 +235,9 @@ class TestParallelImportMatchesSequential(unittest.TestCase):
                     worker_pids = {
                         pid
                         for line in witness_log.read_text(encoding="utf-8").splitlines()
-                        if len(line.split()) == 2
-                        for pid, ppid in [line.split()]
+                        for parts in [line.split()]
+                        if len(parts) == 2
+                        for pid, ppid in [parts]
                         if ppid != str(os.getpid())
                     }
                     self.assertTrue(
@@ -377,7 +378,7 @@ class TestParallelImportBandEdges(unittest.TestCase):
             )
             self.assertNotIn("Parallel import preparation failed", result.stderr)
             self._assert_pool_ran(witness_log)
-        file_count = len(list(src.glob("*.asm")))
+        file_count = sum(1 for _ in src.glob("*.asm"))
         self.assertEqual(json.loads(result.stdout)["num_imported"], file_count)
         rows = self._rows(db_path)
         self.assertEqual(len(rows), file_count)
@@ -404,8 +405,9 @@ class TestParallelImportBandEdges(unittest.TestCase):
         worker_pids = {
             pid
             for line in witness_log.read_text(encoding="utf-8").splitlines()
-            if len(line.split()) == 2
-            for pid, ppid in [line.split()]
+            for parts in [line.split()]
+            if len(parts) == 2
+            for pid, ppid in [parts]
             if ppid != str(os.getpid())
         }
         self.assertTrue(
