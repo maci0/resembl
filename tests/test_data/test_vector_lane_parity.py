@@ -848,7 +848,59 @@ def _reverify_corpus_pinned() -> None:
         )
 
 
-class TestCorpusCacheUnderRewrite(unittest.TestCase):
+# Serializes the whole bodies of the tests below that swap the corpus
+# directory (``_TEST_DATA``), the pin pair (``_CORPUS_COUNT`` /
+# ``_CORPUS_SHA256``), or the caches (``_TEXTS`` / ``_BLOBS``) for their
+# duration -- ``_CORPUS_LOCK`` guards only the individual save/restore
+# instants, so two such tests running in threads (or in one process
+# under a parallel runner) interleave destructively: the second
+# captures the first's scratch directory as its "saved" original, the
+# first's restore then publishes the real corpus directory under the
+# second mid-window (its reads answer from the committed corpus, or
+# from a deleted scratch directory, instead of its own), and the last
+# restore permanently loses the true corpus directory.  Holding this
+# lock for each such test's whole body -- a lock the helpers and the
+# parity tests never take -- keeps every swap window exclusive while
+# the helpers inside it stay lock-correct as before.  ``threading.Lock``
+# is not reentrant, so no such test may call another such test (or
+# itself) while holding it; each acquires it once, via ``setUp`` /
+# ``tearDown``.
+_SWAP_LOCK = threading.Lock()
+
+
+class _SwapSerializedTestCase(unittest.TestCase):
+    """``unittest.TestCase`` holding ``_SWAP_LOCK`` for the whole test.
+
+    ``_swap_lock_holder`` names the test method holding the lock on
+    this case (``None`` once released): a nested acquire on the same
+    thread would deadlock on the non-reentrant lock, so ``setUp``
+    refuses it loudly instead.
+    """
+
+    _swap_lock_holder: str | None = None
+
+    def setUp(self) -> None:
+        """Take the suite swap lock before the test body runs."""
+        if self._testMethodName == self._swap_lock_holder:
+            self.fail("swap tests must not nest _SWAP_LOCK (it is not reentrant)")
+        # pylint: disable-next=consider-using-with
+        _SWAP_LOCK.acquire()
+        self._swap_lock_holder = self._testMethodName
+
+    def tearDown(self) -> None:
+        """Release the suite swap lock after the test body (and cleanups).
+
+        A no-op when ``setUp`` never took it -- which never happens,
+        but ``tearDown`` still runs if a subclass ``setUp`` raises
+        after acquiring, so the release must not error over a lock
+        this case never held.
+        """
+        if self._swap_lock_holder is not None:
+            self._swap_lock_holder = None
+            _SWAP_LOCK.release()
+
+
+class TestCorpusCacheUnderRewrite(_SwapSerializedTestCase):
     """A forged-stamp rewrite never answers from its predecessor."""
 
     def test_forged_stamp_rewrite_is_not_served_from_cache(self):
@@ -908,7 +960,7 @@ class TestCorpusCacheUnderRewrite(unittest.TestCase):
                     _TEST_DATA = saved_data
 
 
-class TestCorpusPinUnderRewrite(unittest.TestCase):
+class TestCorpusPinUnderRewrite(_SwapSerializedTestCase):
     """The end-of-test pin re-hash refuses a corpus swapped mid-test."""
 
     def test_mid_test_rewrite_fails_the_registered_cleanup(self):
@@ -1008,7 +1060,7 @@ class TestCorpusPinUnderRewrite(unittest.TestCase):
                     _TEST_DATA = saved_data
 
 
-class TestCorpusHelpersUnderConcurrency(unittest.TestCase):
+class TestCorpusHelpersUnderConcurrency(_SwapSerializedTestCase):
     """Listing and reads stay consistent under concurrent callers/swaps."""
 
     def test_stale_listing_cannot_overwrite_fresher_canonical(self):
