@@ -129,6 +129,25 @@ _CONTROL_LOCK = threading.Lock()
 #: restore out of order and each reads the other's patched chain).
 _PATCH_LOCK = threading.Lock()
 
+
+#: Replace _CONTROL_LOCK, _PATCH_LOCK with fresh lock(s) in a forked child.
+#:
+#: libFuzzer's ``-fork`` pool forks after import, possibly
+#: while a thread holds one of these locks (a control, case,
+#: engine, or file check in flight): the child keeps only the
+#: calling thread, so a lock inherited in the held state can
+#: never be released and every later acquire in the child
+#: deadlocks.  Fresh locks lose nothing -- the pid checks
+#: remain the sole re-prove/re-mint triggers in the child.
+def _reset_locks_after_fork() -> None:
+    """Replace the harness locks with fresh ones after fork."""
+    global _CONTROL_LOCK, _PATCH_LOCK  # pylint: disable=global-statement
+    _CONTROL_LOCK = threading.Lock()
+    _PATCH_LOCK = threading.Lock()
+
+
+os.register_at_fork(after_in_child=_reset_locks_after_fork)
+
 #: Bytewise ``^ 0xFF`` table: ``bytes.translate`` inverts the payload
 #: in C instead of a Python generator over every byte per input.
 _INVERT_TABLE = bytes(range(255, -1, -1))

@@ -865,6 +865,25 @@ _CONTROL_LOCK = threading.Lock()
 _CASE_LOCK = threading.RLock()
 
 
+#: Replace _CONTROL_LOCK, _CASE_LOCK with fresh lock(s) in a forked child.
+#:
+#: libFuzzer's ``-fork`` pool forks after import, possibly
+#: while a thread holds one of these locks (a control, case,
+#: engine, or file check in flight): the child keeps only the
+#: calling thread, so a lock inherited in the held state can
+#: never be released and every later acquire in the child
+#: deadlocks.  Fresh locks lose nothing -- the pid checks
+#: remain the sole re-prove/re-mint triggers in the child.
+def _reset_locks_after_fork() -> None:
+    """Replace the harness locks with fresh ones after fork."""
+    global _CONTROL_LOCK, _CASE_LOCK  # pylint: disable=global-statement
+    _CONTROL_LOCK = threading.Lock()
+    _CASE_LOCK = threading.RLock()
+
+
+os.register_at_fork(after_in_child=_reset_locks_after_fork)
+
+
 def _check_controls() -> None:
     """Assert the fixed find/banded shapes hold, every run.
 

@@ -356,7 +356,7 @@ _LOCK = threading.Lock()
 
 
 def _reset_lock_after_fork() -> None:
-    """Replace ``_LOCK`` with a fresh lock in a forked child.
+    """Replace ``_LOCK``/``_CONTROL_LOCK`` with fresh locks in a forked child.
 
     A child inherits ``_LOCK`` in the state the parent held it at
     the fork: if the fork lands while another thread holds it
@@ -366,8 +366,9 @@ def _reset_lock_after_fork() -> None:
     lock loses nothing; the pid check in ``_ensure_server`` remains
     the sole rebind trigger for the inherited server state.
     """
-    global _LOCK  # pylint: disable=global-statement
+    global _LOCK, _CONTROL_LOCK  # pylint: disable=global-statement
     _LOCK = threading.Lock()
+    _CONTROL_LOCK = threading.Lock()
 
 
 os.register_at_fork(after_in_child=_reset_lock_after_fork)

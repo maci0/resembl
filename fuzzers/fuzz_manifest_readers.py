@@ -368,6 +368,26 @@ _SCRATCH_PID = -1
 _SCRATCH_LOCK = threading.RLock()
 
 
+#: Replace _TEMPLATE_LOCK, _CONTROL_LOCK, _SCRATCH_LOCK with fresh lock(s) in a forked child.
+#:
+#: libFuzzer's ``-fork`` pool forks after import, possibly
+#: while a thread holds one of these locks (a control, case,
+#: engine, or file check in flight): the child keeps only the
+#: calling thread, so a lock inherited in the held state can
+#: never be released and every later acquire in the child
+#: deadlocks.  Fresh locks lose nothing -- the pid checks
+#: remain the sole re-prove/re-mint triggers in the child.
+def _reset_locks_after_fork() -> None:
+    """Replace the harness locks with fresh ones after fork."""
+    global _TEMPLATE_LOCK, _CONTROL_LOCK, _SCRATCH_LOCK  # pylint: disable=global-statement
+    _TEMPLATE_LOCK = threading.Lock()
+    _CONTROL_LOCK = threading.RLock()
+    _SCRATCH_LOCK = threading.RLock()
+
+
+os.register_at_fork(after_in_child=_reset_locks_after_fork)
+
+
 def _scratch_dir() -> str:
     """Return this process's scratch directory, creating it on first use."""
     global _SCRATCH_DIR, _SCRATCH_PID  # pylint: disable=global-statement
