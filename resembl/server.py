@@ -986,6 +986,18 @@ _SCHEME_CACHE_MAX = 128
 #: object, and either switch misses and recomputes.
 _SCHEME_PROBE_GENERATION: tuple[int, object] | None = None
 
+#: Serializes the scheme caches above: handler threads run one per request,
+#: and ``/scheme``/``/score``/``/band-keys`` all reach them concurrently.
+#: The cap check-then-insert and the eviction's ``next(iter(...))`` raced on a
+#: plain dict (``RuntimeError: dictionary changed size during iteration``,
+#: caches growing past the cap), and a generation switch's ``clear()`` could
+#: interleave with another thread's probe lookup so it computed under the old
+#: seed yet published under the new one.  Held only for dict operations and
+#: the generation check, never across lexing, fingerprinting or hashing, so
+#: concurrent misses still overlap (duplicate computation, as before, but
+#: never a torn cache).
+_SCHEME_CACHE_LOCK = threading.Lock()
+
 
 def _scheme_probe_packed(normalize: bool, ngram_size: int, num_perm: int) -> bytes:
     """Return the packed probe fingerprint for these fingerprint inputs.
@@ -1000,21 +1012,24 @@ def _scheme_probe_packed(normalize: bool, ngram_size: int, num_perm: int) -> byt
     from .scoring import _shingle_weight_tokens
 
     generation = (MINHASH_SEED, _shingle_weight_tokens)
-    if generation != _SCHEME_PROBE_GENERATION:
-        _SCHEME_PROBE_CACHE.clear()
-        _SCHEME_ID_CACHE.clear()
-        _SCHEME_PROBE_GENERATION = generation
     key = (normalize, ngram_size, num_perm)
-    packed = _SCHEME_PROBE_CACHE.get(key)
+    with _SCHEME_CACHE_LOCK:
+        if generation != _SCHEME_PROBE_GENERATION:
+            _SCHEME_PROBE_CACHE.clear()
+            _SCHEME_ID_CACHE.clear()
+            _SCHEME_PROBE_GENERATION = generation
+        packed = _SCHEME_PROBE_CACHE.get(key)
     if packed is None:
         tokens = code_tokenize(_SCHEME_PROBE, normalize=normalize)
         packed = minhash_pack(minhash_from_tokens(tokens, ngram_size, num_perm))
-        if len(_SCHEME_PROBE_CACHE) >= _SCHEME_CACHE_MAX:
-            try:
-                _SCHEME_PROBE_CACHE.pop(next(iter(_SCHEME_PROBE_CACHE)))
-            except KeyError, StopIteration:
-                pass  # a concurrent thread evicted or cleared it first
-        _SCHEME_PROBE_CACHE[key] = packed
+        with _SCHEME_CACHE_LOCK:
+            # A generation switch may have cleared the caches while this
+            # thread computed outside the lock; publish only into the
+            # generation the value was computed under.
+            if generation == _SCHEME_PROBE_GENERATION:
+                if len(_SCHEME_PROBE_CACHE) >= _SCHEME_CACHE_MAX:
+                    _SCHEME_PROBE_CACHE.pop(next(iter(_SCHEME_PROBE_CACHE)))
+                _SCHEME_PROBE_CACHE[key] = packed
     return packed
 
 
@@ -1042,9 +1057,11 @@ def _scheme_id(canonical: str) -> str:
     packed = _scheme_probe_packed(
         fields["normalize"], fields["ngram_size"], fields["num_permutations"]
     )
-    cached = _SCHEME_ID_CACHE.get(canonical)
-    if cached is not None:
-        return cached
+    with _SCHEME_CACHE_LOCK:
+        cached = _SCHEME_ID_CACHE.get(canonical)
+        if cached is not None:
+            return cached
+        generation = _SCHEME_PROBE_GENERATION
     num_perm = fields["num_permutations"]
     digest = hashlib.sha256(canonical.encode("utf-8"))
     digest.update(packed)
@@ -1052,12 +1069,14 @@ def _scheme_id(canonical: str) -> str:
         keys = band_buckets(packed, num_perm, fields["bands"], fields["rows"])
         digest.update(",".join(keys).encode("ascii"))
     scheme_id = digest.hexdigest()[:_SCHEME_ID_HEX]
-    if len(_SCHEME_ID_CACHE) >= _SCHEME_CACHE_MAX:
-        try:
-            _SCHEME_ID_CACHE.pop(next(iter(_SCHEME_ID_CACHE)))
-        except KeyError, StopIteration:
-            pass  # a concurrent thread evicted or cleared it first
-    _SCHEME_ID_CACHE[canonical] = scheme_id
+    with _SCHEME_CACHE_LOCK:
+        # Same generation guard as the probe publish: a seed/weighting
+        # switch that cleared the caches mid-computation must not let this
+        # thread republish an id computed under the old regime.
+        if generation == _SCHEME_PROBE_GENERATION:
+            if len(_SCHEME_ID_CACHE) >= _SCHEME_CACHE_MAX:
+                _SCHEME_ID_CACHE.pop(next(iter(_SCHEME_ID_CACHE)))
+            _SCHEME_ID_CACHE[canonical] = scheme_id
     return scheme_id
 
 
