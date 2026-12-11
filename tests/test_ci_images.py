@@ -74,6 +74,13 @@ _WIDE_LEVEL_RE = re.compile(
     r"|march\s*=\s*native|mcpu\s*=\s*native|target-cpu\s*=\s*native"
 )
 _RESOLVING_RUN_RE = re.compile(r"uv run\b[^`\n]*--locked\b")
+# Compiled once at import instead of re-parsed per call, like the patterns
+# above: these run per workflow/doc below (per-file findall / loop asserts).
+_JSON_REDIRECT_RE = re.compile(r">\s*(\S+\.json)")
+_JUNITXML_WRITE_RE = re.compile(r"--junitxml=(\S+)")
+_STEP_NAME_RE = re.compile(r"(?m)^\s+name: (.+?)\s*$")
+_DRIFTING_UV_SYNC_RE = re.compile(r"uv sync\b(?! --locked\b)[^`\n]*")
+_PYTHON_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 #: Memoized ``read_text`` for the checkout's small config/docs files.
 #: Many tests in this module read the same workflow/Makefile files; the
@@ -423,7 +430,7 @@ class CiImagePinTests(unittest.TestCase):
         tested matrix, with no test noticing.
         """
         default = _cached_text(_ROOT / ".python-version").strip()
-        self.assertRegex(default, r"^\d+\.\d+\.\d+$")
+        self.assertRegex(default, _PYTHON_VERSION_RE)
         for path in (_ROOT / ".github" / "workflows" / "build.yml",):
             with self.subTest(workflow=path.name):
                 self.assertIn(f"python-version: '{default}'", _cached_text(path))
@@ -523,7 +530,7 @@ class CiImagePinTests(unittest.TestCase):
             with self.subTest(doc=doc):
                 self.assertNotRegex(
                     text,
-                    r"uv sync\b(?! --locked\b)[^`\n]*",
+                    _DRIFTING_UV_SYNC_RE,
                     f"{doc} teaches a drifting `uv sync`",
                 )
 
@@ -913,9 +920,9 @@ class CiImagePinTests(unittest.TestCase):
                 # captures `go test -json` output to its file.
                 if any(p.endswith(".json") for p, _ in pairs_for_file):
                     self.assertIn("go test -race -count=1 -v -json", writer_text)
-                    written = re.findall(r">\s*(\S+\.json)", writer_text)
+                    written = _JSON_REDIRECT_RE.findall(writer_text)
                 else:
-                    written = re.findall(r"--junitxml=(\S+)", writer_text)
+                    written = _JUNITXML_WRITE_RE.findall(writer_text)
                 self.assertEqual(sorted(written), sorted(p for p, _ in pairs_for_file), writer_text)
                 for written_path, uploaded_path in pairs_for_file:
                     with self.subTest(junitxml=written_path):
@@ -947,9 +954,12 @@ class CiImagePinTests(unittest.TestCase):
         for rel in (".github/workflows/build.yml", ".github/workflows/sbom.yml"):
             text = _cached_text(_ROOT / rel)
             with self.subTest(workflow=rel):
-                self.assertIn("group: ", text.split("jobs:", 1)[0])
-                self.assertIn("${{ github.sha }}", text.split("jobs:", 1)[0])
-                self.assertNotIn("${{ github.ref }}", text.split("jobs:", 1)[0])
+                # Hoisted verbatim: the pre-jobs head was split three times
+                # for the three membership checks below.
+                head = text.split("jobs:", 1)[0]
+                self.assertIn("group: ", head)
+                self.assertIn("${{ github.sha }}", head)
+                self.assertNotIn("${{ github.ref }}", head)
                 # \S+ can never match these names: the ${{ ... }}
                 # expressions contain spaces, so the old pattern
                 # collected zero names and the loop below decided
@@ -958,7 +968,7 @@ class CiImagePinTests(unittest.TestCase):
                 # the line and require at least one sha-named
                 # artifact per workflow was actually checked.
                 checked = 0
-                for name in re.findall(r"(?m)^\s+name: (.+?)\s*$", text):
+                for name in _STEP_NAME_RE.findall(text):
                     if "${{ github.sha }}" in name:
                         checked += 1
                         with self.subTest(artifact=name):

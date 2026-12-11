@@ -376,6 +376,20 @@ class TestDuckDBIntegration(unittest.TestCase):
             max_size=200,
         ).filter(lambda s: s.strip(" \t\n\r"))
 
+        # One TextClause per literal statement, reused for every example:
+        # sqltext() construction parses the literal on each call.  The
+        # literals are verbatim copies of the inline sqltext(...) calls
+        # this replaces; the {"c": checksum} / {"n": col} params stay
+        # per-example because they carry the example's values.
+        _delete_snippet = sqltext("DELETE FROM snippet WHERE checksum = :c")
+        _insert_collection = sqltext(
+            "INSERT INTO collection (name, description, created_at) "
+            "VALUES (:n, '', '2024-01-01T00:00:00+00:00')"
+        )
+        _select_snippet = sqltext(
+            "SELECT names, code, minhash, collection FROM snippet WHERE checksum = :c"
+        )
+
         @given(
             code=code_strategy,
             name=arbitrary,
@@ -392,23 +406,14 @@ class TestDuckDBIntegration(unittest.TestCase):
             # Hypothesis shrinks toward degenerate values (e.g. an all-zeros
             # checksum), which can repeat across examples — clear any prior
             # row with this checksum so each example is self-contained.
-            OrmSession.execute(
-                self.session, sqltext("DELETE FROM snippet WHERE checksum = :c"), {"c": checksum}
-            )
+            OrmSession.execute(self.session, _delete_snippet, {"c": checksum})
             self.session.commit()
             # snippet.collection is a foreign key to collection.name, so a
             # non-null collection needs its parent row first; repeat
             # examples may reuse the same name, hence the duplicate guard.
             if col is not None:
                 try:
-                    OrmSession.execute(
-                        self.session,
-                        sqltext(
-                            "INSERT INTO collection (name, description, created_at) "
-                            "VALUES (:n, '', '2024-01-01T00:00:00+00:00')"
-                        ),
-                        {"n": col},
-                    )
+                    OrmSession.execute(self.session, _insert_collection, {"n": col})
                     self.session.commit()
                 except Exception:
                     self.session.rollback()
@@ -416,12 +421,15 @@ class TestDuckDBIntegration(unittest.TestCase):
             # statement builder that import/merge use, so escaping bugs (and
             # text() bind-marker misreads of literal ``$1`` / ``:0``) surface
             # here rather than in a hand-rolled replica.
+            # json.dumps([name]) was computed twice per example (stored row
+            # and its assertion below); bound once, used for both.
+            names_json = json.dumps([name])
             _insert_snippet_rows(
                 self.session,
                 [
                     {
                         "checksum": checksum,
-                        "names": json.dumps([name]),
+                        "names": names_json,
                         "code": code,
                         "minhash": blob,
                         "tags": "[]",
@@ -430,12 +438,8 @@ class TestDuckDBIntegration(unittest.TestCase):
                 ],
             )
             self.session.commit()
-            row = OrmSession.execute(
-                self.session,
-                sqltext("SELECT names, code, minhash, collection FROM snippet WHERE checksum = :c"),
-                params={"c": checksum},
-            ).one()
-            self.assertEqual(row[0], json.dumps([name]))
+            row = OrmSession.execute(self.session, _select_snippet, params={"c": checksum}).one()
+            self.assertEqual(row[0], names_json)
             self.assertEqual(row[1], code)
             self.assertEqual(bytes(row[2]), blob)
             self.assertEqual(row[3], col)

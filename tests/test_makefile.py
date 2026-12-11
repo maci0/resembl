@@ -1184,10 +1184,14 @@ class MakefileShellTests(unittest.TestCase):
                         timeout=60,
                     )
                     log_text = log.read_text(encoding="utf-8")
+                    # ``parts`` bound once per line: the filter tested
+                    # ``line.split()[2:]`` and the element re-split the
+                    # same line to join its first two fields.
                     vetted = [
-                        " ".join(line.split()[:2])
+                        " ".join(parts[:2])
                         for line in log_text.splitlines()
-                        if line.split()[2:] == ["vet", "./..."] and not line.startswith("host")
+                        if (parts := line.split())[2:] == ["vet", "./..."]
+                        and not line.startswith("host")
                     ]
                     if not fail:
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
