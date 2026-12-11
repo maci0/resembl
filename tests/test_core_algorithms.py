@@ -1057,6 +1057,131 @@ class TestDbUrlMask(unittest.TestCase):
         self.assertEqual(masked, "mysql://bob:***@host:3306/db?charset=***")
 
 
+class TestRawFindCandidateJaccardsChunkAlignment(unittest.TestCase):
+    """Raw-token find lanes stay aligned and bit-exact per chunk.
+
+    ``_find_candidate_raw_jaccards`` re-fingerprints each candidate from
+    its stored code with normalization off and scores through the
+    vectorized batch, keeping only lanes at threshold.  The exact
+    contract is positional ``(keys, jaccards)`` alignment plus raw
+    float64 bits per surviving lane (scalar ``minhash_jaccard`` over a
+    scalar ``code_create_minhash(..., normalize=False)`` oracle); a
+    normalized fingerprint leaking into a raw lane, a chunk-boundary
+    drop/duplication, or a threshold cut applied before scoring is
+    invisible to the normalized-twin test in this file but fails here.
+    A vanished checksum (row deleted mid-find) must drop out without
+    shifting its neighbours at every chunk size, including a short
+    final batch.  Non-vacuity: an exact-text lane at 1.0, an interior
+    lane and a below-threshold lane are all present, and ``perm=97``
+    is non-dyadic so a float32/reassociated lane changes bits.
+    """
+
+    def test_raw_lanes_match_scalar_bits_across_chunks_and_threshold(self):
+        """Raw lanes equal scalar bits; threshold keeps only >= lanes."""
+        from sqlmodel import Session, SQLModel, create_engine, select
+
+        from resembl import core as core_module
+        from resembl.core import (
+            _find_candidate_raw_jaccards,
+            snippet_add_batch,
+            snippet_prepare,
+        )
+        from resembl.models import Snippet, minhash_jaccard, minhash_pack
+
+        query = "MOV EAX, 999\nMOV EBX, 2\nADD EAX, EBX\nVPXOR xmm0, xmm1\nRET"
+        codes = [
+            "\n".join(
+                [
+                    f"MOV EAX, {i}\nMOV EBX, {j % 7}\nADD EAX, EBX\nVPXOR xmm{j % 3}, xmm1"
+                    for j in range(6)
+                ]
+            )
+            + "\nRET"
+            for i in range(22)
+        ] + [query]
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        session = Session(engine)
+        try:
+            prepared = [
+                require_value(snippet_prepare(f"raw_{i}", code, 3, 97))
+                for i, code in enumerate(codes)
+            ]
+            snippet_add_batch(session, prepared)
+            session.commit()
+            candidates = list(session.exec(select(Snippet.checksum)).all())
+            self.assertEqual(len(candidates), len(codes))
+            query_packed = minhash_pack(
+                code_create_minhash(query, False, ngram_size=3, num_perm=97)
+            )
+            expected_by_key = {}
+            for row in session.exec(select(Snippet)).all():
+                stored = minhash_pack(
+                    code_create_minhash(row.code, False, ngram_size=3, num_perm=97)
+                )
+                expected_by_key[row.checksum] = minhash_jaccard(query_packed, stored)
+            expected = [expected_by_key[key] for key in candidates]
+            self.assertIn(1.0, expected, "exact-text lane missing; check would be vacuous")
+            self.assertTrue(
+                any(0.0 < value < 1.0 for value in expected),
+                "no interior raw lane; bit parity would be vacuous",
+            )
+            self.assertGreater(
+                len({expected_by_key[key] for key in candidates}),
+                3,
+                "raw lanes collapsed; bit parity would be vacuous",
+            )
+            vanished = "0" * 64
+            self.assertNotIn(vanished, candidates)
+            ordered = [*candidates[:5], vanished, *candidates[5:]]
+            expected_keys = candidates
+            expected_bits = [struct.pack(">d", value) for value in expected]
+            # pylint: disable-next=protected-access  # chunk size is the knob under test
+            original = core_module._FIND_RAW_CANDIDATE_CHUNK
+            try:
+                for chunk_size in (1, 3, 5, original):
+                    with self.subTest(chunk_size=chunk_size):
+                        # pylint: disable-next=protected-access
+                        core_module._FIND_RAW_CANDIDATE_CHUNK = chunk_size
+                        keys, jaccards = _find_candidate_raw_jaccards(
+                            session, ordered, query, 0.0, 3, 97
+                        )
+                        self.assertEqual(keys, expected_keys)
+                        self.assertEqual(
+                            [struct.pack(">d", value) for value in jaccards], expected_bits
+                        )
+                # pylint: disable-next=protected-access
+                core_module._FIND_RAW_CANDIDATE_CHUNK = 3
+                keys, jaccards = _find_candidate_raw_jaccards(session, ordered, query, 1.0, 3, 97)
+                self.assertEqual(len(keys), 1)
+                self.assertEqual(expected_by_key[keys[0]], 1.0)
+                self.assertEqual(
+                    [struct.pack(">d", value) for value in jaccards],
+                    [struct.pack(">d", 1.0)],
+                )
+                interior_threshold = sorted(expected)[len(expected) // 2]
+                want = [value for value in expected if value >= interior_threshold]
+                self.assertTrue(any(0.0 < value < 1.0 for value in want))
+                self.assertLess(len(want), len(expected))
+                keys, jaccards = _find_candidate_raw_jaccards(
+                    session, ordered, query, interior_threshold, 3, 97
+                )
+                self.assertEqual(
+                    keys,
+                    [k for k in candidates if expected_by_key[k] >= interior_threshold],
+                )
+                self.assertEqual(
+                    [struct.pack(">d", value) for value in jaccards],
+                    [struct.pack(">d", value) for value in want],
+                )
+            finally:
+                # pylint: disable-next=protected-access
+                core_module._FIND_RAW_CANDIDATE_CHUNK = original
+        finally:
+            session.close()
+            engine.dispose()
+
+
 if __name__ == "__main__":
     unittest.main()
 

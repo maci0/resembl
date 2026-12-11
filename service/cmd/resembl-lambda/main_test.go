@@ -50,6 +50,64 @@ func scrubbedBuildEnv() []string {
 	return out
 }
 
+// TestScrubbedBuildEnvCopiesAreIsolated pins the copy contract.
+// Each call returns a slice whose spare capacity belongs to the
+// caller, so appending a build-mode variable by one worker cannot
+// overwrite another worker's tail (a wide GOAMD64 or
+// GOEXPERIMENT=simd leaking into the plain build read as shipped).
+func TestScrubbedBuildEnvCopiesAreIsolated(t *testing.T) {
+	a := scrubbedBuildEnv()
+	b := scrubbedBuildEnv()
+	if len(a) == 0 || len(b) == 0 {
+		t.Fatal("scrubbed env is empty; copy check would be vacuous")
+	}
+	for _, kv := range a {
+		key, _, _ := strings.Cut(kv, "=")
+		switch key {
+		case "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS", "CGO_ENABLED":
+			t.Fatalf("scrubbed env still carries %s", key)
+		}
+	}
+	origA0 := a[0]
+	a[0] = "GOAMD64=v4"
+	a = append(a, "GOEXPERIMENT=simd")
+	_ = append(b, "GOAMD64=v2")
+	if b[0] == "GOAMD64=v4" {
+		t.Fatal("mutating one copy rewrote another caller's element")
+	}
+	c := scrubbedBuildEnv()
+	if c[0] == "GOAMD64=v4" || c[0] != origA0 {
+		t.Fatalf("caller mutation leaked into cached env: %q vs %q", c[0], origA0)
+	}
+	for _, kv := range c {
+		if kv == "GOEXPERIMENT=simd" || kv == "GOAMD64=v2" || kv == "GOAMD64=v4" {
+			t.Fatalf("caller append leaked into cached env: %q", kv)
+		}
+	}
+	var wg sync.WaitGroup
+	bad := make(chan string, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			env := scrubbedBuildEnv()
+			env = append(env, "GOFLAGS=-mod=readonly")
+			for _, kv := range env {
+				key, _, _ := strings.Cut(kv, "=")
+				if key == "GOAMD64" || key == "GOARM64" || key == "GOEXPERIMENT" {
+					bad <- kv
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(bad)
+	for kv := range bad {
+		t.Fatalf("concurrent scrubbed env leaked %q", kv)
+	}
+}
+
 // lockedBuffer is an io.Writer safe for the two goroutines exec uses
 // to copy a child's stdout and stderr into it.
 type lockedBuffer struct {

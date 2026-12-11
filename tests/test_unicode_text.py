@@ -562,5 +562,112 @@ class TestSurrogateAndLengthUnits(unittest.TestCase):
             self.assertEqual(_csv_safe(payload), "'" + payload, repr(payload))
 
 
+class TestSimilarityEstimateVectorLanes(unittest.TestCase):
+    """Similarity-estimate lanes equal the exact rational mean, bit for bit.
+
+    ``_similarity_estimate`` counts equal lanes vectorized
+    (``frombuffer(...).reshape(n, num_perm)``) and must return the
+    exact rational mean as one correctly rounded float64 division
+    over integer counts -- the shipped stats output is exact, and a
+    float-summing or transposing lane read reassociates/drifts off
+    that mean on non-dyadic ``num_perm``.  The oracle below is an
+    independent interpreted-lane ``Fraction`` count (never the
+    production reshape), over asymmetric lanes whose equal counts
+    tie at ``num_perm - 1`` so a per-pair float sum and the exact
+    mean disagree in bits.  Fewer usable rows than the sample cap
+    exercises the whole-corpus path; the verdict wrapper's
+    ``1.0-for-no-pairs`` guard is checked against the same oracle's
+    ``None`` on a single-row corpus, not taken as self-evident.
+    """
+
+    def test_estimate_matches_exact_rational_on_tied_lanes(self):
+        """Vectorized equal-lane counts equal the Fraction oracle in bits."""
+        import struct
+        from fractions import Fraction
+
+        from sqlmodel import Session, SQLModel, create_engine, select
+
+        from resembl.core import snippet_add_batch, snippet_prepare
+        from resembl.diagnostics import _similarity_estimate, db_calculate_average_similarity
+        from resembl.models import Snippet
+
+        def packed(num_perm, first, rest):
+            header = b"RMLH" + struct.pack(">I", num_perm)
+            lanes = [first] + [rest] * (num_perm - 1)
+            return header + b"".join(struct.pack(">I", lane) for lane in lanes)
+
+        # perm 97 (non-dyadic): every pair ties on the 96 shared lanes.
+        num_perm = 97
+        blobs = [packed(num_perm, lane, 7) for lane in (11, 22, 33, 44, 55)]
+        # Asymmetric tail: one pair differs on many lanes, none on ties.
+        tail_a = packed(num_perm, 1, 8)
+        tail_b = (
+            b"RMLH"
+            + struct.pack(">I", num_perm)
+            + b"".join(struct.pack(">I", 9 if i < 40 else 8) for i in range(num_perm))
+        )
+        blobs += [tail_a, tail_b]
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        session = Session(engine)
+        try:
+            prepared = [
+                require_value(snippet_prepare(f"sim_{i}", f"MOV EAX, {i}\nRET", 3, num_perm))
+                for i in range(len(blobs))
+            ]
+            snippet_add_batch(session, prepared)
+            session.commit()
+            rows = list(session.exec(select(Snippet)).all())
+            self.assertEqual(len(rows), len(blobs))
+            for row, blob in zip(rows, blobs, strict=True):
+                row.minhash = blob
+            session.commit()
+            # Independent oracle: interpreted lanes, exact rationals.
+            payloads = []
+            for row in rows:
+                values = struct.unpack(f">{num_perm}I", row.minhash[8:])
+                payloads.append(values)
+            total = 0
+            for left in range(len(payloads)):
+                for right in range(left + 1, len(payloads)):
+                    total += sum(
+                        1 for a, b in zip(payloads[left], payloads[right], strict=True) if a == b
+                    )
+            pairs = len(payloads) * (len(payloads) - 1) // 2
+            expected = float(Fraction(total, num_perm * pairs))
+            # Non-vacuity: tied lanes really occur and the mean is
+            # interior on the non-dyadic perm, so a float lane sum
+            # would move bits rather than merely round at tidy values.
+            self.assertGreater(total, num_perm * pairs // 4)
+            self.assertLess(total, num_perm * pairs)
+            self.assertTrue(any(0.0 < value < 1.0 for value in [expected]))
+            got, compared = _similarity_estimate(session, 100)
+            self.assertEqual(compared, len(payloads))
+            self.assertIsNotNone(got)
+            self.assertEqual(struct.pack(">d", require_value(got)), struct.pack(">d", expected))
+            self.assertEqual(
+                struct.pack(">d", db_calculate_average_similarity(session, 100)),
+                struct.pack(">d", expected),
+            )
+            # No-pairs guard: one row -> None from the estimate and
+            # the historical 1.0 from the wrapper, in that order.
+            # Second return is the usable snippet count (0 pairs).
+            session.delete(rows[1])
+            session.delete(rows[2])
+            session.delete(rows[3])
+            session.delete(rows[4])
+            session.delete(rows[5])
+            session.delete(rows[6])
+            session.commit()
+            self.assertEqual(len(list(session.exec(select(Snippet)).all())), 1)
+            none_got, none_compared = _similarity_estimate(session, 100)
+            self.assertIsNone(none_got)
+            self.assertEqual(none_compared, 1)
+            self.assertEqual(db_calculate_average_similarity(session, 100), 1.0)
+        finally:
+            session.close()
+            engine.dispose()
+
+
 if __name__ == "__main__":
     unittest.main()
