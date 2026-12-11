@@ -106,7 +106,7 @@ def lsh_index_build(
     On SQLite the ``checksum`` secondary index is dropped for the duration
     of the build — bulk-loading into it row-by-row would double the insert
     cost — and recreated in a single bulk pass afterwards.  The page cache
-    is also raised (the default 8 MiB thrashes on random b-tree inserts),
+    is also raised (the default ~2 MiB thrashes on random b-tree inserts),
     and rows are inserted band-major sorted by bucket so the primary key
     grows by sequential append.
 
@@ -189,7 +189,7 @@ def _build_once(
     is_sqlite = session.get_bind().dialect.name == "sqlite"
     if is_sqlite:
         OrmSession.execute(session, text("DROP INDEX IF EXISTS ix_lsh_bucket_checksum"))
-        # Random bucket inserts into a large b-tree thrash the default 8 MiB
+        # Random bucket inserts into a large b-tree thrash the default ~2 MiB
         # page cache; a few hundred MiB keeps the active index pages resident
         # during the build.  Soft upper bound — SQLite does not preallocate.
         OrmSession.execute(session, text("PRAGMA cache_size=-262144"))

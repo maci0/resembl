@@ -69,7 +69,7 @@ Replace the in-memory `datasketch.MinHashLSH` + pickle cache with a
   band-major sorted by bucket, so the `(band, bucket, checksum)` primary key
   grows by sequential append instead of random probe — random inserts into a
   deep b-tree decay badly (measured ~4× slower by the tail of a 12.5M-row
-  build).  The build also raises the SQLite page cache (the default 8 MiB
+  build).  The build also raises the SQLite page cache (the default ~2 MiB
   thrashes) and drops/recreates the `checksum` secondary index around the
   bulk load.  Keyset pagination keeps memory bounded, and the build reads
   only the `checksum` / `minhash` columns (not the code bodies).
