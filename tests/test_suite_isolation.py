@@ -368,7 +368,13 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
         """
         from pathlib import Path
 
-        workflows = sorted(Path(__file__).resolve().parent.parent.glob(".github/workflows/*.yml"))
+        # GitHub Actions accepts both ``.yml`` and ``.yaml`` workflow
+        # filenames: globbing only ``*.yml`` silently dropped a
+        # ``.yaml`` Go-driving workflow (``checked`` still passed on
+        # the remaining ``.yml`` files) while its steps ran at the
+        # ambient ISA level under no pin.
+        _wf_dir = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+        workflows = sorted({*_wf_dir.glob("*.yml"), *_wf_dir.glob("*.yaml")})
         checked = 0
         for workflow in workflows:
             text = workflow.read_text(encoding="utf-8")

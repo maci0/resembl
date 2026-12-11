@@ -26,7 +26,15 @@ func TestStringConcurrent(t *testing.T) {
 	// 64 identical parses. Hoisted; the race pin (concurrent String/
 	// Shipped agreeing) is unchanged.
 	info, ok := debug.ReadBuildInfo()
-	wantShipped := shippedVerdict(raceEnabled, ok, info.Settings)
+	// Guard nil before Settings: an unreadable build reports
+	// (nil, false), and shippedVerdict correctly denies it -- reading
+	// info.Settings unconditionally panics on exactly that fail-closed
+	// path instead of pinning its verdict.
+	var settings []debug.BuildSetting
+	if info != nil {
+		settings = info.Settings
+	}
+	wantShipped := shippedVerdict(raceEnabled, ok, settings)
 	var wg sync.WaitGroup
 	for i := 0; i < 64; i++ {
 		wg.Add(1)
