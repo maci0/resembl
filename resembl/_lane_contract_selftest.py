@@ -145,6 +145,16 @@ Contracts pinned here (all stated exact in the package docstrings and
   or a present zero/invalid work count, and
   ``cli._verdictless_averages`` reapplies through nested payloads, so
   the two paths cannot disagree on the same run.
+- Worker-band sizing respects the CPUs this process may run on:
+  ``available_cpu_count`` prefers the affinity-aware
+  ``os.process_cpu_count``, falls through a ``None`` answer to
+  ``sched_getaffinity``, then to ``os.cpu_count``, and never returns
+  below 1; ``adaptive_worker_count`` caps bands at that count (one
+  worker per ~100 items, floored at 1).  A ``cpu_count``-only sizing
+  would spawn more bands than cores on a pinned process
+  (``taskset``), oversubscribing every pooled form (import,
+  reindex, auto-reindex in find/serve) while the banded-byte pins
+  above still pass, so the shipped check pins the sizing itself.
 
 Run directly, the module prints one line per check and exits
 non-zero on the first failure; under pytest it is collected as
@@ -1853,6 +1863,66 @@ def test_serve_port_file_out_of_range_reads_as_no_server() -> None:
         httpd.server_close()
 
 
+def test_worker_band_count_respects_affinity_cap() -> None:
+    """Band sizing caps at affinity CPUs, falls through, never below 1.
+
+    Every pooled form sizes its pool from ``available_cpu_count``
+    (import, ``db_reindex``, the auto-reindex in find/serve startup).
+    A machine-wide ``cpu_count`` sizing would still pass the
+    banded-byte pins (they inject their own job counts) while a
+    pinned process (``taskset -c 0-1`` on a many-core box) spawned
+    far more bands than cores.  Pin the fallback chain the
+    ``tests/`` suite pins, from a wheel: affinity-aware count first,
+    a ``None`` answer falls through to the affinity mask (ahead of
+    ``cpu_count``), a raising/empty mask falls through to
+    ``cpu_count``, and 0/empty answers floor at 1 so no caller gets
+    a zero-sized pool.  ``adaptive_worker_count`` then caps at that
+    count with its ~100-items-per-worker threshold (99 items stay
+    single-process, 100 earn a second band), floored at 1 even for
+    a zero-CPU caller.  Non-vacuity: the machine-wide counts in the
+    fixtures (64/9) differ from every expected cap, so a
+    ``cpu_count``-first or no-fallthrough sizing fails.
+    """
+    from resembl.core import adaptive_worker_count, available_cpu_count
+
+    # Zero from the preferred source floors at 1, never a 0-band pool.
+    with patch("resembl.core.os.process_cpu_count", return_value=0, create=True):
+        assert available_cpu_count() == 1, "zero affinity count must floor at 1 band"
+    # Missing process_cpu_count: the affinity mask wins over cpu_count.
+    with (
+        patch("resembl.core.os.process_cpu_count", None, create=True),
+        patch("resembl.core.os.sched_getaffinity", return_value={0, 1, 2}, create=True),
+        patch("resembl.core.os.cpu_count", return_value=64),
+    ):
+        assert available_cpu_count() == 3, "affinity mask must cap bands, not cpu_count"
+    # Indeterminable (None) preferred count falls through to the mask.
+    with (
+        patch("resembl.core.os.process_cpu_count", return_value=None, create=True),
+        patch("resembl.core.os.sched_getaffinity", return_value={0, 1, 2, 3}, create=True),
+        patch("resembl.core.os.cpu_count", return_value=64),
+    ):
+        assert available_cpu_count() == 4, "None affinity count must fall through to the mask"
+    # Raising/empty mask falls through to cpu_count; zero floors at 1.
+    with (
+        patch("resembl.core.os.process_cpu_count", None, create=True),
+        patch("resembl.core.os.sched_getaffinity", side_effect=OSError("no affinity"), create=True),
+        patch("resembl.core.os.cpu_count", return_value=9),
+    ):
+        assert available_cpu_count() == 9, "failed affinity mask must fall through to cpu_count"
+    with (
+        patch("resembl.core.os.process_cpu_count", None, create=True),
+        patch("resembl.core.os.sched_getaffinity", return_value=set(), create=True),
+        patch("resembl.core.os.cpu_count", return_value=0),
+    ):
+        assert available_cpu_count() == 1, "empty mask and zero cpu_count must floor at 1"
+    # Threshold and cap: one worker per ~100 items, capped, floored.
+    assert adaptive_worker_count(10_000, 3) == 3, "band count must cap at the CPU count"
+    assert adaptive_worker_count(99, 8) == 1, "below ~100 items must stay single-process"
+    assert adaptive_worker_count(100, 8) == 2, "100 items must earn a second band"
+    assert adaptive_worker_count(0, 8) == 1, "no work must still floor at 1 band"
+    assert adaptive_worker_count(10_000, 0) == 1, "zero-CPU caller must floor at 1 band"
+
+
 _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
     test_normalized_find_jaccards_chunk_independent_and_bit_exact,
@@ -1880,6 +1950,7 @@ _CHECKS = (
     test_numeric_parsers_refuse_non_decimal_spellings,
     test_hybrid_score_endpoints_snap_exactly,
     test_content_length_parse_refuses_only_unusable_lengths,
+    test_worker_band_count_respects_affinity_cap,
 )
 
 
