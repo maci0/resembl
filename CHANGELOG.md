@@ -14,7 +14,19 @@ project follows [Semantic Versioning](https://semver.org/).
   and `create_db_engine` opens bare `sqlite://` / `?mode=memory`
   in-memory databases instead of failing on pool options the
   singleton pool does not accept.
-
+- `make dist` and `make sbom` now build from the locked environment
+  regardless of the builder's shell: an ambient `PYTHONPATH`/
+  `PYTHONHOME` no longer prepends or redirects the interpreter for
+  `uv run`/`uv build` children, and an ambient
+  `UV_DEFAULT_INDEX`/`UV_INDEX_URL` no longer resolves
+  `make install`/`make dist` against a different index than
+  `uv.lock` names (tests set a `PYTHONPATH` per-subprocess). The
+  `-o pipefail` probe now calls the shell with an explicit argv
+  form, so a bash-as-sh system keeps pipeline fail-fast instead of
+  silently falling back to `-eu` on dash's subshell `set` failure;
+  the SBOM normalization writes JSON and newline in one open and
+  chmods to 644, so the inventory is byte- and mode-identical from
+  any umask.
 - Documentation now matches the code on three points: the defaults
   comment in `resembl/find_client.py` sits on `_CFG_DEFAULTS` again
   instead of the unrelated `_MAX_RESPONSE_BYTES` ceiling below it, and

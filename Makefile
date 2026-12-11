@@ -21,9 +21,21 @@
 # probed once here and prepended only when the shell accepts it, keeping the
 # fail-fast pipeline semantics (`tar | gzip`) on bash while leaving a
 # non-pipefail shell running the same commands with `-eu`.
+#
+# The probe passes the option as a shell argument (`sh -o pipefail -c ...`)
+# rather than `set -o pipefail` inside a subshell, because dash reports
+# the unknown option to the outer shell and `set` fails silently in the
+# inner subshell: on a bash-as-sh system the old probe still printed
+# `pipefail`, but dash (and `/bin/sh` here) consumed the failure in a way
+# that left `.SHELLFLAGS` without it, so a pipeline failure (`tar | gzip`)
+# reported success on the very shells the comment promises to cover.
+# Calling the shell with an explicit argv form separates "the mode is
+# unsupported" (the shell refuses the invocation and we fall back to
+# `-eu`) from "the mode is available" (we prepend it), without letting
+# the probe's stderr leak into recipe output.
 SHELL := sh
 .SHELLFLAGS := -eu -c
-PIPEFAIL := $(shell (set -o pipefail) >/dev/null 2>&1 && echo pipefail)
+PIPEFAIL := $(shell $(SHELL) -o pipefail -c 'exit 0' >/dev/null 2>&1 && echo pipefail)
 ifneq ($(PIPEFAIL),)
 .SHELLFLAGS := -eu -o pipefail -c
 endif
@@ -200,8 +212,21 @@ export POSIXLY_CORRECT := 1
 # counterpart (honoured by older gzip; pinned empty so a future gzip
 # honouring it cannot change the compression level under the recipe's
 # explicit `gzip -n -9`).
+#
+# PYTHONPATH/PYTHONHOME are scrubbed the same way: an ambient
+# PYTHONPATH prepends the builder's private modules to every
+# `uv run`/`uv build` child (shadowing the locked environment and,
+# in `dist`, baking another tree's code into the release artifact),
+# and PYTHONHOME redirects the interpreter itself. Tests that need
+# a PYTHONPATH set it per-subprocess, as the suite already does.
+# UV_DEFAULT_INDEX/UV_INDEX_URL are scrubbed for the same reason:
+# an ambient index URL makes `make install`/`make dist` resolve
+# against a different index than uv.lock names, widening the
+# network fetch the locked+hashed build is supposed to close. The
+# reviewed spellings (uv.lock's index, build-constraints.txt) are
+# the only sources a release build reads.
 _AMBIENT_GIT_CEILING := $(GIT_CEILING_DIRECTORIES)
-unexport GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE TAR_OPTIONS GZIP
+unexport GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE TAR_OPTIONS GZIP PYTHONPATH PYTHONHOME UV_DEFAULT_INDEX UV_INDEX_URL
 # The ceiling dist-verify exports for its second build (see `dist-verify`:
 # it stops discovery at the snapshot parent) must survive the scrub
 # above -- it is a deliberate, named input, not ambient state. Restore
@@ -258,7 +283,7 @@ endif
 # lists the tree being checked. The ceiling dist-verify exports for
 # its second build is restored after the unset, so discovery still
 # stops at the snapshot parent in that build and nowhere else.
-GIT_SHELL_PREFIX := unset GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE TAR_OPTIONS GZIP;
+GIT_SHELL_PREFIX := unset GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE TAR_OPTIONS GZIP PYTHONPATH PYTHONHOME UV_DEFAULT_INDEX UV_INDEX_URL;
 ifneq ($(GIT_CEILING_DIRECTORIES),)
 GIT_SHELL_PREFIX += GIT_CEILING_DIRECTORIES=$(GIT_CEILING_DIRECTORIES) export GIT_CEILING_DIRECTORIES;
 endif
@@ -1044,7 +1069,7 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 	abs_snap=$$(cd "$$snap" && pwd); \
 	cd "$$snap" && rm -rf build/lib build/bdist.* resembl.egg-info dist && \
 	umask 022; \
-	SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" LC_ALL=C TZ=UTC UV_PYTHON=3.15.2 PYTHONHASHSEED=0 uv build --python 3.15.2 --build-constraints build-constraints.txt --require-hashes --out-dir dist; \
+	env -u PYTHONPATH -u PYTHONHOME -u UV_DEFAULT_INDEX -u UV_INDEX_URL SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" LC_ALL=C TZ=UTC UV_PYTHON=3.15.2 PYTHONHASHSEED=0 uv build --python 3.15.2 --build-constraints build-constraints.txt --require-hashes --out-dir dist; \
 	cd "$(CURDIR)"; \
 	for sdist in "$$abs_snap"/dist/*.tar.gz; do \
 		unpack=$$(mktemp -d .scratch/sdist-XXXXXX); \
@@ -1149,10 +1174,17 @@ dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set ag
 # commit-time SOURCE_DATE_EPOCH and a UUID derived from the lockfile digest —
 # makes the inventory reproducible like the sdist/wheel: same commit, same
 # bytes, so a maintainer can diff two releases' SBOMs for a real dependency
-# change instead of a fresh UUID on every run.
+# change instead of a fresh UUID on every run. The normalization writes
+# the JSON and its trailing newline in one open and then chmods to 644:
+# the previous two-open form (`json.dump` to `open(p,'w')`, then
+# `open(p,'a')` for the newline) leaked the builder's umask into the
+# file mode and, if the second open failed, left an unterminated file
+# that still parsed; a bare `umask 022` prefix does not fix the mode
+# either, because `open(p,'w')` on an existing file truncates it and
+# keeps the mode it already has.
 sbom: sync  ## Write build/sbom.cdx.json, the CycloneDX 1.5 inventory of the runtime dependencies
 	@mkdir -p build
-	uv export --frozen --preview-features sbom-export --format cyclonedx1.5 \
+	env -u PYTHONPATH -u PYTHONHOME -u UV_DEFAULT_INDEX -u UV_INDEX_URL uv export --frozen --preview-features sbom-export --format cyclonedx1.5 \
 		--no-dev --python 3.15.2 --quiet --output-file build/sbom.cdx.json
-	@SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" $(UV_RUN) python -c "import json, uuid, hashlib; from datetime import datetime, timezone; p='build/sbom.cdx.json'; d=json.load(open(p)); e=int(__import__('os').environ.get('SOURCE_DATE_EPOCH','0')); d['metadata']['timestamp']=datetime.fromtimestamp(e, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'); d['serialNumber']='urn:uuid:'+str(uuid.UUID(hex=hashlib.sha256(open('uv.lock','rb').read()).hexdigest()[:32])); json.dump(d, open(p,'w'), indent=2, sort_keys=True); open(p,'a').write('\n')"
+	@SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" $(UV_RUN) python -c "import json, uuid, hashlib, os; from datetime import datetime, timezone; p='build/sbom.cdx.json'; d=json.load(open(p)); e=int(__import__('os').environ.get('SOURCE_DATE_EPOCH','0')); d['metadata']['timestamp']=datetime.fromtimestamp(e, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'); d['serialNumber']='urn:uuid:'+str(uuid.UUID(hex=hashlib.sha256(open('uv.lock','rb').read()).hexdigest()[:32])); f=open(p,'w'); json.dump(d, f, indent=2, sort_keys=True); f.write(chr(10)); f.close(); os.chmod(p, 0o644)"
 	@echo "wrote build/sbom.cdx.json"

@@ -1018,6 +1018,90 @@ class MakefileShellTests(unittest.TestCase):
         # tree the second build packs either.
         self.assertEqual(text.count("tar --format=ustar -xf -"), 2)
 
+    def test_ambient_python_and_uv_index_env_is_scrubbed(self) -> None:
+        """Ambient PYTHONPATH/PYTHONHOME/index env never reaches a build child.
+
+        An exported PYTHONPATH prepended the builder's private modules
+        to every ``uv run``/``uv build`` child (shadowing the locked
+        environment, and in ``dist`` baking another tree's code into
+        the release artifact); PYTHONHOME redirected the interpreter
+        itself; an ambient UV_DEFAULT_INDEX/UV_INDEX_URL made
+        ``make install``/``make dist`` resolve against a different
+        index than uv.lock names. The Makefile unexports all four for
+        recipes, strips them in the parse-time shell prefix, and
+        ``env -u``s them on the two build lines, so the only sources
+        a release build reads are the reviewed ones (uv.lock's
+        index, build-constraints.txt). Drive a real recipe under
+        each ambient name and assert it arrives unset.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        text = _makefile_text()
+        self.assertIn(
+            "unexport GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE "
+            "GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE "
+            "TAR_OPTIONS GZIP PYTHONPATH PYTHONHOME UV_DEFAULT_INDEX UV_INDEX_URL",
+            text,
+        )
+        self.assertIn(
+            "unset GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE "
+            "GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE "
+            "TAR_OPTIONS GZIP PYTHONPATH PYTHONHOME UV_DEFAULT_INDEX UV_INDEX_URL;",
+            text,
+        )
+        self.assertIn("env -u PYTHONPATH -u PYTHONHOME -u UV_DEFAULT_INDEX -u UV_INDEX_URL ", text)
+        with tempfile.TemporaryDirectory() as directory:
+            probe = Path(directory) / "Makefile"
+            probe.write_text(
+                "include Makefile\n"
+                "env-probe:\n"
+                "\t@printf 'PYTHONPATH=[%s] PYTHONHOME=[%s] "
+                "UV_DEFAULT_INDEX=[%s] UV_INDEX_URL=[%s]\\n' "
+                '"$${PYTHONPATH-}" "$${PYTHONHOME-}" '
+                '"$${UV_DEFAULT_INDEX-}" "$${UV_INDEX_URL-}"\n',
+                encoding="utf-8",
+            )
+            for name in ("PYTHONPATH", "PYTHONHOME", "UV_DEFAULT_INDEX", "UV_INDEX_URL"):
+                env = dict(os.environ)
+                env[name] = "/tmp/builder-private"
+                result = subprocess.run(
+                    [make, "-f", str(probe), "env-probe"],
+                    cwd=_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"{name}=[]", result.stdout, result.stdout)
+
+    def test_sbom_normalization_is_umask_and_partial_write_safe(self) -> None:
+        """The SBOM lands byte- and mode-identical from any shell, or not at all.
+
+        The normalization previously opened the file twice
+        (``json.dump`` to ``open(p,'w')``, then ``open(p,'a')`` for
+        the newline): the builder's umask leaked into the file mode,
+        and a failed second open left a newline-less file that still
+        parsed. It now writes JSON and newline in one open and
+        chmods to 644 (a bare ``umask 022`` prefix cannot fix the
+        mode of an existing file, which ``open(p,'w')`` truncates in
+        place), so two runs of one commit produce identical bytes
+        and mode from any shell.
+        """
+        text = _makefile_text()
+        sbom = text.split("\nsbom:")[1]
+        self.assertIn(
+            "env -u PYTHONPATH -u PYTHONHOME -u UV_DEFAULT_INDEX -u UV_INDEX_URL uv export",
+            sbom,
+        )
+        self.assertIn(
+            "json.dump(d, f, indent=2, sort_keys=True); f.write(chr(10)); f.close(); "
+            "os.chmod(p, 0o644)",
+            sbom,
+        )
+        self.assertNotIn("open(p,'a')", sbom)
+
     def test_dist_verify_second_build_runs_elsewhere(self) -> None:
         """The comparison build comes from a different absolute path.
 
