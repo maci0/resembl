@@ -117,6 +117,16 @@ _CHECKSUM = "0" * 64
 #: pattern is compiled once instead of per call.
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
+#: Control characters a sanitized stem may not carry (tab alone is
+#: allowed; DEL passed the original per-character check and is not
+#: forbidden here).  Built once so the per-input stem check is one C
+#: set intersection instead of a per-character Python loop.
+_STEM_FORBIDDEN_CONTROLS = frozenset(chr(code) for code in range(0x20) if code != 9)
+
+#: Raw controls and DEL an escaped YARA body may not carry.  Built once
+#: for the same one-intersection check as above.
+_RAW_CONTROL_OR_DEL = frozenset(chr(code) for code in range(0x20)) | {chr(0x7F)}
+
 
 def _build_text(fdp: atheris.FuzzedDataProvider) -> str:
     """Return a fuzzer-chosen string: structured, corpus-shaped, or raw."""
@@ -191,10 +201,16 @@ def _check_escape(text: str) -> None:
     assert isinstance(escaped, str)
     # No raw control, quote, DEL, or surrogate may survive into the rule:
     # each either truncates the pattern or breaks out of the literal.
-    for ch in escaped:
-        code = ord(ch)
-        assert code >= 0x20 and code != 0x7F, f"raw control in YARA output: {escaped!r}"
-        assert not 0xD800 <= code <= 0xDFFF, f"surrogate in YARA output: {escaped!r}"
+    # One strict UTF-8 encode plus one C set intersection stand in for
+    # the per-character Python ``ord`` loop: surrogates fail the encode
+    # (no ``surrogatepass`` here), controls and DEL fail the
+    # intersection, and non-ASCII survivors above U+007F still pass
+    # exactly as they did under the loop.
+    try:
+        escaped.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise AssertionError(f"surrogate in YARA output: {escaped!r}") from exc
+    assert not (_RAW_CONTROL_OR_DEL & set(escaped)), f"raw control in YARA output: {escaped!r}"
     assert '"' not in _ESCAPE_RE.sub("", escaped), f"unescaped quote: {escaped!r}"
     # Every backslash introduces a well-formed escape sequence.
     position = 0
@@ -216,10 +232,17 @@ def _check_escape(text: str) -> None:
     ), f"YARA round-trip mismatch for {text!r}: got {round_tripped!r}"
     # Escaped output is printable ASCII plus escapes, so re-escaping it
     # must only double the backslashes it already carries — never
-    # introduce a raw control, quote, or surrogate.
+    # introduce a raw control, quote, or surrogate.  The same strict
+    # encode plus set intersection as above stand in for a second
+    # per-character ``ord`` loop.
     reescaped = _yara_string_escape(escaped)
-    for ch in reescaped:
-        assert 0x20 <= ord(ch) != 0x7F and not 0xD800 <= ord(ch) <= 0xDFFF
+    try:
+        reescaped.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise AssertionError(f"surrogate in re-escaped YARA output: {reescaped!r}") from exc
+    assert not (
+        _RAW_CONTROL_OR_DEL & set(reescaped)
+    ), f"raw control in re-escaped YARA output: {reescaped!r}"
 
 
 def _check_filename(name: str) -> None:
@@ -229,9 +252,17 @@ def _check_filename(name: str) -> None:
     assert "\\" not in stem and "/" not in stem, f"path separator in stem: {stem!r}"
     assert ".." not in stem, f"traversal in stem: {stem!r}"
     assert "\x00" not in stem, f"NUL in stem: {stem!r}"
-    for ch in stem:
-        assert not 0xD800 <= ord(ch) <= 0xDFFF, f"surrogate in stem: {stem!r}"
-        assert ord(ch) >= 0x20 or ch == "\t", f"control in stem: {stem!r}"
+    # Surrogates and raw controls (tab alone excepted) fail one strict
+    # UTF-8 encode in C, in place of the per-character ``ord`` loop.
+    # ``errors="surrogatepass"`` is absent here on purpose: it would
+    # encode surrogates instead of failing them.
+    try:
+        stem.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise AssertionError(f"surrogate in stem: {stem!r}") from exc
+    # Controls other than tab survive the encode above, so they need
+    # their own verdict, as one C set intersection.
+    assert not (_STEM_FORBIDDEN_CONTROLS & set(stem)), f"control in stem: {stem!r}"
     assert len(stem.encode("utf-8")) <= _EXPORT_STEM_MAX_BYTES, f"stem over byte budget: {stem!r}"
     if stem:
         assert (

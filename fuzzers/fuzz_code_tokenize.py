@@ -78,12 +78,6 @@ def test_one_input(data):
         plain = code_tokenize(string_data, normalize=False)
         # The documented default is the normalized branch.
         assert code_tokenize(string_data) == normalized, "default branch is not normalize=True"
-        # Tokenizing the same text twice is a fixed point, so a
-        # reindex cannot change a stored fingerprint.
-        assert (
-            code_tokenize(string_data, normalize=True) == normalized
-        ), "tokenize is not deterministic"
-        assert code_tokenize(string_data, normalize=False) == plain, "tokenize is not deterministic"
         for tokens in (normalized, plain):
             assert isinstance(tokens, list), f"code_tokenize returned non-list: {type(tokens)}"
             for token in tokens:

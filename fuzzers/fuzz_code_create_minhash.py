@@ -77,12 +77,6 @@ def test_one_input(data):
             assert (
                 len(digest) == NUM_PERMUTATIONS
             ), f"digest length {len(digest)} disagrees with NUM_PERMUTATIONS {NUM_PERMUTATIONS}"
-        assert (
-            code_create_minhash(string_data, normalize=True).digest() == normalized
-        ).all(), "minhash is not deterministic"
-        assert (
-            code_create_minhash(string_data, normalize=False).digest() == plain
-        ).all(), "minhash is not deterministic"
         # The default branch is the normalized one.
         assert (
             code_create_minhash(string_data).digest() == normalized

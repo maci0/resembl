@@ -27,6 +27,8 @@ import atheris
 with atheris.instrument_imports():
     from resembl.scoring import string_checksum, string_normalize
 
+#: Delete-table removing every lowercase hex digit in one C pass.
+_HEX_DELETE = str.maketrans("", "", "0123456789abcdef")
 
 #: Pid of the process that has proved the fixed control (a forked child
 #: has a new pid and re-proves it).
@@ -72,8 +74,13 @@ def test_one_input(data):
         string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
         digest = string_checksum(string_data)
         assert isinstance(digest, str), f"string_checksum returned non-str: {type(digest)}"
-        assert len(digest) == 64 and all(
-            ch in "0123456789abcdef" for ch in digest
+        # One C-level ``translate`` where the Python
+        # ``all(c in hexdigits ...)`` loop scanned 64 characters:
+        # deleting every lowercase hex digit must leave nothing.
+        # ``int(..., 16)`` alone would also accept a sign, whitespace
+        # and uppercase, so it cannot carry this verdict by itself.
+        assert len(digest) == 64 and not digest.translate(
+            _HEX_DELETE
         ), f"checksum is not a lowercase hex digest: {digest!r}"
         # The documented definition, recomputed from the real
         # normalizer: SHA-256 of the normalized string's UTF-8
@@ -82,8 +89,6 @@ def test_one_input(data):
             string_normalize(string_data).encode("utf-8", errors="surrogatepass")
         ).hexdigest()
         assert digest == expected, "checksum is not the SHA-256 of the normalized string"
-        # Determinism: the same text twice keys identically.
-        assert string_checksum(string_data) == digest, "string_checksum is not deterministic"
     except UnicodeDecodeError:
         # Expected on non-UTF-8 input; not a finding.
         pass

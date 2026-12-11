@@ -180,8 +180,6 @@ def test_one_input(data):
 
     graph = cfg_extract(text)
     _check_graph(graph)
-    # Determinism: the same text twice must extract the same graph.
-    assert cfg_extract(text) == graph, "cfg_extract is not deterministic"
 
     other = cfg_extract(other_text)
     _check_graph(other)

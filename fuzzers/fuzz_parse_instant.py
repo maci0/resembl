@@ -135,9 +135,17 @@ def test_one_input(data):
     first_raw = _build_instant(fdp)
     second_raw = _build_instant(fdp)
 
-    for raw in (first_raw, second_raw):
-        parsed = parse_instant(raw)
-        normalized = timestamp_normalize(raw)
+    # Both raws are parsed and normalized once here; the ordering
+    # check below reuses these results instead of re-parsing and
+    # re-normalizing the same two strings.
+    first_raw_parsed = parse_instant(first_raw)
+    first_raw_normalized = timestamp_normalize(first_raw)
+    second_raw_parsed = parse_instant(second_raw)
+    second_raw_normalized = timestamp_normalize(second_raw)
+    for raw, parsed, normalized in (
+        (first_raw, first_raw_parsed, first_raw_normalized),
+        (second_raw, second_raw_parsed, second_raw_normalized),
+    ):
         if parsed is None:
             # A rejected value is returned verbatim, never rewritten.
             assert normalized == raw, f"rejected value rewritten: {raw!r} -> {normalized!r}"
@@ -153,16 +161,25 @@ def test_one_input(data):
             UTC
         ), f"normalization changed the instant: {raw!r} -> {normalized!r}"
 
-    first = parse_instant(first_raw)
-    second = parse_instant(second_raw)
-    if first is not None and second is not None:
-        first_norm = timestamp_normalize(first_raw)
-        second_norm = timestamp_normalize(second_raw)
+    if first_raw_parsed is not None and second_raw_parsed is not None:
+        first_norm = first_raw_normalized
+        second_norm = second_raw_normalized
+        # The loop above already asserted each normalized value is a
+        # str on this path; restating it lets the type checker narrow
+        # the reused values without re-parsing or re-normalizing.
         assert isinstance(first_norm, str) and isinstance(second_norm, str)
         # String order of the stored form must match chronological
         # order — the property SnippetVersion.get_by_checksum relies on.
-        first_dt = first if first.tzinfo is not None else first.replace(tzinfo=UTC)
-        second_dt = second if second.tzinfo is not None else second.replace(tzinfo=UTC)
+        first_dt = (
+            first_raw_parsed
+            if first_raw_parsed.tzinfo is not None
+            else first_raw_parsed.replace(tzinfo=UTC)
+        )
+        second_dt = (
+            second_raw_parsed
+            if second_raw_parsed.tzinfo is not None
+            else second_raw_parsed.replace(tzinfo=UTC)
+        )
         if first_dt <= second_dt:
             assert first_norm <= second_norm, (
                 f"stored order disagrees with chronological order: "

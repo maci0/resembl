@@ -54,6 +54,9 @@ with atheris.instrument_imports():
     import resembl.models  # noqa: F401
     from resembl.pinned_snapshot import _snapshot_value, index_digest
 
+#: Delete-table removing every lowercase hex digit in one C pass.
+_HEX_DELETE = str.maketrans("", "", "0123456789abcdef")
+
 #: Values worth spending runs on: each SQLite type plus the edge
 #: cases the snapshot tags or refuses (non-finite reals, oversized
 #: blobs, unicode text).
@@ -199,8 +202,9 @@ def _check_rows(rows: list[tuple]) -> None:
     except ValueError as exc:
         raise AssertionError(f"schema-shaped rows were refused: {rows!r}") from exc
     assert len(digest) == 64, f"digest is not 64 chars: {digest!r}"
-    int(digest, 16)  # hex, or ValueError escapes as a crash: a logic bug
-    assert all(c in "0123456789abcdef" for c in digest), f"digest not lowercase hex: {digest!r}"
+    # One C-level ``translate`` stands in for the per-character Python
+    # hex scan: deleting every lowercase hex digit must leave nothing.
+    assert not digest.translate(_HEX_DELETE), f"digest not lowercase hex: {digest!r}"
     # Fixed point: the same rows hashed again yield the same digest.
     assert _rows_digest(rows) == digest, "snapshot digest is not a fixed point"
     # Tamper: one byte changed in one row must change the digest, so a
@@ -402,7 +406,14 @@ def _check_encoded(value, encoded) -> None:
     elif tag == "text":
         assert isinstance(payload, str)
     elif tag == "blob":
-        assert isinstance(payload, str) and all(c in "0123456789abcdef" for c in payload)
+        assert isinstance(payload, str)
+        # Empty payloads are the hex of b"" and parse trivially; a
+        # non-empty one is checked by one C-level parse plus the
+        # lowercase reformat, in place of a per-character Python scan.
+        if payload:
+            assert not payload.translate(
+                _HEX_DELETE
+            ), f"blob payload is not lowercase hex: {payload!r}"
     elif tag == "null":
         assert payload is None
     # No two distinct Python values may share an encoding: that would
