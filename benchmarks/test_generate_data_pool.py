@@ -35,9 +35,44 @@ from benchmarks.benchmark import (
     require_reindexed_count,
     run_timed_json_command,
 )
-from benchmarks.generate_data import _data_dir_lock, _generate_one, generate_files
+from benchmarks.generate_data import (
+    _data_dir_lock,
+    _generate_one,
+    _held_dirs,
+    _held_lock,
+    generate_files,
+)
 
 _LABEL_SUFFIX_RE = re.compile(r"\.(label|end)_\d+_")
+
+
+def _require_registered(thread: threading.Thread, canonical: str) -> None:
+    """Wait until *thread* has registered *canonical* in ``_held_dirs``.
+
+    ``_data_dir_lock`` registers the caller's ident before it blocks on
+    ``flock``, so registration proves the contender reached the blocking
+    wait (not merely that ``Thread.start`` returned).  Polling the
+    registration under ``_held_lock`` replaces ``time.sleep(0.3)`` +
+    ``is_alive``: a sleep does not prove the contender was ever
+    scheduled, so the blocked assertion beneath it could pass vacuously
+    before the contender ran at all, and a slow machine could also wake
+    the holder early while the contender is still between ``start()``
+    and its first bytecode.
+    """
+    import time
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with _held_lock:
+            registered = any(
+                canonical in dirs for ident, dirs in _held_dirs.items() if ident == thread.ident
+            )
+        if registered:
+            return
+        if not thread.is_alive():
+            break
+        time.sleep(0.01)
+    raise AssertionError(f"{thread.name} never registered {canonical!r} in _held_dirs")
 
 
 class TestBenchmarkVerdictGuards(unittest.TestCase):
@@ -406,7 +441,6 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
         the same directory: it must contend with the real path.
         """
         import threading
-        import time
 
         with tempfile.TemporaryDirectory() as work:
             first = os.path.join(work, "a", "data")
@@ -437,7 +471,7 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
             with _data_dir_lock(first):
                 contender = threading.Thread(target=acquire_alias)
                 contender.start()
-                time.sleep(0.3)
+                _require_registered(contender, os.path.realpath(first))
                 self.assertTrue(contender.is_alive(), "symlink alias did not contend")
                 self.assertEqual(blocked, [])
             contender.join(timeout=10)
@@ -476,13 +510,11 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                 with _data_dir_lock(poisoned) as locked:
                     entered.append(locked)
 
-            import time
-
             with _data_dir_lock(poisoned) as locked:
                 self.assertTrue(locked)
                 contender = threading.Thread(target=acquire_other)
                 contender.start()
-                time.sleep(0.3)
+                _require_registered(contender, os.path.realpath(poisoned))
                 self.assertTrue(
                     contender.is_alive(),
                     "contender entered while the recovered lock was held: "
