@@ -177,9 +177,17 @@ def _cached_lines(path: Path) -> list[str]:
     return lines
 
 
-#: The uv release CI installs and its installer's SHA-256 as astral-sh/uv publishes it
-#: (``gh release view <version> -R astral-sh/uv --json assets``, asset uv-installer.sh).
-_UV_INSTALLER = ("0.13.10", "51781aafe6950cc659f79873e1bdca55fbb9da6e0ef650bf98093a0f0aaaf453")
+#: The uv release CI installs and each installer's SHA-256 as astral-sh/uv
+#: publishes it (``gh release view <version> -R astral-sh/uv --json assets``,
+#: assets ``uv-installer.sh`` and ``uv-installer.ps1``). The POSIX and
+#: Windows steps each carry their own ``UV_VERSION``/``UV_INSTALLER_SHA256``
+#: pair, so the tuple names both in file order; bumping one platform's pair
+#: without the other leaves the two runners on different uv releases.
+_UV_INSTALLER = (
+    "0.13.10",
+    "51781aafe6950cc659f79873e1bdca55fbb9da6e0ef650bf98093a0f0aaaf453",
+    "5b8e12d392c80cd6ccf0f758b71fa82fe6f5e0dead5871dc94e96afc44876269",
+)
 
 #: The files that name the Go version, by path relative to the repository root.
 _GO_VERSION_FILES = (
@@ -238,6 +246,40 @@ def go_version_disagreements(texts: dict[str, str]) -> list[str]:
 
 
 class CiImagePinTests(unittest.TestCase):
+    def test_workflow_actions_are_commit_pinned(self) -> None:
+        """Every external ``uses:`` names a full commit SHA, not a tag.
+
+        A tag is a mutable ref: ``actions/checkout@v7`` can be repointed
+        to new code between pulls, so CI would run an unreviewed action
+        under a green run -- the same defect the digest pin above refuses
+        for service images. Local ``./.github/actions/...`` uses are this
+        repository's own files and carry no ref to pin. The per-file
+        floor keeps a workflow whose action lines the finder missed from
+        passing on the other workflows' pins.
+        """
+        pinned_re = re.compile(r"@[0-9a-f]{40}$")
+        checked = 0
+        for workflow in _WORKFLOWS:
+            lines = _cached_lines(workflow)
+            found = 0
+            for number, line in enumerate(lines, 1):
+                match = re.search(r"uses:\s*(\S+)", line)
+                if match is None or match.group(1).startswith("./"):
+                    continue
+                found += 1
+                with self.subTest(workflow=workflow.name, line=number):
+                    self.assertRegex(
+                        match.group(1),
+                        pinned_re,
+                        f"{workflow.name}:{number}: {match.group(1)!r} is not "
+                        "pinned to a full commit SHA",
+                    )
+            if found:
+                checked += 1
+            elif "uses:" in "\n".join(lines):
+                self.fail(f"{workflow.name}: uses: lines present but none checked")
+        self.assertGreater(checked, 0, "no workflow actions found to check")
+
     def test_service_images_are_digest_pinned(self) -> None:
         checked = 0
         found_workflows = 0
@@ -819,17 +861,30 @@ class CiImagePinTests(unittest.TestCase):
         hash, so the checksum step failed in every job from then on and no test
         ran in CI.  The recorded hash is the publisher's: the ``digest`` of the
         ``uv-installer.sh`` asset of astral-sh/uv's GitHub release of that version.
+        Both install steps are judged, in file order: ``search`` reads only
+        the first ``UV_VERSION``/``UV_INSTALLER_SHA256``, so a bump of the
+        Windows pair alone (or a stale Windows hash) passed while the
+        Windows portability leg fetched a different uv -- or none, once its
+        checksum step rejected the download. ``findall`` also reads a
+        duplicated or reordered pair instead of silently satisfying the
+        count, so the pair count itself is pinned.
         """
         text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")
-        version = _UV_VERSION_RE.search(text)
-        digest = _UV_DIGEST_RE.search(text)
-        assert version is not None and digest is not None
-        self.assertEqual((version.group(1), digest.group(1)), _UV_INSTALLER)
+        versions = _UV_VERSION_RE.findall(text)
+        digests = _UV_DIGEST_RE.findall(text)
+        self.assertEqual(versions, [_UV_INSTALLER[0]] * len(digests))
+        self.assertEqual(tuple(digests), _UV_INSTALLER[1:])
         # The cache key names the release and hashes build-constraints.txt
         # beside uv.lock: a setuptools bump changes only the constraints,
         # and a uv bump changes the cache layout, so either restored a
-        # cache keyed for a build that no longer exists.
-        self.assertIn(f"key: uv-{version.group(1)}-", text)
+        # cache keyed for a build that no longer exists. Every keyed copy
+        # is judged, not one: the action repeats the key in three platform
+        # cache steps and again in the outcome-naming lines, and a drifted
+        # copy (a macOS key still on the old release) restored a cache for
+        # a layout the installed uv no longer writes, reading green.
+        self.assertEqual(text.count(f"uv-{_UV_INSTALLER[0]}-"), 8)
+        self.assertNotIn("uv-{{", text)
+        self.assertIn(f"key: uv-{_UV_INSTALLER[0]}-", text)
         self.assertIn("hashFiles('uv.lock', 'build-constraints.txt')", text)
 
     def test_macos_gnu_make_is_version_pinned(self) -> None:
