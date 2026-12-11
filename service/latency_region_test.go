@@ -52,6 +52,13 @@ func (c *stepClock) ticks() int64 {
 		return 0
 	}
 	elapsed := c.t.Sub(c.base)
+	// The one quotient outside int64: MinInt64 / -1 is 2^63, which Go
+	// wraps to MinInt64 -- the opposite sign, reading as a huge
+	// backwards tick count. Saturate to MaxInt64 (the floor is
+	// unrepresentable) instead of wrapping.
+	if elapsed == time.Duration(math.MinInt64) && c.step == -1 {
+		return math.MaxInt64
+	}
 	q := elapsed / c.step
 	if elapsed%c.step != 0 && (elapsed < 0) != (c.step < 0) {
 		q--
@@ -207,6 +214,10 @@ func TestStepClockTicksFloorsNegativeElapsed(t *testing.T) {
 		{"forward under one step", 5 * time.Second, time.Nanosecond, 0},
 		{"both negative past one step", -5 * time.Second, -6 * time.Second, 1},
 		{"both negative under one step", -5 * time.Second, -time.Nanosecond, 0},
+		// The one quotient that does not fit int64: MinInt64 / -1 is
+		// 2^63, and Go wraps it to MinInt64 (opposite sign). ticks()
+		// saturates it to MaxInt64 instead of reading negative.
+		{"minimum duration over negative unit step saturates", -time.Nanosecond, time.Duration(math.MinInt64), math.MaxInt64},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := &stepClock{t: base.Add(tc.delta), base: base, step: tc.step}
