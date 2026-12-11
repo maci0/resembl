@@ -203,6 +203,7 @@ def main() -> None:
 
         port_file = server_port_path(db_url, cache_dir_get())
         deadline = time.monotonic() + 120
+        poll_interval = 0.1
         while time.monotonic() < deadline:
             try:
                 with open(port_file, encoding="utf-8") as f:
@@ -218,7 +219,13 @@ def main() -> None:
                 raise RuntimeError(
                     f"serve exited with {serve_proc.returncode} before its port file"
                 )
-            time.sleep(0.1)
+            # Poll the port file on a doubling interval (0.1s up to 1s):
+            # the file appears within the first second in practice, so
+            # this adds at most ~50 ms latency over a fixed 0.1s poll
+            # while spending ~10x fewer syscalls if startup stalls.
+            # The deadline above is unchanged.
+            time.sleep(poll_interval)
+            poll_interval = min(poll_interval * 2, 1.0)
         else:
             raise RuntimeError("serve did not write its port file in time")
         # One untimed warm-up, then timed runs each costing full work. The

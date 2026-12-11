@@ -222,13 +222,17 @@ def generate_files(
     if not os.path.exists(data_dir):
         os.makedirs(data_dir)
 
-    for filename in os.listdir(data_dir):
+    # One listing serves both the stale-file sweep and the foreign-file
+    # check below: at 50k+ files a second ``listdir`` re-walks the whole
+    # directory before generation (the timed work) even starts.
+    listing = os.listdir(data_dir)
+    for filename in listing:
         if filename.startswith("generated_func_"):
             os.remove(os.path.join(data_dir, filename))
     # Any other file left in the directory is imported (and timed) too, but
     # the caller divides by num_files: refuse rather than report a files/s
     # for a workload larger than the one named.
-    foreign = [f for f in os.listdir(data_dir) if f.endswith(".asm")]
+    foreign = [f for f in listing if f.endswith(".asm") and not f.startswith("generated_func_")]
     if foreign:
         raise ValueError(
             f"{data_dir} already holds {len(foreign)} .asm file(s) (e.g. {min(foreign)}); "
