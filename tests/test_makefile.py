@@ -1092,6 +1092,58 @@ class MakefileShellTests(unittest.TestCase):
         self.assertEqual(enabled.returncode, 0, enabled.stdout + enabled.stderr)
         self.assertIn("--benchmark-enable", enabled.stdout)
 
+    def test_test_one_allows_nonbenchmark_test_bench_name(self) -> None:
+        """A non-benchmark test whose name starts `test_bench_` runs here.
+
+        The gate used to match a bare `test_bench_` substring anywhere in
+        the nodeid, so `tests/test_scaling.py::...::test_bench_run_...`
+        was refused as a benchmark though it times nothing and needs no
+        `--benchmark-enable`. The gate now names only `test_bench.py`.
+        Drive the real target (only `-n` once let the recipe text pass
+        for a refusal that never fired), so a match regression fails.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        nodeid = (
+            "tests/test_scaling.py::TestBenchmarkWorkload::"
+            "test_bench_run_suffix_changes_only_the_cache_key"
+        )
+        result = subprocess.run(
+            [make, "test-one", f"TEST={nodeid}"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=300,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("1 passed", result.stdout + result.stderr)
+        self.assertNotIn("is a benchmark test", result.stdout + result.stderr)
+
+    def test_benchmark_run_is_gitignored(self) -> None:
+        """`make bench` output must not appear as an untracked directory.
+
+        pytest-benchmark stores its run history in `.benchmarks/` by
+        default; nothing ignored it, so the first bench run left a tree
+        the next `git add .` would commit.
+        """
+        gitignore = (_ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn(".benchmarks/", gitignore)
+        git = _which("git")
+        if git is None:
+            self.skipTest("git is required")
+        result = subprocess.run(
+            [git, "check-ignore", "-q", ".benchmarks/x.json"],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, "git check-ignore does not cover .benchmarks/")
+
     def test_benchmarks_target_runs_timing_script(self) -> None:
         """benchmarks wraps benchmarks/benchmark.py; bench stays the pytest one."""
         make = shutil.which("make")

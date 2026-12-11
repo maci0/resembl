@@ -18,6 +18,17 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The README quickstart's `resembl import tests/test_data` now passes
+  `--force`, so the example works in a non-interactive shell (the command
+  otherwise refuses with "needs a terminal to confirm"), and the
+  `find-batch` example names the `queries.txt` file it needs. `make
+  test-one` no longer refuses ordinary tests whose names merely start
+  with `test_bench_` (for example in `tests/test_scaling.py`): the
+  benchmark gate now names the benchmark file and benchmark nodeids.
+  `make bench` output (`.benchmarks/`) is gitignored, so the first
+  benchmark run no longer leaves an untracked directory for the next
+  commit to add.
+
 - The Go gate now keeps its per-test times. `make service-check` runs
   `go test -json` beside `-v` and saves the event stream to
   `build/junit-go.json`, which the Go service workflow uploads

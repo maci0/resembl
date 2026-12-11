@@ -211,7 +211,11 @@ test:  ## Run the test suite (pass args through: make test PYTEST_ARGS="-k cache
 # A benchmark test named here runs benchmark-disabled by default (the
 # pyproject addopt), so nothing is timed: the recipe says so and fails
 # unless PYTEST_ARGS carries --benchmark-enable, instead of reporting a
-# passing run that measured nothing.
+# passing run that measured nothing.  The gate names the benchmark file
+# (`test_bench.py`) and its nodeids (`::test_bench_...` under it) only:
+# a bare `test_bench_` substring also refused ordinary tests whose names
+# merely start that way (tests/test_scaling.py::...::test_bench_run_...),
+# which are not benchmarks and have nothing to time.
 TEST ?=
 test-one:  ## Run one test file or one test (make test-one TEST=tests/test_cli.py)
 	@if [ -z "$(TEST)" ]; then \
@@ -222,7 +226,7 @@ test-one:  ## Run one test file or one test (make test-one TEST=tests/test_cli.p
 	fi
 	@$(UV_CHECK)
 	@case " $(TEST) $(PYTEST_ARGS) " in \
-	*test_bench.py*|*test_bench_*|*::test_bench_*) \
+	*test_bench.py*) \
 		case " $(PYTEST_ARGS) " in \
 		*" --benchmark-enable "*) ;; \
 		*) echo "make test-one: '$(TEST)' is a benchmark test; it runs benchmark-disabled (nothing timed) here."; \

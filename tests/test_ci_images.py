@@ -458,6 +458,21 @@ class CiImagePinTests(unittest.TestCase):
                     f"{doc} teaches a drifting `uv sync`",
                 )
 
+    def test_readme_quickstart_runs_noninteractively(self) -> None:
+        """The README example import carries `--force`; batch needs its file.
+
+        `resembl import` asks for confirmation on a terminal and refuses
+        off one ("needs a terminal to confirm, or --force"), so the
+        copy-pasted quickstart failed exactly where first-run examples
+        are pasted: a script, a pipe, CI, an agent shell. The find-batch
+        example also used `queries.txt` without creating it, so the
+        second command of the example died on a missing file.
+        """
+        text = _cached_text(_ROOT / "README.md")
+        self.assertIn("uv run --frozen resembl import --force tests/test_data", text)
+        self.assertIn("uv run --frozen resembl find-batch --file queries.txt", text)
+        self.assertIn("> queries.txt", text)
+
     def test_contributor_docs_name_the_uv_version_ci_installs(self) -> None:
         text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")
         version = _UV_VERSION_RE.search(text)

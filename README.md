@@ -83,8 +83,9 @@ uv run --frozen resembl --help
 This is an example of how to import the provided `test_data` and then search for a snippet within it.
 
 ```bash
-# import the data
-uv run --frozen resembl import tests/test_data
+# import the data (--force: import asks for confirmation on a terminal;
+# non-interactive shells, scripts and CI have no terminal to answer it)
+uv run --frozen resembl import --force tests/test_data
 ```
 
 ```bash
@@ -103,7 +104,10 @@ uv run --frozen resembl find --file tests/test_data/1000A0A0.asm
 cat tests/test_data/1000A0A0.asm | uv run --frozen resembl find
 ```
 
+One query per line (`queries.txt` does not exist yet, so create it first):
+
 ```bash
+printf '%s\n' "push esi; mov esi, dword [esp+0CH]; push edi" > queries.txt
 # check many queries in one process (amortizes startup + index load)
 uv run --frozen resembl find-batch --file queries.txt --top-n 5
 ```

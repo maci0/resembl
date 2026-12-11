@@ -35,6 +35,10 @@ benchmark.db*
 .pytest_cache/
 .coverage
 .ruff_cache
+# pytest-benchmark storage (`make bench`): run history a contributor
+# compares figures against, never source. Without the ignore the first
+# `make bench` leaves an untracked directory the next commit would add.
+.benchmarks/
 
 # Type hinting
 .mypy_cache/
