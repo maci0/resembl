@@ -413,9 +413,14 @@ def require_find_work(payload: dict, label: str, *, self_match: bool = True) -> 
         raise RuntimeError(f"{label} reached zero LSH candidates: {payload!r}")
     if not isinstance(matches, list) or not matches:
         raise RuntimeError(f"{label} returned no matches: {payload!r}")
-    if self_match and not any(
-        _is_perfect_score(m.get("score")) for m in matches if isinstance(m, dict)
-    ):
+    # A match row is a JSON object; a non-dict row (``null``, a string)
+    # is not scoring work. Filtering it out silently would let
+    # ``[null, {score: 100}]`` pass on the one real row while hiding
+    # that the document the timed run produced is not the shape
+    # ``find`` ships -- refuse the whole document instead.
+    if not all(isinstance(m, dict) for m in matches):
+        raise RuntimeError(f"{label} returned non-object match rows: {payload!r}")
+    if self_match and not any(_is_perfect_score(m.get("score")) for m in matches):
         raise RuntimeError(f"{label} did not self-match its corpus query at 100: {payload!r}")
 
 

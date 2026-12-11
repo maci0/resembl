@@ -61,14 +61,22 @@ def _timing_seconds(pattern: re.Pattern[str] | str, output: str, label: str) -> 
         raise AssertionError(
             f"benchmark printed {len(matches)} {label} timings, want exactly 1:\n{output}"
         )
+    # A pattern with more than one capturing group yields tuples;
+    # ``float(tuple)`` raised ``TypeError`` instead of the verdict
+    # shape below, so name a non-string capture as a broken pattern.
+    captured = matches[0]
+    if not isinstance(captured, str):
+        raise AssertionError(
+            f"benchmark {label} timing pattern captures {captured!r}, want one number"
+        )
     try:
-        seconds = float(matches[0])
-    except ValueError as exc:
+        seconds = float(captured)
+    except (ValueError, OverflowError) as exc:
         # A caller-supplied pattern may capture a malformed number
         # ("1.2.3", ".") that the built-in patterns now refuse at the
         # regex; name it with the same AssertionError verdict shape
         # instead of leaking a bare ValueError from the helper.
-        raise AssertionError(f"benchmark {label} timing is not a number: {matches[0]!r}") from exc
+        raise AssertionError(f"benchmark {label} timing is not a number: {captured!r}") from exc
     # The pattern only matches decimal digits, so a printed ``0.000``
     # (a sub-0.5ms run rounded away by the ``%.3f``/``%.4f`` format, or
     # no work at all) parses to exactly 0.0; NaN cannot reach here from
@@ -100,6 +108,14 @@ class TestTimingSecondsRefusesAmbiguousOutput(unittest.TestCase):
             _timing_seconds(_IMPORT_TIMING_RE, "Import took: 1.2500 seconds", "import"),
             1.25,
         )
+        # A str pattern with two capturing groups must name its
+        # verdict, not leak TypeError from float(tuple).
+        with self.assertRaises(AssertionError):
+            _timing_seconds(
+                r"Import took: ([0-9]+) ([0-9]+) seconds",
+                "Import took: 1 2 seconds",
+                "import",
+            )
 
 
 class TestBenchmarkModeLine(unittest.TestCase):

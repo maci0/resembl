@@ -410,7 +410,13 @@ def main() -> None:
                 # A stale or planted port file names a port no serve binds;
                 # accepting it would time the thin client's refusal (or a
                 # dial to a foreign service) as a warm find.
-            except OSError, ValueError:
+            except OSError, ValueError, UnicodeDecodeError:
+                # ``UnicodeDecodeError`` (a ``ValueError`` subclass, named
+                # here so the bounded ``read(64)`` cannot turn a planted
+                # non-UTF-8 port file into a crash before the deadline
+                # verdict): a port file serve writes is ASCII digits, so
+                # undecodable bytes are never ours -- keep polling, as
+                # with every other invalid spelling above.
                 pass
             if serve_proc.poll() is not None:
                 serve_err.flush()

@@ -122,6 +122,12 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             {"lsh_candidates": 1, "matches": [{"score": float("nan")}]},
             {"lsh_candidates": 1, "matches": [{"score": float("inf")}]},
             {"lsh_candidates": 1, "matches": [{"score": True}]},
+            # Non-object rows are not scoring work: beside a real
+            # perfect row they must refuse the document, not be
+            # filtered out of the self-match scan.
+            {"lsh_candidates": 1, "matches": [{"score": 100.0}, None]},
+            {"lsh_candidates": 1, "matches": [None, {"score": 100.0}]},
+            {"lsh_candidates": 1, "matches": ["100.0"]},
         )
         for payload in dead:
             with self.subTest(payload=payload):

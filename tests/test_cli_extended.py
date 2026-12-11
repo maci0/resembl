@@ -1576,7 +1576,10 @@ class TestCLIServeLifecycle(BaseCLITest):
                     # expires, as the production client loop does.
                     if server_port_allowed(advertised):
                         return advertised
-            except OSError:
+            except OSError, UnicodeDecodeError:
+                # Undecodable bytes are never a port file serve wrote
+                # (ASCII digits only): keep polling to the budget
+                # verdict instead of escaping as a bare codec error.
                 pass
             if proc is not None and proc.poll() is not None:
                 raise AssertionError(
@@ -1607,6 +1610,10 @@ class TestCLIServeLifecycle(BaseCLITest):
             with self.assertRaisesRegex(AssertionError, "did not write"):
                 self._wait_for_port_file(port_file, timeout=1)
             # A short leading-zero spelling still parses to its port.
+            with open(port_file, "wb") as f:
+                f.write(b"\xff\xfe1024")
+            with self.assertRaisesRegex(AssertionError, "did not write"):
+                self._wait_for_port_file(port_file, timeout=1)
             with open(port_file, "w", encoding="utf-8") as f:
                 f.write("0001024")
             self.assertEqual(self._wait_for_port_file(port_file, timeout=1), 1024)
