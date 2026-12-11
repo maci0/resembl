@@ -277,9 +277,23 @@ class TestSafeFilenameSurrogates(unittest.TestCase):
         self.assertLessEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
 
     def test_truncation_does_not_split_a_decomposed_grapheme(self):
-        stem = _export_safe_filename("a" * 228 + "e\u0301")
-        self.assertNotEqual(stem[-1], "e")
+        """The cut must land inside the cluster, not before it.
+
+        ``q`` + U+0301 has no precomposed form, so NFC keeps it as two
+        code points in one grapheme cluster (3 UTF-8 bytes). At 198
+        ``a`` bytes the cluster starts inside the 200-byte budget but
+        does not fit whole (198 + 3 = 201), so the whole cluster is
+        dropped and the stem ends in ``a`` -- never a lone ``q`` from
+        a code-point or byte cut. At 197 it fits exactly and stays.
+        A cut before the cluster (e.g. 228 ``a`` bytes) cannot tell a
+        splitting truncation from a whole-cluster one.
+        """
+        stem = _export_safe_filename("a" * 198 + "q\u0301")
+        self.assertEqual(stem, "a" * 198)
         self.assertLessEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
+        fitting = _export_safe_filename("a" * 197 + "q\u0301")
+        self.assertTrue(fitting.endswith("q\u0301"))
+        self.assertEqual(len(fitting.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
 
     def test_truncation_does_not_leave_a_dangling_zwj(self):
         stem = _export_safe_filename("a" * 193 + "\U0001f468\u200d\U0001f469")

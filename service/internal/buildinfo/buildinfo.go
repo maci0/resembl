@@ -191,16 +191,38 @@ func parseLevel(level string) (major, minor int, ok bool) {
 		return 0, 0, false
 	}
 	maj, min, hasMinor := strings.Cut(rest, ".")
-	major, err := strconv.Atoi(maj)
-	if err != nil {
+	major, ok = atoiLevel(maj)
+	if !ok {
 		return 0, 0, false
 	}
 	if !hasMinor {
 		return major, 0, true
 	}
-	minor, err = strconv.Atoi(min)
-	if err != nil {
+	minor, ok = atoiLevel(min)
+	if !ok {
 		return 0, 0, false
 	}
 	return major, minor, true
+}
+
+// atoiLevel parses one unsigned decimal level component. A sign is
+// rejected rather than read numerically: strconv.Atoi parses "+2"
+// and "-1", so "v8.-1" or "v-1" would compare below the shipped
+// default and claim the shipped mode for a level no toolchain emits.
+// An empty or non-digit component (and an overflowing one, via
+// Atoi) is likewise unparseable, so levelAbove names it not-shipped.
+func atoiLevel(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
