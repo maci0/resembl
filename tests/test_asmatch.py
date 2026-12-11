@@ -215,6 +215,34 @@ class TestResembl(unittest.TestCase):
         self.assertEqual(batch[0], 1.0)  # byte-identical blob is an exact match
         self.assertEqual(minhash_jaccard_batch(query, []), [])
 
+    def test_minhash_jaccard_batch_bit_identical_at_odd_perm(self):
+        """Batch lanes are bit-identical to scalar at a non-power-of-two count.
+
+        The documented contract is bit-identical numpy results.  Compare
+        float64 bit patterns explicitly so a reassociation landing one ULP
+        away at an odd permutation count cannot hide.  Random lanes plus a
+        short final chunk (7 blobs at chunk_size=3) exercise the vector
+        reshape with spare lanes absent.
+        """
+        import random
+        import struct
+
+        def packed(values):
+            return (
+                b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
+            )
+
+        perm = 97
+        rng = random.Random(97)
+        query = packed([rng.randrange(2**32) for _ in range(perm)])
+        blobs = [packed([rng.randrange(2**32) for _ in range(perm)]) for _ in range(7)]
+        blobs[0] = query
+        batch = minhash_jaccard_batch(query, blobs, chunk_size=3)
+        expected = [minhash_jaccard(query, b) for b in blobs]
+        self.assertEqual(len(batch), len(expected))
+        for got, want in zip(batch, expected, strict=True):
+            self.assertEqual(struct.pack(">d", got), struct.pack(">d", want))
+
     def test_minhash_jaccard_batch_rejects_non_packed_blob(self):
         """Batch jaccard rejects non-packed blobs instead of deserializing."""
         import pickle
@@ -588,6 +616,58 @@ class TestDBCoreFunctions(_IsolatedDBTest):
         """Test getting stats for an empty database."""
         stats = db_stats(self.session)
         self.assertEqual(stats["num_snippets"], 0)
+
+    def test_avg_similarity_bit_identical_to_scalar_mean_at_odd_perm(self):
+        """Vector mean is bit-identical to the scalar pairwise mean.
+
+        ``db_calculate_average_similarity`` accumulates integer equality
+        counts and divides once, explicitly so the result does not depend
+        on numpy's blocked float reduction at non-power-of-two counts.
+        Snippets are stored with a 97-permutation fingerprint (inserted
+        directly, as ``snippet_add`` would use the default count) and the
+        result must equal, bit-for-bit, the mean of ``minhash_jaccard``
+        over every pair computed one pair at a time.
+        """
+        import random
+        import struct
+
+        from resembl.minhash import MinHash
+
+        rng = random.Random(97)
+        perm = 97
+        blobs = []
+        for i in range(6):
+            values = [rng.randrange(2**32) for _ in range(perm)]
+            fingerprint = MinHash(hashvalues=values)
+            blob = minhash_pack(fingerprint)
+            blobs.append(blob)
+            OrmSession.execute(
+                self.session,
+                text(
+                    "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+                    "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+                ),
+                {
+                    "checksum": f"{i:064x}",
+                    "names": json.dumps([f"fn_{i}"]),
+                    "code": f"MOV EAX, {i}\nRET",
+                    "minhash": blob,
+                    "tags": "[]",
+                    "collection": None,
+                },
+            )
+        self.session.commit()
+
+        total = 0
+        pairs = 0
+        for i, blob_i in enumerate(blobs):
+            for blob_j in blobs[i + 1 :]:
+                total += round(minhash_jaccard(blob_i, blob_j) * perm)
+                pairs += 1
+        expected = total / (perm * pairs)
+
+        got = db_calculate_average_similarity(self.session)
+        self.assertEqual(struct.pack(">d", got), struct.pack(">d", expected))
 
 
 class TestSnippetCoreFunctions(_IsolatedDBTest):

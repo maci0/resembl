@@ -1,8 +1,17 @@
 """Tests for the __main__ module."""
 
+import json
+import os
 import runpy
+import sqlite3
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestMain(unittest.TestCase):
@@ -30,6 +39,78 @@ class TestMain(unittest.TestCase):
                 runpy.run_module("resembl", run_name="__main__")
         self.assertEqual(ctx.exception.code, 2)
         mock_main.assert_called_once_with()
+
+
+class TestParallelImportMatchesSequential(unittest.TestCase):
+    """A real process pool writes rows in submission order, like ``--jobs 0``.
+
+    The documented replay contract is that parallel import consumes pool
+    results in submission order, never completion order, so replaying the
+    same file list reproduces the same database (row order drives later
+    score ties).  The fake-pool test in ``tests/test_cli_extended.py`` pins
+    the consumer logic with reversed completions; this test drives the
+    real ``spawn`` pool end to end and compares every stored row (names in
+    insertion order plus checksum) byte-for-byte against a sequential
+    import of the same files.  Files grow in size down the list so workers
+    can finish out of order; the import runs twice to shake scheduling.
+    """
+
+    def _rows(self, db_path: str) -> list[tuple[tuple[str, ...], str]]:
+        con = sqlite3.connect(db_path)
+        try:
+            rows = con.execute("SELECT names, checksum FROM snippet ORDER BY rowid").fetchall()
+        finally:
+            con.close()
+        return [(tuple(json.loads(names)), checksum) for names, checksum in rows]
+
+    def test_parallel_import_matches_sequential_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            for i in range(12):
+                body = f"MOV EAX, {i}\n" + ("NOP\n" * (i * 37)) + "RET\n"
+                (src / f"s{i:02d}.asm").write_text(body, encoding="utf-8")
+
+            def import_with(jobs: int, db_name: str) -> list[tuple[tuple[str, ...], str]]:
+                db_path = os.path.join(tmp, db_name)
+                env = {
+                    **os.environ,
+                    "PYTHONPATH": str(REPO_ROOT),
+                    "DATABASE_URL": f"sqlite:///{db_path}",
+                    "RESEMBL_CONFIG_DIR": os.path.join(tmp, "cfg"),
+                    "RESEMBL_CACHE_DIR": os.path.join(tmp, "cache"),
+                }
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "resembl.cli",
+                        "--format",
+                        "json",
+                        "import",
+                        "--force",
+                        "--jobs",
+                        str(jobs),
+                        str(src),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    env=env,
+                    cwd=tmp,
+                    check=False,
+                    timeout=180,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["num_imported"], 12)
+                return self._rows(db_path)
+
+            sequential = import_with(0, "seq.db")
+            expected_names = [(f"s{i:02d}",) for i in range(12)]
+            self.assertEqual([names for names, _ in sequential], expected_names)
+            for attempt in range(2):
+                with self.subTest(attempt=attempt):
+                    self.assertEqual(import_with(4, f"par{attempt}.db"), sequential)
 
 
 if __name__ == "__main__":
