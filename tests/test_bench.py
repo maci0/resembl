@@ -917,3 +917,39 @@ def _check_harness_pins() -> None:
         assert not gc.isenabled(), "prior disabled state must be restored"
     finally:
         _gc_set_enabled(True)
+    # Overlapping pauses on *different* threads: the inner (holder)
+    # thread's exit must not re-enable GC inside the still-open outer
+    # pause, and a pause-aware _gc_set_enabled(True) issued while a
+    # pause is open must defer to the outermost exit rather than
+    # re-enabling mid-region. A per-entry save/restore (or a bare
+    # gc.enable()) passed the same-thread nesting above while letting
+    # a timed region on one thread collect garbage another thread
+    # had frozen out.
+    _gc_set_enabled(True)
+    _entered = threading.Event()
+    _release = threading.Event()
+    _holder_mid: list[bool] = []
+
+    def _holder() -> None:
+        with _gc_paused():
+            _holder_mid.append(gc.isenabled())
+            _entered.set()
+            _release.wait(timeout=10)
+            _holder_mid.append(gc.isenabled())
+
+    with _gc_paused():
+        _holder_thread = threading.Thread(target=_holder)
+        _holder_thread.start()
+        assert _entered.wait(timeout=10), "holder thread never entered its pause"
+        assert not gc.isenabled(), "overlapping pause must keep GC disabled"
+        _gc_set_enabled(True)
+        assert not gc.isenabled(), "deferred enable must not re-enable mid-pause"
+        _release.set()
+        _holder_thread.join(timeout=10)
+        assert not _holder_thread.is_alive(), "holder thread never finished"
+        assert _holder_mid == [
+            False,
+            False,
+        ], f"holder saw GC enabled inside overlapping pauses: {_holder_mid}"
+        assert not gc.isenabled(), "inner exit re-enabled GC inside the outer pause"
+    assert gc.isenabled(), "outermost pause exit must restore the prior enabled state"

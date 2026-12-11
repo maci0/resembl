@@ -326,6 +326,65 @@ class TestConfig(unittest.TestCase):
                     stored = tomllib.load(f)
         self.assertIn(stored.get("top_n"), range(10, 10 + writers))
 
+    def test_concurrent_update_config_distinct_keys_all_survive(self):
+        """Concurrent writers to *distinct* keys must each survive.
+
+        The same-key race above can only observe the last ``top_n``
+        writer, so a lost update whose victim wrote a different key
+        passes it: the second writer overwrites the file from its stale
+        read and the first key reverts to its default.  One writer per
+        known key, released together, must leave every key at its
+        written value -- the exact banded-vs-one-thread contract for
+        this shared read-modify-write state, where the one-thread
+        (serial) result is every change applied in turn.
+        """
+        import threading
+
+        if sys.platform == "win32":
+            self.skipTest("msvcrt region locks do not serialize same-process fds")
+
+        written: dict[str, object] = {
+            "top_n": 11,
+            "ngram_size": 4,
+            "num_permutations": 64,
+            "lsh_threshold": 0.25,
+            "jaccard_weight": 0.75,
+            "format": "json",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.dict(os.environ, {"RESEMBL_CONFIG_DIR": temp_dir}):
+                barrier = threading.Barrier(len(written))
+                failures: list[Exception] = []
+                failures_lock = threading.Lock()
+
+                def writer(key: str, value: object) -> None:
+                    try:
+                        barrier.wait(timeout=10)
+                        update_config(key, value)  # ty: ignore[invalid-argument-type]
+                    except Exception as exc:  # pragma: no cover - surfaced below
+                        with failures_lock:
+                            failures.append(exc)
+
+                threads = [
+                    threading.Thread(target=writer, args=(key, value))
+                    for key, value in written.items()
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=30)
+                for thread in threads:
+                    self.assertFalse(thread.is_alive(), "config writer never finished")
+                self.assertEqual(failures, [])
+                with open(os.path.join(temp_dir, "config.toml"), "rb") as f:
+                    import tomllib
+
+                    stored = tomllib.load(f)
+        # Every writer ran exactly once against its own key: a dropped
+        # update reverts that key to its default (absent from the file),
+        # which this exact dict comparison catches.
+        self.assertEqual(stored, written)
+
     def test_config_file_lock_times_out_instead_of_hanging(self):
         """A held config lock must time out, not hang forever.
 

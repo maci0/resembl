@@ -1121,6 +1121,149 @@ class TestCLIImport(BaseCLITest):
                     self.assertEqual(pinned_rows, seq_rows, "pinned one-CPU banded bytes differ")
                     self.assertEqual(pinned_names, par_names)
 
+    def test_parallel_import_rejected_in_refilled_window_matches_sequential(self):
+        """A rejected file inside a refilled pool window must not shift later rows.
+
+        The pooled import in
+        ``test_parallel_import_matches_sequential_bytes_and_order``
+        uses 7 files at ``--jobs 2``: the window refills only a few
+        times and every file is accepted, so a refill fault that
+        applies a rejected (empty) result -- or drops the next
+        accepted row when the window slides past a skip -- has no
+        rejected slot to hide behind.  Here 13 files at ``--jobs 2``
+        force several window refills, with one empty (hence skipped)
+        file mid-sequence: pooled bytes, row order, and counts must
+        equal the sequential import exactly, every job must be
+        submitted exactly once, and more than one pool thread must
+        run (else the banded path fell back and compared the
+        one-thread code with itself).  Both destinations are seeded
+        with the same ``test_snippet`` row, so a missing or extra
+        row shows in the rowid-ordered snapshot.
+        """
+        import json
+        from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
+
+        def _snapshot(db_path):
+            engine = create_engine(f"sqlite:///{db_path}")
+            try:
+                with Session(engine) as session:
+                    session.expire_all()
+                    rows = (
+                        session.connection()
+                        .exec_driver_sql(
+                            "SELECT checksum, names, minhash FROM snippet ORDER BY rowid"
+                        )
+                        .all()
+                    )
+                snapshot = sorted((cs, names, bytes(blob)) for cs, names, blob in rows)
+                ordered = [
+                    name
+                    for name in (json.loads(names)[0] for _cs, names, _blob in rows)
+                    if name != "test_snippet"
+                ]
+                return snapshot, ordered
+            finally:
+                engine.dispose()
+
+        def _import_into(db_path, jobs):
+            engine = create_engine(f"sqlite:///{db_path}")
+            SQLModel.metadata.create_all(engine)
+            with Session(engine) as seed:
+                snippet_add(seed, "test_snippet", "MOV EAX, 1")
+            engine.dispose()
+            import threading
+
+            submitted_args: list[tuple] = []
+            pool_thread_idents: set[int] = set()
+            submitted_lock = threading.Lock()
+
+            class _CountingExecutor(_ThreadPoolExecutor):
+                # pylint: disable=arguments-differ
+                def submit(self, fn, *args, **kwargs):
+                    with submitted_lock:
+                        submitted_args.append(args)
+                    return super().submit(fn, *args, **kwargs)
+
+                # pylint: enable=arguments-differ
+
+            def _record_thread(fn_with_arg):
+                fn, arg = fn_with_arg
+
+                def _run(arg=arg, fn=fn):
+                    with submitted_lock:
+                        pool_thread_idents.add(threading.get_ident())
+                    return fn(arg)
+
+                return _run
+
+            def _pool_factory(*_args, **kwargs):
+                kwargs.pop("mp_context", None)
+                executor = _CountingExecutor(**kwargs)
+                real_submit = executor.submit
+
+                def submit(fn, *args, **kwargs):  # pylint: disable=unused-argument
+                    return real_submit(_record_thread((fn, args[0] if args else None)), *args[1:])
+
+                executor.submit = submit
+                return executor
+
+            pool_patch = (
+                patch("resembl.cli.ProcessPoolExecutor", _pool_factory) if jobs > 0 else None
+            )
+            if pool_patch is not None:
+                pool_patch.start()
+            try:
+                with (
+                    patch.object(database, "_engine", None),
+                    patch.object(cli, "state", cli.State()),
+                    patch.object(cli, "_active_session", None),
+                ):
+                    env = {"DATABASE_URL": f"sqlite:///{db_path}"}
+                    args = shlex.split(f"--format json import --force --jobs {jobs} {import_dir}")
+                    result = Context().run(
+                        CliRunner().invoke,
+                        cast("Command", self.cli_command),
+                        args,
+                        env=env,
+                        catch_exceptions=False,
+                    )
+            finally:
+                if pool_patch is not None:
+                    pool_patch.stop()
+            return result, submitted_args, pool_thread_idents
+
+        with tempfile.TemporaryDirectory() as work_dir:
+            import_dir = os.path.join(work_dir, "src")
+            os.makedirs(import_dir)
+            file_count = 13
+            rejected_index = 5
+            for i in range(file_count):
+                body = "" if i == rejected_index else f"MOV EAX, {i}\nMOV EBX, {i * 7}\nRET"
+                with open(os.path.join(import_dir, f"s{i:02d}.asm"), "w", encoding="utf-8") as f:
+                    f.write(body)
+            seq_db = os.path.join(work_dir, "seq.db")
+            par_db = os.path.join(work_dir, "par.db")
+            seq_result, _, _ = _import_into(seq_db, jobs=0)
+            self.assertEqual(seq_result.exit_code, 0, seq_result.output)
+            par_result, submitted_args, pool_thread_idents = _import_into(par_db, jobs=2)
+            self.assertEqual(par_result.exit_code, 0, par_result.output)
+            self.assertEqual(len(submitted_args), file_count, "every job must run exactly once")
+            self.assertGreater(len(pool_thread_idents), 1, "banded path fell back to one thread")
+            seq_data = json.loads(seq_result.output)
+            par_data = json.loads(par_result.output)
+            accepted = file_count - 1
+            self.assertEqual(seq_data["num_imported"], accepted)
+            self.assertEqual(seq_data.get("skipped"), 1)
+            self.assertEqual(par_data["num_imported"], seq_data["num_imported"])
+            self.assertEqual(par_data.get("skipped"), seq_data.get("skipped"))
+            seq_rows, seq_names = _snapshot(seq_db)
+            par_rows, par_names = _snapshot(par_db)
+            self.assertEqual(par_rows, seq_rows)
+            self.assertEqual(len(par_rows), accepted + 1)
+            expected_names = [f"s{i:02d}" for i in range(file_count) if i != rejected_index]
+            self.assertEqual(par_names, expected_names)
+            self.assertEqual(par_names, seq_names)
+
     def test_import_directory_without_snippets_fails_loudly(self):
         """A directory holding no .asm/.txt files is a wrong path, not a 0-snippet import."""
         with tempfile.TemporaryDirectory() as import_dir:

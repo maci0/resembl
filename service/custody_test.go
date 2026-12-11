@@ -402,6 +402,148 @@ func TestPinnedBatchMultiWaveBytesFollowQueryOrder(t *testing.T) {
 	}
 }
 
+// TestPinnedBatchLaterWaveReversedCompletionKeepsQueryOrder pins the
+// banded fan-out against completion order past the first wave. The
+// reversed-delivery gate in zz_pinned_batch_params_test.go covers one
+// full wave plus a size-1 tail, and the multi-wave pin here uses an
+// immediate backend whose scheduling may still deliver in order: a
+// fan-out that assembled entries (or picked the first fatal error) in
+// completion order only after wave 1 -- e.g. a wave-reuse fault where
+// wave[i-start] is read after the next wave overwrites the shared
+// buffers -- passes both while reordering wave 2. Here 34 distinct
+// queries span three waves (16+16+2); wave 2 is held until all 16
+// arrive, then released last-to-first (earlier queries sleep longest),
+// so wave-2 goroutines finish in reverse query order deterministically.
+// Every job must run exactly once, the bytes must equal the
+// independently built query-order envelope, and wave-2 completions
+// must really be out of order (else the test compared in-order
+// delivery with itself).
+func TestPinnedBatchLaterWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	const n = 2*maxBatchFanOut + 2 // waves: 16, 16, 2
+	queries := make([]string, n)
+	for i := range queries {
+		queries[i] = fmt.Sprintf("w%02d", i)
+	}
+	indexOf := make(map[string]int, n)
+	for i, q := range queries {
+		indexOf[q] = i
+	}
+	var mu sync.Mutex
+	perQuery := make(map[string]int, n)
+	var completionOrder []int
+	wave2Arrived := 0
+	wave2Gate := make(chan struct{})
+	wave2GateClosed := false
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		idx, ok := indexOf[body.Query]
+		if !ok {
+			t.Errorf("unexpected query %q", body.Query)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		inWave2 := idx >= maxBatchFanOut && idx < 2*maxBatchFanOut
+		var gate chan struct{}
+		if inWave2 {
+			mu.Lock()
+			perQuery[body.Query]++
+			wave2Arrived++
+			if wave2Arrived == maxBatchFanOut && !wave2GateClosed {
+				wave2GateClosed = true
+				close(wave2Gate)
+			}
+			gate = wave2Gate
+			mu.Unlock()
+			<-gate
+			// Earlier wave-2 queries reply last: reverse delivery
+			// even if a goroutine is scheduled late after the gate.
+			time.Sleep(time.Duration(2*maxBatchFanOut-idx) * 2 * time.Millisecond)
+		} else {
+			mu.Lock()
+			perQuery[body.Query]++
+			mu.Unlock()
+		}
+		mu.Lock()
+		completionOrder = append(completionOrder, idx)
+		mu.Unlock()
+		quoted, _ := json.Marshal(body.Query)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	rawQueries, err := json.Marshal(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := make([]json.RawMessage, 0, n)
+	for _, q := range queries {
+		quoted, mErr := json.Marshal(q)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entry, mErr := json.Marshal(map[string]json.RawMessage{"echo": quoted, "query": quoted})
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entries = append(entries, entry)
+	}
+	want, err := json.Marshal(map[string]any{"results": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("later-wave reversed batch bytes differ from query order:\n got %s\nwant %s", got, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(perQuery) != n {
+		t.Fatalf("distinct queries dispatched %d, want %d: %v", len(perQuery), n, perQuery)
+	}
+	for _, q := range queries {
+		if perQuery[q] != 1 {
+			t.Fatalf("query %q dispatched %d times, want exactly once: %v", q, perQuery[q], perQuery)
+		}
+	}
+	// The disorder must be real in wave 2 specifically: its
+	// completions are not in query order, else this test never
+	// exercised out-of-order delivery past the first wave.
+	var wave2 []int
+	for _, idx := range completionOrder {
+		if idx >= maxBatchFanOut && idx < 2*maxBatchFanOut {
+			wave2 = append(wave2, idx)
+		}
+	}
+	if len(wave2) != maxBatchFanOut {
+		t.Fatalf("wave-2 completions = %v, want %d entries", wave2, maxBatchFanOut)
+	}
+	sorted := true
+	for i := 1; i < len(wave2); i++ {
+		if wave2[i] < wave2[i-1] {
+			sorted = false
+		}
+	}
+	if sorted {
+		t.Fatalf("wave-2 completions arrived in query order %v; reverse delivery never exercised", wave2)
+	}
+}
+
 // TestPinnedBatchFirstWaveFatalStopsLaterWaves pins the banded fan-out
 // against the one-thread (serial) order when a fatal error lands in an
 // early wave: the serial loop returns at the fatal query and never
