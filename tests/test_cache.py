@@ -264,6 +264,7 @@ class TestCache(unittest.TestCase):
         engine = create_engine("sqlite:///:memory:")
         SQLModel.metadata.create_all(engine)
         with Session(engine) as session:
+            judged = 0
             for threshold in (
                 2.0,
                 -1.0,
@@ -275,10 +276,12 @@ class TestCache(unittest.TestCase):
                 1,
                 10**400,
             ):
+                judged += 1
                 with self.subTest(threshold=threshold):
                     with self.assertLogs("resembl", level="ERROR"):
                         self.assertIsNone(lsh_index_build(session, threshold, 128))
                     self.assertIsNone(lsh_meta_get(session))
+            self.assertEqual(judged, 9, f"judged {judged} thresholds, want 9 (table truncated?)")
         engine.dispose()
 
     def test_cache_dir_respects_env_override(self):
@@ -305,10 +308,13 @@ class TestCache(unittest.TestCase):
         def _bits(value: float) -> bytes:
             return struct.pack(">d", value)
 
+        judged = 0
         for weight in (0.0, 0.4, 1.0, 0.00011, 0.0007, 0.0016):
+            judged += 1
             with self.subTest(weight=weight):
                 # Bits, not ``==``: a -0.0 or 1-ulp-off result must fail.
                 self.assertEqual(_bits(score_hybrid(1.0, 100.0, weight)), _bits(100.0))
+        self.assertEqual(judged, 6, f"judged {judged} weights, want 6 (table truncated?)")
         self.assertEqual(_bits(score_hybrid(0.0, 0.0, 0.4)), _bits(0.0))
 
 

@@ -38,6 +38,7 @@ func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 	m.record("/v1/find", 199, 0.003)
 	m.record("/v1/find", 600, 0.004)
 	out := m.render()
+	judged := 0
 	for _, want := range []string{
 		`status_class="2xx"`,
 		`status_class="4xx"`,
@@ -76,18 +77,27 @@ func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"other\",le=\"0.005\"} 3",
 		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"other\",le=\"+Inf\"} 3",
 	} {
+		judged++
 		if !strings.Contains(out, want) {
 			t.Fatalf("render missing %q:\n%s", want, out)
 		}
 	}
+	if judged != 25 {
+		t.Fatalf("judged %d series checks, want 25 (table truncated?)", judged)
+	}
+	judgedPooled := 0
 	for _, pooled := range []string{
 		`request_duration_seconds_count{path="/v1/find"} `,
 		`request_duration_seconds_sum{path="/v1/find"} `,
 		`request_duration_seconds_bucket{path="/v1/find",le=`,
 	} {
+		judgedPooled++
 		if strings.Contains(out, pooled) {
 			t.Fatalf("pooled (classless) series %q still rendered:\n%s", pooled, out)
 		}
+	}
+	if judgedPooled != 3 {
+		t.Fatalf("judged %d pooled checks, want 3 (table truncated?)", judgedPooled)
 	}
 	// The latency figures must carry the build mode beside them: the
 	// exposition names shipped (1) only when buildinfo records the
@@ -124,6 +134,7 @@ func TestLatencyHistogramBucketBoundaries(t *testing.T) {
 	m.record("/v1/find", 200, 30)
 	m.record("/v1/find", 200, 30.001)
 	out := m.render()
+	judged := 0
 	for _, want := range []string{
 		`bucket{path="/v1/find",status_class="2xx",le="0.001"} 1`,
 		`bucket{path="/v1/find",status_class="2xx",le="0.005"} 2`,
@@ -132,9 +143,13 @@ func TestLatencyHistogramBucketBoundaries(t *testing.T) {
 		`sum{path="/v1/find",status_class="2xx"} 60.007000`,
 		`count{path="/v1/find",status_class="2xx"} 4`,
 	} {
+		judged++
 		if !strings.Contains(out, bucketPrefix+want) {
 			t.Fatalf("render missing %q:\n%s", want, out)
 		}
+	}
+	if judged != 6 {
+		t.Fatalf("judged %d bucket checks, want 6 (table truncated?)", judged)
 	}
 	m2 := &serviceMetrics{
 		requests: make(map[[2]string]int64),
@@ -164,8 +179,13 @@ func TestLatencyHistogramSplitsByPath(t *testing.T) {
 		sums:     make(map[[2]string]float64),
 		counts:   make(map[[2]string]int64),
 	}
+	judgedPaths := 0
 	for _, path := range []string{"/v1/find", "/v1/find-batch", "/healthz", "/metrics", "/nope"} {
+		judgedPaths++
 		m.record(path, 200, 0.4)
+	}
+	if judgedPaths != 5 {
+		t.Fatalf("judged %d paths, want 5 (table truncated?)", judgedPaths)
 	}
 	out := m.render()
 	labelOf := map[string]string{
@@ -175,7 +195,9 @@ func TestLatencyHistogramSplitsByPath(t *testing.T) {
 		"/metrics":       "/metrics",
 		"/nope":          "other",
 	}
+	judged := 0
 	for _, path := range []string{"/v1/find", "/v1/find-batch", "/healthz", "/metrics", "/nope"} {
+		judged++
 		label := labelOf[path]
 		for _, want := range []string{
 			fmt.Sprintf("resembl_service_request_duration_seconds_count{path=%q,status_class=\"2xx\"} 1\n", label),
@@ -186,6 +208,9 @@ func TestLatencyHistogramSplitsByPath(t *testing.T) {
 				t.Fatalf("path %s (label %s) series missing %q:\n%s", path, label, want, out)
 			}
 		}
+	}
+	if judged != 5 {
+		t.Fatalf("judged %d paths, want 5 (table truncated?)", judged)
 	}
 }
 

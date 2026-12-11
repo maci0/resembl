@@ -380,11 +380,14 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "FOREIGN KEY (checksum) REFERENCES snippet (checksum) ON DELETE CASCADE"
             ),
         ]
+        judged = 0
         for code in (1061, 1091):
+            judged += 1
             with self.subTest(code=code):
                 engine = _MySQLRecorder(fail_with=code)
                 _ensure_indexes(cast("Engine", engine))
                 self.assertEqual(engine.sent, expected)
+        self.assertEqual(judged, 2, f"judged {judged} error codes, want 2 (table truncated?)")
         with self.assertRaises(OperationalError):
             _ensure_indexes(cast("Engine", _MySQLRecorder(fail_with=1146)))  # no such table
 
@@ -862,6 +865,7 @@ class TestEmptyKeyChecks(unittest.TestCase):
                     conn.execute(text("SELECT checksum FROM snippet")).all(), [("legacy1",)]
                 )
                 self.assertEqual(conn.execute(text("SELECT id FROM snippetversion")).all(), [(1,)])
+                judged = 0
                 for sql in (
                     "INSERT INTO collection VALUES ('','d','2024-01-01T00:00:00Z')",
                     "INSERT INTO collection VALUES ('c2','d','')",
@@ -881,9 +885,13 @@ class TestEmptyKeyChecks(unittest.TestCase):
                         "'2024-01-01T00:00:00Z')"
                     ),
                 ):
+                    judged += 1
                     with self.assertRaises(IntegrityError):
                         with engine.begin() as conn2:
                             conn2.execute(text(sql))
+                self.assertEqual(
+                    judged, 11, f"judged {judged} CHECK inserts, want 11 (table truncated?)"
+                )
             engine.dispose()
 
 

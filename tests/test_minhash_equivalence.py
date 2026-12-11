@@ -49,11 +49,14 @@ class TestPermutationsMatchDatasketch(unittest.TestCase):
     def test_permutations_identical(self):
         from datasketch import MinHash as DSMinHash
 
+        judged = 0
         for num_perm in (2, 16, 64, 128, 256):
+            judged += 1
             ours = MinHash(num_perm=num_perm)
             theirs = DSMinHash(num_perm=num_perm, scheme=LEGACY_SCHEME)
             np.testing.assert_array_equal(ours.permutations[0], theirs.permutations[0])
             np.testing.assert_array_equal(ours.permutations[1], theirs.permutations[1])
+        self.assertEqual(judged, 5, f"judged {judged} num_perm values, want 5 (table truncated?)")
 
 
 class TestDigestsMatchDatasketch(unittest.TestCase):
@@ -689,18 +692,24 @@ class TestConstructorFromHashvalues(unittest.TestCase):
 
     def test_rejects_degenerate_num_perm(self):
         """Zero/negative permutation counts are rejected, not ZeroDivision."""
+        judged = 0
         for num_perm in (0, -1):
+            judged += 1
             with self.assertRaises(ValueError):
                 MinHash(num_perm=cast("Any", num_perm))
+        self.assertEqual(judged, 2, f"judged {judged} num_perm values, want 2 (table truncated?)")
         with self.assertRaises(ValueError):
             MinHash(hashvalues=[])
 
     def test_rejects_out_of_range_hashvalues(self):
         """Values outside uint32 would silently truncate on pack."""
         bad = ([4294967296, 7], [-1, 7])
+        judged = 0
         for values in bad:
+            judged += 1
             with self.assertRaises(ValueError):
                 MinHash(hashvalues=values)
+        self.assertEqual(judged, 2, f"judged {judged} hashvalue lists, want 2 (table truncated?)")
         m = MinHash(hashvalues=[0, 4294967295])
         self.assertEqual([int(v) for v in m.digest()], [0, 4294967295])
 
@@ -711,9 +720,12 @@ class TestConstructorFromHashvalues(unittest.TestCase):
         against ``[0.0, 1.0]``; integral floats and strings are not integers
         either, matching the constructor's other type checks.
         """
+        judged = 0
         for values in ([0.5, 1.5], [1.0, 2.0], [True, 1], ["5", 6]):
+            judged += 1
             with self.assertRaises(ValueError):
                 MinHash(hashvalues=cast("Any", values))
+        self.assertEqual(judged, 4, f"judged {judged} hashvalue lists, want 4 (table truncated?)")
 
 
 class TestOptimalParamMatchesDatasketch(unittest.TestCase):
@@ -950,15 +962,21 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
         was OOM-killed before the 4096 cap every other entry point
         enforces (config, CLI, server, ``minhash_pack``) could run.
         """
+        judged = 0
         for num_perm in (4097, 10**9):
+            judged += 1
             with self.subTest(num_perm=num_perm), self.assertRaises(ValueError):
                 optimal_param(0.5, num_perm, 0.5, 0.5)
+        self.assertEqual(judged, 2, f"judged {judged} num_perm values, want 2 (table truncated?)")
 
     def test_rejects_non_integer_num_perm(self):
         """A bool/float/str permutation count is rejected, not truncated to 1."""
+        judged = 0
         for num_perm in (True, 128.0, "128"):
+            judged += 1
             with self.subTest(num_perm=num_perm), self.assertRaises(ValueError):
                 MinHash(num_perm=cast("Any", num_perm))
+        self.assertEqual(judged, 3, f"judged {judged} num_perm values, want 3 (table truncated?)")
 
 
 # pylint: disable=protected-access  # state-restore tests pin the private lock identity
