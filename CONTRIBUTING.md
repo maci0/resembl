@@ -23,7 +23,7 @@ Install:
 - Git
 - Python 3.15.2 for normal development (Python 3.14+ remains supported for consumers)
 - uv 0.12.13 or newer; CI installs uv 0.13.10. `pyproject.toml` sets the minimum under `required-version`, so an older uv fails at the first uv command rather than after rewriting `uv.lock`.
-- GNU Make, which drives the commands below (`make install`, `make check`, `make fuzz`). Every Makefile target prints the `uv` command it wraps, and the setup step has a make-free equivalent, so nothing here is only reachable through `make`. On macOS, install Homebrew `make@4.4` and prepend `$(brew --prefix make@4.4)/libexec/gnubin` to `PATH`; the system's old Make ignores recipe shell flags. Windows has no `make` by default: run the two commands under the make-free equivalent, or install `make` (Chocolatey, WSL, or `winget install GnuWin32.Make`).
+- GNU Make, which drives the commands below (`make install`, `make check`, `make fuzz`). Every Makefile target prints the `uv` command it wraps, and setup and the full gate have make-free equivalents (Part 2, step 4), so nothing here is only reachable through `make`. On macOS, install Homebrew `make@4.4` and prepend `$(brew --prefix make@4.4)/libexec/gnubin` to `PATH`; the system's old Make ignores recipe shell flags. Windows has no `make` by default: run the commands under the make-free equivalents, or install `make` (Chocolatey, WSL, or `winget install GnuWin32.Make`).
 - Go 1.27 or newer, only for a change under `service/` (`make service-check`): the version is `service/go.mod`'s, CI installs 1.27.4, and the Makefile names it up front instead of letting `go` refuse go.mod mid-run. A Python-only change never needs it.
 
 ### One-Time Setup
@@ -56,7 +56,15 @@ Every contributor gets the same environment from the lockfile:
     uv sync --locked --extra dev
     uv run --frozen --extra dev pre-commit install
     ```
-    `uv sync --locked` creates `.venv` itself, so `uv venv` beforehand is not needed. Every locked artifact is hash-pinned, so the install is reproducible and verified, matching what CI runs. The pre-commit hooks run `black`, `ruff`, `ty` and `pylint` on each commit, so a hook failure is a fix-and-commit-again, not a surprise at review time.
+    `uv sync --locked` creates `.venv` itself, so `uv venv` beforehand is not needed. Every locked artifact is hash-pinned, so the install is reproducible and verified, matching what CI runs. The pre-commit hooks run `black`, `ruff`, `ty` and `pylint` on each commit, so a hook failure is a fix-and-commit-again, not a surprise at review time. The same make-free rule covers the full gate (`make check` is hygiene, `ty`, `ruff`, `black --check`, `pylint`, then `pytest`; `make hygiene` needs `git` on PATH) and the fast loop (`make format`, `make lint`, `make types`):
+    ```bash
+    uv run --frozen --extra dev ty check --error-on-warning
+    uv run --frozen --extra dev ruff check .
+    uv run --frozen --extra dev black --check .
+    uv run --frozen --extra dev pylint resembl/ tests/ fuzzers/ benchmarks/
+    uv run --frozen --extra dev pytest -q
+    ```
+    `uv run` resolves the right interpreter from `.python-version`, so no activated venv is required.
  
 
 ## Part 3: The Development Lifecycle

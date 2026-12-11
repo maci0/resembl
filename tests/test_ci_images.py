@@ -853,6 +853,25 @@ class CiImagePinTests(unittest.TestCase):
             stated = f"CI installs uv {version.group(1)}."
             self.assertTrue(stated in prose, f"{doc} does not say {stated!r}")
 
+    def test_contributing_make_free_check_matches_make_check(self) -> None:
+        """CONTRIBUTING's make-free gate spells out every `make check` uv step.
+
+        Windows has no make by default, so CONTRIBUTING promises the loop is
+        reachable without it; a make-free block spelling only the install
+        left the pre-push gate itself make-only. Each line below must stay
+        the command `make check` runs (ty, ruff, black --check, pylint,
+        pytest, in that order).
+        """
+        text = _cached_text(_ROOT / "CONTRIBUTING.md")
+        for command in (
+            "uv run --frozen --extra dev ty check --error-on-warning",
+            "uv run --frozen --extra dev ruff check .",
+            "uv run --frozen --extra dev black --check .",
+            "uv run --frozen --extra dev pylint resembl/ tests/ fuzzers/ benchmarks/",
+            "uv run --frozen --extra dev pytest -q",
+        ):
+            self.assertIn(command, text, f"CONTRIBUTING make-free gate missing {command!r}")
+
     def _run_sync_script(self, failures: int) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         """uv_sync.sh under a fake ``uv`` failing *failures* times and a ``sleep`` that logs."""
         with tempfile.TemporaryDirectory() as scratch:

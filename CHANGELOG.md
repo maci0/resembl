@@ -8,6 +8,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `make check` is green on a fresh clone again (`make types`): the
+  `lsh_meta` DDL lookup in `tests/test_database.py` now asserts its row
+  exists through `require_value` instead of passing the `ty`-unprovable
+  optional to `assertIn`/`assertNotIn`. CONTRIBUTING's make-free path
+  now spells out the full gate (`ty`, `ruff`, `black --check`, `pylint`,
+  `pytest`), not only the install, so a contributor without `make`
+  (Windows) runs the same pre-push checks CI runs.
 - The `lsh_meta` permutation-count CHECK now requires at least 2
   permutations (`ck_lsh_meta_num_perm_min2`): a count of 1 passed the old
   `>= 1` bound yet no banding can be built from it, so a stray writer

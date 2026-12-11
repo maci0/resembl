@@ -14,6 +14,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
 from resembl.database import _ensure_indexes
+from tests import require_value
 
 
 class _MySQLRecorder:
@@ -447,11 +448,12 @@ class TestLSHMetaChecks(unittest.TestCase):
                         ensure_schema(eng)
                         # The renamed constraint lands; the retired bound is gone.
                         with eng.connect() as conn:
-                            ddl = conn.exec_driver_sql(
-                                "SELECT sql FROM sqlite_master WHERE type='table' "
-                                "AND name='lsh_meta'"
-                            ).scalar()
-                        assert ddl is not None  # narrow for the type checker
+                            ddl = require_value(
+                                conn.exec_driver_sql(
+                                    "SELECT sql FROM sqlite_master WHERE type='table' "
+                                    "AND name='lsh_meta'"
+                                ).scalar()
+                            )
                         self.assertIn("ck_lsh_meta_num_perm_min2", ddl)
                         self.assertNotIn("num_perm >= 1", ddl)
                     else:
