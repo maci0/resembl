@@ -86,6 +86,12 @@ def test_one_input(data):
     # disagree.  No per-input default lex here -- it would re-run the
     # lexer on the same string every input and pass vacuously
     # wherever the branches coincide.
+    # Determinism on the fuzzed text, not only the control: the same
+    # text must tokenize identically twice or a reindex changes a
+    # stored fingerprint.  This re-derives the same branches (not
+    # the default), so it cannot pass on a branch never run.
+    assert code_tokenize(string_data, normalize=True) == normalized, "tokenize not deterministic"
+    assert code_tokenize(string_data, normalize=False) == plain, "tokenize not deterministic"
     for tokens in (normalized, plain):
         assert isinstance(tokens, list), f"code_tokenize returned non-list: {type(tokens)}"
         for token in tokens:

@@ -89,6 +89,10 @@ def test_one_input(data):
         string_normalize(string_data).encode("utf-8", errors="surrogatepass")
     ).hexdigest()
     assert digest == expected, "checksum is not the SHA-256 of the normalized string"
+    # Same text twice, on the fuzzed value: a checksum that drifted
+    # between calls would re-key a reindexed row even while
+    # matching the definition on this call.
+    assert string_checksum(string_data) == digest, "checksum is not deterministic"
 
 
 def main():

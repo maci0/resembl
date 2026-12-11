@@ -182,9 +182,14 @@ def test_one_input(data):
 
     graph = cfg_extract(text)
     _check_graph(graph)
+    # Determinism is a documented invariant above: a second extract
+    # of the same text must answer the same graph, or a reindex
+    # could store a different comparison for the same row.
+    assert cfg_extract(text) == graph, "extraction is not deterministic"
 
     other = cfg_extract(other_text)
     _check_graph(other)
+    assert cfg_extract(other_text) == other, "extraction is not deterministic"
 
     self_similarity = cfg_similarity(graph, graph)
     assert self_similarity == 1.0, f"self-similarity is {self_similarity}, not 1.0"

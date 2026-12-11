@@ -91,6 +91,16 @@ def test_one_input(data):
     # No per-input default compare here -- it would rebuild a third
     # full digest of the same string every input, and pass vacuously
     # wherever the branches coincide.
+    # Determinism on the fuzzed text: a second construction of the
+    # same text must fingerprint identically, or a reindex re-keys
+    # rows.  Re-derives the same explicit branches (not the
+    # default), so it cannot pass on a branch never run.
+    assert (
+        code_create_minhash(string_data, normalize=True).digest() == normalized
+    ).all(), "minhash is not deterministic"
+    assert (
+        code_create_minhash(string_data, normalize=False).digest() == plain
+    ).all(), "minhash is not deterministic"
 
 
 def main():
