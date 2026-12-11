@@ -144,9 +144,19 @@ def _errors(value: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
                 # green-light ``{"bogus": NaN}`` or a seed past 2**53 that
                 # the checks above exist to refuse.
                 found += _number_errors(item, f"{path}.{name}")
-    if isinstance(value, list) and "items" in schema:
-        for index, item in enumerate(value):
-            found += _errors(item, schema["items"], f"{path}[{index}]")
+    if isinstance(value, list):
+        if "items" in schema:
+            for index, item in enumerate(value):
+                found += _errors(item, schema["items"], f"{path}[{index}]")
+        else:
+            # An array schema without ``items`` declares nothing about its
+            # elements, but their numbers still cross the wire: without
+            # this scan ``[NaN]`` or ``[2**53 + 1]`` under a bare
+            # ``{"type": "array"}`` (or nested under one) would pass the
+            # finite/range checks above, mirroring the undeclared-property
+            # scan for objects.
+            for index, item in enumerate(value):
+                found += _number_errors(item, f"{path}[{index}]")
     return found
 
 
@@ -195,7 +205,10 @@ class TestDispatchContract(unittest.TestCase):
     def _call(self, method: str, path: str, body: dict[str, Any]) -> Any:
         request = urllib.request.Request(
             f"http://127.0.0.1:{self._port}{path}",
-            data=json.dumps(body).encode() if method == "POST" else None,
+            # allow_nan=False: JSON cannot represent NaN/Infinity, and
+            # json.dumps' default silently emits the bare literals the
+            # Go backend rejects. Fail here instead of on the wire.
+            data=json.dumps(body, allow_nan=False).encode() if method == "POST" else None,
             headers={"Content-Type": "application/json"},
             method=method,
         )
@@ -248,6 +261,25 @@ class TestDispatchContract(unittest.TestCase):
             self.assertTrue(_errors({"bogus": {"x": bad}}, undeclared), bad)
         self.assertEqual(_errors({"bogus": 2**53}, undeclared), [])
         self.assertEqual(_errors({"bogus": True}, undeclared), [])
+        # An array schema without ``items`` likewise declares nothing
+        # about its elements, so a bare ``{"type": "array"}`` (or one
+        # nested under a declared ``items``) must not green-light a
+        # non-finite float or an integer past 2**53 either.
+        bare_array = {"type": "array"}
+        for bad in (float("nan"), float("inf"), 2**53 + 1):
+            self.assertTrue(_errors([bad], bare_array), bad)
+            self.assertTrue(_errors([[bad]], bare_array), bad)
+            self.assertTrue(_errors([[bad]], {"type": "array", "items": bare_array}), bad)
+            self.assertTrue(
+                _errors({"seed": [bad]}, {"type": "object", "properties": {"seed": bare_array}}),
+                bad,
+            )
+        self.assertEqual(_errors([2**53], bare_array), [])
+        self.assertEqual(_errors([True], bare_array), [])
+        # The wire encoding refuses non-finite numbers instead of
+        # emitting the bare NaN/Infinity literals the Go decoder rejects.
+        with self.assertRaises(ValueError):
+            json.dumps({"x": float("nan")}, allow_nan=False)
 
     def test_a_score_below_the_floor_is_null_in_the_reply(self) -> None:
         method, path, request = OPS["resembl.score"]
