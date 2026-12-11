@@ -245,6 +245,57 @@ class TestResembl(unittest.TestCase):
         for got, want in zip(batch, expected, strict=True):
             self.assertEqual(struct.pack(">d", got), struct.pack(">d", want))
 
+    def test_minhash_jaccard_batch_bits_with_tied_interior_lanes(self):
+        """Batch lanes equal scalar bits when most lanes tie (interior counts).
+
+        Uniform random lanes almost never tie, so every count is 0 (or
+        the full self-match): a lane form that reassociated, went
+        float32, or rounded the ratio would still match those two
+        endpoints bit-for-bit.  Small-domain lanes (values 0..3) force
+        partial ties, so counts land strictly between 0 and ``perm`` at
+        an odd permutation count -- the interior lanes where such a
+        fault changes the float64 bits.  7 blobs at chunk_size=3 leaves
+        a short final batch.  Oracle is the scalar ``minhash_jaccard``
+        path, compared lane-by-lane as raw float64 bits (sign of zero
+        included), never as a reducing checksum/mean.
+        """
+        import random
+        import struct
+        from fractions import Fraction
+
+        def packed(values):
+            return (
+                b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
+            )
+
+        perm = 97
+        rng = random.Random(11)
+        query = packed([rng.randrange(4) for _ in range(perm)])
+        blobs = [packed([rng.randrange(4) for _ in range(perm)]) for _ in range(7)]
+        blobs[0] = query
+        expected = [minhash_jaccard(query, b) for b in blobs]
+        # Non-vacuity: interior lanes must exist and carry distinct
+        # counts, else the bit compare below pins only 0.0/1.0.
+        self.assertEqual(expected[0], 1.0)
+        interior = [v for v in expected if 0.0 < v < 1.0]
+        self.assertGreaterEqual(len(interior), 5, f"tied lanes gave no interior counts: {expected}")
+        self.assertGreater(
+            len(set(interior)), 1, f"interior lanes collapsed to one count: {expected}"
+        )
+        batch = minhash_jaccard_batch(query, blobs, chunk_size=3)
+        self.assertEqual(len(batch), len(expected))
+        for index, (got, want) in enumerate(zip(batch, expected, strict=True)):
+            self.assertEqual(
+                struct.pack(">d", got),
+                struct.pack(">d", want),
+                f"lane {index}: batch {got!r} != scalar {want!r}",
+            )
+            # Exact rational oracle: count/perm correctly rounded once.
+            count = round(want * perm)
+            self.assertEqual(
+                struct.pack(">d", want), struct.pack(">d", float(Fraction(count, perm)))
+            )
+
     def test_minhash_jaccard_batch_rejects_non_packed_blob(self):
         """Batch jaccard rejects non-packed blobs instead of deserializing."""
         import pickle
@@ -399,6 +450,70 @@ class TestResembl(unittest.TestCase):
                 if reference is None:
                     reference = jaccards
                 self.assertEqual(jaccards, reference)
+        finally:
+            core_module._FIND_CANDIDATE_CHUNK = original
+
+    def test_find_candidate_jaccards_chunk_bits_match_scalar_per_candidate(self):
+        """Chunked candidate lanes equal scalar bits per candidate, each once.
+
+        Chunk-independence above compares chunk runs against each other
+        (``==`` on floats): a form wrong the same way at every chunk
+        size -- float32 lanes, a rounded ratio, a dropped candidate
+        whose absence every chunk agrees on -- passes it.  Here every
+        candidate is scored once per chunk size, the keys must be the
+        input list exactly (no drop, duplicate or reorder), and each
+        lane must match the scalar ``minhash_jaccard`` reference
+        bit-for-bit.  Chunk sizes 1, 5, 17 leave short final batches
+        (60 candidates); interior lanes must be present so the bit
+        compare is not over only 0.0/1.0 endpoints.
+        """
+        import struct
+
+        from resembl import core as core_module
+        from resembl.core import _find_candidate_jaccards
+
+        # Varied token streams: near-identical snippets all fingerprint
+        # to jaccard 1.0 against any near query, pinning only endpoints.
+        codes = [
+            "\n".join(
+                [f"mov eax, {j % (i % 9 + 3)}" for j in range(20)]
+                + [f"op_{i % 13} reg{j}" for j in range(i % 17)]
+            )
+            for i in range(60)
+        ]
+        snippet_add_batch(
+            self.session,
+            [
+                require_value(snippet_prepare(f"bitlane_{i}", code, 3))
+                for i, code in enumerate(codes)
+            ],
+        )
+        query = codes[0]
+        packed = minhash_pack(code_create_minhash(query))
+        rows = [(s.checksum, s.minhash) for s in self.session.exec(select(Snippet)).all()]
+        # snippet_list order is the order the chunked path must preserve.
+        candidates = [s.checksum for s in snippet_list(self.session)]
+        by_key = dict(rows)
+        expected = [minhash_jaccard(packed, by_key[key]) for key in candidates]
+        self.assertEqual(len(expected), len(candidates))
+        self.assertTrue(
+            any(0.0 < value < 1.0 for value in expected),
+            f"no interior lane; bit compare would pin only endpoints: {expected}",
+        )
+        expected_bits = [struct.pack(">d", value) for value in expected]
+
+        original = core_module._FIND_CANDIDATE_CHUNK
+        try:
+            for chunk_size in (1, 5, 17):
+                with self.subTest(chunk_size=chunk_size):
+                    core_module._FIND_CANDIDATE_CHUNK = chunk_size
+                    keys, jaccards = _find_candidate_jaccards(self.session, candidates, packed, 128)
+                    self.assertEqual(keys, candidates, "every candidate exactly once, in order")
+                    self.assertEqual(
+                        [struct.pack(">d", value) for value in jaccards],
+                        expected_bits,
+                        "chunked lanes differ from scalar bits",
+                    )
         finally:
             core_module._FIND_CANDIDATE_CHUNK = original
 
