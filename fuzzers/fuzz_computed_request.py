@@ -185,6 +185,8 @@ def _check_controls() -> None:
     # per process (a forked child has a new pid and re-proves them),
     # not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return

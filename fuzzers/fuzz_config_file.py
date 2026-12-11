@@ -200,6 +200,8 @@ def _config_path() -> str:
     # ``_FILE_LOCK`` here (``_test_bytes``/``_test_config_file``), so a
     # plain lock would self-deadlock; ``RLock`` re-enters on the same
     # thread and the pid re-check still mints a fresh path after fork.
+    if _CONFIG_PATH is not None and os.getpid() == _CONFIG_PID:
+        return _CONFIG_PATH
     with _FILE_LOCK:
         pid = os.getpid()
         if _CONFIG_PATH is None or pid != _CONFIG_PID:
@@ -264,6 +266,8 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return

@@ -293,6 +293,8 @@ _CONNECTION_LOCK = threading.RLock()
 def _connection():
     """Return a shared in-memory SQLite connection with the real schema."""
     global _CONNECTION  # pylint: disable=global-statement
+    if _CONNECTION is not None:
+        return _CONNECTION
     with _CONNECTION_LOCK:
         if _CONNECTION is None:
             from sqlmodel import SQLModel, create_engine
@@ -481,6 +483,8 @@ def _check_control() -> None:
     # ``_check_blob_vs_text`` pattern above): racing threads would
     # both pass the pid check and run the control body concurrently.
     global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
     with _CONTROL_LOCK:
         with _CONNECTION_LOCK:
             if os.getpid() == _CONTROL_PID:

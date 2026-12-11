@@ -167,6 +167,8 @@ def _content_digest(path: str) -> str:
     content cannot have changed.  Tamper proofs restore the file.
     """
     global _SCRATCH_DIGEST  # pylint: disable=global-statement
+    if _SCRATCH_DIGEST is not None:
+        return _SCRATCH_DIGEST
     with _CACHE_LOCK:
         if _SCRATCH_DIGEST is None:
             _SCRATCH_DIGEST = hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -180,6 +182,9 @@ def _cached_digest(path: str) -> str:
     warm modules' files); the scratch module the harness rewrites per
     input is hashed fresh by its caller.
     """
+    digest = _FILE_DIGESTS.get(path)
+    if digest is not None:
+        return digest
     with _CACHE_LOCK:
         digest = _FILE_DIGESTS.get(path)
         if digest is None:

@@ -239,6 +239,8 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_PID:
             return

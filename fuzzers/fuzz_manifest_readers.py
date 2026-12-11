@@ -185,6 +185,9 @@ def _seed_backup(backup: str) -> None:
     read-only, so no input can write into the copy or carry state to
     the next input.
     """
+    if _TEMPLATE_BACKUP is not None:
+        shutil.copyfile(_TEMPLATE_BACKUP, backup)
+        return
     with _TEMPLATE_LOCK:
         _seed_backup_locked(backup)
 
@@ -274,6 +277,8 @@ def _control_dir() -> str:
     ``fuzz_config_file.py``).
     """
     global _CONTROL_DIR, _CONTROL_PID  # pylint: disable=global-statement
+    if _CONTROL_DIR is not None and os.getpid() == _CONTROL_PID:
+        return _CONTROL_DIR
     with _CONTROL_LOCK:
         pid = os.getpid()
         if _CONTROL_DIR is None or pid != _CONTROL_PID:
@@ -304,6 +309,8 @@ def _check_control() -> None:
     # body over the shared control directory: without it two threads
     # both pass the pid check, both write the same manifest files,
     # and each reads back the other's bytes as a spurious refusal.
+    if os.getpid() == _CONTROL_DONE_PID:
+        return
     with _CONTROL_LOCK:
         if os.getpid() == _CONTROL_DONE_PID:
             return
