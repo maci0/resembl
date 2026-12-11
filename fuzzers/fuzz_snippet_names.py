@@ -146,7 +146,24 @@ def _check_snippet_names(stored: str) -> list[str]:
     return names
 
 
+def _check_control() -> None:
+    """Assert a fixed stored name list reads back, every run.
+
+    Without this control a decoder that refused every value would
+    pass here: ``_check_snippet_names`` returns ``[]`` on refusal
+    and the database asserts are then conditional on the stored
+    spelling matching the (empty) accepted names.
+    """
+    control = Snippet(checksum="fuzz-checksum", code="ret", names='["ret"]', minhash=b"", tags="[]")
+    try:
+        decoded = control.name_list
+    except ValueError as exc:
+        raise AssertionError("control name list was refused") from exc
+    assert decoded == ["ret"], "control name list drifted"
+
+
 def test_one_input(data):
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     stored = _build_document(fdp)
     names = _check_snippet_names(stored)

@@ -143,7 +143,25 @@ def _check_list(raw: str) -> list[str] | None:
     return result
 
 
+def _check_control() -> None:
+    """Assert fixed well-formed columns are accepted, every run.
+
+    Without this control readers that answered ``None`` for every
+    value would pass: the paired reader agrees with ``None`` on both
+    columns, so no assert would fail.
+    """
+    assert _string_list_or_none('["ret"]') == ["ret"], "control names column was refused"
+
+    class _Row:
+        names = '["ret"]'
+        tags = '["416"]'
+        checksum = "fuzz-checksum"
+
+    assert _source_lists_or_none(_Row()) == (["ret"], ["416"]), "control pair was refused"
+
+
 def test_one_input(data):
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     names_raw = _build_document(fdp)
     tags_raw = _build_document(fdp)

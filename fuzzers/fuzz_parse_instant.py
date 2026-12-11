@@ -88,7 +88,23 @@ def _build_instant(fdp: atheris.FuzzedDataProvider) -> str:
     return fdp.ConsumeUnicodeNoSurrogates(fdp.ConsumeIntInRange(0, 32))
 
 
+def _check_control() -> None:
+    """Assert fixed instants parse, normalize and refuse as documented.
+
+    Without this control a parser that refused every value (and a
+    normalizer that returned it verbatim) would pass on rejected
+    fuzzed text alone.
+    """
+    parsed = parse_instant("2024-06-01T10:00:00+05:30")
+    assert parsed is not None, "control instant was refused"
+    assert (
+        timestamp_normalize("2024-06-01T10:00:00+05:30") == "2024-06-01T04:30:00+00:00"
+    ), "control normalization drifted"
+    assert parse_instant("2024-06-01") is None, "control non-instant was accepted"
+
+
 def test_one_input(data):
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     first_raw = _build_instant(fdp)
     second_raw = _build_instant(fdp)

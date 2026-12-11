@@ -26,7 +26,20 @@ with atheris.instrument_imports():
     from resembl.scoring import NUM_PERMUTATIONS, code_create_minhash
 
 
+def _check_control() -> None:
+    """Assert fixed text fingerprints distinctly per branch, every run.
+
+    Length and determinism alone pass for a construction that hashed
+    nothing; the two branches must also disagree on this text.
+    """
+    normalized = code_create_minhash("mov eax, 1", normalize=True).digest()
+    plain = code_create_minhash("mov eax, 1", normalize=False).digest()
+    assert len(normalized) == NUM_PERMUTATIONS, "control digest drifted"
+    assert not (normalized == plain).all(), "control branches collapsed to one fingerprint"
+
+
 def test_one_input(data):
+    _check_control()
     try:
         fdp = atheris.FuzzedDataProvider(data)
         string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))

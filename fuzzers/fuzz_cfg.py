@@ -116,7 +116,21 @@ def _check_graph(graph: dict) -> None:
     assert num_edges == sum(len(s) for s in adj.values()), "num_edges disagrees with adj"
 
 
+def _check_control() -> None:
+    """Assert fixed graphs extract and score as documented, every run.
+
+    Without this control an extractor that answered the empty graph
+    (and a similarity that answered ``1.0``) for every input would
+    pass the well-formedness and self-similarity asserts alone.
+    """
+    graph = cfg_extract("foo:\n mov eax, 1\n jmp foo\nret")
+    assert graph["num_blocks"] == 2 and graph["num_edges"] == 1, f"control graph drifted: {graph!r}"
+    other = cfg_extract("mov eax, 1\nret")
+    assert cfg_similarity(graph, other) < 1.0, "control similarity collapsed to self-score"
+
+
 def test_one_input(data):
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     text = _text(fdp)
     other_text = _text(fdp)

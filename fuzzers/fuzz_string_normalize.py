@@ -26,7 +26,17 @@ with atheris.instrument_imports():
     from resembl.scoring import string_normalize
 
 
+def _check_control() -> None:
+    """Assert fixed text normalizes as documented, every run.
+
+    Without this control a normalizer that answered ``""`` for every
+    input would pass the fixed-point assert on its own output.
+    """
+    assert string_normalize("mov eax, 1") == "mov eax , 1", "control normalization drifted"
+
+
 def test_one_input(data):
+    _check_control()
     try:
         fdp = atheris.FuzzedDataProvider(data)
         string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))

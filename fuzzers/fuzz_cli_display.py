@@ -258,7 +258,22 @@ def _check_display(text: str) -> None:
         ), f"control survived _display: {text!r} -> {displayed!r}"
 
 
+def _check_control() -> None:
+    """Assert fixed sanitizers keep safe text and neutralize markup.
+
+    Without this control display helpers that answered ``""`` for
+    every input would pass: an empty string carries no control and
+    no markup, so every invariant holds vacuously.
+    """
+    assert _csv_safe("plain") == "plain", "control safe cell was altered"
+    assert _csv_safe("=1+1") == "'=1+1", "control formula cell was not guarded"
+    assert terminal_text_clean("plain text") == "plain text", "control terminal text drifted"
+    assert _display("plain") == "plain", "control display text drifted"
+    assert _display("[bold]x[/]") == "\\[bold]x\\[/]", "control markup was not escaped"
+
+
 def test_one_input(data):
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     text = _build_text(fdp)
     _check_csv(text)

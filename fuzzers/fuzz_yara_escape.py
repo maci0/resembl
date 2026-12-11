@@ -235,7 +235,20 @@ def _check_filename(name: str) -> None:
         assert not stem.endswith((" ", ".")), f"trailing dot/space: {stem!r}"
 
 
+def _check_control() -> None:
+    """Assert fixed escape and filename outputs, every run.
+
+    Without this control sanitizers with a fixed answer would pass:
+    an empty escape round-trips only empty text, and a fixed stem is
+    on-policy for every input.
+    """
+    assert _yara_string_escape('a"b\\c\nd') == 'a\\"b\\\\c\\nd', "control YARA escape drifted"
+    assert _export_safe_filename("../evil") == "__evil", "control filename sanitization drifted"
+    assert _export_safe_filename("ret") == "ret", "control safe filename was rewritten"
+
+
 def test_one_input(data):
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     text = _build_text(fdp)
     _check_escape(text)

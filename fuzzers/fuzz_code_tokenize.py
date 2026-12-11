@@ -27,7 +27,26 @@ with atheris.instrument_imports():
     from resembl.scoring import code_tokenize
 
 
+def _check_control() -> None:
+    """Assert fixed text tokenizes as documented, every run.
+
+    Without this control a tokenizer that answered ``[]`` for every
+    input would pass on token-empty fuzzed text alone.
+    """
+    assert code_tokenize("mov eax, 1", normalize=False) == [
+        "MOV",
+        "EAX",
+        "1",
+    ], "control plain tokenization drifted"
+    assert code_tokenize("mov eax, 1", normalize=True) == [
+        "MOV",
+        "REG",
+        "IMM",
+    ], "control normalized tokenization drifted"
+
+
 def test_one_input(data):
+    _check_control()
     try:
         fdp = atheris.FuzzedDataProvider(data)
         # Bounded: without the cap a large corpus input spends the run

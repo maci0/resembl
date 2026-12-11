@@ -233,8 +233,33 @@ def _check_missing_and_directory(tmp: str) -> None:
     assert _export_manifest_read(dir_path) == set(), "directory manifest did not disable pruning"
 
 
+def _check_control(tmp: str) -> None:
+    """Assert fixed well-formed manifests are accepted, every run.
+
+    Without this control an export reader that answered the empty
+    set (and a backup reuse that answered ``None``) for every input
+    would pass: both are the documented answers for a missing or
+    malformed manifest, which is most fuzzed bytes.
+    """
+    with open(os.path.join(tmp, _EXPORT_MANIFEST_NAME), "wb") as fh:
+        fh.write(b'["a.yara", "b.yara"]')
+    assert _export_manifest_read(tmp) == {"a.yara", "b.yara"}, "control export manifest was refused"
+    backup_name = "assembly-20200101T000000Z.db"
+    with open(os.path.join(tmp, backup_name), "wb") as fh:
+        fh.write(b"x")
+    with open(os.path.join(tmp, _db_backup_manifest_name(backup_name)), "wb") as fh:
+        fh.write(b'{"content_hash": "abc123", "num_snippets": 1}')
+    assert _db_backup_reuse(tmp, "abc123") == os.path.join(
+        tmp, backup_name
+    ), "control backup manifest was not reused"
+
+
 def test_one_input(data):
     fdp = atheris.FuzzedDataProvider(data)
+    # The control needs its own directory: ``_check_missing_and_
+    # directory`` asserts the readers see an EMPTY directory first.
+    with tempfile.TemporaryDirectory() as control_tmp:
+        _check_control(control_tmp)
     with tempfile.TemporaryDirectory() as tmp:
         raw = _build_document(fdp)
         # An oversized document is a length-check case, not a parser
