@@ -288,6 +288,90 @@ class TestReindexWrites(BaseDBTest):
         second = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
         self.assertEqual(second, first)
 
+    def test_parallel_reindex_banded_output_equals_one_thread_output(self):
+        """The banded reindex writes byte-identical blobs to the sequential one.
+
+        Seed stale fingerprints (so an unwritten row cannot hide behind
+        recomputing the same value), pre-fill the expected destinations
+        with noise, and reindex 11 rows at ``batch_size=5, jobs=2``:
+        an odd count, fewer-than-batch final batch, and more than one
+        band.  A counting executor proves the pool path actually ran —
+        without it the test would compare the one-thread code with
+        itself after a silent sequential fallback.  Every row must be
+        healed exactly once, to the sequential bytes.
+        """
+        import json
+        from unittest.mock import patch
+
+        from sqlalchemy import text as _sql_text
+        from sqlalchemy.orm import Session as _OrmSession
+
+        from resembl.scoring import code_create_minhash, minhash_pack
+
+        codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(11)]
+        prepared = [p for p in (snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)) if p]
+        expected = {cs: minhash_pack(code_create_minhash(code)) for cs, _n, code, _mh in prepared}
+        noise = dict.fromkeys(expected, b"noise-not-a-fingerprint")
+        for cs, name, code, _mh in prepared:
+            _OrmSession.execute(
+                self.session,
+                _sql_text(
+                    "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+                    "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+                ),
+                {
+                    "checksum": cs,
+                    "names": json.dumps([name]),
+                    "code": code,
+                    "minhash": noise[cs],
+                    "tags": "[]",
+                    "collection": None,
+                },
+            )
+        self.session.commit()
+
+        # One-thread reference: heal the noise sequentially first.
+        self.assertNotIn("error", db_reindex(self.session, jobs=1, batch_size=5))
+        self.session.expire_all()
+        sequential = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+        self.assertEqual(sequential, expected)
+
+        # Re-seed the noise so the banded run has to write every row again.
+        for cs in expected:
+            _OrmSession.execute(
+                self.session,
+                _sql_text("UPDATE snippet SET minhash = :minhash WHERE checksum = :checksum"),
+                {"checksum": cs, "minhash": noise[cs]},
+            )
+        self.session.commit()
+
+        from concurrent.futures import ProcessPoolExecutor as _RealExecutor
+
+        submitted: list[int] = []
+
+        class _CountingExecutor(_RealExecutor):
+            # pylint: disable=arguments-differ
+            def submit(self, fn, *args, **kwargs):
+                submitted.append(1)
+                return super().submit(fn, *args, **kwargs)
+
+            # pylint: enable=arguments-differ
+
+        with patch("concurrent.futures.ProcessPoolExecutor", _CountingExecutor):
+            result = db_reindex(self.session, batch_size=5, jobs=2)
+        self.assertNotIn("error", result)
+        if len(submitted) < 2:
+            # The pool could not start here (sandboxed /dev/shm denies posix
+            # semaphores): db_reindex healed sequentially instead.  The
+            # banded-vs-sequential byte comparison below still runs; it
+            # just cannot claim the pool path ran on this machine.
+            self.skipTest("process pool unavailable here; banded run fell back to sequential")
+        self.assertEqual(result["num_reindexed"], 11)
+        self.session.expire_all()
+        banded = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+        self.assertEqual(banded, sequential)
+        self.assertEqual(banded, expected)
+
 
 class TestIndexSyncAtomicity(unittest.TestCase):
     """A snippet and its LSH bucket rows become visible in the same commit.

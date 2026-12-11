@@ -110,6 +110,43 @@ class TestBatchMinhashEdgeCases(BaseDBTest):
             1.0,
         )
 
+    def test_batch_minhash_every_lane_matches_scalar_bits(self):
+        """Every batch lane equals the scalar fingerprint lane-for-lane, as ints.
+
+        ``jaccard == 1.0`` on a size-1 batch only proves the reduced
+        score, which can hide a lane that differs in a way that cancels
+        (or a batch-wide drift both sides share).  Compare every lane
+        as integer bits, in order, over a mixed batch that carries the
+        short/empty shapes above, unnormalized input, and a
+        non-default ``num_perm``: a batch that dropped the short final
+        batch, emitted a spare lane, or reordered the codes fails here.
+        """
+        codes = [
+            "",
+            "NOP",
+            "MOV EAX, 1",
+            "cpuid; mov ecx, 0x1a; rdtsc; ret",
+            "push ebx; mov eax, dword [esp+0x10]; pop ebx; ret",
+            "MOV EAX, 1",
+        ]
+        for normalize in (True, False):
+            for num_perm in (NUM_PERMUTATIONS, 32):
+                with self.subTest(normalize=normalize, num_perm=num_perm):
+                    batch = code_create_minhash_batch(
+                        codes, normalize=normalize, ngram_size=3, num_perm=num_perm
+                    )
+                    singles = [
+                        code_create_minhash(c, normalize=normalize, ngram_size=3, num_perm=num_perm)
+                        for c in codes
+                    ]
+                    self.assertEqual(len(batch), len(codes))
+                    for got, want in zip(batch, singles, strict=True):
+                        self.assertEqual(got.digest().tolist(), want.digest().tolist())
+                    # The duplicate code must occupy two equal lanes, in
+                    # place: a compaction or reordering still passes a
+                    # set comparison but not this position check.
+                    self.assertEqual(batch[2].digest().tolist(), batch[5].digest().tolist())
+
 
 # snippet_find_matches with empty DB — covers line 496
 
@@ -263,6 +300,63 @@ class TestAverageSimilarity(BaseDBTest):
         for sample_size in (0, -1):
             with self.assertRaises(ValueError):
                 db_calculate_average_similarity(self.session, sample_size=sample_size)
+
+    def test_avg_similarity_is_exact_rational_mean_at_non_dyadic_perms(self):
+        """The vectorized mean equals the correctly rounded rational mean, bit-exact.
+
+        At the default 128 perms every ``count / 128`` is dyadic, so a
+        pairwise float sum over the per-pair values cannot drift and
+        the many-snippets test passes even if the reduction reassociates.
+        At perm=100 (and the odd counts below) the per-pair values are
+        not dyadic: a float sum of them — reassociated by numpy's
+        blocked reduction or by lane order — lands last bits away from
+        the exact mean, which this seeded corpus discriminates (the
+        pairwise-float mean differs from the exact mean here).  The
+        vector form must carry the integer counts and divide once.
+        """
+        import json as _json
+        import random as _random
+        import struct as _struct
+        from fractions import Fraction
+
+        from resembl.models import Snippet
+
+        for perm, count, seed in ((100, 20, 7), (3, 12, 1234), (10, 5, 42)):
+            with self.subTest(perm=perm, count=count, seed=seed):
+                rng = _random.Random(seed)
+                unpacked = [[rng.randrange(50) for _ in range(perm)] for _ in range(count)]
+                blobs = [
+                    b"RMLH" + _struct.pack(">I", perm) + _struct.pack(f">{perm}I", *values)
+                    for values in unpacked
+                ]
+                for idx, blob in enumerate(blobs):
+                    self.session.add(
+                        Snippet(
+                            checksum=f"{perm}-{seed}-{idx}".rjust(64, "0"),
+                            names=_json.dumps([f"s{perm}_{seed}_{idx}"]),
+                            code=f"MOV EAX, {idx}",
+                            minhash=blob,
+                            tags="[]",
+                            collection=None,
+                        )
+                    )
+                self.session.commit()
+                total = sum(
+                    sum(1 for a, b in zip(unpacked[i], unpacked[j], strict=True) if a == b)
+                    for i in range(count)
+                    for j in range(i + 1, count)
+                )
+                num_pairs = count * (count - 1) // 2
+                expected = float(Fraction(total, perm * num_pairs))
+                self.assertEqual(
+                    db_calculate_average_similarity(self.session, sample_size=1000),
+                    expected,
+                )
+                from sqlmodel import select as _select
+
+                for snippet in list(self.session.exec(_select(Snippet)).all()):
+                    self.session.delete(snippet)
+                self.session.commit()
 
 
 # snippet_export — covers lines 735, 740-744
