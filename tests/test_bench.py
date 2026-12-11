@@ -950,6 +950,69 @@ def _check_harness_pins() -> None:
                 f"empty/tuple/missing-key CPU dicts must name {_want!r}, got {_got!r} "
                 f"for baseline={_baseline!r} dispatch={_dispatch!r} features={_features!r}"
             )
+    # The two copies of the SIMD naming must agree with each other
+    # on every input, not only with this copy's table above: a figure
+    # saved from ``benchmarks/benchmark.py`` and one from this suite
+    # naming different levels for the same host/knobs would be read
+    # as one level beside two wall times (the review's section 3:
+    # base and candidate compared on different levels). Bodies were
+    # identical when this pin landed, but nothing compared the
+    # copies, so a drift in either passed its own table while the
+    # other copy's figure carried a different name. Drive both
+    # copies through the same fake dicts and knob envs (including a
+    # comma list and a reshaped dict) and require identical strings;
+    # the benchmarks copy prints a refusal line on the unavailable
+    # path, captured so per-test mode counts stay exact.
+    from benchmarks.benchmark import (
+        _numpy_simd_extensions as _bench_simd_extensions,
+    )
+
+    for _baseline, _dispatch, _features, _env in (
+        (["X86_V2"], ["X86_V3", "X86_V4"], {"X86_V3": True, "X86_V4": True}, {}),
+        ([], [], {}, {}),
+        (["X86_V2"], [], None, {}),
+        (
+            ["X86_V2"],
+            ["X86_V3"],
+            {"X86_V3": True},
+            {"NPY_DISABLE_CPU_FEATURES": "AVX512F,X86_V3"},
+        ),
+        (
+            ["X86_V2"],
+            ["X86_V3"],
+            {"X86_V3": True},
+            {"NPY_ENABLE_CPU_FEATURES": "X86_V2,X86_V3"},
+        ),
+    ):
+        _cross = types.ModuleType("numpy._core._multiarray_umath")
+        _cross.__cpu_baseline__ = _baseline  # ty: ignore[missing-attribute]
+        _cross.__cpu_dispatch__ = _dispatch  # ty: ignore[missing-attribute]
+        _cross.__cpu_features__ = _features  # ty: ignore[missing-attribute]
+        with (
+            _mock.patch.dict(
+                sys.modules,
+                {"numpy._core._multiarray_umath": _cross},
+                clear=False,
+            ),
+            _mock.patch.dict(os.environ, _env, clear=False),
+            redirect_stderr(io.StringIO()),
+        ):
+            # Clear the knobs the case does not set, so a host env
+            # cannot leak a suffix into one copy only.
+            for _knob in (
+                "NPY_DISABLE_CPU_FEATURES",
+                "NPY_ENABLE_CPU_FEATURES",
+            ):
+                if _knob not in _env:
+                    os.environ.pop(_knob, None)
+            _suite_level = _numpy_simd_extensions()
+            _bench_level = _bench_simd_extensions()
+        assert _suite_level == _bench_level, (
+            "tests and benchmarks copies must name the same SIMD level "
+            f"for baseline={_baseline!r} dispatch={_dispatch!r} "
+            f"features={_features!r} env={_env!r}: "
+            f"suite={_suite_level!r} benchmarks={_bench_level!r}"
+        )
     # A pinned clock/seed must be named beside the figure: under
     # RESEMBL_NOW durations read 0.0 by construction, so an unpinned-
     # looking mode line would let a pinned run pass as a measurement

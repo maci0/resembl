@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -53,6 +54,84 @@ func TestRecordFloatSubHalfNanosecondSamplesAccumulate(t *testing.T) {
 	key := [2]string{"/v1/find", "2xx"}
 	if got, ok := m.snapshotNs(key); !ok || got != 1000 {
 		t.Fatalf("2500 x 0.4ns ns sum = %d (recorded=%v), want 1000", got, ok)
+	}
+}
+
+// TestConcurrentFloatSubNanosecondSamplesMatchSerialTotal pins the
+// carried-remainder lane under handler goroutines: record() runs on
+// many goroutines at once (net/http dispatch), and floatNsDeltaLocked
+// is a read-modify-write of the per-series remainder plus sumsNs.
+// The serial pins above (and the whole-nanosecond concurrent test in
+// latency_class_test.go, whose 0.4s sample carries no fraction) cannot
+// see a carry kept outside mu or per goroutine: each worker's
+// remainder would round against only its own subtotal, losing or
+// gaining nanoseconds against the one-thread total. The banded form
+// must equal the serial form bit-for-bit on the integer lane: 8
+// workers x 2505 samples of 0.4ns, where the serial carry over the
+// same sample count is the reference (the remainder sequence depends
+// only on the running count, since every increment is the same lane).
+func TestConcurrentFloatSubNanosecondSamplesMatchSerialTotal(t *testing.T) {
+	const workers, perWorker = 8, 2505
+	newMetrics := func() *serviceMetrics {
+		return &serviceMetrics{
+			requests: make(map[[2]string]int64),
+			buckets:  make(map[[3]interface{}]int64),
+			sums:     make(map[[2]string]float64),
+			counts:   make(map[[2]string]int64),
+		}
+	}
+	key := [2]string{"/v1/find", "2xx"}
+
+	serial := newMetrics()
+	for i := 0; i < workers*perWorker; i++ {
+		serial.record("/v1/find", 200, 0.4e-9)
+	}
+	wantNs, wantOK := serial.snapshotNs(key)
+	wantSum, wantCount, wantRecorded := serial.snapshot(key)
+	// Absolute pin, not only serial-vs-concurrent equality: a carry
+	// dropped in both forms (per-sample truncation) agrees with
+	// itself at 0ns. The exact decimal total is 20040 x 0.4ns =
+	// 8016ns, and the serial carry lands on it exactly.
+	if !wantOK || wantNs != 8016 {
+		t.Fatalf("serial ns sum = %d (recorded=%v), want exactly 8016 (20040 x 0.4ns)", wantNs, wantOK)
+	}
+
+	concurrent := newMetrics()
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < perWorker; i++ {
+				concurrent.record("/v1/find", 200, 0.4e-9)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if workers != 8 || perWorker != 2505 {
+		t.Fatalf("concurrent case shrank: workers=%d perWorker=%d, want 8/2505", workers, perWorker)
+	}
+	gotNs, gotOK := concurrent.snapshotNs(key)
+	if !gotOK || !wantOK || gotNs != wantNs {
+		t.Fatalf(
+			"concurrent ns sum = %d (recorded=%v), serial = %d (recorded=%v); banded carry must equal one-thread ns lane",
+			gotNs, gotOK, wantNs, wantOK,
+		)
+	}
+	gotSum, gotCount, gotRecorded := concurrent.snapshot(key)
+	if !gotRecorded || !wantRecorded || gotCount != wantCount || gotCount != workers*perWorker {
+		t.Fatalf(
+			"concurrent count = %d (recorded=%v), serial = %d, want %d samples (every job once)",
+			gotCount, gotRecorded, wantCount, workers*perWorker,
+		)
+	}
+	// The float lane itself is order-dependent (addition is not
+	// associative), so only the count and the integer-ns lane are
+	// pinned across forms; the float sum must still be finite and
+	// within rounding of the serial sum, never NaN/Inf.
+	if math.IsNaN(gotSum) || math.IsInf(gotSum, 0) || math.Abs(gotSum-wantSum) > 1e-9 {
+		t.Fatalf("concurrent float sum = %v, serial = %v (diff must stay within rounding)", gotSum, wantSum)
 	}
 }
 

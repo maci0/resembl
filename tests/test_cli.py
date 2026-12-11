@@ -1138,6 +1138,23 @@ class TestCLIImport(BaseCLITest):
                     self.assertEqual(
                         len(pinned_submitted), file_count, "every job must run exactly once"
                     )
+                    # Count alone passes a replayed band beside a dropped
+                    # tail on the time-sliced core: pin the submitted
+                    # path identities themselves, in order, as the
+                    # unpinned leg above does. (Thread idents cannot be
+                    # pinned here: two pool threads on one core are
+                    # scheduled, not guaranteed to both take a job.)
+                    pinned_paths = [args[0][0] for args in pinned_submitted]
+                    self.assertEqual(
+                        len(set(pinned_paths)),
+                        file_count,
+                        "pinned: a job ran in two bands",
+                    )
+                    self.assertEqual(
+                        [os.path.basename(p) for p in pinned_paths],
+                        [f"s{i}.asm" for i in range(file_count)],
+                        "pinned: banded jobs do not cover every file once, in order",
+                    )
                     pinned_rows, pinned_names = _snapshot(pinned_db)
                     self.assertEqual(pinned_rows, seq_rows, "pinned one-CPU banded bytes differ")
                     self.assertEqual(pinned_names, par_names)
