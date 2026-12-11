@@ -388,7 +388,12 @@ var (
 	seedInit bool
 )
 
-func m_started_fixed() time.Time { return time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC) }
+// m_started_fixed instant is built once: the pinned clock is read
+// twice per request (started and capture), and a time.Date call per
+// read rebuilt the same value from its fields every time.
+var mStartedFixed = time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
+
+func m_started_fixed() time.Time { return mStartedFixed }
 
 // normalizeOffset validates the offset on candidate and rewrites it to
 // the +HH:MM form Go's RFC3339 parser requires, returning the rewritten
@@ -606,11 +611,13 @@ func newRequestID() string {
 		}
 		return hex.EncodeToString(b[:])
 	}
-	b := make([]byte, 8)
-	if _, err := crypto_rand.Read(b); err != nil {
+	// Stack array, not a heap slice: hex.EncodeToString copies
+	// either way, and an 8-byte make allocated per request-id draw.
+	var b [8]byte
+	if _, err := crypto_rand.Read(b[:]); err != nil {
 		return "-"
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b[:])
 }
 
 type statusRecorder struct {
@@ -696,9 +703,16 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if status == 0 {
 			status = http.StatusOK
 		}
-		elapsed := s.now().Sub(started)
-		if captured {
-			status, elapsed = capturedStatus, capturedElapsed
+		// Captured stands whenever the handler returned (the capture
+		// defer runs first on unwinding); only a panic before it was
+		// registered reaches here uncaptured. Reading the clock
+		// unconditionally first burned a clock read whose value was
+		// then always discarded under captured.
+		elapsed := capturedElapsed
+		if !captured {
+			elapsed = s.now().Sub(started)
+		} else {
+			status = capturedStatus
 		}
 		if s.metrics != nil {
 			s.metrics.record(r.URL.Path, status, elapsed.Seconds())
@@ -714,12 +728,15 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// also covers direct calls outside net/http.Server and every exit path,
 	// including panic.
 	defer func() {
-		if r.Body != nil {
+		if r.Body != nil && r.Body != http.NoBody {
 			// Bound the cleanup drain like the engine hop does (1 MiB):
 			// past that the connection is not worth reusing, and reading
 			// up to the 8 MiB request cap off a stalled or hostile body
 			// only delays the handler goroutine the response already
 			// committed past. net/http reclaims the rest on Close.
+			// http.NoBody (bodyless GET/HEAD from NewRequest) reads EOF
+			// at once; copying it still allocates io.Copy's 32 KiB
+			// buffer per request for zero bytes.
 			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
 			_ = r.Body.Close()
 		}
