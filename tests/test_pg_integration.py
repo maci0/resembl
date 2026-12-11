@@ -73,12 +73,14 @@ class TestPostgresIntegration(unittest.TestCase):
         num_candidates, matches = snippet_find_matches(
             self.session, "push ebx\nmov eax, 5\npop ebx\nret", top_n=5
         )
-        # The exact-match query is one of the 50 stored rows, so the
-        # candidate count is at least 1 and at most 50 -- never a
-        # vacuous ``> 0`` that also passes if every candidate is a
-        # phantom row, and never above the stored population.
-        self.assertGreaterEqual(num_candidates, 1)
-        self.assertLessEqual(num_candidates, 50)
+        # Exact count, not a range: every one of the 50 seeded snippets
+        # shares push/pop/ret bands (the query's band buckets) with the
+        # query, so the candidate set is the whole corpus / seed size,
+        # as the DuckDB and MySQL twins pin. A [1, 50] range passed a
+        # query path that returned a single candidate (or double-counted
+        # past the population only at the top end) while len(matches)==5
+        # still held; pin the count the seeded fixture determines.
+        self.assertEqual(num_candidates, 50)
         self.assertEqual(len(matches), 5)
         self.assertEqual(matches[0][0].name_list, ["f5"])
         # Exact equality is sound only because score_hybrid clamps to
@@ -205,7 +207,13 @@ class TestPostgresIntegration(unittest.TestCase):
         # run (pool never constructed) would leave this empty and
         # compare one-thread code with itself.
         self.assertEqual(len(pools), 1)
-        self.assertGreaterEqual(pools[0].submitted, 1)
+        # Exactly one submit: the first raise leaves the pool loop for
+        # the sequential heal, so a second submit means the loop kept
+        # feeding batches to a broken pool and counted them as pooled
+        # work. A >=1 floor passed both a pool attempted for only part
+        # of the batches and one that retried every batch before
+        # healing, timing a different path than the heal it names.
+        self.assertEqual(pools[0].submitted, 1)
 
         self.session.expire_all()
         healed_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()

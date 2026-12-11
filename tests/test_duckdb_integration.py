@@ -522,7 +522,13 @@ class TestDuckDBIntegration(unittest.TestCase):
         # constructed would leave this empty and compare one-thread
         # code with itself.
         self.assertEqual(len(pools), 1)
-        self.assertGreaterEqual(pools[0].submitted, 1)
+        # Exactly one submit: the first raise leaves the pool loop for
+        # the sequential heal, so a second submit means the loop kept
+        # feeding batches to a broken pool and counted them as pooled
+        # work. A >=1 floor passed both a pool attempted for only part
+        # of the batches and one that retried every batch before
+        # healing, timing a different path than the heal it names.
+        self.assertEqual(pools[0].submitted, 1)
         healed_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
         self.assertEqual(len(healed_rows), 31, "healed row count != submitted cases")
         healed = dict(healed_rows)

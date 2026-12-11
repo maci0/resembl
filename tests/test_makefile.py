@@ -1201,12 +1201,17 @@ class MakefileShellTests(unittest.TestCase):
             timeout=120,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("BenchmarkServeFind", result.stdout)
-        self.assertIn("ns/op", result.stdout)
         # The figure must be the named benchmark's, not any figure the
         # run printed: a `Benchmark*` elsewhere in the output beside a
         # figure for a different (or no) benchmark must not pass as
         # timing the named one. The run line is `BenchmarkServeFind-<procs>`.
+        # The regex is the whole verdict: a bare ``BenchmarkServeFind``
+        # substring also matched ``BenchmarkServeFindExtra`` (a different
+        # benchmark timed under this name), and a bare ``ns/op``
+        # substring matched a figure for any other benchmark on its own
+        # line, so either alone passed a run that timed the wrong work
+        # under the right name. Drop both substrings; the anchored line
+        # shape (name, procs, iterations, ns/op) is the timed region.
         self.assertRegex(result.stdout, _BENCH_SERVE_FIND_RE)
         self.assertNotIn("not the shipped mode", result.stdout + result.stderr)
         # The bench log naming the shipped mode is in the output a

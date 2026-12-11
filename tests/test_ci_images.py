@@ -257,6 +257,22 @@ class CiImagePinTests(unittest.TestCase):
                     stripped = line.strip()
                     if stripped.startswith("runs-on:"):
                         if "${{" in stripped:
+                            # Only the matrix.os indirection is judged
+                            # elsewhere (the matrix values above). Any
+                            # other expression -- ``${{ matrix.runner }}``
+                            # over a ``runner: [ubuntu-latest]`` list, a
+                            # vars/context indirection, a fromJSON list
+                            # -- names its labels nowhere this test
+                            # reads, so skipping it passed a floating
+                            # label as checked on the other workflows'
+                            # literal labels. Refuse it: name the label
+                            # (or the matrix.os list) in the workflow.
+                            if "matrix.os" not in stripped:
+                                self.fail(
+                                    f"{workflow.name}: {stripped!r} names its runner "
+                                    "through an unchecked expression (only "
+                                    "matrix.os values are judged here)"
+                                )
                             continue
                         list_match = _RUNS_ON_LIST_RE.match(stripped)
                         if list_match is not None:
