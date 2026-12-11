@@ -1887,9 +1887,9 @@ def test_no_work_producers_ship_no_duration_verdict() -> None:
         # refusal (via ``snippet_add``, which computes a packed blob);
         # delete the corrupt-fingerprint stub row first so both usable
         # rows pair.
-        from resembl.core import snippet_add
         from sqlmodel import select as _select
 
+        from resembl.core import snippet_add
         from resembl.models import Snippet as _Snippet
 
         for _row in session.exec(_select(_Snippet)).all():

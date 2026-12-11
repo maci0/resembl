@@ -58,6 +58,16 @@ _SHARED_MEMORY_ENGINE_LOCK = threading.Lock()
 _SHARED_MEMORY_USE_LOCK = threading.Lock()
 
 
+def _packed(values: list[int]) -> bytes:
+    """Build a packed fingerprint blob from lane *values* (RMLH header + uint32 lanes)."""
+    return b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
+
+
+def _float_bits(values: list[float]) -> list[bytes]:
+    """Raw float64 bits of *values*, so ``-0.0`` and ``+0.0`` compare unequal."""
+    return [struct.pack(">d", v) for v in values]
+
+
 def _shared_memory_engine():
     """Return one process-wide in-memory engine, tables created once.
 
@@ -611,19 +621,16 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         # Bit-identical, not ``==``: list equality cannot tell ``-0.0``
         # from ``+0.0`` (the signed-zero lane this class guards below),
         # so a batch lane with the wrong sign bit would pass here.
-        def _bits(values):
-            return [struct.pack(">d", v) for v in values]
-
         # ``per_blob`` is not mutated between the two comparisons, so its
         # packed bits are built once instead of per comparison.
-        per_blob_bits = _bits(per_blob)
-        self.assertEqual(_bits(batch), per_blob_bits)
+        per_blob_bits = _float_bits(per_blob)
+        self.assertEqual(_float_bits(batch), per_blob_bits)
         self.assertEqual(batch[0], 1.0)
         self.assertEqual(batch[-1], 1.0)  # the duplicate blob
 
         # Chunking must not change results (exercises the 50k boundary).
         chunked = minhash_jaccard_batch(query, blobs, chunk_size=16)
-        self.assertEqual(_bits(chunked), per_blob_bits)
+        self.assertEqual(_float_bits(chunked), per_blob_bits)
 
     def test_short_last_batch_and_extreme_hashvalues(self):
         """Short final chunk + 0 / max lanes stay bit-identical to scalar.
@@ -632,24 +639,15 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         must not read past the end or append spare lanes, and hash
         values at the uint32 extremes must count exactly as scalar does.
         """
-        import struct as _struct
-
         from resembl.models import minhash_jaccard, minhash_jaccard_batch
 
-        def packed(values):
-            return (
-                b"RMLH"
-                + _struct.pack(">I", len(values))
-                + _struct.pack(f">{len(values)}I", *values)
-            )
-
-        query = packed([0, 2**32 - 1, 7, 7])
+        query = _packed([0, 2**32 - 1, 7, 7])
         blobs = [
-            packed([0, 2**32 - 1, 7, 7]),
-            packed([0, 0, 0, 0]),
-            packed([2**32 - 1] * 4),
-            packed([1, 2, 3, 4]),
-            packed([0, 2**32 - 1, 7, 8]),
+            _packed([0, 2**32 - 1, 7, 7]),
+            _packed([0, 0, 0, 0]),
+            _packed([2**32 - 1] * 4),
+            _packed([1, 2, 3, 4]),
+            _packed([0, 2**32 - 1, 7, 8]),
         ]
         expected = [minhash_jaccard(query, b) for b in blobs]
         # Independent lane counts, not just scalar parity: matching
@@ -660,13 +658,10 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         self.assertEqual(expected, [1.0, 0.25, 0.25, 0.0, 0.75])
         # Raw float64 bits, not ``==``: the 0.0 lane above must not
         # hide a ``-0.0`` batch lane (``0.0 == -0.0``).
-        expected_bits = [_struct.pack(">d", v) for v in expected]
+        expected_bits = _float_bits(expected)
         for chunk_size in (1, 2, 3, 50_000):
             self.assertEqual(
-                [
-                    _struct.pack(">d", v)
-                    for v in minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
-                ],
+                _float_bits(minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)),
                 expected_bits,
                 f"chunk_size={chunk_size}",
             )
@@ -684,26 +679,18 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         with a chunk size that leaves a short final batch each time.
         """
         import random as _random
-        import struct as _struct
 
         from resembl.models import minhash_jaccard, minhash_jaccard_batch
 
-        def packed(values):
-            return (
-                b"RMLH"
-                + _struct.pack(">I", len(values))
-                + _struct.pack(f">{len(values)}I", *values)
-            )
-
         for perm in (3, 4096):
             rng = _random.Random(perm)
-            query = packed([rng.randrange(2**32) for _ in range(perm)])
-            blobs = [packed([rng.randrange(2**32) for _ in range(perm)]) for _ in range(9)]
+            query = _packed([rng.randrange(2**32) for _ in range(perm)])
+            blobs = [_packed([rng.randrange(2**32) for _ in range(perm)]) for _ in range(9)]
             blobs[0] = query
             expected = [minhash_jaccard(query, b) for b in blobs]
             self.assertEqual(
-                [_struct.pack(">d", v) for v in minhash_jaccard_batch(query, blobs, chunk_size=4)],
-                [_struct.pack(">d", v) for v in expected],
+                _float_bits(minhash_jaccard_batch(query, blobs, chunk_size=4)),
+                _float_bits(expected),
                 f"perm={perm}",
             )
 
@@ -722,34 +709,24 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         (0.0), and a short final batch (``chunk_size=2`` over 3
         blobs).  Every lane is compared as raw float64 bits.
         """
-        import struct as _struct
-
         from resembl.models import minhash_jaccard, minhash_jaccard_batch
-
-        def packed(values):
-            return (
-                b"RMLH"
-                + _struct.pack(">I", len(values))
-                + _struct.pack(f">{len(values)}I", *values)
-            )
-
-        def bits(values):
-            return [_struct.pack(">d", v) for v in values]
 
         for perm in (5, 7, 33, 127, 129):
             with self.subTest(perm=perm):
-                query = packed(list(range(perm)))
+                query = _packed(list(range(perm)))
                 blobs = [
                     query,  # every lane matches: 1.0
-                    packed([999] * perm),  # no lane matches: 0.0
-                    packed([0] + [999] * (perm - 1)),  # first lane only: 1/perm
+                    _packed([999] * perm),  # no lane matches: 0.0
+                    _packed([0] + [999] * (perm - 1)),  # first lane only: 1/perm
                 ]
                 expected = [minhash_jaccard(query, b) for b in blobs]
                 self.assertEqual(expected, [1.0, 0.0, 1.0 / perm])
                 for chunk_size in (2, 50_000):
                     batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
                     self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
-                    self.assertEqual(bits(batch), bits(expected), f"chunk_size={chunk_size}")
+                    self.assertEqual(
+                        _float_bits(batch), _float_bits(expected), f"chunk_size={chunk_size}"
+                    )
 
     def test_batch_bit_identical_at_packed_minimum_perm(self):
         """Bit-identical at perm 2, the smallest count the packed form accepts.
@@ -766,23 +743,12 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         compared as raw float64 bits against the scalar path.
         """
         import random as _random
-        import struct as _struct
 
         from resembl.models import minhash_jaccard, minhash_jaccard_batch
 
-        def packed(values):
-            return (
-                b"RMLH"
-                + _struct.pack(">I", len(values))
-                + _struct.pack(f">{len(values)}I", *values)
-            )
-
-        def bits(values):
-            return [_struct.pack(">d", v) for v in values]
-
         rng = _random.Random(2)
-        query = packed([rng.randrange(2**32) for _ in range(2)])
-        q0, q1 = _struct.unpack(">2I", query[8:])
+        query = _packed([rng.randrange(2**32) for _ in range(2)])
+        q0, q1 = struct.unpack(">2I", query[8:])
         # One-lane matches differ from the query in exactly one lane, and
         # the zero-match blob differs in both: ``+1 mod 2**32`` always
         # differs from its lane (including the 2**32-1 -> 0 wrap), whereas
@@ -790,9 +756,9 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         # the claimed zero-match lane.
         blobs = [
             query,  # both lanes match: 1.0
-            packed([q0, (q1 + 1) % (2**32)]),  # first lane only: 0.5
-            packed([(q0 + 1) % (2**32), q1]),  # second lane only: 0.5
-            packed([(q0 + 1) % (2**32), (q1 + 1) % (2**32)]),  # none: 0.0
+            _packed([q0, (q1 + 1) % (2**32)]),  # first lane only: 0.5
+            _packed([(q0 + 1) % (2**32), q1]),  # second lane only: 0.5
+            _packed([(q0 + 1) % (2**32), (q1 + 1) % (2**32)]),  # none: 0.0
         ]
         expected = [minhash_jaccard(query, b) for b in blobs]
         # Independent values, not just scalar parity (see the extreme-
@@ -802,7 +768,7 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         for chunk_size in (3, 50_000):
             batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
             self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
-            self.assertEqual(bits(batch), bits(expected), f"chunk_size={chunk_size}")
+            self.assertEqual(_float_bits(batch), _float_bits(expected), f"chunk_size={chunk_size}")
 
     def test_batch_bit_parity_signed_zero_and_short_batch(self):
         """Every lane bit-identical to scalar, including a -0.0 lane.
@@ -817,35 +783,23 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         chunk (``chunk_size=2`` over 3 blobs leaves a 1-lane batch whose
         spare lanes must not be stored or appended).
         """
-        import struct as _struct
-
         from resembl.models import minhash_jaccard, minhash_jaccard_batch
 
-        def packed(values):
-            return (
-                b"RMLH"
-                + _struct.pack(">I", len(values))
-                + _struct.pack(f">{len(values)}I", *values)
-            )
-
-        def bits(values):
-            return [_struct.pack(">d", v) for v in values]
-
-        query = packed([10, 20, 30, 40])
+        query = _packed([10, 20, 30, 40])
         blobs = [
-            packed([1, 2, 3, 4]),  # zero matches: the signed-zero lane
-            packed([10, 20, 30, 40]),  # every lane matches: 1.0
-            packed([10, 99, 99, 99]),  # one match in a short final batch
+            _packed([1, 2, 3, 4]),  # zero matches: the signed-zero lane
+            _packed([10, 20, 30, 40]),  # every lane matches: 1.0
+            _packed([10, 99, 99, 99]),  # one match in a short final batch
         ]
         expected = [minhash_jaccard(query, b) for b in blobs]
         self.assertEqual(expected[0], 0.0)
         # ``expected`` never changes across chunk sizes; pack its bits
         # once instead of once per chunk comparison.
-        expected_bits = bits(expected)
+        expected_bits = _float_bits(expected)
         for chunk_size in (2, 50_000):
             batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
             self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
-            self.assertEqual(bits(batch), expected_bits, f"chunk_size={chunk_size}")
+            self.assertEqual(_float_bits(batch), expected_bits, f"chunk_size={chunk_size}")
 
     def test_batch_default_chunk_boundary_keeps_short_tail_lane(self):
         """Default 50_000 chunk: 50_001st lane kept, bit-identical to scalar.
@@ -862,41 +816,31 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         with length pinned so a dropped tail cannot hide behind a
         matching prefix.
         """
-        import struct as _struct
-
         from resembl.models import minhash_jaccard, minhash_jaccard_batch
 
-        def packed(values):
-            return (
-                b"RMLH"
-                + _struct.pack(">I", len(values))
-                + _struct.pack(f">{len(values)}I", *values)
-            )
-
-        def bits(values):
-            return [_struct.pack(">d", v) for v in values]
-
-        query = packed([10, 20, 30, 40])
+        query = _packed([10, 20, 30, 40])
         # 50_001 = default chunk (50_000) + a 1-lane tail.  Interior
         # lanes rotate so no lane is a trivial repeat of its neighbour.
-        # Precompiled 4-lane packer: ``packed`` rebuilt the ``">4I"``
+        # Precompiled 4-lane packer: ``_packed`` rebuilt the ``">4I"``
         # format (and the 8-byte header) per blob; hoisting both cuts
         # the fixture build (measured ~19 ms over 50_001 blobs) with
         # byte-identical output.
-        lane_header = b"RMLH" + _struct.pack(">I", 4)
-        lane_pack = _struct.Struct(">4I").pack
+        lane_header = b"RMLH" + struct.pack(">I", 4)
+        lane_pack = struct.Struct(">4I").pack
         blobs = [
             lane_header
             + lane_pack((10 + i) % 97 + 1, (20 + i) % 89 + 3, (30 + i) % 83 + 5, (40 + i) % 79 + 7)
             for i in range(50_001)
         ]
         blobs[40_000] = query  # exact lane: 1.0
-        blobs[-1] = packed([10, 99, 99, 99])  # tail lane: exactly one match
+        blobs[-1] = _packed([10, 99, 99, 99])  # tail lane: exactly one match
         batch = minhash_jaccard_batch(query, blobs)  # default chunk_size
         self.assertEqual(len(batch), len(blobs))
         expected = [minhash_jaccard(query, blobs[i]) for i in (0, 40_000, 50_000)]
         self.assertEqual(expected, [0.0, 1.0, 0.25])
-        self.assertEqual(bits([batch[i] for i in (0, 40_000, 50_000)]), bits(expected))
+        self.assertEqual(
+            _float_bits([batch[i] for i in (0, 40_000, 50_000)]), _float_bits(expected)
+        )
 
     def test_batch_rejects_non_positive_or_non_integer_chunk_size(self) -> None:
         """An invalid chunk band is refused before any lane is scored.
@@ -908,20 +852,12 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         treat the guard itself as a crash.  The refusal must hold even for an
         empty candidate list, where no lane ever runs.
         """
-        import struct as _struct
         from typing import Any, cast
 
         from resembl.models import minhash_jaccard_batch
 
-        def packed(values):
-            return (
-                b"RMLH"
-                + _struct.pack(">I", len(values))
-                + _struct.pack(f">{len(values)}I", *values)
-            )
-
-        query = packed([10, 20, 30, 40])
-        blobs = [packed([10, 20, 30, 40])]
+        query = _packed([10, 20, 30, 40])
+        blobs = [_packed([10, 20, 30, 40])]
         # Integral and non-finite floats included: ``int(chunk_size)``
         # truncation/round-trip would silently accept 2.0 (and a float
         # ``range`` step would leak ``TypeError`` for NaN/Inf instead
@@ -984,16 +920,7 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         exact (0.25) beside every refusal, so the check cannot pass by
         refusing everything.
         """
-        import struct as _struct
-
         from resembl.models import minhash_jaccard, minhash_jaccard_batch
-
-        def packed(values):
-            return (
-                b"RMLH"
-                + _struct.pack(">I", len(values))
-                + _struct.pack(f">{len(values)}I", *values)
-            )
 
         def refusal(run):
             try:
@@ -1002,16 +929,16 @@ class TestPropertyJaccardBatch(unittest.TestCase):
                 return (type(exc).__name__, str(exc))
             raise AssertionError("malformed candidate was scored instead of refused")
 
-        query = packed([10, 20, 30, 40])
-        genuine = packed([10, 99, 99, 99])
+        query = _packed([10, 20, 30, 40])
+        genuine = _packed([10, 99, 99, 99])
         malformed = (
             genuine + b"XX",  # valid header, trailing bytes
             genuine[:-4],  # truncated payload
-            b"RMLH" + _struct.pack(">I", 4),  # header only, no lanes
+            b"RMLH" + struct.pack(">I", 4),  # header only, no lanes
             b"RMLH",  # shorter than the 8-byte header
-            packed([10, 20, 30]),  # wrong permutation count
-            b"RMLH" + _struct.pack(">I", 1) + _struct.pack(">I", 10),  # below floor
-            b"RMLH" + _struct.pack(">I", 4097) + b"x" * 8,  # above cap
+            _packed([10, 20, 30]),  # wrong permutation count
+            b"RMLH" + struct.pack(">I", 1) + struct.pack(">I", 10),  # below floor
+            b"RMLH" + struct.pack(">I", 4097) + b"x" * 8,  # above cap
         )
         judged = 0
         for blob in malformed:

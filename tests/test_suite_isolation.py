@@ -231,7 +231,8 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
                     self.assertEqual(
                         stripped_value,
                         _SHIPPED_ISA[var],
-                        f"{workflow.name}: inline {var}={stripped_value!r} widens the shipped level",
+                        f"{workflow.name}: inline {var}={stripped_value!r} "
+                        "widens the shipped level",
                     )
             # Every job that drives Go must itself or its workflow
             # carry all three pins before its go/make-service steps:
