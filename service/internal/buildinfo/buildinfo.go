@@ -290,7 +290,14 @@ func optimizationDisabled(gcflags string) bool {
 		if !strings.HasPrefix(field, "-") {
 			if _, flag, ok := strings.Cut(field, "="); ok {
 				field = flag
-			} else if i > 0 && (flagName(fields[i-1]) == "-c" || flagName(fields[i-1]) == "-d") {
+			} else if (i > 0 && (flagName(fields[i-1]) == "-c" || flagName(fields[i-1]) == "-d")) ||
+				(i > 0 && !strings.Contains(fields[i-1], "=") && flagName(fields[i-1]) == "-wb") {
+				// Separate-word values ("4" after "-c", "false"
+				// after bare "-wb") are judged with their flag
+				// on that flag's own iteration, never alone.
+				// The bare-"-wb" branch carries the no-"=" guard
+				// so a valued "-wb=" field's following token is
+				// never skipped as its separate-word value.
 				continue
 			}
 		}
@@ -350,6 +357,20 @@ func flagName(field string) string {
 func gcflagClean(field string) bool {
 	name, value, hasValue := strings.Cut(field, "=")
 	switch name {
+	case "-wb":
+		// The compiler reads -wb as a boolean (verified
+		// go1.27.4: "-wb=true" builds, "-wb=1" is rejected --
+		// "invalid boolean value \"1\""), so the only clean
+		// spelling is the bare "-wb" with no value at all, which
+		// leaves the shipped default barrier on. Every valued
+		// spelling fails closed ("-wb=false" drops the barrier,
+		// "-wb=true"/"-wb=on" name the on state, "-wb=off" is the
+		// barrier off under a name that reads like on): a
+		// barrier-touching build must never be credited shipped
+		// on spelling alone. This mirrors the -d=wb removal from
+		// diagnosticDebugSubflags: the same barrier knob judged
+		// consistently under both spellings.
+		return !hasValue
 	case "-c":
 		// The compiler reads -c as an integer of at least 1
 		// ("-c=0"/"-c=abc" are rejected), so only that numeric
@@ -390,7 +411,14 @@ func gcflagClean(field string) bool {
 // permission, not a report, so even the default-valued spelling is
 // a different codegen until classified print-only),
 // variablemakethreshold (stack-allocation threshold), and any
-// unknown subflag — fails closed. interfacecycles is likewise absent:
+// unknown subflag — fails closed. wb is likewise absent: as a -d
+// subflag ("-d=wb", verified go1.27.4) it prints write-barrier
+// information, but the same knob as a top-level -wb flag disables
+// the barrier ("-wb=false"), and buildinfo must never credit a
+// barrier-touching build shipped on the spelling alone (only the
+// bare valueless "-wb" is clean, judged by the top-level -wb
+// case in gcflagClean below). interfacecycles is
+// likewise absent:
 // it allows anonymous interface cycles, a check the shipped
 // build runs, so a build permitting them is not the shipped
 // codegen even where no cycle is present.
@@ -466,7 +494,6 @@ var diagnosticDebugSubflags = map[string]bool{
 	"syncframes":            true,
 	"typeassert":            true,
 	"variablemakehash":      true,
-	"wb":                    true,
 	"wrapglobalmapdbg":      true,
 }
 
