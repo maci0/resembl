@@ -521,10 +521,16 @@ class CiImagePinTests(unittest.TestCase):
 
         The runner's system python3 is unpinned and uncached, so the check
         would parse with whatever the image ships while uv manages 3.15.2.
+        It also carries `--extra dev` like every other `uv run` in CI and
+        the Makefile's UV_RUN: a bare `--frozen` without the extra reads a
+        runtime-only environment the job never synced (its export ran
+        under `--extra dev` via `make sbom`), diverging from the set
+        tests.yml runs every other `uv run` under.
         """
         text = _cached_text(_ROOT / ".github" / "workflows" / "sbom.yml")
         self.assertNotIn("python3 -c", text, "sbom.yml uses bare python3")
-        self.assertIn("uv run --frozen python", text, "sbom.yml validation step")
+        self.assertIn("uv run --frozen --extra dev python", text, "sbom.yml validation step")
+        self.assertNotIn("uv run --frozen python", text, "sbom.yml validation omits --extra dev")
 
     def test_uv_installer_is_https_only_and_retried(self) -> None:
         """The uv installer fetch refuses non-HTTPS and retries transient failures.
@@ -532,6 +538,10 @@ class CiImagePinTests(unittest.TestCase):
         `curl | sh` with no protocol restriction would silently follow a
         downgrade to plain HTTP if astral.sh ever redirected, and a transient
         5xx would fail the whole job instead of retrying the pinned download.
+        The Windows fetch carries the same guards in PowerShell form:
+        `-MaximumRedirection 0` refuses any redirect (PS 5.1 follows them
+        with no scheme guard) and the response URI is re-checked https
+        before the checksum, mirroring curl's `--proto-redir`.
         """
         text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")
         self.assertIn("--proto '=https'", text, "uv installer curl protocol")
@@ -540,6 +550,8 @@ class CiImagePinTests(unittest.TestCase):
         # to plain HTTP downgrades the fetch the checksum is meant to guard.
         self.assertIn("--proto-redir '=https'", text, "uv installer curl redirect protocol")
         self.assertIn("--retry", text, "uv installer curl retry")
+        self.assertIn("-MaximumRedirection 0", text, "Windows uv installer redirect refusal")
+        self.assertIn("StartsWith('https://')", text, "Windows uv installer final-URI check")
 
     def test_uv_installer_hash_is_the_published_one_for_its_version(self) -> None:
         """UV_VERSION and UV_INSTALLER_SHA256 are a pair: bumping one alone breaks every job.
@@ -560,6 +572,26 @@ class CiImagePinTests(unittest.TestCase):
         # cache keyed for a build that no longer exists.
         self.assertIn(f"key: uv-{version.group(1)}-", text)
         self.assertIn("hashFiles('uv.lock', 'build-constraints.txt')", text)
+
+    def test_macos_gnu_make_is_version_pinned(self) -> None:
+        """The macOS GNU Make install names a versioned Homebrew formula.
+
+        A bare `brew install make` floats to whatever Homebrew serves
+        that day, so the macOS portability leg could run on a GNU Make
+        no review named -- the same floating-toolchain defect every
+        other pin in this file exists to refuse. `make@4.4` names the
+        series deliberately; bump it like the other toolchain pins.
+        """
+        text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")
+        self.assertIn("brew install make@4.4", text, "macOS GNU Make formula pin")
+        self.assertNotIn("brew install make\n", text, "macOS GNU Make floats to latest")
+        self.assertIn("brew --prefix make@4.4", text, "macOS GNU Make prefix matches the pin")
+        # The contributor docs teach the same install a clean macOS
+        # checkout copies: a bare formula there floats the local gate
+        # the same way it floated CI.
+        for doc in ("CONTRIBUTING.md", "AGENTS.md"):
+            with self.subTest(doc=doc):
+                self.assertIn("make@4.4", _cached_text(_ROOT / doc), f"{doc} GNU Make pin")
 
     def test_contributor_docs_use_frozen_uv_run(self) -> None:
         """README/CONTRIBUTING teach the flag make and CI run: `--frozen`, not `--locked`.

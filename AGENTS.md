@@ -8,7 +8,7 @@ disagree, the commands here are the ones that are exercised.
 
 Defaults to Python 3.15.2; Python 3.14+ remains supported. Requires uv
 0.12.13 or newer; CI installs uv 0.13.10.
-On macOS, install Homebrew `make` and prepend `$(brew --prefix make)/libexec/gnubin`
+On macOS, install Homebrew `make@4.4` and prepend `$(brew --prefix make@4.4)/libexec/gnubin`
 to `PATH`; Apple's old Make ignores the recipe shell flags. CI does this too.
 `pyproject.toml` sets the floor under `[tool.uv] required-version` (a floor,
 not a pin, because Dependabot's `uv` ecosystem regenerates `uv.lock` with its

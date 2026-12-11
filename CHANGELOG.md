@@ -29,6 +29,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The macOS GNU Make install is version-pinned (`make@4.4`) in CI's
+  setup-uv action and in the contributor docs, instead of floating to
+  whatever Homebrew serves that day, and the Windows uv installer fetch
+  refuses redirects outright (the PowerShell counterpart of curl's
+  `--proto-redir '=https'`) with the final URI re-checked https before
+  its checksum. The SBOM workflow's JSON validation now runs
+  `uv run --frozen --extra dev` like every other CI `uv run`, instead
+  of a runtime-only environment no job synced. Build only.
+
 - A compiled Go test binary (`service/service.test`, 13 MB, committed by
   accident in 0a5a95b) is untracked and `*.test` is gitignored: no checkout
   carries a stale binary no gate rebuilds or runs, and the hygiene test
