@@ -131,7 +131,10 @@ func TestOversizedOrControlCharRequestIDIsReminted(t *testing.T) {
 			t.Fatalf("engine saw X-Request-Id %q, want boundary %q", boundaryForwarded.get(), boundary)
 		}
 	}
-	s := requestIDService(t, nil)
+	// Reuse the boundary service/server: its captured forwarded id is
+	// overwritten by these requests, which assert only the reminted
+	// response id, so a second httptest server adds startup cost only.
+	s := boundaryService
 	for _, bad := range []string{
 		strings.Repeat("x", 65), strings.Repeat("\u00e9", 33),
 		"bad\x7fid", "bad\nid", "bad\u0085id", "bad\u2028id", "bad\u2029id",

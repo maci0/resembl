@@ -51,6 +51,12 @@ def _makefile_text() -> str:
     return (_ROOT / "Makefile").read_text(encoding="utf-8")
 
 
+@cache
+def _text_at(relative: str) -> str:
+    """Checkout text at *relative*, read once per run (files do not change mid-run)."""
+    return (_ROOT / relative).read_text(encoding="utf-8")
+
+
 class MakefileShellTests(unittest.TestCase):
     """Reject unsupported flags while retaining available pipeline fail-fast."""
 
@@ -523,8 +529,8 @@ class MakefileShellTests(unittest.TestCase):
         text = _makefile_text()
         self.assertIn("uv build --python 3.15.2", text)
         self.assertIn("--build-constraints build-constraints.txt --require-hashes", text)
-        constraints = (_ROOT / "build-constraints.txt").read_text(encoding="utf-8")
-        pyproject = (_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        constraints = _text_at("build-constraints.txt")
+        pyproject = _text_at("pyproject.toml")
         self.assertIn('requires = ["setuptools==84.2.1"]', pyproject)
         self.assertIn("setuptools==84.2.1", constraints)
         self.assertRegex(constraints, _CONSTRAINTS_HASH_RE)
@@ -1420,7 +1426,7 @@ class MakefileShellTests(unittest.TestCase):
         default; nothing ignored it, so the first bench run left a tree
         the next `git add .` would commit.
         """
-        gitignore = (_ROOT / ".gitignore").read_text(encoding="utf-8")
+        gitignore = _text_at(".gitignore")
         self.assertIn(".benchmarks/", gitignore)
         git = _which("git")
         if git is None:
@@ -1556,7 +1562,7 @@ class MakefileShellTests(unittest.TestCase):
         excludes it and dist-verify's contents check refuses it in
         either archive.
         """
-        manifest = (_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+        manifest = _text_at("MANIFEST.in")
         self.assertIn("global-exclude *.pyc", manifest)
         self.assertIn("global-exclude *.pyo", manifest)
         self.assertIn("prune tests/test_data/__pycache__", manifest)
@@ -1570,11 +1576,11 @@ class MakefileShellTests(unittest.TestCase):
         nothing: an uninventoried release, or an attest job attesting
         an empty directory. Pin the error beside each upload.
         """
-        sbom = (_ROOT / ".github/workflows/sbom.yml").read_text(encoding="utf-8")
+        sbom = _text_at(".github/workflows/sbom.yml")
         block = sbom.rsplit("- name: Upload SBOM artifact", 1)[-1]
         self.assertIn("if-no-files-found: error", block)
         self.assertIn("path: build/sbom.cdx.json", block)
-        build = (_ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        build = _text_at(".github/workflows/build.yml")
         block = build.rsplit("- name: Upload the artifacts", 1)[-1]
         self.assertIn("if-no-files-found: error", block)
         self.assertIn("dist/*.whl", block)
@@ -1725,18 +1731,31 @@ class MakefileShellTests(unittest.TestCase):
             ("goexperiment-simd", [], {"GOEXPERIMENT": "simd"}, "GOEXPERIMENT=simd"),
         ]
         with tempfile.TemporaryDirectory() as directory:
-            for name, flags, extra_env, want in cases:
+            # The five mode builds are independent (distinct -o paths and
+            # env); building them serially paid ~4.4s for what parallel
+            # subprocesses do in ~1.9s. Build concurrently, then run each
+            # -version verdict in case order so failures stay attributable.
+            from concurrent.futures import ThreadPoolExecutor
+
+            def _build(case: tuple[str, list[str], dict[str, str], str]):
+                name, flags, extra_env, _want = case
+                bin_path = os.path.join(directory, f"resembl-service-{name}")
+                build = subprocess.run(
+                    [go, "build", *flags, "-o", bin_path, "."],
+                    cwd=str(service_dir / "cmd" / "resembl-service"),
+                    env={**env_base, **extra_env},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                return bin_path, build
+
+            with ThreadPoolExecutor(max_workers=len(cases)) as pool:
+                built = list(pool.map(_build, cases))
+            for (name, _flags, _extra_env, want), (bin_path, build) in zip(
+                cases, built, strict=True
+            ):
                 with self.subTest(name=name):
-                    bin_path = os.path.join(directory, f"resembl-service-{name}")
-                    cmd_dir = service_dir / "cmd" / "resembl-service"
-                    build = subprocess.run(
-                        [go, "build", *flags, "-o", bin_path, "."],
-                        cwd=str(cmd_dir),
-                        env={**env_base, **extra_env},
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
                     self.assertEqual(
                         build.returncode,
                         0,
