@@ -1,6 +1,7 @@
 """The suite never reads or writes the developer's own database, config or cache."""
 
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -77,9 +78,21 @@ class TestSuiteIsolation(unittest.TestCase):
             # A skipped shipped test exits 0 having run no work: require
             # exactly one passed and no skipped, so a skip (e.g. a missing
             # optional dependency) cannot pass this isolation verdict
-            # without exercising the CLI.  On -q output that is "1 passed".
-            self.assertIn("1 passed", result.stdout, result.stdout + result.stderr)
-            self.assertNotIn("skipped", result.stdout, result.stdout + result.stderr)
+            # without exercising the CLI. Parse the summary counts
+            # instead of substring-matching: "1 passed" inside a warning
+            # line, or "21 passed" containing it, satisfied the old check
+            # while the shipped test itself never ran. The anchored
+            # patterns read the counts pytest prints ("1 passed",
+            # "1 skipped") and refuse every other shape.
+            passed = re.search(r"(?:^|\s)([0-9]+) passed(?:\s|,|$)", result.stdout)
+            self.assertIsNotNone(passed, result.stdout + result.stderr)
+            self.assertEqual(int(passed.group(1)), 1, result.stdout + result.stderr)
+            skipped = re.search(r"(?:^|\s)([0-9]+) skipped(?:\s|,|$)", result.stdout)
+            if skipped is not None:
+                self.assertEqual(int(skipped.group(1)), 0, result.stdout + result.stderr)
+            failed = re.search(r"(?:^|\s)([0-9]+) failed(?:\s|,|$)", result.stdout)
+            if failed is not None:
+                self.assertEqual(int(failed.group(1)), 0, result.stdout + result.stderr)
             with closing(sqlite3.connect(user_db)) as connection:
                 names = [row[0] for row in connection.execute("SELECT names FROM snippet")]
             self.assertEqual(names, ['["users_own_routine"]'])

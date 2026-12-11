@@ -19,6 +19,27 @@ import (
 	"time"
 )
 
+// lockedBuffer synchronizes the drain child's stdout and stderr:
+// exec copies each into it from its own goroutine, so a plain
+// bytes.Buffer races — and under -race (service-check's gate) the
+// race report, not the drain verdict, is what fails the run.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func TestMainDrainsBeforeExit(t *testing.T) {
 	if os.Getenv("RESEMBL_TEST_DRAIN_CHILD") == "1" {
 		os.Args = append(os.Args[:1], os.Args[3:]...)
@@ -57,9 +78,9 @@ func TestMainDrainsBeforeExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	command := exec.Command(executable, append([]string{"-test.run=^TestMainDrainsBeforeExit$", "--"}, flags...)...)
-	command.Env = append(os.Environ(), "RESEMBL_TEST_DRAIN_CHILD=1")
-	var logs bytes.Buffer
-	command.Stdout, command.Stderr = &logs, &logs
+	command.Env = append(scrubbedBuildEnv(), "RESEMBL_TEST_DRAIN_CHILD=1")
+	logs := &lockedBuffer{}
+	command.Stdout, command.Stderr = logs, logs
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -68,18 +89,27 @@ func TestMainDrainsBeforeExit(t *testing.T) {
 	go func() { done <- command.Wait() }()
 	client := &http.Client{Timeout: 20 * time.Second}
 	ready := false
+	var lastStatus int
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		response, err := client.Get("http://" + address + "/healthz")
 		if err == nil {
+			// Only the served 204 proves this child is the one
+			// answering: any status reaches the probe if some other
+			// process already holds the port, and proceeding would
+			// signal that stranger and time the wrong program.
+			lastStatus = response.StatusCode
+			_, _ = io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()
-			ready = true
-			break
+			if response.StatusCode == http.StatusNoContent {
+				ready = true
+				break
+			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	if !ready {
-		t.Fatal("child did not start")
+		t.Fatalf("child did not start (last /healthz status %d); %s", lastStatus, logs.String())
 	}
 	result := make(chan error, 1)
 	go func() {
@@ -108,6 +138,14 @@ func TestMainDrainsBeforeExit(t *testing.T) {
 	if err := command.Process.Signal(shutdownSIGTERM); err != nil {
 		t.Fatal(err)
 	}
+	// Negative observation window, not a duration verdict: a correct
+	// child cannot exit here at any speed — Shutdown waits for the
+	// in-flight handler, which the blocked backend holds — so `done`
+	// firing is the bug whenever it fires, and the timer only bounds
+	// how long we watch before releasing the backend. The deciding
+	// verdicts are the selects after release: a child that did exit
+	// early breaks the in-flight request (closed socket) and fails
+	// there even if it slipped past this window.
 	select {
 	case err := <-done:
 		t.Fatalf("main exited before backend completed: %v; %s", err, logs.String())

@@ -10,6 +10,29 @@ import (
 	"time"
 )
 
+// scrubbedBuildEnv returns os.Environ() with the build-mode variables
+// the version-line tests judge stripped, so an inherited GOAMD64,
+// GOARM64, GOEXPERIMENT or GOFLAGS cannot silently build the
+// "plain"/"shipped level" side at a different instruction-set level
+// or optimization mode than its name claims: `go build` reads
+// GOAMD64/GOARM64/GOEXPERIMENT from the environment, and GOFLAGS can
+// inject -gcflags/-race/-cover the same way. A wide or instrumented
+// build then reads as not-shipped and fails the shipped-side
+// assertion loudly instead of passing as the shipped mode's timing.
+func scrubbedBuildEnv() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		switch key {
+		case "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 // args returns a valid flag set with the overrides applied; an empty override
 // value drops the flag.
 func args(t *testing.T, overrides map[string]string) []string {
@@ -39,7 +62,9 @@ func TestNewServerAppliesFlags(t *testing.T) {
 	server, engine, err := newServer(args(t, map[string]string{
 		"listen": "127.0.0.1:9", "timeout": "7s", "concurrency": "2",
 	}))
-	defer engine.CloseIdleConnections()
+	if engine != nil {
+		defer engine.CloseIdleConnections()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,8 +75,17 @@ func TestNewServerAppliesFlags(t *testing.T) {
 
 func TestNewServerRequiresTokenForNonLoopback(t *testing.T) {
 	for _, addr := range []string{"0.0.0.0:8080", ":8080", "[::]:8080", "192.168.1.10:8080"} {
-		if _, _, err := newServer(args(t, map[string]string{"listen": addr})); err == nil {
+		_, engine, err := newServer(args(t, map[string]string{"listen": addr}))
+		if engine != nil {
+			engine.CloseIdleConnections()
+		}
+		if err == nil {
 			t.Errorf("%s: expected an error without -token-file", addr)
+		} else if !strings.Contains(err.Error(), "-token-file is required") {
+			// Any other error (bad pin, custody, ...) also fails
+			// closed here, so this case would pass having never
+			// reached the token check it names.
+			t.Errorf("%s: error %v does not name the missing -token-file", addr, err)
 		}
 	}
 	for _, addr := range []string{"127.0.0.1:8080", "localhost:8080", "[::1]:8080"} {
@@ -75,7 +109,11 @@ func TestNewServerRejectsBadConfiguration(t *testing.T) {
 		"missing custody":      {"custody": "/nonexistent-custody"},
 		"unknown flag":         {"nope": "1"},
 	} {
-		if _, _, err := newServer(args(t, overrides)); err == nil {
+		_, engine, err := newServer(args(t, overrides))
+		if engine != nil {
+			engine.CloseIdleConnections()
+		}
+		if err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
 	}
@@ -111,7 +149,7 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 	} {
 		bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
 		command := exec.Command("go", "build", "-o", bin, ".")
-		command.Env = append(os.Environ(),
+		command.Env = append(scrubbedBuildEnv(),
 			"GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local",
 			level+"="+build.value)
 		if out, err := command.CombinedOutput(); err != nil {
@@ -154,7 +192,7 @@ func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 	} {
 		bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
 		command := exec.Command("go", append(append([]string{"build"}, build.flags...), "-o", bin, ".")...)
-		command.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local")
+		command.Env = append(scrubbedBuildEnv(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local")
 		if out, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("%s: go build: %v\n%s", name, err, out)
 		}

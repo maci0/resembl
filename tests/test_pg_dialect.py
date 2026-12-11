@@ -176,7 +176,9 @@ class TestSchemaPortability(unittest.TestCase):
         return tuple(str(CreateTable(table).compile(dialect=d)) for table in tables)
 
     def test_mysql_lsh_bucket_has_indexable_string_pk(self):
-        bucket_ddl, *_ = self._ddl("mysql")
+        ddls = self._ddl("mysql")
+        self.assertEqual(len(ddls), 4, f"DDL tables changed: {len(ddls)}")
+        bucket_ddl = ddls[0]
         # No BLOB in the primary key: bucket/checksum are sized VARCHARs.
         # The bucket column is wider than the default band-key size (40
         # chars): higher thresholds / permutation counts grow the key
@@ -210,7 +212,13 @@ class TestSchemaPortability(unittest.TestCase):
             self.assertIn("snippet_checksum, created_at)", ddl)
 
     def test_mysql_long_columns_are_text(self):
-        _, snippet_ddl, collection_ddl, version_ddl = self._ddl("mysql")
+        # Unpack by position only after the count is pinned: a bare
+        # ``_, snippet, ...`` unpack silently rebinds if the table set
+        # changes, so a new table landing second would be pinned as
+        # the snippet's DDL while the real snippet went unchecked.
+        ddls = self._ddl("mysql")
+        self.assertEqual(len(ddls), 4, f"DDL tables changed: {len(ddls)}")
+        _, snippet_ddl, collection_ddl, version_ddl = ddls
         self.assertIn("TEXT", snippet_ddl)
         # String PK has an explicit length.
         self.assertIn("VARCHAR(64)", snippet_ddl)
@@ -222,6 +230,14 @@ class TestSchemaPortability(unittest.TestCase):
 
     def test_all_dialects_compile(self):
         for dialect in ("mysql", "postgresql", "sqlite"):
-            bucket_ddl, snippet_ddl, *_ = self._ddl(dialect)
-            self.assertTrue(bucket_ddl.strip().startswith("CREATE TABLE lsh_bucket"))
-            self.assertTrue(snippet_ddl.strip().startswith("CREATE TABLE snippet"))
+            ddls = self._ddl(dialect)
+            self.assertEqual(len(ddls), 4, f"{dialect}: DDL tables changed: {len(ddls)}")
+            bucket_ddl, snippet_ddl = ddls[0], ddls[1]
+            self.assertTrue(
+                bucket_ddl.strip().startswith("CREATE TABLE lsh_bucket"),
+                f"{dialect}: bucket DDL is not the lsh_bucket table",
+            )
+            self.assertTrue(
+                snippet_ddl.strip().startswith("CREATE TABLE snippet"),
+                f"{dialect}: second DDL is not the snippet table",
+            )

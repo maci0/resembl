@@ -19,6 +19,24 @@ import (
 	"github.com/aws/aws-lambda-go/events"
 )
 
+// scrubbedBuildEnv mirrors the helper in resembl-service's tests:
+// strip inherited GOAMD64/GOARM64/GOEXPERIMENT/GOFLAGS so the plain
+// build timed here cannot silently be a wide-level or instrumented
+// build read as the shipped mode.
+func scrubbedBuildEnv() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		switch key {
+		case "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 // lockedBuffer is an io.Writer safe for the two goroutines exec uses
 // to copy a child's stdout and stderr into it.
 type lockedBuffer struct {
@@ -41,6 +59,11 @@ func (b *lockedBuffer) String() string {
 func TestBootstrapRuntimeDenyAll(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "bootstrap")
 	build := exec.Command("go", "build", "-o", binary, ".")
+	// Scrub inherited build-mode env (GOAMD64/GOARM64/GOEXPERIMENT/
+	// GOFLAGS) so the plain build below is the shipped mode its
+	// assertions name, not whatever the shell exported; then pin
+	// GOFLAGS so -mod/GOTOOLCHAIN are the stated ones.
+	build.Env = append(scrubbedBuildEnv(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build failed: %s", out)
 	}
@@ -69,14 +92,23 @@ func TestBootstrapRuntimeDenyAll(t *testing.T) {
 	}))
 	defer runtime.Close()
 	cmd := exec.Command(binary)
-	cmd.Env = append(os.Environ(), "AWS_LAMBDA_RUNTIME_API="+strings.TrimPrefix(runtime.URL, "http://"), "_HANDLER=bootstrap")
+	cmd.Env = append(scrubbedBuildEnv(), "AWS_LAMBDA_RUNTIME_API="+strings.TrimPrefix(runtime.URL, "http://"), "_HANDLER=bootstrap")
 	var log lockedBuffer
 	cmd.Stdout = &log
 	cmd.Stderr = &log
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	// Wait exactly once, in a goroutine: the log read below must
+	// synchronize with exec's copy goroutines (Wait is that
+	// synchronization), and a second Wait in a deferred cleanup
+	// would be an error the old code discarded.
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+	defer func() {
+		_ = cmd.Process.Kill()
+		<-waitDone
+	}()
 	select {
 	case out := <-responses:
 		if out.StatusCode != http.StatusForbidden {
@@ -87,8 +119,11 @@ func TestBootstrapRuntimeDenyAll(t *testing.T) {
 	}
 	// The startup log names the build mode, as resembl-service's does,
 	// so a timing from a -race or unoptimized bootstrap cannot pass
-	// as the shipped mode. Read after the response: the line is
-	// printed before the runtime loop starts.
+	// as the shipped mode. Read when the runtime loop has answered:
+	// the line is printed before the loop starts, and that answer
+	// proves the bootstrap ran. Synchronization is the locked
+	// buffer's own mutex, not a sleep or a second rendezvous on
+	// process exit — the bootstrap is still blocked in its loop.
 	line := log.String()
 	if !strings.Contains(line, "resembl-service build: go ") {
 		t.Fatalf("startup log does not name the build mode: %q", line)
