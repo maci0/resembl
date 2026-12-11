@@ -60,6 +60,108 @@ class TestPostgresIntegration(unittest.TestCase):
         self.assertEqual(len(matches), 5)
         self.assertIsNotNone(lsh_meta_get(self.session))
 
+    def test_parallel_reindex_matches_sequential(self):
+        """Banded (pool) reindex bytes equal the one-thread bytes on PostgreSQL.
+
+        The SQLite suite pins this parity; PostgreSQL is the dialect the
+        parallel loop exists for (single-commit apply, no periodic
+        SQLite commit), so a pool that silently fell back to sequential
+        -- or dropped the short final batch -- is invisible to the
+        ``jobs=1`` cycle test above.  31 rows at ``batch_size=10``
+        leaves a 1-row tail; stale seeded blobs make a missed row
+        visible, and the counting executor proves the pool actually ran
+        (else the test compares one-thread code with itself).
+        """
+        import json as _json
+        from concurrent.futures import Future
+        from typing import Self
+        from unittest.mock import patch
+
+        from sqlalchemy.orm import Session as _OrmSession
+        from sqlmodel import select as _select
+        from sqlmodel import text as _text
+
+        from resembl.core import code_create_minhash, db_reindex, snippet_prepare
+        from resembl.models import Snippet as _Snippet
+        from resembl.models import minhash_pack
+
+        codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(31)]
+        prepared = [p for p in (snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)) if p]
+        self.assertEqual(len(prepared), 31)
+        # Deliberately stale fingerprints: identical recomputation is a
+        # no-op a dropped batch could hide behind.
+        _OrmSession.execute(
+            self.session,
+            _text("DELETE FROM snippet"),
+        )
+        self.session.commit()
+        rows = [
+            {
+                "checksum": cs,
+                "names": _json.dumps([name]),
+                "code": code,
+                "minhash": minhash_pack(code_create_minhash(code + "\nNOP")),
+                "tags": "[]",
+                "collection": None,
+            }
+            for cs, name, code, _mh in prepared
+        ]
+        _OrmSession.execute(
+            self.session,
+            _text(
+                "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+                "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+            ),
+            rows,
+        )
+        self.session.commit()
+        expected = {cs: minhash_pack(code_create_minhash(code)) for cs, _n, code, _mh in prepared}
+
+        submitted: list[int] = []
+
+        class _CountingExecutor:
+            """Runs each submitted batch in-process, deterministically.
+
+            A real ``ProcessPoolExecutor`` needs POSIX semaphores, which
+            sandboxed CI runners deny; the production code resolves the
+            executor from ``concurrent.futures`` at call time, so this
+            stands in without spawning.  It still exercises the real
+            submit / bounded-in-flight / apply-in-order loop and counts
+            submissions, so a sequential fallback cannot pass silently.
+            """
+
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(self, fn, arg):
+                submitted.append(1)
+                future: Future = Future()
+                future.set_result(fn(arg))
+                return future
+
+        def make_pool(*_args: object, **_kwargs: object) -> _CountingExecutor:
+            return _CountingExecutor()
+
+        # Every row starts with a stale blob, so an unwritten row is
+        # detected by the byte comparison below.
+        with patch("concurrent.futures.ProcessPoolExecutor", make_pool):
+            result = db_reindex(self.session, ngram_size=3, batch_size=10, jobs=2)
+        self.assertGreaterEqual(len(submitted), 1, "parallel path never submitted work")
+        self.assertEqual(result["num_reindexed"], 31)
+        self.session.expire_all()
+        stored = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
+        self.assertEqual(stored, expected)
+
+        # One-thread bytes must be identical: recompute sequentially and
+        # compare every blob (the banded output contract is exact).
+        db_reindex(self.session, ngram_size=3, batch_size=10, jobs=1)
+        self.session.expire_all()
+        sequential = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
+        self.assertEqual(sequential, stored)
+
 
 if __name__ == "__main__":
     unittest.main()
