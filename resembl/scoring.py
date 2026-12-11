@@ -936,13 +936,18 @@ def cfg_extract(code: str) -> dict:
     # ``label:`` and no instruction follows) maps one past the last block;
     # such targets are dropped so the graph never contains edges to
     # non-existent blocks or phantom edge counts.
+    num_blocks = len(blocks)
+
     def _resolve(target: str) -> int | None:
         idx = label_to_block.get(target)
-        if idx is None or idx >= len(blocks):
+        if idx is None or idx >= num_blocks:
             return None
         return idx
 
-    adj: dict[int, list[int]] = {i: [] for i in range(len(blocks))}
+    adj: dict[int, list[int]] = {i: [] for i in range(num_blocks)}
+    # Hoisted verbatim: the return set rebuilt this literal per block, and
+    # ``len(blocks)`` (``num_blocks``) is fixed for this second pass.
+    _ret_mnemonics = {"RET", "RETN", "RETF"}
     for i, block in enumerate(blocks):
         last_line = block[-1]
         # Block lines are non-empty stripped lines, so the first word is
@@ -953,20 +958,24 @@ def cfg_extract(code: str) -> dict:
         # no-op.  The target is read only on branch lines that carry one.
         parts = last_line.split(None, 1)
         mnemonic = parts[0].translate(_ASCII_UPPER_TABLE)
-        target_word = last_line.rsplit(None, 1)[-1] if len(parts) > 1 else ""
 
-        if mnemonic in {"RET", "RETN", "RETF"}:
+        if mnemonic in _ret_mnemonics:
             pass
         elif mnemonic == "JMP":
-            if target_word:
+            # The last word is read only here and in the conditional-branch
+            # arm, so a RET or fallthrough block never pays the ``rsplit``
+            # whose result its arm discards.
+            if len(parts) > 1:
+                target_word = last_line.rsplit(None, 1)[-1]
                 target_block = _resolve(target_word)
                 if target_block is not None:
                     adj[i].append(target_block)
             # No fallthrough for unconditional jumps
         elif mnemonic in BRANCH_INSTRUCTIONS:
-            if i + 1 < len(blocks):
+            if i + 1 < num_blocks:
                 adj[i].append(i + 1)
-            if target_word:
+            if len(parts) > 1:
+                target_word = last_line.rsplit(None, 1)[-1]
                 target_block = _resolve(target_word)
                 # A branch to the fallthrough block is the same edge, not a
                 # second one: recording both inflated ``num_edges`` (and
@@ -974,14 +983,14 @@ def cfg_extract(code: str) -> dict:
                 # where ``foo:`` follows immediately.
                 if target_block is not None and target_block not in adj[i]:
                     adj[i].append(target_block)
-        elif i + 1 < len(blocks):
+        elif i + 1 < num_blocks:
             adj[i].append(i + 1)
 
-    num_edges = sum(len(succs) for succs in adj.values())
+    num_edges = sum(map(len, adj.values()))
     block_sizes = [len(b) for b in blocks]
 
     return {
-        "num_blocks": len(blocks),
+        "num_blocks": num_blocks,
         "num_edges": num_edges,
         "block_sizes": block_sizes,
         "adj": adj,
@@ -1040,17 +1049,25 @@ def cfg_similarity(cfg1: dict, cfg2: dict) -> float:
     # around and aliased another bucket instead of being rejected.
     sizes1 = cfg1["block_sizes"]
     sizes2 = cfg2["block_sizes"]
-    for size in (*sizes1, *sizes2):
+    # Validate and histogram in one pass per list, in the same order the
+    # separate validation loop scanned them (every ``sizes1`` entry before
+    # any ``sizes2`` entry), so the first corrupt size raises the same
+    # error; the concatenated ``(*sizes1, *sizes2)`` tuple copy and the
+    # second walk over both lists are gone, with the same histograms.
+    hist1 = {}
+    for size in sizes1:
         if not isinstance(size, int) or isinstance(size, bool):
             raise ValueError(f"block sizes must be non-negative integers, got {size!r}")
         if size < 0:
             raise ValueError(f"block sizes must be non-negative, got {size!r}")
-    hist1: dict[int, int] = {}
-    for s in sizes1:
-        hist1[s] = hist1.get(s, 0) + 1
-    hist2: dict[int, int] = {}
-    for s in sizes2:
-        hist2[s] = hist2.get(s, 0) + 1
+        hist1[size] = hist1.get(size, 0) + 1
+    hist2 = {}
+    for size in sizes2:
+        if not isinstance(size, int) or isinstance(size, bool):
+            raise ValueError(f"block sizes must be non-negative integers, got {size!r}")
+        if size < 0:
+            raise ValueError(f"block sizes must be non-negative, got {size!r}")
+        hist2[size] = hist2.get(size, 0) + 1
 
     dot = sum(count * hist2[size] for size, count in hist1.items() if size in hist2)
     # Integer exact subtotal (counts are Python ints); float conversion
