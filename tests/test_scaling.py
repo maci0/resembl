@@ -199,6 +199,13 @@ class TestMinHashStorage(BaseScalingTest):
             m1.jaccard(m3),
             places=6,
         )
+        # The packed scalar must also keep the object form's float bits:
+        # ``assertAlmostEqual`` passes a reassociated count one ulp away,
+        # which the exact-output contract forbids.
+        for other in (m2, m3):
+            expected = other.jaccard(m1)
+            got = minhash_jaccard(minhash_pack(m1), minhash_pack(other))
+            self.assertEqual(struct.pack(">d", got), struct.pack(">d", expected))
         # Legacy (non-packed) blobs are rejected, never deserialized.
         with self.assertRaises(ValueError):
             minhash_jaccard(pickle.dumps(m1), pickle.dumps(m2))
@@ -1717,8 +1724,11 @@ class TestIndexBuild(BaseScalingTest):
         # would pass AlmostEqual yet break the exact-output contract the
         # per-pair values keep).  The oracle is the exact rational mean,
         # not a float sum of per-pair values, which can differ last-bit
-        # at non-power-of-two permutation counts.
+        # at non-power-of-two permutation counts.  ``assertEqual`` on
+        # floats cannot tell ``-0.0`` from ``0.0``, so compare the
+        # float64 bits, sign of zero included.
         self.assertEqual(result, expected)
+        self.assertEqual(struct.pack(">d", result), struct.pack(">d", expected))
 
     def test_average_similarity_exact_at_non_power_of_two_perms(self):
         """Vectorized mean is the exact rational mean at perm=100.
