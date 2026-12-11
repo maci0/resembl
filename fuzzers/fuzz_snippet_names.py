@@ -53,8 +53,12 @@ with atheris.instrument_imports():
 #: One in-memory database reused by every input: creating a file
 #: database and its schema per input spent the run on DDL instead
 #: of on the readers.  ``test_one_input`` deletes the row it
-#: inserted, so the next input starts empty.
+#: inserted, so the next input starts empty.  The pid is re-checked
+#: on every call because libFuzzer's ``-fork`` pool forks workers
+#: whose inherited ``:memory:`` connection would be shared with the
+#: parent (the ``_reset_engine`` pattern in ``fuzz_lane_bands.py``).
 _ENGINE = None
+_ENGINE_PID = -1
 
 #: Serializes lazy init and every session over ``_ENGINE``: racing
 #: threads would each build an engine on the same ``:memory:`` URL
@@ -233,9 +237,9 @@ def test_one_input(data):
     # delete/insert/check/delete case: the single shared row is the
     # case's fixture, and an interleaved case would replace it
     # mid-check.
-    global _ENGINE  # pylint: disable=global-statement
+    global _ENGINE, _ENGINE_PID  # pylint: disable=global-statement
     with _ENGINE_LOCK:
-        if _ENGINE is None:
+        if _ENGINE is None or os.getpid() != _ENGINE_PID:
             # ``create_db_engine``'s SQLite pool is a singleton-thread
             # pool: each thread would get its own empty ``:memory:``
             # database (no tables -- the ``no such table`` failure).
@@ -250,6 +254,7 @@ def test_one_input(data):
                 poolclass=StaticPool,
             )
             SQLModel.metadata.create_all(_ENGINE)
+            _ENGINE_PID = os.getpid()
         _run_stored_case(fdp, stored, names)
 
 

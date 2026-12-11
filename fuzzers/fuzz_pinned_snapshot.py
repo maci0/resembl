@@ -326,8 +326,13 @@ def _check_blob_vs_text() -> None:
 
 #: A real SQLite connection built once per process: ``index_digest``
 #: needs the four decision tables, and rebuilding them per input
-#: would spend the run on DDL instead of covering value shapes.
+#: would spend the run on DDL instead of covering value shapes.  The
+#: pid is re-checked on every call because libFuzzer's ``-fork`` pool
+#: forks workers whose inherited ``:memory:`` connection would be
+#: shared with the parent (the ``_reset_engine`` pattern in
+#: ``fuzz_lane_bands.py``).
 _CONNECTION = None
+_CONNECTION_PID = -1
 
 #: Serializes lazy init and every use of ``_CONNECTION``: two threads
 #: racing the check-then-act would build two engines and leak one, and
@@ -340,11 +345,11 @@ _CONNECTION_LOCK = threading.RLock()
 
 def _connection():
     """Return a shared in-memory SQLite connection with the real schema."""
-    global _CONNECTION  # pylint: disable=global-statement
-    if _CONNECTION is not None:
+    global _CONNECTION, _CONNECTION_PID  # pylint: disable=global-statement
+    if _CONNECTION is not None and os.getpid() == _CONNECTION_PID:
         return _CONNECTION
     with _CONNECTION_LOCK:
-        if _CONNECTION is None:
+        if _CONNECTION is None or os.getpid() != _CONNECTION_PID:
             from sqlmodel import SQLModel, create_engine
 
             import resembl.models  # noqa: F401
@@ -356,6 +361,7 @@ def _connection():
             )
             SQLModel.metadata.create_all(engine)
             _CONNECTION = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+            _CONNECTION_PID = os.getpid()
         return _CONNECTION
 
 
