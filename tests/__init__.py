@@ -195,7 +195,61 @@ def counting_selects(engine) -> Generator[dict[str, int]]:
     def _count_selects(  # pylint: disable=unused-argument
         conn, cursor, statement, parameters, context, executemany
     ):
-        if statement.lstrip()[:6].upper() == "SELECT":
+        # A SELECT led by a CTE (``WITH ... SELECT``) or a leading
+        # comment still issues the same read work; keying on the raw
+        # first six characters missed both, so a per-row regression
+        # written as a CTE (or any leading-comment statement) counted
+        # zero and passed the bounded-SELECT gates vacuously.
+        # Normalize: drop leading ``--`` line and ``/* */`` block
+        # comments and whitespace, then accept SELECT or WITH. For
+        # WITH, the main verb is the first SELECT/INSERT/UPDATE/DELETE
+        # at paren depth zero after the CTE list (CTE bodies are
+        # parenthesized, so their SELECTs sit at depth >= 1): a
+        # WITH ... INSERT writes and must not count as a read.
+        head = statement
+        while True:
+            head = head.lstrip()
+            if head.startswith("--"):
+                newline = head.find("\n")
+                if newline < 0:
+                    head = ""
+                    break
+                head = head[newline + 1 :]
+                continue
+            if head.startswith("/*"):
+                end = head.find("*/", 2)
+                if end < 0:
+                    head = ""
+                    break
+                head = head[end + 2 :]
+                continue
+            break
+        upper = head.upper()
+        if upper.startswith("SELECT"):
+            is_select = True
+        elif upper.startswith("WITH"):
+            is_select = False
+            depth = 0
+            idx = 0
+            while idx < len(upper):
+                ch = upper[idx]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                elif depth == 0:
+                    for verb in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                        if upper.startswith(verb, idx):
+                            is_select = verb == "SELECT"
+                            break
+                    if is_select or any(
+                        upper.startswith(v, idx) for v in ("INSERT", "UPDATE", "DELETE")
+                    ):
+                        break
+                idx += 1
+        else:
+            is_select = False
+        if is_select:
             with counts_lock:
                 if not closed:
                     dict.__setitem__(counts, "select", dict.__getitem__(counts, "select") + 1)

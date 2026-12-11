@@ -3358,6 +3358,19 @@ class TestBenchmarkWorkload(BaseScalingTest):
             benchmark_source,
             "benchmark timed suffix changed shape; this test must re-prove it",
         )
+        # The loop bound, not only the declared count: ``n_runs = 5``
+        # beside ``for run in range(3)`` (or ``range(n_runs - 1)``)
+        # times three units under a five-run name, and the per-run
+        # list printed beside the mean is then split by order with no
+        # count check against the texts proven here. Pin the one
+        # ``range(n_runs)`` loop the timed texts below mirror.
+        self.assertEqual(
+            benchmark_source.count("for run in range(n_runs):"),
+            1,
+            "benchmark timed loop must iterate range(n_runs) exactly once: "
+            "a hard-coded or shrunken bound times fewer units than the "
+            "count this test proves",
+        )
 
         query = "push ebp\nmov ebp, esp\nmov eax, dword [esp+0x10]\npop ebp\nret"
         timed = [f"{query}\n; bench run {run}\n" for run in range(n_runs)]
