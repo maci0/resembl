@@ -56,6 +56,43 @@ def _held_open(path: str) -> bool:
     return False
 
 
+class TestWorkflowGoIsaPins(unittest.TestCase):
+    def test_every_go_driving_workflow_pins_the_shipped_isa_level(self):
+        """Every workflow that installs Go names the shipped ISA level.
+
+        The shipped Go level is GOAMD64=v1/GOARM64=v8.0 with no
+        experiment (service.yml, the Dockerfile and the Makefile
+        artifact builds name it). tests.yml and coverage.yml run the
+        same suite, which drives `make service-test-one` and a direct
+        `go test` for the runtime attestation; the direct call
+        inherits the workflow env, so a workflow without the pin
+        tests whatever the runner exports -- wider code or a simd
+        build -- while reading as the shipped level. A widened
+        spelling is refused elsewhere, but a dropped pin reopens the
+        ambient env silently, so presence is asserted here. Each
+        checked workflow must also drive Go, or the pin would read
+        as coverage of nothing.
+        """
+        from pathlib import Path
+
+        workflows = sorted(Path(__file__).resolve().parent.parent.glob(".github/workflows/*.yml"))
+        checked = 0
+        for workflow in workflows:
+            text = workflow.read_text(encoding="utf-8")
+            if "actions/setup-go@" not in text:
+                continue
+            checked += 1
+            for needle in ("  GOAMD64: v1\n", "  GOARM64: v8.0\n", '  GOEXPERIMENT: ""\n'):
+                with self.subTest(workflow=workflow.name, needle=needle.strip()):
+                    self.assertIn(needle, text)
+            with self.subTest(workflow=workflow.name, needle="go-driving run"):
+                self.assertTrue(
+                    "pytest" in text or "make coverage" in text or "make service-check" in text,
+                    "pins the ISA level but never drives Go",
+                )
+        self.assertGreater(checked, 0, "no workflow installs Go")
+
+
 class TestSuiteIsolation(unittest.TestCase):
     def test_an_exported_user_database_and_config_are_left_alone(self):
         with tempfile.TemporaryDirectory() as home:

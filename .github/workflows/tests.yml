@@ -25,6 +25,19 @@ defaults:
 permissions:
   contents: read
 
+env:
+  # Shipped instruction-set level, named explicitly like service.yml:
+  # this suite drives `make service-test-one` (pinned locally by the
+  # Makefile's GO_ISA) and the Go half of the runtime attestation with
+  # a direct `go test`, which inherits this env. Without the pin a
+  # runner exporting a wider GOAMD64 or a non-empty GOEXPERIMENT would test wider
+  # code than ships; buildinfo would name it not-shipped only at
+  # runtime. GOEXPERIMENT is quoted empty so the runner's empty-value
+  # handling cannot drop it silently.
+  GOAMD64: v1
+  GOARM64: v8.0
+  GOEXPERIMENT: ""
+
 jobs:
   test:
     strategy:

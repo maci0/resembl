@@ -32,6 +32,7 @@ env:
   # silently test wider code than ships and fault on older CPUs.
   GOAMD64: v1
   GOARM64: v8.0
+  GOEXPERIMENT: ""
 
 jobs:
   service:
