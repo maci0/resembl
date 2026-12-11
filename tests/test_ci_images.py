@@ -194,6 +194,7 @@ def go_version_disagreements(texts: dict[str, str]) -> list[str]:
 class CiImagePinTests(unittest.TestCase):
     def test_service_images_are_digest_pinned(self) -> None:
         checked = 0
+        found_workflows = 0
         for workflow in _WORKFLOWS:
             text = _cached_text(workflow)
             images = _UNPINNED.findall(text)
@@ -204,7 +205,23 @@ class CiImagePinTests(unittest.TestCase):
                         _PINNED,
                         f"{workflow.name}: {line.strip()!r} is not digest-pinned",
                     )
+                # Per-workflow count: a service block whose image line
+                # the finder missed (a quoted value, a block scalar)
+                # would pass while the other workflows' pinned images
+                # satisfy the global floor below. Count literal and
+                # judged-expression image lines alike.
+                image_lines = sum(
+                    1 for line in text.splitlines() if line.strip().startswith("image:")
+                )
+                self.assertEqual(
+                    len(images),
+                    image_lines,
+                    f"{workflow.name}: {len(images)} image lines matched the "
+                    f"pin finder but {image_lines} image: lines exist",
+                )
                 checked += len(images)
+                if images:
+                    found_workflows += 1
                 # An expression value (``image: ${{ matrix.image }}``)
                 # never matches the ``\S+`` finder above (the expression
                 # contains spaces), so it was checked by nobody: the
@@ -220,6 +237,13 @@ class CiImagePinTests(unittest.TestCase):
                             "image (expression value checked by no pin)"
                         )
         self.assertGreater(checked, 0, "no service images found to check")
+        # Exactly the two workflows that declare DB services today
+        # (tests, coverage, two images each): a third declaring one
+        # must extend this count with its existence reviewed, and a
+        # dropped service must not pass on the surviving workflow's
+        # images. Per-workflow floors above keep a missed finder line
+        # from satisfying this total.
+        self.assertEqual(found_workflows, 2, "expected tests and coverage to declare services")
 
     def test_runner_labels_are_version_pinned(self) -> None:
         """No workflow may use a floating `-latest` runner label.
@@ -237,9 +261,11 @@ class CiImagePinTests(unittest.TestCase):
         pass as checked either.
         """
         checked = 0
+        checked_workflows = 0
         for workflow in _WORKFLOWS:
             text = _cached_text(workflow)
             with self.subTest(workflow=workflow.name):
+                before = checked
                 # Matrix os lists in every spelling: flow form on the
                 # os: line, and block form on following ``- label``
                 # lines (the ``os:`` key's block). Tokens are split on
@@ -310,7 +336,17 @@ class CiImagePinTests(unittest.TestCase):
                                     f"{workflow.name}: unpinned matrix os {label!r}",
                                 )
                                 checked += 1
+                # Per-workflow floor: a workflow whose every label the
+                # finders missed (an empty ``[]``, a ``runs-on:`` block
+                # sequence, a renamed key) would pass on other
+                # workflows' labels while running on a floating label.
+                # Refuse it where it declares jobs at all.
+                if checked > before:
+                    checked_workflows += 1
+                elif "jobs:" in text:
+                    self.fail(f"{workflow.name}: declares jobs but no runner label was checked")
         self.assertGreater(checked, 0, "no runner labels found to check")
+        self.assertEqual(checked_workflows, len(_WORKFLOWS), "unchecked workflow with jobs")
 
     def test_dependabot_watches_docker(self) -> None:
         text = _cached_text(_ROOT / ".github" / "dependabot.yml")
@@ -979,15 +1015,32 @@ class CiImagePinTests(unittest.TestCase):
         service = _cached_text(_ROOT / ".github" / "workflows" / "service.yml")
         pinned = _GO_PINNED_RE.search(service)
         assert pinned is not None
+        # Per-workflow floor: a workflow whose job split matched no
+        # pytest/coverage job (or lost its ``jobs:`` block) would pass
+        # on other workflows' jobs alone, running its Go-driving suite
+        # on the runner's ambient Go while this gate stayed green.
+        # Name which workflow went unchecked instead of guessing later.
+        checked = 0
         for workflow in _WORKFLOWS:
             text = _cached_text(workflow)
             jobs = _JOB_SPLIT_RE.split(text.split("\njobs:\n", 1)[1])
+            gated = 0
             for job in jobs:
                 if "pytest" not in job and "make coverage" not in job:
                     continue
+                gated += 1
                 with self.subTest(workflow=workflow.name, job=job.split(":", 1)[0].strip()):
                     self.assertTrue("actions/setup-go@" in job, "no setup-go step")
                     self.assertTrue(f"go-version: '{pinned.group(1)}'" in job, "Go not pinned")
+            if gated:
+                checked += 1
+            elif "pytest" in text or "make coverage" in text:
+                self.fail(f"{workflow.name}: pytest/coverage present but no job chunk matched")
+        self.assertEqual(
+            checked,
+            2,
+            "expected the tests and coverage workflows' pytest/coverage jobs to be checked",
+        )
 
     def test_a_dockerfile_go_patch_must_be_the_one_service_yml_pins(self) -> None:
         """Another patch or another minor in the Dockerfile image is a disagreement."""

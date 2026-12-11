@@ -39,6 +39,10 @@ class _SelectCounts(dict):
         with self._lock:
             return super().get(key, default)  # type: ignore[arg-type]
 
+    def __contains__(self, key: object) -> bool:
+        with self._lock:
+            return super().__contains__(key)  # type: ignore[arg-type]
+
     # Snapshot reads: keys/items/values/iteration/len must take the
     # same lock, or a reader iterating while the listener increments
     # races the dict resize (RuntimeError on a free-threaded build,

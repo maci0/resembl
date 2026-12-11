@@ -137,6 +137,7 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             )
             jobs_text = text.split(chr(10) + "jobs:", 1)[1] if chr(10) + "jobs:" in text else ""
             job_chunks = _JOB_SPLIT_RE.split(jobs_text)
+            go_chunks = 0
             for chunk in job_chunks:
                 if not (
                     "actions/setup-go@" in chunk
@@ -145,11 +146,20 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
                     or _GO_DRIVING_RE.search(chunk)
                 ):
                     continue
+                go_chunks += 1
                 with self.subTest(workflow=workflow.name, job_pin="per-job shipped level"):
                     if has_workflow_pin:
                         continue
                     for needle in ("GOAMD64: v1", "GOARM64: v8.0", 'GOEXPERIMENT: ""'):
                         self.assertIn(needle, chunk)
+            # Per-workflow floor: the pin checks above run inside the
+            # chunk loop, so a split that matched no Go-driving chunk
+            # (a renamed job, a ``jobs:`` spelling the splitter missed)
+            # passed this workflow on the workflow-level needle and
+            # other workflows' chunks alone.
+            self.assertGreater(
+                go_chunks, 0, f"{workflow.name}: no Go-driving job chunk was checked"
+            )
             with self.subTest(workflow=workflow.name, needle="go-driving run"):
                 self.assertTrue(
                     "pytest" in text or "make coverage" in text or "make service-check" in text,
