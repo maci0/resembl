@@ -65,12 +65,14 @@ func TestNewServerRequiresTokenForNonLoopback(t *testing.T) {
 
 func TestNewServerRejectsBadConfiguration(t *testing.T) {
 	for name, overrides := range map[string]map[string]string{
-		"no resource":      {"resource": ""},
-		"bad index":        {"index-sha256": "xyz"},
-		"zero concurrency": {"concurrency": "0"},
-		"zero timeout":     {"timeout": "0s"},
-		"missing custody":  {"custody": "/nonexistent-custody"},
-		"unknown flag":     {"nope": "1"},
+		"no resource":          {"resource": ""},
+		"bad index":            {"index-sha256": "xyz"},
+		"zero concurrency":     {"concurrency": "0"},
+		"negative concurrency": {"concurrency": "-1"},
+		"zero timeout":         {"timeout": "0s"},
+		"negative timeout":     {"timeout": "-1s"},
+		"missing custody":      {"custody": "/nonexistent-custody"},
+		"unknown flag":         {"nope": "1"},
 	} {
 		if _, _, err := newServer(args(t, overrides)); err == nil {
 			t.Errorf("%s: expected an error", name)

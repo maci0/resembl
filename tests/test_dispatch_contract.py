@@ -77,6 +77,31 @@ _KEYWORDS = {
 }
 
 
+def _number_errors(value: Any, path: str = "$") -> list[str]:
+    """Where *value* holds a number JSON/the backend cannot carry exactly.
+
+    The schema-free counterpart of the inline checks in the schema
+    checker below, for values under a property no schema declares:
+    non-finite floats (``json.dumps`` emits bare ``NaN``/``Infinity``
+    the Go decoder rejects) and integers past ``2**53`` (a float64
+    consumer corrupts them). Booleans are not numbers here either.
+    """
+    if isinstance(value, bool):
+        return []
+    if isinstance(value, float) and not math.isfinite(value):
+        return [f"{path}: {value!r} is not a finite number"]
+    if isinstance(value, int) and abs(value) > 2**53:
+        return [f"{path}: {value!r} exceeds the float64-exact integer range"]
+    found: list[str] = []
+    if isinstance(value, dict):
+        for name, item in value.items():
+            found += _number_errors(item, f"{path}.{name}")
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            found += _number_errors(item, f"{path}[{index}]")
+    return found
+
+
 def _errors(value: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
     """Where *value* breaks *schema*; refuses a keyword this checker does not read."""
     unknown = set(schema) - _KEYWORDS
@@ -112,6 +137,13 @@ def _errors(value: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
         for name, item in value.items():
             if name in properties:
                 found += _errors(item, properties[name], f"{path}.{name}")
+            else:
+                # An undeclared property has no schema to recurse into, but
+                # its numbers still cross the wire: without this scan a
+                # schema that omits ``additionalProperties: false`` would
+                # green-light ``{"bogus": NaN}`` or a seed past 2**53 that
+                # the checks above exist to refuse.
+                found += _number_errors(item, f"{path}.{name}")
     if isinstance(value, list) and "items" in schema:
         for index, item in enumerate(value):
             found += _errors(item, schema["items"], f"{path}[{index}]")
@@ -197,6 +229,16 @@ class TestDispatchContract(unittest.TestCase):
         self.assertEqual(_errors(2**53, {"type": "integer"}), [])
         self.assertEqual(_errors(-(2**53), {"type": "integer"}), [])
         self.assertEqual(_errors(1.5, {"type": "number"}), [])
+        # Undeclared properties have no schema to recurse into; their
+        # numbers still cross the wire, so a schema omitting
+        # ``additionalProperties: false`` must not green-light them.
+        undeclared = {"type": "object", "properties": {"seed": {"type": "integer"}}}
+        for bad in (float("nan"), float("inf"), 2**53 + 1):
+            self.assertTrue(_errors({"bogus": bad}, undeclared), bad)
+            self.assertTrue(_errors({"bogus": [bad]}, undeclared), bad)
+            self.assertTrue(_errors({"bogus": {"x": bad}}, undeclared), bad)
+        self.assertEqual(_errors({"bogus": 2**53}, undeclared), [])
+        self.assertEqual(_errors({"bogus": True}, undeclared), [])
 
     def test_a_score_below_the_floor_is_null_in_the_reply(self) -> None:
         method, path, request = OPS["resembl.score"]
