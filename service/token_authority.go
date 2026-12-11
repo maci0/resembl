@@ -69,7 +69,12 @@ func NewTokenAuthority(path, resource string) (*TokenAuthority, error) {
 	if err != nil {
 		return nil, errors.New("credential unavailable")
 	}
+	// One trailing newline (LF or CRLF, as a Windows editor writes)
+	// is file framing, not credential: strip it before the exact
+	// length gate. Still bounded by the 66-byte read above, so a
+	// padded file cannot smuggle trailing whitespace past the gate.
 	token := strings.TrimSuffix(string(data), "\n")
+	token = strings.TrimSuffix(token, "\r")
 	stored, ok := decodeLowerHex32(token)
 	if !ok {
 		return nil, errors.New("credential must be 64 lowercase hexadecimal characters")
