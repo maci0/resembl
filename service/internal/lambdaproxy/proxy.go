@@ -269,7 +269,11 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// TestGatewayCombinedCredentialsRefused for the refusal half).
 	if hasCookies {
 		for _, cookie := range event.Cookies {
-			if !validHeader("Cookie", cookie) {
+			// The field name is the constant "Cookie", a token-valid
+			// name by construction, so only the value scan can refuse
+			// an entry; re-scanning the constant per entry was repeat
+			// work. Verdict identical (TestInvalidCookieValueRefused).
+			if !validHeaderValue(cookie) {
 				return bad(http.StatusBadRequest)
 			}
 		}
@@ -355,19 +359,25 @@ func validHeader(name, value string) bool {
 	if name == "" {
 		return false
 	}
-	// Byte scan, verbatim verdict: the tests only ask whether a byte
-	// is 127 or below 32 (value) or an ASCII token char (name), so a
-	// rune decode can never change the answer — every byte of a
-	// multi-byte rune is >= 128 and fails both spellings as the rune
-	// did. Scanning bytes also stops the per-rune decode the range
-	// loops paid on every header of every request.
-	for i := 0; i < len(value); i++ {
-		if c := value[i]; c == 127 || c < 32 && c != 9 {
-			return false
-		}
+	if !validHeaderValue(value) {
+		return false
 	}
 	for i := 0; i < len(name); i++ {
 		if !headerToken(name[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// validHeaderValue reports whether no value byte is 127 or below 32
+// except tab. Byte scan, verbatim verdict: every byte of a multi-byte
+// rune is >= 128. Scanning bytes also stops the per-rune decode the
+// range loops paid on every header of every request. Factored out so
+// the Cookies loop (constant token-valid name) pays no name re-scan.
+func validHeaderValue(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; c == 127 || c < 32 && c != 9 {
 			return false
 		}
 	}

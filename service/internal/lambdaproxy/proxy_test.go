@@ -343,3 +343,16 @@ func TestCookiesStoreHandlerOrder(t *testing.T) {
 		t.Fatalf("cookie entries changed: %q", got)
 	}
 }
+
+func TestInvalidCookieValueRefused(t *testing.T) {
+	// A control byte in a Cookies entry refuses the request before
+	// dispatch, exactly as a control byte in a header value does; the
+	// constant "Cookie" field name is never re-scanned per entry.
+	h := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("invalid cookie reached handler") })
+	e := event("GET", "/healthz")
+	e.Cookies = []string{"a=b", "bad\x01value"}
+	out, err := Handle(context.Background(), h, e)
+	if err != nil || out.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid cookie value accepted: status=%d err=%v", out.StatusCode, err)
+	}
+}
