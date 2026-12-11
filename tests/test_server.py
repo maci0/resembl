@@ -2899,13 +2899,23 @@ class TestScoreEndpoints(_ServeTestCase):
         """
         import tracemalloc
 
+        from resembl.lsh import band_buckets
+        from resembl.scoring import code_create_minhash, minhash_pack
+
         port = self._start_server()
         listing = "\n".join(f"call f{i}" for i in range(_DISTINCT_CALLS))
+        # The verdict means "the full listing was fingerprinted within the
+        # ceiling" only if the work reached the scorer: a server that
+        # truncated the listing would return 16 keys at a tiny peak and
+        # pass a memory gate that measured almost nothing. Pin the exact
+        # keys of the whole listing (computed untraced, before the clock)
+        # so a short-circuit fails here instead of passing on peak alone.
+        expected_keys = band_buckets(minhash_pack(code_create_minhash(listing)), 128, 16, 8)
         tracemalloc.start()
         self.addCleanup(tracemalloc.stop)
         reply = _post_json(port, "/band-keys", {"texts": [listing], "bands": 16, "rows": 8})
         _current, peak = tracemalloc.get_traced_memory()
-        self.assertEqual(len(reply["keys"][0]), 16)
+        self.assertEqual(reply["keys"], [expected_keys])
         self.assertLess(peak, _BAND_KEYS_PEAK_CEILING)
 
     def test_score_refuses_a_text_over_its_byte_bound(self):

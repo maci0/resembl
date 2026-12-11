@@ -326,7 +326,10 @@ class TestReindexWrites(BaseDBTest):
         from resembl.scoring import code_create_minhash, minhash_pack
 
         codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(11)]
-        prepared = [p for p in (snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)) if p]
+        # require_value, not a silent ``if p`` filter: a dropped fixture
+        # would shrink the 11-row verdict (and its batch-boundary cases)
+        # while still passing, timing less work than the test names.
+        prepared = [require_value(snippet_prepare(f"fn_{i}", c, 3)) for i, c in enumerate(codes)]
         expected = {cs: minhash_pack(code_create_minhash(code)) for cs, _n, code, _mh in prepared}
         noise = dict.fromkeys(expected, b"noise-not-a-fingerprint")
         for cs, name, code, _mh in prepared:
@@ -464,11 +467,17 @@ class TestReindexWrites(BaseDBTest):
         self.assertEqual(banded, expected)
         # The pool path's own verdict: reached only after the bytes are
         # proven. Fewer than two submits means the banded run never
-        # fanned out on this host (sequential fallback above), so the
-        # pool claim is refused here instead of the whole test skipping
-        # the byte comparison it just passed.
-        if submitted_count < 2:
-            self.skipTest("process pool unavailable here; banded run fell back to sequential")
+        # fanned out on this host (sequential fallback above): refuse
+        # the pool claim outright. A skip here would merge an
+        # inconclusive banded verdict as a pass on the very hosts
+        # whose pool behaviour is in question; the inline-banded
+        # fallback above already proved the protocol where the pool
+        # cannot start, so no skip remains reachable.
+        self.assertGreaterEqual(
+            submitted_count,
+            2,
+            "banded run submitted fewer than 2 batches; pool path never ran",
+        )
 
 
 class TestIndexSyncAtomicity(unittest.TestCase):

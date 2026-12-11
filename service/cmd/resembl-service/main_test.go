@@ -133,7 +133,11 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 		"arm64": "GOARM64",
 	}[runtime.GOARCH]
 	if level == "" {
-		t.Skipf("shipped instruction-set level not named for GOARCH=%s", runtime.GOARCH)
+		// Fail closed, never skip: this test is the gate that refuses
+		// a wide-level timing read as the shipped level. Skipping on
+		// an unnamed GOARCH would merge that verdict as a pass on
+		// exactly the hosts where no shipped level is named.
+		t.Fatalf("shipped instruction-set level not named for GOARCH=%s", runtime.GOARCH)
 	}
 	shippedLevel := "v1"
 	if level == "GOARM64" {
