@@ -1590,12 +1590,39 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         files = _corpus_files()
         self.assertGreater(len(files), 0, "test corpus is missing")
         _assert_corpus_pinned(self, files)
-        tokens_by_file = {name: _tokens_for_file(name) for name in files}
+        # Lex only files a cheap, sound lower bound cannot already place
+        # at five tokens: each counted line (code before a ``;`` comment,
+        # not a ``%``/``#`` preprocessor line, containing an alphanumeric
+        # or ``_``) yields at least one token, so five counted lines mean
+        # at least five tokens and the file is at or past both widths.
+        # The bound holds per counted line -- a label, directive, quoted
+        # or instruction line each tokenize, and ``;``/``%``/``#`` lines
+        # are excluded precisely because they tokenize to nothing -- so
+        # no file below width 5 is filtered out; every other file is
+        # tokenized exactly as before and classified by its real count.
+        # This replaces a full 689-file lex (the pygments pass over
+        # ~148k tokens, most of this test's cold time) to classify files
+        # whose short shape a line scan settles in milliseconds.
+        tokens_by_file: dict[str, list[str]] = {}
+        for name in files:
+            counted_lines = 0
+            for line in _read(name).splitlines():
+                code = line.split(";", 1)[0]
+                stripped = code.strip()
+                if not stripped or stripped[0] in "%#":
+                    continue
+                if any(char.isalnum() or char == "_" for char in code):
+                    counted_lines += 1
+            if counted_lines < 5:
+                tokens_by_file[name] = _tokens_for_file(name)
         # Token counts are fixed once lexed; one count per file serves
         # both width tests verbatim instead of two ``len()`` calls.
         token_count_by_file = {name: len(tokens) for name, tokens in tokens_by_file.items()}
-        below_default = [name for name in files if token_count_by_file[name] < 3]
-        below_five = [name for name in files if 3 <= token_count_by_file[name] < 5]
+        # Files the bound placed at five tokens or more are absent from
+        # ``token_count_by_file`` by construction; ``.get`` with the
+        # width-5 default keeps them out of both short sets below.
+        below_default = [name for name in files if token_count_by_file.get(name, 5) < 3]
+        below_five = [name for name in files if 3 <= token_count_by_file.get(name, 5) < 5]
         self.assertTrue(below_default, "no corpus file below width 3; fallback untested")
         self.assertTrue(below_five, "no corpus file below width 5 at width 3; fallback untested")
         empty_blob = _blob_for_text("")
