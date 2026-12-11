@@ -309,9 +309,10 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// Snapshot under mu: a handler that spawned a writer goroutine
 	// and returned without joining it (a contract violation, but
 	// reachable with fan-out helpers) must not race Handle's reads
-	// of status/body/header here. The snapshot copies the body
-	// bytes and header values so the encoding below never aliases
-	// the recorder's buffer. Latching the default status happens
+	// of status/body/header here. The header values copy below so
+	// the encoding never aliases the recorder's live map; the body
+	// encodes from the sealed buffer under mu further down (see the
+	// no-copy note there). Latching the default status happens
 	// inside the lock, replacing the old unlocked `if !wroteHeader`.
 	// A refused overflow answers with the pre-marshalled envelope, so
 	// no snapshot copy is made for it; a HEAD invocation still needs
@@ -323,10 +324,16 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		w.status = http.StatusOK
 	}
 	status, overflow := w.status, w.overflow
-	var bodyBytes []byte
-	if !overflow && !isHead {
-		bodyBytes = append([]byte(nil), w.body.Bytes()...)
-	}
+	// No body snapshot copy: the recorder is sealed above and local
+	// to this invocation (never retained or aliased by the caller),
+	// so encoding may read w.body directly under mu. The copy the
+	// snapshot made here was dropped on the floor for every
+	// non-overflow, non-HEAD reply -- up to maxResponse (4 MiB) of
+	// memcpy plus allocation per invocation, duplicating the encode
+	// buffer's work. Header values still copy below: they alias the
+	// live map a late goroutine could mutate through a retained
+	// slice, unlike the body bytes nothing else references.
+	// overflow never reaches the encode: bad() answers it above.
 	bodyLen := w.body.Len()
 	headerCopy := make(http.Header, len(w.header))
 	for k, vs := range w.header {
@@ -354,8 +361,10 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		out.Body = ""
 		out.IsBase64Encoded = true
 	} else {
+		w.mu.Lock()
 		out.Body = string(base64.StdEncoding.AppendEncode(
-			make([]byte, 0, base64.StdEncoding.EncodedLen(len(bodyBytes))), bodyBytes))
+			make([]byte, 0, base64.StdEncoding.EncodedLen(w.body.Len())), w.body.Bytes()))
+		w.mu.Unlock()
 		out.IsBase64Encoded = true
 	}
 	for key, values := range headerCopy {
