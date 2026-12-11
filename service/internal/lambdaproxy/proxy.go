@@ -382,10 +382,19 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 			capHint = 0
 		}
 		buf := bytes.NewBuffer(make([]byte, 0, capHint))
-		if _, derr := io.Copy(buf, io.LimitReader(br, maxBody+1)); derr != nil || br.err != nil {
+		_, derr := io.Copy(buf, io.LimitReader(br, maxBody+1))
+		// Snapshot err/n under mu: Read writes both under mu, so the
+		// unlocked reads here were the one access outside the lock
+		// guarding the fields (safe only by the no-concurrent-reader
+		// accident of the pre-dispatch window). One locked snapshot
+		// keeps every field access under the same lock.
+		br.mu.Lock()
+		brErr, brN := br.err, br.n
+		br.mu.Unlock()
+		if derr != nil || brErr != nil {
 			return bad(http.StatusBadRequest)
 		}
-		if br.n > maxBody {
+		if brN > maxBody {
 			return bad(http.StatusRequestEntityTooLarge)
 		}
 		// Serve the checked bytes through the same reader type the

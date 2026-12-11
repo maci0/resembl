@@ -116,8 +116,13 @@ def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monke
         httpd.shutdown()
         httpd.server_close()
         thread.join(5)
-        assert not thread.is_alive(), "pinned query serve loop never finished"
-        engine.dispose()
+        try:
+            assert not thread.is_alive(), "pinned query serve loop never finished"
+        finally:
+            # Dispose even when the join assert fires: a still-live
+            # serve thread holds SQLite handles, and leaking them
+            # strands the next test's file locks behind this failure.
+            engine.dispose()
 
 
 def test_pinned_query_executes_real_engine(tmp_path, monkeypatch):
@@ -152,8 +157,13 @@ def test_pinned_query_executes_real_engine(tmp_path, monkeypatch):
         httpd.shutdown()
         httpd.server_close()
         thread.join(5)
-        assert not thread.is_alive(), "pinned query serve loop never finished"
-        engine.dispose()
+        try:
+            assert not thread.is_alive(), "pinned query serve loop never finished"
+        finally:
+            # Dispose even when the join assert fires: a still-live
+            # serve thread holds SQLite handles, and leaking them
+            # strands the next test's file locks behind this failure.
+            engine.dispose()
 
 
 def test_pinned_query_rejects_other_process_generation(tmp_path, monkeypatch):
@@ -188,8 +198,13 @@ def test_pinned_query_rejects_other_process_generation(tmp_path, monkeypatch):
         httpd.shutdown()
         httpd.server_close()
         thread.join(5)
-        assert not thread.is_alive(), "pinned query serve loop never finished"
-        engine.dispose()
+        try:
+            assert not thread.is_alive(), "pinned query serve loop never finished"
+        finally:
+            # Dispose even when the join assert fires: a still-live
+            # serve thread holds SQLite handles, and leaking them
+            # strands the next test's file locks behind this failure.
+            engine.dispose()
 
 
 def test_warm_restart_rejects_previous_generation(tmp_path, monkeypatch):
@@ -226,8 +241,13 @@ def test_warm_restart_rejects_previous_generation(tmp_path, monkeypatch):
         second.shutdown()
         second.server_close()
         thread.join(5)
-        assert not thread.is_alive(), "pinned query serve loop never finished"
-        engine.dispose()
+        try:
+            assert not thread.is_alive(), "pinned query serve loop never finished"
+        finally:
+            # Dispose even when the join assert fires: a still-live
+            # serve thread holds SQLite handles, and leaking them
+            # strands the next test's file locks behind this failure.
+            engine.dispose()
 
 
 def _reset_sample_rng(diagnostics) -> tuple:
@@ -367,9 +387,11 @@ def pinned_server_fixture(tmp_path, monkeypatch):
     yield httpd, digest
     httpd.shutdown()
     httpd.server_close()
-    thread.join(5)
-    assert not thread.is_alive(), "pinned query serve loop never finished"
-    engine.dispose()
+    try:
+        thread.join(5)
+        assert not thread.is_alive(), "pinned query serve loop never finished"
+    finally:
+        engine.dispose()
 
 
 def _request(httpd, path, body=None, method="POST"):
