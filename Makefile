@@ -66,7 +66,8 @@ UV_RUN := uv run --frozen --extra dev
 
 # The skip notes `test` and `coverage` print, shared with `check`'s trap: the
 # env-gated suites (PostgreSQL/MySQL and DuckDB integration, the Go half of the
-# runtime attestation, the microbenchmarks, the Python 3.15 leg) skip
+# runtime attestation and the Go collection guard, the microbenchmarks, the
+# Python 3.15 leg) skip
 # themselves inside pytest, so without these lines a green `make test` on a
 # machine missing the fixtures reads as covering them. `check`, `test`,
 # `test-one`, `bench`, `db-test` and `coverage` all wrap the same lines in a
@@ -87,12 +88,17 @@ SKIP_NOTES = if [ -z "$${RESEMBL_TEST_PG_URL:-}" ]; then \
 	fi; \
 	if ! command -v go >/dev/null 2>&1; then \
 		echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
+		echo "note: the Go collection guard (tests/test_go_collection_guard.py)"; \
+		echo "will fail, not skip (no go on PATH; it refuses a silent skip)."; \
 		echo "(no go on PATH). That attestation pair runs nowhere else: the CI"; \
 		echo "service job runs go test without a warm engine, so its two"; \
 		echo "real-engine tests skip there; only a tests.yml/coverage run with"; \
 		echo "Go 1.27+ on PATH proves them. Install Go to run it here."; \
 	elif ! go version 2>/dev/null | grep -Eq "go1\.(27|[3-9][0-9]|[0-9]{3})"; then \
 		echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
+		echo "note: the Go collection guard (tests/test_go_collection_guard.py)"; \
+		echo "will fail, not skip (go on PATH is older than 1.27; it refuses a"; \
+		echo "silent skip)."; \
 		echo "(go on PATH is older than 1.27; see service/go.mod). That attestation"; \
 		echo "pair runs nowhere else: the CI service job runs go test without a"; \
 		echo "warm engine, so its two real-engine tests skip there; only a"; \

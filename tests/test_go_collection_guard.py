@@ -95,7 +95,24 @@ class GoCollectionGuardTests(unittest.TestCase):
         name a GOOS its tag admits.
         """
         if shutil.which("go") is None:
-            self.skipTest("no go on PATH; the Go collection guard needs a toolchain")
+            # Fail, not skip: ``make test`` runs this guard on a machine
+            # with no Go and the Makefile's SKIP_NOTES names the Go
+            # attestation half's skip, but nothing else names this
+            # guard's, so a green run read as every declared Go test
+            # collected while the guard ran nowhere. CI installs Go
+            # 1.27.4 in every job that runs this suite (tests.yml's
+            # test and portability jobs, coverage.yml), so a missing
+            # toolchain here is a broken local environment, not an
+            # optional platform -- the same shape DuckDB's
+            # ``_require_duckdb`` refuses. ``-rs`` in addopts would
+            # print the skip reason, but a skip count beside a green
+            # verdict still reads as covered at a glance.
+            self.fail(
+                "no go on PATH; the Go collection guard needs a toolchain "
+                "(Go 1.27+; see service/go.mod). Install Go or run via a "
+                "CI job that installs it (tests.yml/coverage.yml); "
+                "refusing a silent skip of the collection verdict"
+            )
         root = Path(__file__).resolve().parent.parent
         declared: dict[str, str] = {}
         tagged: dict[str, str] = {}

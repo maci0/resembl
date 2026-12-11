@@ -15,6 +15,16 @@ project follows [Semantic Versioning](https://semver.org/).
   and exited 0. The tar and gzip steps now run sequentially, and
   the `git archive` snapshot steps are de-piped the same way (via
   `--output` files) for the same reason.
+- The Go collection guard now fails, not skips, when no `go` is on
+  `PATH`: a green local run on a go-less machine read as proving
+  every declared Go test collected while the guard ran nowhere
+  (CI installs the pinned Go in every pytest job, so this is a
+  broken local environment, the DuckDB shape). The shared
+  `SKIP_NOTES` trap names its refusal beside the attestation half's
+  skip in both the absent and old-Go shapes, and the
+  `tests.yml` portability legs now name the PostgreSQL/MySQL
+  suites they skip on macOS/Windows in the job log (they run on
+  the Linux test job).
 - `make check` / `make test` skip notes no longer claim coverage a
   green run did not get: the DuckDB note said its suite was skipped
   when the suite fails loud on a missing dev extra, and the Go-half

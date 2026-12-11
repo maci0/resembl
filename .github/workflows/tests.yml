@@ -210,6 +210,23 @@ jobs:
         uses: ./.github/actions/uv-sync
         with:
           args: --locked --extra dev
+      - name: Name the database suites this job does not run
+        # These legs set neither RESEMBL_TEST_PG_URL nor
+        # RESEMBL_TEST_MYSQL_URL, so test_pg_integration.py and
+        # test_mysql_integration.py skip themselves here; -rs prints
+        # each skip's reason beside the verdict, but a green
+        # portability log read alone (the junit artifact beside it)
+        # does not say the database suites ran nowhere on this OS.
+        # The `test` job above runs them on Linux; this job's claim
+        # is the portability surface only. Name both halves in the
+        # job log, the way the Makefile trap and the fuzz job name
+        # what they did not do. Runs before the suite so the note
+        # stands even when the suite fails.
+        run: |
+          echo "note: the PostgreSQL integration tests were skipped on this OS leg (unset RESEMBL_TEST_PG_URL)"
+          echo "note: the MySQL integration tests were skipped on this OS leg (unset RESEMBL_TEST_MYSQL_URL)"
+          echo "note: the database suites run on the Linux test job above; this leg covers the portability surface only"
+
       - name: Run tests
         # Per-test times saved as an artifact, as in the `test` job above:
         # the portability legs are the ones whose durations differ by OS.

@@ -781,6 +781,56 @@ class CiImagePinTests(unittest.TestCase):
                 self.assertEqual(text.count("image: postgres:"), 1)
                 self.assertEqual(text.count("image: mysql:"), 1)
 
+    def test_portability_job_names_its_database_skips(self) -> None:
+        """The portability legs name the database suites they cannot run.
+
+        The ``portability`` job sets neither ``RESEMBL_TEST_PG_URL``
+        nor ``RESEMBL_TEST_MYSQL_URL``, so
+        ``test_pg_integration.py`` / ``test_mysql_integration.py``
+        skip themselves there (named by ``-rs`` beside the verdict).
+        Without a job-log line a green portability leg read alone --
+        the junit artifact beside it -- does not say the database
+        suites ran nowhere on macOS/Windows; the Linux ``test`` job
+        above is the only leg that runs them. The note step must
+        name both suites, before the test step, and the job must
+        still set neither URL (a URL appearing here without a
+        service would fail the suites, not extend them).
+        """
+        tests = _cached_text(_ROOT / ".github" / "workflows" / "tests.yml")
+        portability = tests.split("\n  portability:\n", 1)[1].split("\n  fuzz:\n", 1)[0]
+        for needle in (
+            "Name the database suites this job does not run",
+            (
+                "the PostgreSQL integration tests were skipped on this OS leg "
+                "(unset RESEMBL_TEST_PG_URL)"
+            ),
+            (
+                "the MySQL integration tests were skipped on this OS leg "
+                "(unset RESEMBL_TEST_MYSQL_URL)"
+            ),
+            (
+                "the database suites run on the Linux test job above; "
+                "this leg covers the portability surface only"
+            ),
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, portability)
+        # The note stands before the suite, so it prints even when
+        # the suite fails; a note after the test step would be
+        # skipped on failure (no `if: always()`), hiding the gap
+        # exactly on the red runs someone reads.
+        self.assertLess(
+            portability.index("Name the database suites this job does not run"),
+            portability.index("name: Run tests"),
+            "portability DB-skip note must precede the test step",
+        )
+        # The claim stays true: no DB URL in this job (the env: keys
+        # of the Linux job live above the split), and no service
+        # container stood up for one.
+        self.assertNotIn("RESEMBL_TEST_PG_URL:", portability)
+        self.assertNotIn("RESEMBL_TEST_MYSQL_URL:", portability)
+        self.assertNotIn("services:", portability)
+
     def test_pylint_scope_agrees_everywhere(self) -> None:
         """The pre-commit hook, Makefile, CI and AGENTS.md lint the same trees.
 

@@ -470,6 +470,86 @@ class MakefileShellTests(unittest.TestCase):
             self.assertIn("microbenchmarks in tests/test_bench.py are disabled", out, out)
 
     @unittest.skipIf(os.name == "nt", "the fake uv is a POSIX shell script")
+    def test_no_go_note_names_collection_guard_failure(self) -> None:
+        """The no-go SKIP_NOTES name the collection guard's refusal.
+
+        ``test_go_collection_guard`` fails (never skips) with no Go on
+        PATH, so the shared notes must say "will fail, not skip" for
+        it beside the attestation half's skip -- the old notes named
+        only the attestation, and a green local run on a go-less
+        machine read as covering a guard that never ran. A fake `uv`
+        that does nothing lets the real ``make test`` recipe run to
+        completion with no ``go`` reachable: the note must print in
+        both the absent and the present-but-old (1.22) shapes, the
+        guard's ``go test -list`` needing 1.27+ either way. It must
+        not print when a 1.27+ ``go`` is first on PATH.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory) / "uv-only"
+            old_dir = Path(directory) / "uv-old-go"
+            for tool_dir in (bin_dir, old_dir):
+                tool_dir.mkdir()
+                (tool_dir / "uv").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                (tool_dir / "uv").chmod(0o755)
+            # The recipe's own `command -v go` probes PATH as the
+            # recipe shell sees it. Three shapes: absent (PATH is
+            # only the fake-uv dir plus sh's dir), present-but-old
+            # (a fake go1.22 first on PATH), and present at 1.27+
+            # (the real `go`, when this runner has one). The fake
+            # `uv` rides first on PATH in every shape -- the notes'
+            # own `uv run` probes must stay the fake's, never the
+            # real uv's venv walk -- so absent/current share the
+            # go-free uv dir and only the old shape adds the fake go.
+            old_go = (
+                "#!/bin/sh\n"
+                'if [ "$1" = "version" ]; then echo "go version go1.22.0 linux/amd64"; exit 0; fi\n'
+                'echo "fake old go must not run: $*" >&2; exit 1\n'
+            )
+            (old_dir / "go").write_text(old_go, encoding="utf-8")
+            (old_dir / "go").chmod(0o755)
+            env = dict(os.environ)
+            env.pop("RESEMBL_TEST_PG_URL", None)
+            env.pop("RESEMBL_TEST_MYSQL_URL", None)
+            real_go = shutil.which("go")
+            sh_dir = str(Path(_which("sh") or "/bin/sh").parent)
+            cases = (
+                ("absent", f"{bin_dir}{os.pathsep}{sh_dir}"),
+                ("old", f"{old_dir}{os.pathsep}{env['PATH']}"),
+                ("current", f"{bin_dir}{os.pathsep}{env['PATH']}"),
+            )
+            for shape, path_value in cases:
+                with self.subTest(shape=shape):
+                    if shape == "current" and real_go is None:
+                        self.skipTest("go present case needs a real go")
+                    env_run = dict(env)
+                    env_run["PATH"] = path_value
+                    result = subprocess.run(
+                        [make, "test", f"SHELL={_which('sh')}"],
+                        cwd=root,
+                        env=env_run,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=120,
+                    )
+                    out = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 0, out)
+                    if shape == "current":
+                        self.assertNotIn("Go collection guard", out, out)
+                    else:
+                        self.assertIn(
+                            "the Go collection guard (tests/test_go_collection_guard.py)",
+                            out,
+                            out,
+                        )
+                        self.assertIn("will fail, not skip", out, out)
+                        self.assertNotIn("fake old go must not run", out, out)
+
+    @unittest.skipIf(os.name == "nt", "the fake uv is a POSIX shell script")
     def test_check_names_duckdb_skip(self) -> None:
         """`make check` names the DuckDB failure when its extra is not installed.
 
