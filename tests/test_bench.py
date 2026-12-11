@@ -138,7 +138,11 @@ def _numpy_simd_extensions() -> str:
     Import failure names itself, and a reshaped dict (``__cpu_features__``
     a ``None``, a list, ...) degrades to that same named fallback
     instead of crashing ``_benchmark_mode`` and losing the mode line
-    every figure rides on.
+    every figure rides on. Every fallback path returns
+    :func:`_unavailable_simd_level`, which prints that the figure
+    decides nothing: a silent ``unavailable`` beside a figure would
+    pass a wrong-level timing as a known one. Mirrors
+    ``benchmarks.benchmark``.
     """
     try:
         # Private numpy runtime dicts (no public stub); the fallback
@@ -151,7 +155,7 @@ def _numpy_simd_extensions() -> str:
     except Exception:  # pylint: disable=broad-exception-caught
         # Numpy may be absent or reshape these runtime dicts; name it,
         # never crash ``_benchmark_mode``.
-        return "unavailable (numpy import failed)"
+        return _unavailable_simd_level()
     try:
         dispatched = [f for f in __cpu_dispatch__ if __cpu_features__.get(f)]
         named = [*__cpu_baseline__, *dispatched]
@@ -160,7 +164,7 @@ def _numpy_simd_extensions() -> str:
         # A reshaped runtime dict must name itself like an import
         # failure, instead of crashing ``_benchmark_mode`` and losing
         # the mode line every figure rides on.
-        return "unavailable (numpy import failed)"
+        return _unavailable_simd_level()
     # A string shape iterates characters instead of raising
     # (``"X86_V2"`` -> ``X+8+6+_+V+2``); a str ``__cpu_features__``
     # with an empty dispatch reads baseline-only with no crash. Only
@@ -174,7 +178,7 @@ def _numpy_simd_extensions() -> str:
         or not all(isinstance(name, str) for name in __cpu_dispatch__)
         or not isinstance(__cpu_features__, dict)
     ):
-        return "unavailable (numpy import failed)"
+        return _unavailable_simd_level()
     disabled = os.environ.get("NPY_DISABLE_CPU_FEATURES", "").split()
     if disabled:
         text = f"{text} (disabled: {' '.join(disabled)})"
@@ -182,6 +186,24 @@ def _numpy_simd_extensions() -> str:
     if enabled:
         text = f"{text} (enabled: {' '.join(enabled)})"
     return text
+
+
+def _unavailable_simd_level() -> str:
+    """Name the unknown SIMD level and state that it decides nothing.
+
+    Every fallback path above returns here so the recorded mode line
+    cannot be read as a level: a silent ``unavailable`` beside a
+    figure would pass a wrong-level timing as a known one. Naming
+    the refusal in-band (in ``extra_info``, not just on stderr,
+    which a saved log may drop) keeps a saved figure from being
+    credited to a level it never named. Mirrors
+    ``benchmarks.benchmark._unavailable_simd_level``.
+    """
+    print(
+        "resembl bench: numpy SIMD level unavailable; figure decides nothing",
+        file=sys.stderr,
+    )
+    return "unavailable (numpy import failed; decides nothing)"
 
 
 def _benchmark_mode(benchmark) -> str:
@@ -680,7 +702,7 @@ def _check_harness_pins() -> None:
             clear=False,
         ):
             _got = _numpy_simd_extensions()
-            assert _got == "unavailable (numpy import failed)", (
+            assert _got == "unavailable (numpy import failed; decides nothing)", (
                 f"string/reshaped CPU dicts must name unavailable, got {_got!r} "
                 f"for baseline={_baseline!r} dispatch={_dispatch!r} features={_features!r}"
             )
