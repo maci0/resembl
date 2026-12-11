@@ -3225,6 +3225,15 @@ class TestScoreEndpoints(_ServeTestCase):
             cpu_rounds.append(time.process_time() - cpu_start)
             wall_rounds.append(time.perf_counter() - wall_start)
             self.assertEqual(len(at_bound["scores"]), 1)
+        # Refuse a short run before judging a median: indexing [1]
+        # on fewer rounds reads a non-median (or IndexErrors into a
+        # crash that masks the missing work), so a run that did
+        # fewer than the three rounds it names decides nothing.
+        self.assertEqual(
+            (len(wall_rounds), len(cpu_rounds)),
+            (3, 3),
+            "score budget judged before three timed rounds completed",
+        )
         wall_rounds.sort()
         cpu_rounds.sort()
         self.assertLess(

@@ -143,9 +143,15 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 	benchSep := []byte("\nfunc Benchmark")
 	nextFuncSep := []byte("\nfunc ")
 	parenSep := []byte("(")
+	// Only a call that actually emits benchLevel()'s ISA naming
+	// counts: benchMode( alone credits a benchmark whose figure
+	// never names its level (buildinfo.String names mode, never
+	// GOAMD64/GOARM64 on the shipped lane), so a benchMode-only
+	// benchmark passed this test while its figure read as a
+	// known level it never named. benchSvcLog( emits the level;
+	// benchLevel() emits it directly.
 	lvlCall := []byte("benchLevel()")
 	svcLogCall := []byte("benchSvcLog(")
-	modeCall := []byte("benchMode(")
 	sawBenchmark := false
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
@@ -188,9 +194,8 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 				body = body[:next]
 			}
 			if !bytes.Contains(body, lvlCall) &&
-				!bytes.Contains(body, svcLogCall) &&
-				!bytes.Contains(body, modeCall) {
-				t.Errorf("Benchmark%s never names its ISA level (no benchLevel/benchSvcLog/benchMode)", string(nameBytes))
+				!bytes.Contains(body, svcLogCall) {
+				t.Errorf("Benchmark%s never names its ISA level (no benchLevel/benchSvcLog)", string(nameBytes))
 			}
 		}
 	}
