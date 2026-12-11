@@ -104,30 +104,33 @@ def parse_sections(text: str) -> list[tuple[str, str, str]]:
     return sections
 
 
-def _version_component(digits: str) -> int:
-    """One version component as an int, capped past six significant digits.
+def _version_component(digits: str) -> tuple[int, str]:
+    """One version component as an order-preserving key.
 
     ``int()`` on a >4300-digit run raises ``ValueError`` (the int-string
     conversion limit), so a heading carrying a 5000-digit component
     crashed the descending/breaking checks here instead of deciding.
-    Strip leading zeros, then cap: any run still longer than six digits
-    exceeds every real release component, so the ``>``/``<=`` verdicts
-    against a real neighbour are unchanged, and two absurd components
-    compare equal (refused as not strictly descending) rather than
-    crashing.  Same shaping as the runtime gate's ``_capped``.
+    Comparing ``(len(stripped), stripped)`` gives exact numeric order
+    for digit runs of any length without converting: a longer run
+    (leading zeros stripped) is always the larger number, and equal
+    lengths compare lexically.  A flat int cap (``10**6`` past six
+    digits) collided a legitimate ``1000000`` with every larger
+    component, so ``1000001.0.0`` over ``999999.0.0`` read as not
+    strictly descending and ``10000000`` over ``9999999`` read as no
+    major bump.  Only ``>``/``<=`` comparisons consume this key.
     """
     stripped = digits.lstrip("0") or "0"
-    return int(stripped) if len(stripped) <= 6 else 10**6
+    return (len(stripped), stripped)
 
 
-def _version_key(version: str) -> tuple[int, ...]:
-    """``version`` as a comparable tuple of capped components."""
+def _version_key(version: str) -> tuple[tuple[int, str], ...]:
+    """``version`` as a comparable tuple of component keys."""
     return tuple(_version_component(part) for part in version.split("."))
 
 
-def _major_of(version: str) -> int:
-    """The major component of ``version``, capped like ``_version_key``."""
-    return _version_component(version.split(".")[0])
+def _major_of(version: str) -> tuple[int, str]:
+    """The major component key of ``version``, shaped like ``_version_key``."""
+    return _version_component(version.split(".", maxsplit=1)[0])
 
 
 def audited_break_notes_read(text: str) -> str:
