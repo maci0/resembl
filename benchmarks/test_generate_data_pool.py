@@ -323,6 +323,23 @@ class TestGenerateFilesCountValidation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             with self.assertRaisesRegex(ValueError, "got 0"):
                 generate_files(data_dir=os.path.join(work, "data"), num_files=0, jobs=1, seed=0)
+        # Non-int seeds are refused by name: the per-file stream is
+        # ``Random(f"{seed}:{i}")``, so ``seed="0"`` landed byte-identical
+        # to ``seed=0`` (two differently-named workloads, one corpus) and
+        # ``1.5``/``True``/NaN seeded off their spellings. Negative int
+        # seeds stay valid, distinct named workloads.
+        for bad_seed in (True, 1.5, 2.0, float("nan"), float("inf"), "0"):
+            with self.subTest(seed=bad_seed):
+                with tempfile.TemporaryDirectory() as work:
+                    with self.assertRaisesRegex(ValueError, "seed must be an int or None"):
+                        generate_files(
+                            data_dir=os.path.join(work, "data"),
+                            num_files=2,
+                            jobs=1,
+                            seed=bad_seed,  # ty: ignore[invalid-argument-type]
+                        )
+        with tempfile.TemporaryDirectory() as work:
+            generate_files(data_dir=os.path.join(work, "data"), num_files=2, jobs=1, seed=-1)
 
     def test_operand_size_must_be_a_register_width(self):
         """Only 8/32 are register widths; anything else is refused by name.

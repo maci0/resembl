@@ -3159,6 +3159,25 @@ class TestBenchmarkWorkload(BaseScalingTest):
             with self.subTest(elapsed=elapsed):
                 with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
                     _import_rate_files_per_second(5, elapsed)
+        # The inputs refuse too, not only an overflowing quotient:
+        # ``5 / inf`` is the finite 0.0 and ``5 / -1.0`` a finite -5.0,
+        # both printable figures over a clock that cannot measure the
+        # run; ``5 / 0.0`` raised a bare ZeroDivisionError instead of
+        # the named refusal, and ``True``/``0`` file counts passed the
+        # old finite check.
+        for num_files, elapsed in (
+            (5, float("inf")),
+            (5, float("nan")),
+            (5, -1.0),
+            (5, 0.0),
+            (5, True),
+            (0, 1.0),
+            (-5, 1.0),
+            (True, 1.0),
+        ):
+            with self.subTest(num_files=num_files, elapsed=elapsed):
+                with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
+                    _import_rate_files_per_second(num_files, elapsed)
 
     def test_generation_refuses_a_workload_it_did_not_create(self):
         """A foreign .asm in the data dir is timed too; refuse it up front.

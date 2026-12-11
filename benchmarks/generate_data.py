@@ -513,6 +513,15 @@ def _generate_files_body(
         raise ValueError(f"num_files must be at least 1, got {num_files!r}")
     if jobs is not None and (isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1):
         raise ValueError(f"jobs must be at least 1, got {jobs!r}")
+    # Strict int seed, like the counts above: ``_generate_one`` stringifies
+    # the seed into ``f"{seed}:{i}"`` for ``random.Random``, so a non-int
+    # seed silently names a different corpus than its value suggests --
+    # ``seed="0"`` collides byte-for-byte with ``seed=0``, and
+    # ``1.5``/``True``/NaN were accepted as their spellings ("1.5:0",
+    # "True:0", "nan:0") instead of being refused by name. No floor:
+    # negative int seeds are distinct named workloads.
+    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+        raise ValueError(f"seed must be an int or None, got {seed!r}")
 
     if not os.path.exists(data_dir):
         os.makedirs(data_dir)

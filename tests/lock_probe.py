@@ -211,7 +211,12 @@ class ReachedLock:
         instead of the probe's ``AssertionError`` verdict, and a
         negative other than -1 silently polled once.
         """
-        if timeout != -1:
+        # Exact int ``-1`` only: ``-1.0 == -1``, so the bare ``!= -1``
+        # test let the float spelling of the sentinel through unchecked
+        # (blocking forever for a caller bug ``_valid_timeout`` refuses
+        # by name for every other negative). Any other spelling goes
+        # through ``_valid_timeout`` and is refused there.
+        if not (isinstance(timeout, int) and not isinstance(timeout, bool) and timeout == -1):
             timeout = _valid_timeout(timeout)
         self._record_arrival()
         try:

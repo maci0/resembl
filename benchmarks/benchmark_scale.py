@@ -145,14 +145,32 @@ def db_size_mib(db_path: str) -> float:
 
 
 def _import_rate_files_per_second(num_files: int, elapsed: float) -> float:
-    """Return ``num_files / elapsed``, refusing a non-finite rate.
+    """Return ``num_files / elapsed``, refusing an unmeasurable rate.
 
     A positive finite *elapsed* can still overflow the quotient to
     ``inf`` (``5 / 5e-324``): a subnormal elapsed is a clock that
     cannot measure the run, so the rate refuses like the elapsed
     guard in ``main`` -- and like the thin-client ``avg_ms`` quotient
-    below -- instead of printing ``inf files/s``.
+    below -- instead of printing ``inf files/s``. The inputs refuse
+    too, not only the quotient: ``elapsed=inf`` gave a finite ``0.0``
+    rate and a negative elapsed a negative files/s, both printable
+    figures over a clock that cannot measure the run; ``bool`` counts
+    (``True == 1``) and non-positive file counts likewise.
     """
+    count_measurable = (
+        not isinstance(num_files, bool) and isinstance(num_files, int) and num_files >= 1
+    )
+    # ``isfinite`` only on floats, before the ``<= 0`` compare:
+    # ``math.isfinite`` on a huge int (``10**400``) raises OverflowError
+    # from the float conversion -- the verdict shape is RuntimeError.
+    elapsed_measurable = (
+        not isinstance(elapsed, bool)
+        and isinstance(elapsed, (int, float))
+        and not (isinstance(elapsed, float) and not _math.isfinite(elapsed))
+        and elapsed > 0
+    )
+    if not (count_measurable and elapsed_measurable):
+        raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s")
     rate = num_files / elapsed
     if not _math.isfinite(rate):
         raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s")
