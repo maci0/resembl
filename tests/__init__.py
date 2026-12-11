@@ -170,7 +170,12 @@ class _SelectCounts(dict):
         if not isinstance(other, dict):
             return NotImplemented  # type: ignore[return-value]
         result = self.copy()
-        result.update(self._snapshot_other(other))
+        # ``other`` is a dict here (checked above); _snapshot_other
+        # returns it as a plain dict snapshot or unchanged, so the
+        # narrowed dict is what ``update`` consumes.
+        snapshot = self._snapshot_other(other)
+        assert isinstance(snapshot, dict)
+        result.update(snapshot)
         return result
 
     def __ror__(self, other: object) -> dict:

@@ -783,7 +783,13 @@ class TestDbVerifyBackup(FileDBTest):
             # still answers "ok" and the corruption this test exists to
             # catch goes unseen. Page 2 holds ``sqlite_master`` rows;
             # flipping its btree header breaks the walk deterministically.
-            page_size = int.from_bytes(data[16:18], "big") or 65536
+            # SQLite stores the page size at bytes 16-17 big-endian, with
+            # the value 1 meaning 65536 (the field cannot hold 65536);
+            # reading it raw put the offset at byte 1 inside the header
+            # for a 64 KiB-page database, corrupting the format string
+            # instead of page 2 and passing for the wrong reason.
+            stored_page_size = int.from_bytes(data[16:18], "big")
+            page_size = 65536 if stored_page_size == 1 else stored_page_size or 65536
             offset = page_size
             for i in range(offset, offset + 16):
                 data[i] ^= 0xFF
