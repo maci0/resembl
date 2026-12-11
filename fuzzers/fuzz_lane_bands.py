@@ -159,20 +159,18 @@ def _check_normalized_find(codes: list[str]) -> None:
         assert len(rows) == len(codes), "fixture rows missing; check would be vacuous"
         query_packed = minhash_pack(code_create_minhash(query, ngram_size=3, num_perm=128))
         candidates = [row.checksum for row in rows]
-        # Seed the drops on rows that are not the query row: positions
-        # 2/6 in checksum order can be the exact-text row itself when
-        # two fuzzed codes normalize to one fingerprint (dedup keeps
-        # one row), and dropping it makes the 1.0-lane non-vacuity
-        # assert below fail on the fixture, not on the lanes.
-        query_key = next(row.checksum for row in rows if row.code == query)
-        # Positions 2/6 as before, unless one is the query row, in
-        # which case fall forward/back to the nearest non-query row.
-        corrupt_key = candidates[2] if candidates[2] != query_key else candidates[3]
-        stale_key = (
-            candidates[6] if candidates[6] not in (query_key, corrupt_key) else candidates[5]
-        )
-        if stale_key == corrupt_key:
-            stale_key = candidates[7] if candidates[7] != query_key else candidates[4]
+        # Seed the drops inside the chunked range, never on the query
+        # row: a fixed checksum-sorted position (2/6) can land on the
+        # exact-text row -- whose 1.0 lane the asserts below require --
+        # whenever its checksum sorts there, including when two fuzzed
+        # codes normalize to one fingerprint (dedup keeps one row).
+        # Exclude the query key, looked up by its prepared checksum so
+        # a normalized stored code still matches, then take the same
+        # offsets, clamped to the list end at the minimum row count.
+        query_key = snippet_prepare("norm_0", query, 3, 128)[0]
+        droppable = [key for key in candidates if key != query_key]
+        corrupt_key = droppable[min(2, len(droppable) - 1)]
+        stale_key = droppable[min(6, len(droppable) - 1)]
         rows_by_key = {row.checksum: row for row in rows}
         rows_by_key[corrupt_key].minhash = b"not-a-packed-fingerprint"
         stale_obj = code_create_minhash(rows_by_key[stale_key].code, ngram_size=3, num_perm=64)

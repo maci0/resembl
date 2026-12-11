@@ -485,12 +485,16 @@ def _check_control() -> None:
         assert not _request_is_complete(
             "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, "0"
         ), "control truncated request accepted"
-        # HEAD carries headers only by definition: classifying it complete
-        # would demand a body read that stalls on bytes never sent, so
-        # every HEAD verdict below would skip.
-        assert not _request_is_complete(
+        # HEAD is complete when exactly framed: ``_read_response`` reads
+        # no body for it (its Content-Length names a body never sent on
+        # the wire), so an exactly-framed HEAD must demand an answer; a
+        # truncated-length HEAD must not.
+        assert _request_is_complete(
             "HEAD", "/score", "application/json", "127.0.0.1:1", "abc-123", body, None
-        ), "control HEAD request classified complete"
+        ), "control HEAD request classified incomplete"
+        assert not _request_is_complete(
+            "HEAD", "/score", "application/json", "127.0.0.1:1", "abc-123", body, "0"
+        ), "control truncated HEAD request classified complete"
 
 
 def test_one_input(data):
