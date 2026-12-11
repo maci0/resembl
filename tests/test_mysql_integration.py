@@ -75,6 +75,9 @@ class TestMySQLIntegration(unittest.TestCase):
         ``jobs=1`` and require every stored blob byte-identical.  The
         parity half mirrors the SQLite tests in ``test_scaling``; this is
         its MySQL twin, where ``ON DUPLICATE KEY UPDATE`` batching differs.
+        A counting pool proves the banded path ran (every batch submitted
+        exactly once, on >1 worker thread) instead of silently falling
+        back to the sequential path and comparing it with itself.
         """
         from sqlmodel import select
 
@@ -121,9 +124,49 @@ class TestMySQLIntegration(unittest.TestCase):
             self.session.expire_all()
             return dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
 
-        parallel = db_reindex(self.session, jobs=2, batch_size=10)
+        # Prove the pooled path ran: a silent sequential fallback (pool
+        # unavailable -> redo in-process) would make the parity below
+        # compare the one-thread code with itself.  A thread pool stands
+        # in for the process pool (submit/wait/apply-in-order is
+        # executor-agnostic, and a spawn pool may be unavailable where
+        # this runs); the counter proves every batch was submitted
+        # exactly once -- 51 rows at batch_size 10 is 6 submissions --
+        # and >1 distinct pool thread proves jobs>1 banded instead of
+        # falling back.  Mirrors test_cli's parallel-import proof.
+        import threading
+        from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
+
+        submitted_args: list[tuple] = []
+        pool_thread_idents: set[int] = set()
+        submitted_lock = threading.Lock()
+
+        class _CountingExecutor(_ThreadPoolExecutor):
+            # pylint: disable=arguments-differ
+            def submit(self, fn, *args, **kwargs):
+                with submitted_lock:
+                    submitted_args.append(args)
+
+                def _run(*run_args, **run_kwargs):
+                    with submitted_lock:
+                        pool_thread_idents.add(threading.get_ident())
+                    return fn(*run_args, **run_kwargs)
+
+                return super().submit(_run, *args, **kwargs)
+
+            # pylint: enable=arguments-differ
+
+        def _pool_factory(*_args, **kwargs):
+            kwargs.pop("mp_context", None)
+            return _CountingExecutor(**kwargs)
+
+        from unittest.mock import patch
+
+        with patch("concurrent.futures.ProcessPoolExecutor", _pool_factory):
+            parallel = db_reindex(self.session, jobs=2, batch_size=10)
         self.assertEqual(parallel["num_reindexed"], 51)
         self.assertNotIn("error", parallel)
+        self.assertEqual(len(submitted_args), 6, "every batch must run exactly once")
+        self.assertGreater(len(pool_thread_idents), 1, "banded path fell back to one thread")
         par_blobs = blobs()
 
         sequential = db_reindex(self.session, jobs=1, batch_size=10)
