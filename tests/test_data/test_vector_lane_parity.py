@@ -5,8 +5,15 @@ the NumPy-vectorized batch Jaccard (``minhash_jaccard_batch``) and the
 object Jaccard (``MinHash.jaccard``) must agree bit-for-bit with the
 scalar packed path (``minhash_jaccard``), ``MinHash.update_batch``
 must fold lanes identically to repeated scalar ``update``, LSH band
-keys (``band_buckets``) must slice the lanes exactly, and the
-pairwise average-similarity lanes must land on the exact rational
+keys (``band_buckets``) must slice the lanes exactly, the quadrature
+lanes behind the banding search (``optimal_param`` /
+``banding_params``) must pick the same first-minimum ``(b, r)`` as an
+independent scalar ``math.fsum`` reference over the cached nodes --
+including the subnormal-weight scaling and the near-tie flip -- and
+worker-band sizing must cap at the CPUs this process may run on
+(affinity), never the machine-wide count, over the real corpus
+length, and the pairwise average-similarity lanes must land on the
+exact rational
 mean, the ``--no-normalization`` (raw-token) find lanes must land
 on the same bits as scalar ``minhash_jaccard`` over raw-token
 fingerprints, and the pooled ``db_reindex`` bands (``jobs > 1``,
@@ -65,7 +72,7 @@ from resembl.core import (
     snippet_prepare,
 )
 from resembl.lsh import band_buckets, banding_params
-from resembl.minhash import _BATCH_PASS, MinHash
+from resembl.minhash import _BATCH_PASS, MinHash, optimal_param
 from resembl.models import (
     Snippet,
     minhash_jaccard,
@@ -4328,6 +4335,234 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                                         f"scalar score_hybrid (got {got_score!r}, "
                                         f"want {want_value!r}, weight {weight!r})",
                                     )
+
+    def test_optimal_param_lanes_match_scalar_fsum_on_corpus_widths(self):
+        """Quadrature-lane banding winner equals the scalar ``fsum`` winner.
+
+        ``optimal_param`` builds every candidate's FP/FN terms in NumPy
+        lanes (one column per ``(b, r)`` divisor split) and reduces
+        each candidate with ``math.fsum``; ``banding_params`` is its
+        equal-weight (0.5, 0.5) form behind every LSH build.  The
+        reference below recomputes the same terms with a plain-Python
+        scalar loop over the cached Gauss-Legendre nodes/weights and
+        keeps the first minimum in ``(b`` ascending, ``r`` ascending)
+        order, so a lane reassociation (a BLAS matmul reduction), a
+        swapped FP/FN weight, a last-on-tie scan, or a dropped
+        subnormal-weight normalization fails here on the widths the
+        corpus actually ships.  The synthetic self-check pins this
+        equality on generated cases; this file pins it at the corpus
+        widths (128 default, 97 non-dyadic, 100 used by the
+        similarity picks) so a quadrature change that only surfaces
+        at a shipped width fails here.
+
+        Cases include the documented near-tie flip (thresholds
+        0.1406 / 0.1406009 band differently at 128 only a hair apart),
+        the all-zero-weight tie (first candidate wins), and the
+        subnormal-weight extremes (equal subnormals are the
+        equal-weight search; a single-sided subnormal is that side's
+        one-sided search -- an unnormalized ``fsum * 5e-324`` underflows
+        every error to 0.0 and returns ``(1, 1)``).  Non-vacuity: the
+        shipped widths are taken from real corpus fingerprints (the
+        picked blobs are distinct and carry those widths), swapping
+        the asymmetric weights must move the scalar winner, and the
+        near-tie winners must differ from each other.
+        """
+        # Local imports keep the module import-light at collection
+        # time, matching the sibling tests' entry points.
+        from resembl.core import adaptive_worker_count, available_cpu_count
+        from resembl.minhash import _quad_nodes_weights
+
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        picked = files[::61]
+        nodes, weights = _quad_nodes_weights()
+        node_list = nodes.tolist()
+        weight_list = weights.tolist()
+
+        def scalar_best(
+            threshold: float, num_perm: int, w_fp: float, w_fn: float
+        ) -> tuple[int, int]:
+            # Reference normalizes by the larger weight exactly as the
+            # documented scale-invariance contract states (winner
+            # depends only on the ratio); both-zero stays zero.
+            scale = max(w_fp, w_fn)
+            if scale > 0.0:
+                fp_w, fn_w = w_fp / scale, w_fn / scale
+            else:
+                fp_w = fn_w = 0.0
+            s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list]
+            s_neg_list = [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
+            fp_factor = [weight * (threshold / 2.0) for weight in weight_list]
+            fn_factor = [weight * ((1.0 - threshold) / 2.0) for weight in weight_list]
+            inners = {
+                r: (
+                    [1.0 - s_pos**r for s_pos in s_pos_list],
+                    [1.0 - s_neg**r for s_neg in s_neg_list],
+                )
+                for r in range(1, num_perm + 1)
+            }
+            best_pair: tuple[int, int] | None = None
+            best_err: float | None = None
+            for b in range(1, num_perm + 1):
+                for r in range(1, num_perm // b + 1):
+                    fp_inner, fn_inner = inners[r]
+                    fp_terms = [
+                        fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(len(node_list))
+                    ]
+                    fn_terms = [
+                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b))
+                        for i in range(len(node_list))
+                    ]
+                    err = math.fsum(fp_terms) * fp_w + math.fsum(fn_terms) * fn_w
+                    if best_err is None or err < best_err:
+                        best_err = err
+                        best_pair = (b, r)
+            assert best_pair is not None
+            return best_pair
+
+        # Shipped widths, proven against real corpus fingerprints:
+        # each picked blob carries its width in the packed header, so
+        # the widths below grade the shapes this corpus ships, not
+        # numbers typed into the test.
+        for num_perm in (128, 97, 100):
+            blobs = _corpus_blobs(picked, num_perm=num_perm)
+            self.assertEqual(
+                len(set(blobs)),
+                len(blobs),
+                f"picked corpus blobs at {num_perm} are not distinct; "
+                "width guard would be vacuous",
+            )
+            self.assertEqual(
+                {minhash_num_perm(blob) for blob in blobs},
+                {num_perm},
+                f"corpus blobs do not carry the shipped width {num_perm}",
+            )
+
+        cases = (
+            (0.5, 128, 0.5, 0.5),
+            (0.1406, 128, 0.5, 0.5),
+            (0.1406009, 128, 0.5, 0.5),
+            (0.05, 97, 0.2, 0.8),
+            (0.37, 100, 0.9, 0.1),
+            (0.8, 97, 1.0, 0.0),
+            (0.5, 128, 0.0, 0.0),
+        )
+        for threshold, num_perm, w_fp, w_fn in cases:
+            with self.subTest(threshold=threshold, num_perm=num_perm, weights=(w_fp, w_fn)):
+                want = scalar_best(threshold, num_perm, w_fp, w_fn)
+                got = optimal_param(threshold, num_perm, w_fp, w_fn)
+                self.assertEqual(
+                    got,
+                    want,
+                    f"threshold={threshold} num_perm={num_perm} weights=({w_fp}, {w_fn}): "
+                    f"quadrature lanes picked {got}, scalar fsum reference picked {want}",
+                )
+                # The equal-weight cases also pin the shipped
+                # ``banding_params`` entry point the LSH build uses.
+                if w_fp == 0.5 and w_fn == 0.5:
+                    self.assertEqual(
+                        banding_params(threshold, num_perm),
+                        want,
+                        "banding_params diverged from the scalar winner",
+                    )
+        # Documented near-tie flip and tie/scale corners, exact.
+        self.assertEqual(optimal_param(0.1406, 128, 0.5, 0.5), (59, 2))
+        self.assertEqual(optimal_param(0.1406009, 128, 0.5, 0.5), (58, 2))
+        self.assertEqual(optimal_param(0.5, 128, 0.0, 0.0), (1, 1))
+        self.assertEqual(optimal_param(0.5, 128, 5e-324, 5e-324), optimal_param(0.5, 128, 0.5, 0.5))
+        self.assertEqual(optimal_param(0.5, 128, 0.0, 5e-324), optimal_param(0.5, 128, 0.0, 1.0))
+        self.assertEqual(optimal_param(0.5, 128, 5e-324, 0.0), optimal_param(0.5, 128, 1.0, 0.0))
+        # Non-vacuity: swapping FP/FN weights moves this winner, so a
+        # weight swap in the lane form cannot hide behind the fixture.
+        self.assertNotEqual(
+            scalar_best(0.37, 100, 0.9, 0.1),
+            scalar_best(0.37, 100, 0.1, 0.9),
+            "swapped weights keep the winner; FP/FN pairing check would be vacuous",
+        )
+
+        # Worker-band sizing over the real corpus length: every pooled
+        # form (import, db_reindex, auto-reindex in find/serve) sizes
+        # its pool through ``available_cpu_count`` +
+        # ``adaptive_worker_count``.  A machine-wide ``cpu_count``
+        # sizing still passes the banded-byte pins (they inject their
+        # own job counts) while a pinned process (``taskset``) spawns
+        # more bands than cores.  Pin the affinity fallback chain and
+        # the ~100-items-per-worker cap at the corpus length itself:
+        # 689 files earn ``689 // 100 + 1 == 7`` uncapped bands, so a
+        # cap of 3 (affinity) must return 3 and a cap of 64 must
+        # return 7 -- the corpus crossing distinguishes the two.
+        corpus_len = len(files)
+        self.assertEqual(
+            adaptive_worker_count(corpus_len, 3),
+            3,
+            "band count over the corpus not capped by affinity CPUs",
+        )
+        self.assertEqual(
+            adaptive_worker_count(corpus_len, 64),
+            corpus_len // 100 + 1,
+            "band count over the corpus diverged from the ~100-items rule",
+        )
+        self.assertGreater(
+            corpus_len // 100 + 1,
+            3,
+            "corpus too small to distinguish the affinity cap from the item rule",
+        )
+        with patch("resembl.core.os.process_cpu_count", return_value=0, create=True):
+            self.assertEqual(available_cpu_count(), 1, "zero affinity count must floor at 1 band")
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value={0, 1, 2}, create=True),
+            patch("resembl.core.os.cpu_count", return_value=64),
+        ):
+            self.assertEqual(
+                available_cpu_count(),
+                3,
+                "affinity mask must cap bands below the machine-wide count",
+            )
+            self.assertEqual(
+                adaptive_worker_count(corpus_len, available_cpu_count()),
+                3,
+                "pooled sizing over the corpus must cap at the affinity count",
+            )
+        with (
+            patch("resembl.core.os.process_cpu_count", return_value=None, create=True),
+            patch(
+                "resembl.core.os.sched_getaffinity",
+                return_value={0, 1, 2, 3},
+                create=True,
+            ),
+            patch("resembl.core.os.cpu_count", return_value=64),
+        ):
+            self.assertEqual(
+                available_cpu_count(),
+                4,
+                "indeterminable preferred count must fall through to the mask",
+            )
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch(
+                "resembl.core.os.sched_getaffinity",
+                side_effect=OSError("no affinity"),
+                create=True,
+            ),
+            patch("resembl.core.os.cpu_count", return_value=9),
+        ):
+            self.assertEqual(
+                available_cpu_count(),
+                9,
+                "failed affinity mask must fall through to cpu_count",
+            )
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value=set(), create=True),
+            patch("resembl.core.os.cpu_count", return_value=0),
+        ):
+            self.assertEqual(
+                available_cpu_count(),
+                1,
+                "empty mask and zero cpu_count must floor at 1",
+            )
 
 
 if __name__ == "__main__":
