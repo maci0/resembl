@@ -632,11 +632,15 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// Append copies the values, so out.Cookies never aliases
 		// w.header's slices, which a caller mutating a returned cookie
 		// slice would otherwise corrupt for a concurrent reader of the
-		// same response.
-		if isHead && (key == "Content-Length" || strings.EqualFold(key, "Content-Length")) {
+		// same response. First byte first: only 'C' keys can be
+		// Content-Length and only 'S' keys Set-Cookie, so most
+		// headers skip both EqualFold scans. Verdict identical:
+		// the byte is a necessary condition of each compare, and
+		// an exact match short-circuits before any fold.
+		if isHead && (key == "Content-Length" || hasC(key) && strings.EqualFold(key, "Content-Length")) {
 			hasContentLength = true
 		}
-		if key == "Set-Cookie" || strings.EqualFold(key, "Set-Cookie") {
+		if key == "Set-Cookie" || hasS(key) && strings.EqualFold(key, "Set-Cookie") {
 			// append copies the values into out.Cookies' own backing;
 			// the throwaway clone it used to append from copied every
 			// value a second time for nothing.
@@ -656,6 +660,14 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	}
 	return out, nil
 }
+
+// hasC/hasS: first-byte guards for the response header loop above.
+// Only a c/C key can fold to Content-Length and only an s/S key to
+// Set-Cookie, so other keys skip the fold scan; exact matches
+// short-circuit on == before these run.
+func hasC(key string) bool { return len(key) != 0 && (key[0] == 'C' || key[0] == 'c') }
+func hasS(key string) bool { return len(key) != 0 && (key[0] == 'S' || key[0] == 's') }
+
 func validHeader(name, value string) bool {
 	if name == "" {
 		return false

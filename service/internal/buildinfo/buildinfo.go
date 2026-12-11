@@ -292,6 +292,20 @@ func buildStringWith(info *debug.BuildInfo, ok bool, shipped bool, reason string
 func optimizationDisabled(gcflags string) bool {
 	fields := strings.Fields(gcflags)
 	for i, field := range fields {
+		// Hoisted verbatim per iteration: flagName(field) is judged
+		// up to three times below (-d, -wb, gcflagClean's name via
+		// its own Cut) and whether the field carries "=" is tested
+		// for the -d/-wb separate-word lanes. Both are pure facts
+		// of this field, fixed for the iteration, so computing them
+		// once removes repeat scans of the same string with no
+		// verdict change (pinned by the buildinfo_mode cases for
+		// -c/-d/-wb valued, bare and separate-word spellings).
+		name := flagName(field)
+		// "=" of the stripped flag, not the raw field: after the
+		// pattern cut below, a valued flag's own "=" survives, so
+		// "all=-d=astdump" reads hasEq=true exactly as the old
+		// in-loop Contains(stripped field) did.
+		hasEqField := strings.Contains(field, "=")
 		// A field that does not lead with "-" carries a package
 		// pattern ("all=-l=1", "example.com/pkg=-N"): drop up to its
 		// first "=" only, so a valued flag's own "=" survives. A
@@ -302,8 +316,14 @@ func optimizationDisabled(gcflags string) bool {
 		if !strings.HasPrefix(field, "-") {
 			if _, flag, ok := strings.Cut(field, "="); ok {
 				field = flag
-			} else if (i > 0 && (flagName(fields[i-1]) == "-c" || flagName(fields[i-1]) == "-d")) ||
-				(i > 0 && !strings.Contains(fields[i-1], "=") && flagName(fields[i-1]) == "-wb") {
+				name = field
+				if beforeEq, _, hasEq := strings.Cut(field, "="); hasEq {
+					name = beforeEq
+					hasEqField = true
+				} else {
+					hasEqField = false
+				}
+			} else if i > 0 && isSeparateWordValue(fields[i-1]) {
 				// Separate-word values ("4" after "-c", "false"
 				// after bare "-wb") are judged with their flag
 				// on that flag's own iteration, never alone.
@@ -319,7 +339,7 @@ func optimizationDisabled(gcflags string) bool {
 		// codegen subflag cannot pass as no flag at all. The value
 		// field is skipped on the next iteration by the branch
 		// above, extended to -d for exactly this shape.
-		if flagName(field) == "-d" && !strings.Contains(field, "=") &&
+		if name == "-d" && !hasEqField &&
 			i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "-") {
 			if !gcflagClean(field + "=" + fields[i+1]) {
 				return true
@@ -337,7 +357,7 @@ func optimizationDisabled(gcflags string) bool {
 		// above -- the same spelling through the glued lane was
 		// already named. A trailing "-wb" with no value field
 		// stays clean (the shipped barrier stays on).
-		if flagName(field) == "-wb" && !strings.Contains(field, "=") &&
+		if name == "-wb" && !hasEqField &&
 			i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "-") {
 			return true
 		}
@@ -359,9 +379,26 @@ func optimizationDisabled(gcflags string) bool {
 	return false
 }
 
+// isSeparateWordValue reports whether prev is a separate-word
+// flag whose following bare field is its value ("-c"/"-d" always,
+// bare "-wb" only when it carries no "="), exactly the branch
+// optimizationDisabled inlined per bare field. Hoisted so the
+// previous field's flagName and "=" test run once per bare field
+// instead of up to three times; verdict identical, pinned by the
+// -c/-d/-wb separate-word cases in buildinfo_mode_test.go.
+func isSeparateWordValue(prev string) bool {
+	prevName := flagName(prev)
+	if prevName == "-c" || prevName == "-d" {
+		return true
+	}
+	return prevName == "-wb" && !strings.Contains(prev, "=")
+}
+
 // flagName returns field with any package pattern stripped (the
 // text after its first "=" when it does not lead with "-"), as
-// optimizationDisabled strips it inline.
+// optimizationDisabled strips it inline. The separate-word
+// helper below shares this one strip so its per-field verdict
+// cannot drift from the loop's.
 func flagName(field string) string {
 	if !strings.HasPrefix(field, "-") {
 		if _, flag, ok := strings.Cut(field, "="); ok {
@@ -568,10 +605,16 @@ func externalLink(ldflags string) bool {
 		if !hasEq {
 			name = field
 		}
+		// Judge the dash-stripped name without rebuilding it as
+		// "-" + name per field: TrimLeft yields a subslice of the
+		// field, and the switch cases are bare names. The extra
+		// dash in the old form allocated a fresh string per field
+		// and every case compared against it; verdict identical
+		// (pinned by the -ldflags cases in buildinfo_mode_test.go,
+		// double-dash spellings included).
 		name = strings.TrimLeft(name, "-")
-		name = "-" + name
 		switch name {
-		case "-linkmode":
+		case "linkmode":
 			if hasEq {
 				// An empty recorded value ("-linkmode=") names
 				// no linkmode at all: fail closed and name it
@@ -589,11 +632,11 @@ func externalLink(ldflags string) bool {
 				continue
 			}
 			return true
-		case "-s", "-w":
+		case "s", "w":
 			// Stripping on, or its "=false" off-spelling restoring
 			// symbols/DWARF: neither changes emitted code.
 			continue
-		case "-X":
+		case "X":
 			if hasEq {
 				continue
 			}

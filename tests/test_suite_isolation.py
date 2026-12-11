@@ -148,6 +148,13 @@ def _unquote(value: str) -> str:
     return value
 
 
+#: Quoted pieces of one inline shell token, compiled once: a raw
+#: ``re.sub`` pattern re-walked the re cache (and recompiled cold) on
+#: every assignment of every workflow the pin test scans, for a
+#: pattern that never changes. Semantics unchanged.
+_QUOTED_PIECE_RE = re.compile(r'"[^"]*"|\'[^\']*\'')
+
+
 def _inline_isa_value(_var: str, raw: str) -> str:
     """Normalize one inline ``VAR=value`` token as the shell composes it.
 
@@ -165,7 +172,7 @@ def _inline_isa_value(_var: str, raw: str) -> str:
     """
     if "$" in raw or "`" in raw:
         return "<indirect>"
-    joined = re.sub(r'"[^"]*"|\'[^\']*\'', lambda match: match.group(0)[1:-1], raw)
+    joined = _QUOTED_PIECE_RE.sub(lambda match: match.group(0)[1:-1], raw)
     return _unquote(joined)
 
 
