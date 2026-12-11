@@ -111,6 +111,17 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		"2024-06-01T12:00:00-00:00:00.5junk",
 		"2024-06-01T12:00:00-000000.5junk",
 		"2024-06-01T12:00:00+00.5junk",
+		// Truncation at the FIRST dot swallows everything after it,
+		// so a second dot (or an empty fraction followed by one) in
+		// the fractional offset second is accepted too: a tightening
+		// that only required digits after the dot would still pass
+		// ".5.5" and "..5", leaving these divergent.
+		"2024-06-01T12:00:00+00:00:00.5.5",
+		"2024-06-01T12:00:00+000000.5.5",
+		"2024-06-01T12:00:00+00:00:00..5",
+		"2024-06-01T12:00:00+000000..5",
+		"2024-06-01T12:00:00-00:00:00.5.5",
+		"2024-06-01T12:00:00-000000.5.5",
 	} {
 		t.Setenv("RESEMBL_NOW", v)
 		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err != nil {
