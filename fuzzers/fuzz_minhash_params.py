@@ -246,7 +246,15 @@ def _check_optimal_param_lanes(
     # crossing); a reassociated reduction that flips a winner by more
     # than noise still fails.  Exact equality is required whenever
     # the gap exceeds the noise.
-    noise = 16.0 * math.ulp(1.0)
+    # The tolerance must scale with the errors it guards: the errors are
+    # ``fp_weight``/``fn_weight`` times unit integrals, so a fixed
+    # ``16 * ulp(1.0)`` is 16 ulp of the *weights*, not of the error --
+    # at weights 1e12 a 1-ulp pow divergence moves the error by ~1e-4
+    # and a legitimate crossing pick fails, while weights near 1e-12
+    # make the allowance wider than the whole error range and any pick
+    # passes.  Scale by the error magnitude (with the ``1.0`` floor for
+    # the zero-weight corner, where every error is exactly 0.0).
+    noise = 16.0 * math.ulp(max(1.0, abs(best_error)))
     assert result_error is not None, "production pick is not a divisor split"
     assert result == best or result_error - best_error <= noise, (
         f"optimal_param({threshold!r}, {num_perm}, {fp_weight!r}, {fn_weight!r}) "

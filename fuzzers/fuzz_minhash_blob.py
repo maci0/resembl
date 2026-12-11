@@ -494,8 +494,11 @@ def _check_tied_lanes(query_lanes: tuple[int, ...], candidates: list[tuple[int, 
         for candidate in candidates
     ]
     for count, value in zip(counts, expected, strict=True):
-        assert (
-            value == count / width
+        # ``count / width`` here is the exact rational rounded once to
+        # float64; comparing bits (not ``==``) also pins -0.0 vs 0.0,
+        # which ``==`` conflates while their serializations differ.
+        assert struct.pack(">d", value) == struct.pack(
+            ">d", count / width
         ), f"lane {value!r}: scalar reference is not the exact rational count/perm"
     float32_lanes = [float(np.float32(count) / np.float32(width)) for count in counts]
     assert [

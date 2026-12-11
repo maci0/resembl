@@ -161,6 +161,15 @@ def test_one_input(data):
     # exists for, so asserting equality with the raw sum reports the
     # documented clamp as a mis-wired weight.
     expected = min(100.0, max(0.0, (jaccard * 100 * weight) + (levenshtein * (1 - weight))))
+    # ``score_hybrid`` also snaps the exact endpoints: a perfect match
+    # (both inputs at their maxima) is exactly 100.0 and a zero match
+    # exactly 0.0, where the raw clamped sum can land one ulp short
+    # (weight 0.00011: 99.99999999999999).  Mirror that snap here, or
+    # the documented endpoint reads as a mis-wired weight.
+    if jaccard == 1 and levenshtein == 100:
+        expected = 100.0
+    elif jaccard == 0 and levenshtein == 0:
+        expected = 0.0
     assert score == expected, f"score {score!r} is not the documented weighted sum"
 
     # The documented endpoints: weight 0.0 is pure Levenshtein, 1.0 pure Jaccard.
