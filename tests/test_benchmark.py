@@ -408,6 +408,31 @@ class TestBenchmarkScaleScript(unittest.TestCase):
         self.assertNotIn("Thin-client warm find via serve", result.stdout)
         self.assertNotIn("Reindex took", result.stdout)
 
+    def test_missing_advertisement_sidecar_is_not_held_on_fcntl(self):
+        """A missing ``<port>.lock`` sidecar proves no publisher on fcntl.
+
+        ``serve`` creates the sidecar with ``O_CREAT`` before flocking
+        and publishing, so its absence means nobody holds it. The probe
+        used to fall back to ``True`` (held/health decides) for every
+        unopenable path, letting a foreign survivor's health answer
+        pass as this child's before its own serve created the sidecar.
+        On a platform without ``fcntl`` there is no such proof, so the
+        probe keeps the health-decides fallback there.
+        """
+        import benchmarks.benchmark_scale as scale_mod
+
+        with tempfile.TemporaryDirectory() as work:
+            missing = os.path.join(work, "absent.lock")
+            try:
+                import fcntl  # noqa: F401  # pylint: disable=unused-import
+            except ImportError:
+                self.assertTrue(scale_mod._advertisement_held(missing))
+            else:
+                self.assertFalse(
+                    scale_mod._advertisement_held(missing),
+                    "missing sidecar must read as not held where fcntl proves it",
+                )
+
     def test_a_foreign_healthy_serve_is_not_timed_as_ours(self):
         """Planted fault: a survivor ``serve`` for this database answers
         ``status: ok`` on the recycled port in a stale port file while

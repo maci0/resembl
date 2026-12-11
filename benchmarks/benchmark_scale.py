@@ -286,17 +286,34 @@ def _advertisement_held(lock_path: str) -> bool:
     refused (``EWOULDBLOCK``) exactly when another process holds it,
     and acquired when nobody does. The probe descriptor is closed
     immediately, releasing a lock it managed to take, so it never
-    blocks or refuses a later ``serve``. A missing/unopenable sidecar
-    or a ``msvcrt`` refusal spelling (``PermissionError``) cannot be
-    distinguished from "nobody holds it" by the probe alone, so those
-    fall back to ``True`` (health decides, as before this proof): a
-    platform with neither locking API runs ``serve`` unlocked by
-    design, and refusing every accept there would fail every
-    benchmark run on it. On POSIX/fcntl platforms the probe always
-    answers, so the fallback never fires where a proof exists.
+    blocks or refuses a later ``serve``. A missing sidecar on an
+    fcntl platform proves nobody holds it -- ``serve`` creates the
+    sidecar (``O_CREAT``) before flocking and publishing, so no file
+    means no publisher has reached the lock -- and reads ``False``
+    there, never the health-decides fallback: returning ``True``
+    let a foreign survivor's health answer pass as this child's
+    before its own serve created the sidecar. Other unopenable
+    sidecars and ``msvcrt`` refusal spellings (``PermissionError``)
+    cannot be distinguished from "nobody holds it" by the probe
+    alone, so those fall back to ``True`` (health decides, as
+    before this proof): a platform with neither locking API runs
+    ``serve`` unlocked by design, and refusing every accept there
+    would fail every benchmark run on it. On POSIX/fcntl platforms
+    the probe otherwise always answers, so that fallback never
+    fires where a proof exists.
     """
     try:
         fd = os.open(lock_path, os.O_RDWR)
+    except FileNotFoundError:
+        # Missing sidecar: no publisher yet creates it, so nobody
+        # holds it where fcntl can prove that (serve opens it with
+        # ``O_CREAT`` before flocking). Without fcntl there is no
+        # such proof on this platform, so health decides as before.
+        try:
+            import fcntl  # pylint: disable=unused-import,import-outside-toplevel
+        except ImportError:
+            return True
+        return False
     except OSError:
         return True
     try:
