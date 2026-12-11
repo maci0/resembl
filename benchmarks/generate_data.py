@@ -442,7 +442,17 @@ def _generate_files_body(
     # A generation that wrote fewer files than named (a worker died while
     # its siblings succeeded) would time the import of a smaller corpus
     # under this one's name; refuse it here, before any timing starts.
-    written = len(os.listdir(data_dir))
+    # Count only the workload's own ``generated_func_*.asm`` files: a
+    # ``listdir`` total also counts a leftover ``.{name}-*.tmp`` from an
+    # interrupted earlier generation in this directory, which can mask a
+    # short write (``written == num_files`` over fewer real files) or
+    # saddle a complete generation with a spurious refusal -- either way
+    # the count names a corpus other than the one timed.
+    written = sum(
+        1
+        for filename in os.listdir(data_dir)
+        if filename.startswith("generated_func_") and filename.endswith(".asm")
+    )
     if written != num_files:
         raise RuntimeError(
             f"generation wrote {written} files into {data_dir}, expected {num_files}"

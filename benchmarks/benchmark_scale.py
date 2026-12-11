@@ -80,6 +80,33 @@ def run_command(command: list[str], extra_env: dict | None = None) -> float:
     return elapsed
 
 
+def _serve_health_ok(port: int) -> bool:
+    """Return whether *port* answers as a resembl ``serve`` health endpoint.
+
+    A bare TCP connect proves only that *something* listens -- a recycled
+    port left by a dead serve, or a foreign service -- so the scale
+    benchmark's startup probe asks ``GET /health``, the unauthenticated
+    readiness endpoint our serve answers with ``{"status": "ok", ...}``,
+    and only that answer counts as ours. Any failure (refused, timed out,
+    non-JSON, non-ok) is ``False``: the caller keeps waiting. Loopback
+    must not go through a proxy, as in ``resembl.find_client``.
+    """
+    import json as _json
+    import urllib.request as _urllib_request
+
+    try:
+        health = _urllib_request.Request(
+            f"http://127.0.0.1:{port}/health",
+            headers={"Host": f"127.0.0.1:{port}"},
+        )
+        opener = _urllib_request.build_opener(_urllib_request.ProxyHandler({}))
+        with opener.open(health, timeout=1) as response:
+            payload = _json.loads(response.read(4096).decode("utf-8"))
+    except Exception:  # any probe failure means not ours (yet)
+        return False
+    return isinstance(payload, dict) and payload.get("status") == "ok"
+
+
 def db_size_mib(db_path: str) -> float:
     """Return the database file size in MiB (1024 * 1024 bytes, not MB)."""
     return os.path.getsize(db_path) / (1024 * 1024) if os.path.exists(db_path) else 0.0
@@ -270,16 +297,18 @@ def main() -> None:
             try:
                 with open(port_file, encoding="utf-8") as f:
                     advertised = int(f.read().strip())
-                if server_port_allowed(advertised):
-                    # Accept only once something answers on the advertised
-                    # port: a previous run's serve may have died leaving
-                    # its (allowed) port behind, and this child has not
-                    # written yet -- breaking here would dial a dead or,
-                    # worse, recycled port and time that refusal as a warm
-                    # find. The probe mirrors serve's own double-serve
-                    # check; a refused probe means keep waiting, a
-                    # timeout/other error is also not proof of ours, so
-                    # either way only a live answer breaks the loop.
+                if server_port_allowed(advertised) and _serve_health_ok(advertised):
+                    # Accept only once our own serve answers on the
+                    # advertised port (see _serve_health_ok): a previous
+                    # run's serve may have died leaving its (allowed)
+                    # port behind, and this child has not written yet --
+                    # breaking here would dial a dead or, worse,
+                    # recycled port and time that refusal as a warm
+                    # find. The TCP probe mirrors serve's own
+                    # double-serve check and stays as the last word: a
+                    # refused probe means keep waiting, a timeout/other
+                    # error is also not proof of ours, so either way
+                    # only a live answer breaks the loop.
                     try:
                         with socket.create_connection(("127.0.0.1", advertised), timeout=1):
                             break
