@@ -53,22 +53,37 @@ _NFD_CODE = unicodedata.normalize("NFD", _NFC_CODE)
 
 
 def _cli_run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    """Run ``python -m resembl.cli <args>`` in a child process, as a user would."""
-    return subprocess.run(
-        [sys.executable, "-m", "resembl.cli", *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-        env={
-            **os.environ,
-            "PYTHONPATH": os.path.join(os.getcwd(), "."),
-            "RESEMBL_CONFIG_DIR": os.path.join(tempfile.gettempdir(), "resembl-no-config"),
-            "RESEMBL_CACHE_DIR": os.path.join(tempfile.gettempdir(), "resembl-no-cache"),
-            **(env or {}),
-        },
-        timeout=60,
-    )
+    """Run ``python -m resembl.cli <args>`` in a child process, as a user would.
+
+    Each child gets its own config/cache scratch (``mkdtemp``, removed on
+    exit): a fixed shared ``/tmp/resembl-no-*`` path races when children run
+    concurrently (``import`` + ``find`` pairs, or xdist workers) -- both
+    ``makedirs`` the directory and write/remove config and cache files in it,
+    so one child's cleanup or write can tear another's. A per-call directory
+    keeps the "no real config/cache" isolation without the shared mutable
+    state; ``env`` may still override either variable explicitly.
+    """
+    scratch = tempfile.mkdtemp(prefix="resembl-cli-")
+    try:
+        return subprocess.run(
+            [sys.executable, "-m", "resembl.cli", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            env={
+                **os.environ,
+                "PYTHONPATH": os.path.join(os.getcwd(), "."),
+                "RESEMBL_CONFIG_DIR": os.path.join(scratch, "config"),
+                "RESEMBL_CACHE_DIR": os.path.join(scratch, "cache"),
+                **(env or {}),
+            },
+            timeout=60,
+        )
+    finally:
+        import shutil
+
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 class TestNormalizeUnicode(unittest.TestCase):

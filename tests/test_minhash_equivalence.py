@@ -130,20 +130,43 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
         for _trial in range(8):
             shared = MinHash(num_perm=128)
             barrier = threading.Barrier(4)
+            failures: list[BaseException] = []
+            failures_lock = threading.Lock()
 
             def fold(
                 items: list[bytes],
-                target: MinHash = shared,
-                gate: threading.Barrier = barrier,
+                target: MinHash,
+                gate: threading.Barrier,
+                errors: list[BaseException],
+                errors_lock: threading.Lock,
             ) -> None:
-                gate.wait()
-                target.update_batch(items)
+                try:
+                    # Bounded wait: a worker that dies before the barrier
+                    # must fail the trial, not hang the survivors (and the
+                    # suite) at an unbounded wait.
+                    gate.wait(timeout=30)
+                    target.update_batch(items)
+                except BaseException as exc:
+                    with errors_lock:
+                        errors.append(exc)
 
-            threads = [threading.Thread(target=fold, args=(batch,)) for batch in batches]
+            threads = [
+                threading.Thread(
+                    target=fold, args=(batch, shared, barrier, failures, failures_lock)
+                )
+                for batch in batches
+            ]
             for thread in threads:
                 thread.start()
             for thread in threads:
-                thread.join()
+                thread.join(timeout=60)
+                self.assertFalse(thread.is_alive(), "concurrent fold worker did not finish")
+            # ``join`` does not propagate a worker exception (it only prints
+            # it), so a lost-update verdict over a worker that raised --
+            # e.g. a future synchronized fold refusing concurrent use --
+            # would assert about a digest the raising thread never folded.
+            if failures:
+                raise failures[0]
             sequential = MinHash(num_perm=128)
             for batch in batches:
                 sequential.update_batch(batch)
