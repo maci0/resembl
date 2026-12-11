@@ -67,6 +67,30 @@ class TestHttpApiDoc(unittest.TestCase):
             and isinstance(node.args[0].value, int)
             and node.args[0].value >= 400
         }
+        # ``send_error`` is the stdlib hook for a malformed request line
+        # (no handler runs); it forwards its code to ``_respond`` as a
+        # variable, so the constant scan above cannot see it.  A status
+        # only that path answers would be missing from ``answered`` and
+        # the equality below would pass while the table omitted it.
+        # Name the forwarder explicitly and require its body to pass
+        # ``code`` through, so renaming or hard-coding it fails here
+        # instead of silently uncoupling.
+        send_error_bodies = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "send_error"
+        ]
+        self.assertEqual(len(send_error_bodies), 1, "send_error override missing or duplicated")
+        forwards_code = any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "_respond"
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "code"
+            for node in ast.walk(send_error_bodies[0])
+        )
+        self.assertTrue(forwards_code, "send_error must forward its code argument to _respond")
         # Both directions: an answered-but-undocumented status hides a
         # verdict from readers, and a documented-but-never-answered one
         # promises an error the server cannot produce.

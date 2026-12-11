@@ -1242,10 +1242,6 @@ class TestRawFindCandidateJaccardsChunkAlignment(unittest.TestCase):
             engine.dispose()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestNormalizeWhitespaceCollapse(unittest.TestCase):
     """Regression: string_normalize collapses whitespace (docs/api_reference.md)."""
 
@@ -1312,3 +1308,7 @@ class TestCfgDuplicateEdge(unittest.TestCase):
         cfg = cfg_extract("JZ foo\nfoo:\nMOV EBX, 2")
         self.assertEqual(cfg["adj"], {0: [1], 1: []})
         self.assertEqual(cfg["num_edges"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -176,6 +176,7 @@ func TestNewServerRequiresTokenForNonLoopback(t *testing.T) {
 }
 
 func TestNewServerRejectsBadConfiguration(t *testing.T) {
+	judged := 0
 	for name, overrides := range map[string]map[string]string{
 		"no resource":          {"resource": ""},
 		"bad index":            {"index-sha256": "xyz"},
@@ -187,6 +188,7 @@ func TestNewServerRejectsBadConfiguration(t *testing.T) {
 		"missing custody":      {"custody": "/nonexistent-custody"},
 		"unknown flag":         {"nope": "1"},
 	} {
+		judged++
 		_, engine, err := newServer(args(t, overrides))
 		if engine != nil {
 			engine.CloseIdleConnections()
@@ -194,6 +196,12 @@ func TestNewServerRejectsBadConfiguration(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
+	}
+	// Vacuity guard: an emptied or truncated table would iterate zero
+	// times and pass having judged no configuration.  Pin the count
+	// actually judged against the cases this test names.
+	if judged != 9 {
+		t.Fatalf("judged %d bad-configuration cases, want 9 (table truncated?)", judged)
 	}
 }
 

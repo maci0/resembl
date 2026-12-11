@@ -195,12 +195,23 @@ class TestNameNormalization(BaseDBTest):
     def test_search_normalizes_the_query_once(self):
         """ASCII hits are checked against one composed pattern.
 
-        The LIKE probe can return every alias that contains the pattern.
-        Composing those ASCII aliases again would repeat NFC on text that
-        is already NFC.
+        The full scan verifies every alias.  Composing those ASCII
+        aliases again would repeat NFC on text that is already NFC, so
+        this verdict needs decoy rows verification must reject: without
+        one, ``calls == ["mov"]`` passes even on code that normalizes
+        every candidate, because matching ASCII rows never reach the
+        compose (``stored.isascii()`` short-circuits it).
         """
         for i in range(12):
             snippet_add(self.session, f"mov_{i}", f"MOV EAX, {i}\nRET")
+        # Rejected decoys: ``mo"v`` does not contain ``mov``, so the scan
+        # exercises its reject path on ASCII aliases.  A decoy that
+        # matched would be returned and the sorted-assert below fail.
+        for i in range(3):
+            decoy = snippet_add(self.session, f"decoy_{i}", f"NOP\n; decoy {i}\nRET")
+            assert decoy is not None
+            decoy.names = json.dumps(['mo"v'])
+            self.session.add(decoy)
         self.session.commit()
 
         calls: list[str] = []
