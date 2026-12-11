@@ -254,6 +254,13 @@ def main() -> None:
         stderr=serve_err,
     )
     try:
+        # Imported once, before the poll loop: ``socket`` was imported
+        # inside the loop's probe, so every poll that reached an allowed
+        # port re-ran the import statement (a ``sys.modules`` lookup)
+        # to reach the same module object.  ``create_connection`` is
+        # used unchanged below.
+        import socket
+
         from resembl.paths import cache_dir_get, server_port_allowed, server_port_path
 
         port_file = server_port_path(db_url, cache_dir_get())
@@ -273,10 +280,8 @@ def main() -> None:
                     # check; a refused probe means keep waiting, a
                     # timeout/other error is also not proof of ours, so
                     # either way only a live answer breaks the loop.
-                    import socket as _socket
-
                     try:
-                        with _socket.create_connection(("127.0.0.1", advertised), timeout=1):
+                        with socket.create_connection(("127.0.0.1", advertised), timeout=1):
                             break
                     except OSError:
                         pass

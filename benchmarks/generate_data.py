@@ -100,7 +100,17 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
     for _ in range(num_instructions):
         op = choice(BITWISE_OPS)
         reg = operand()
-        amount = choice([str(randint(1, 7)), "cl"])
+        # Draw the number unconditionally (as the ``choice([...])`` form
+        # did: the list was built, so its element was drawn, on every
+        # instruction), then let a coin pick it or ``"cl"``.  The forms
+        # consume the same RNG stream -- ``choice`` on a two-element
+        # sequence draws the same ``_randbelow(2)`` -- and yield the
+        # same amount, so seeded output is byte-identical, without
+        # allocating a two-element list (and its ``str``) per
+        # instruction.  ``randint`` precedes the coin, as it preceded
+        # the ``choice`` in the list literal.
+        shift = str(randint(1, 7))
+        amount = shift if choice((0, 1)) == 0 else "cl"
         append(f"    {op} {reg}, {amount}")
     return lines
 

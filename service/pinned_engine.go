@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -22,6 +21,17 @@ type PinnedSQLiteEngine struct {
 	// from them marshals byte-identically to a fresh json.Marshal.
 	indexJSON, artifactJSON, generationJSON json.RawMessage
 }
+
+// The JSON encodings of FindBatch's three per-query rejection reasons,
+// marshalled once at init. Each is a quoted JSON string -- exactly what
+// json.Marshal(reason) produced per rejected query in the old
+// TrimPrefix/switch/marshal form -- so an error entry built from one
+// marshals byte-identically (map keys are sorted by encoding/json).
+var (
+	batchQueryStringErrorJSON = json.RawMessage(`"query must be a string"`)
+	batchQueryEmptyErrorJSON  = json.RawMessage(`"query must not be empty"`)
+	batchQueryUTF8ErrorJSON   = json.RawMessage(`"query input is not valid UTF-8"`)
+)
 
 func NewPinnedSQLiteEngine(endpoint, index, artifact, generation string) (*PinnedSQLiteEngine, error) {
 	return NewPinnedSQLiteEngineWithTimeout(endpoint, index, artifact, generation, 30*time.Second)
@@ -174,11 +184,24 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 			if !errors.As(err, &rejection) || rejection.Status != http.StatusBadRequest {
 				return nil, err
 			}
-			reason := strings.TrimPrefix(rejection.Message, "bad request: ")
-			switch reason {
-			case "query must be a string", "query must not be empty", "query input is not valid UTF-8":
-				entry = map[string]json.RawMessage{}
-				entry["error"], _ = json.Marshal(reason)
+			// The three per-query rejections the Python engine raises
+			// (see FindBatch's history: only these were downgraded to
+			// per-entry errors; every other 400 still fails the batch).
+			// Their messages arrive prefixed ("bad request: ...", as
+			// service.go writes them), so match the full message and
+			// carry each reason's JSON encoding pre-marshalled --
+			// the old code TrimPrefix-ed the message, switched on the
+			// trimmed string, then json.Marshal-ed that same constant
+			// string back to bytes on every rejected query.
+			// encoding/json marshals string keys in sorted order, so
+			// {"error": ..., "query": ...} is byte-identical either way.
+			switch rejection.Message {
+			case "bad request: query must be a string":
+				entry = map[string]json.RawMessage{"error": batchQueryStringErrorJSON}
+			case "bad request: query must not be empty":
+				entry = map[string]json.RawMessage{"error": batchQueryEmptyErrorJSON}
+			case "bad request: query input is not valid UTF-8":
+				entry = map[string]json.RawMessage{"error": batchQueryUTF8ErrorJSON}
 			default:
 				return nil, err
 			}
