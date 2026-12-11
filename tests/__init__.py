@@ -273,9 +273,44 @@ def _statement_is_select(statement: str) -> bool:
     end = len(upper)
     while idx < end:
         ch = upper[idx]
+        # Parens inside quoted literals/identifiers or comments are
+        # not grouping: ``SELECT ')'`` drove depth negative and the
+        # trailing SELECT never returned to depth zero, counting a
+        # read as zero (vacuous bounded-SELECT gate); ``SELECT '('``
+        # hid the main verb at depth 1. Skip those spans wholesale.
+        # Quoted spans double their quote to escape it (``'it''s'``);
+        # ``--`` runs to end of line, ``/* */`` to its close.
+        if ch in ("'", '"', "`"):
+            idx += 1
+            while idx < end:
+                if upper[idx] == ch:
+                    if idx + 1 < end and upper[idx + 1] == ch:
+                        idx += 2
+                        continue
+                    idx += 1
+                    break
+                idx += 1
+            continue
+        if ch == "[":
+            close = upper.find("]", idx + 1)
+            idx = end if close < 0 else close + 1
+            continue
+        if ch == "-" and idx + 1 < end and upper[idx + 1] == "-":
+            newline = upper.find("\n", idx + 2)
+            idx = end if newline < 0 else newline + 1
+            continue
+        if ch == "/" and idx + 1 < end and upper[idx + 1] == "*":
+            close = upper.find("*/", idx + 2)
+            idx = end if close < 0 else close + 2
+            continue
         if ch == "(":
             depth += 1
         elif ch == ")":
+            if depth == 0:
+                # Unmatched close: malformed SQL (never reaches
+                # sqlite). Refuse rather than count it as a read
+                # or let depth go negative and hide the main verb.
+                return False
             depth -= 1
         elif depth == 0:
             # A verb only counts at a word start: without the

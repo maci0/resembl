@@ -1364,6 +1364,30 @@ class TestCountingSelectsClassification(unittest.TestCase):
                 "WITH p AS (SELECT 1) SELECTX * FROM p",
                 "WITH p AS (SELECT 1) INSERTX INTO probe SELECT * FROM p",
                 "WITH p AS (SELECT 1) UPDATE_X probe SET x = 2",
+                # Unmatched close at depth zero refuses, never a read.
+                "WITH p AS (SELECT 1)) SELECT * FROM p",
+            ):
+                self.assertFalse(_statement_is_select(stmt), stmt)
+            # Parens in literals, quoted identifiers and comments are
+            # not grouping: a stray ')' there drove depth negative and
+            # hid the main SELECT (zero count, vacuous gate), a stray
+            # '(' hid it at depth 1. Doubled quotes escape inside.
+            for stmt in (
+                "WITH p AS (SELECT ')') SELECT * FROM p",
+                "WITH p AS (SELECT '(') SELECT * FROM p",
+                "WITH p AS (SELECT 'a(b') SELECT * FROM p",
+                'WITH p AS (SELECT "a)b") SELECT * FROM p',
+                "WITH p AS (SELECT `x)y`) SELECT * FROM p",
+                "WITH p AS (SELECT [x)y]) SELECT * FROM p",
+                "WITH p AS (SELECT 'it''s ) x') SELECT * FROM p",
+                'WITH p AS (SELECT "a""b)c") SELECT * FROM p',
+                "WITH p AS (SELECT 1 -- )\n) SELECT * FROM p",
+                "WITH p AS (SELECT 1 /* ) */) SELECT * FROM p",
+            ):
+                self.assertTrue(_statement_is_select(stmt), stmt)
+            for stmt in (
+                "WITH p AS (SELECT ')') INSERT INTO probe SELECT * FROM p",
+                "WITH p AS (SELECT '(') INSERT INTO probe SELECT * FROM p",
             ):
                 self.assertFalse(_statement_is_select(stmt), stmt)
         finally:
