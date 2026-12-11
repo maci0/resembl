@@ -81,6 +81,32 @@ class TestBenchmarkModeLine(unittest.TestCase):
                 minhash_bytes_per_snippet(missing)
             self.assertFalse(_os.path.exists(missing))
 
+    def test_tiny_database_size_refused_not_zero(self) -> None:
+        """``%.2f`` prints a sub-0.005 MiB database as ``0.00 MiB``.
+
+        A 10-byte file beside the imported database reads as a
+        measured zero-size figure at the print boundary; the helper
+        refuses it by name instead.  A missing file keeps its
+        pinned ``0.0`` fallback (``main`` refuses that case before
+        printing), and a file at the boundary still measures.
+        """
+        import os as _os
+        import tempfile
+
+        from benchmarks.benchmark_scale import db_size_mib
+
+        with tempfile.TemporaryDirectory() as work:
+            tiny = _os.path.join(work, "tiny.db")
+            with open(tiny, "wb") as handle:
+                handle.write(b"x" * 10)
+            with self.assertRaisesRegex(RuntimeError, "not measurable"):
+                db_size_mib(tiny)
+            self.assertEqual(db_size_mib(_os.path.join(work, "absent.db")), 0.0)
+            sized = _os.path.join(work, "sized.db")
+            with open(sized, "wb") as handle:
+                handle.write(b"x" * 20_000)
+            self.assertEqual(f"{db_size_mib(sized):.2f}", "0.02")
+
     def test_reshaped_cpu_features_names_unavailable_not_crash(self) -> None:
         """A non-mapping ``__cpu_features__`` degrades to the named fallback.
 

@@ -221,8 +221,22 @@ def _serve_health_ok(port: int) -> bool:
 
 
 def db_size_mib(db_path: str) -> float:
-    """Return the database file size in MiB (1024 * 1024 bytes, not MB)."""
-    return os.path.getsize(db_path) / (1024 * 1024) if os.path.exists(db_path) else 0.0
+    """Return the database file size in MiB (1024 * 1024 bytes, not MB).
+
+    The ``%.2f`` print in ``main`` rounds a file under 0.005 MiB
+    (5 KiB) to ``0.00 MiB`` over a database that exists and was
+    imported into, so refuse that dead figure by name here (the
+    helper has no measured size to report) instead of letting it
+    read as a measured zero-size database.  A missing file keeps
+    the ``0.0`` fallback other callers/tests pin; ``main`` refuses
+    the absent-database case separately before printing.
+    """
+    if not os.path.exists(db_path):
+        return 0.0
+    mib = os.path.getsize(db_path) / (1024 * 1024)
+    if mib < 0.005:
+        raise RuntimeError(f"DB size is not measurable: {db_path!r} is {mib!r} MiB")
+    return mib
 
 
 def _import_rate_files_per_second(num_files: int, elapsed: float) -> float:
@@ -250,6 +264,17 @@ def _import_rate_files_per_second(num_files: int, elapsed: float) -> float:
         and not (isinstance(elapsed, float) and not _math.isfinite(elapsed))
         and elapsed > 0
     )
+    # Both huge ints divide exactly (``10**400 / 10**400 == 1.0``) where
+    # either huge int alone overflows float: a quotient over inputs
+    # float cannot represent is not a measurable rate, so refuse huge
+    # ints by magnitude (never converting them) alongside the checks
+    # above.  ``:.0f`` below also prints a rate under 0.5 files/s as
+    # ``0 files/s`` over a timed import, the dead-figure shape the
+    # elapsed guards refuse at ``%.3f`` -- refused after the division.
+    if isinstance(num_files, int) and abs(num_files) > 2**53:
+        count_measurable = False
+    if isinstance(elapsed, int) and abs(elapsed) > 2**53:
+        elapsed_measurable = False
     if not (count_measurable and elapsed_measurable):
         raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s")
     # ``num_files / elapsed`` on huge ints raises OverflowError from
@@ -263,7 +288,7 @@ def _import_rate_files_per_second(num_files: int, elapsed: float) -> float:
         rate = num_files / elapsed
     except OverflowError:
         raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s") from None
-    if not _math.isfinite(rate) or rate <= 0:
+    if not _math.isfinite(rate) or rate <= 0 or rate < 0.5:
         raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s")
     return rate
 
@@ -327,6 +352,22 @@ def _thin_client_avg_ms(run_elapsed: list[float]) -> float:
         ):
             raise RuntimeError(f"thin-client timing is not measurable: {elapsed!r}s")
     n_runs = len(run_elapsed)
+    # The per-run ``%.1f`` list printed beside this mean in ``main``
+    # rounds any single run under 0.05 ms to ``0.0`` even when the
+    # mean passes (``[1e-5, ..., 3.1e-4]`` averaged 0.07 ms but
+    # listed ``0.0,0.0,...``): a listed dead run is the dead-figure
+    # shape, so refuse it here per entry, not only at the mean.
+    # Huge-int entries refuse on the same conversion below: dividing
+    # one by ``n_runs`` raises OverflowError, caught as overflow.
+    for elapsed in run_elapsed:
+        # Compare before converting, as in ``_import_rate...``:
+        # ``elapsed * 1000`` on a huge int stays exact, but
+        # ``math.isfinite`` on it raises OverflowError.
+        if isinstance(elapsed, int) and abs(elapsed) > 2**53:
+            raise RuntimeError("thin-client timing is not measurable: elapsed overflow")
+        per_run_ms = elapsed * 1000
+        if not _math.isfinite(per_run_ms) or per_run_ms < 0.05:
+            raise RuntimeError(f"thin-client timing is not measurable: {per_run_ms!r} ms")
     try:
         avg_ms = sum(elapsed / n_runs for elapsed in run_elapsed) * 1000
     except OverflowError:

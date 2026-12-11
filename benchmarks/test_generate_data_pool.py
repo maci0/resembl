@@ -97,7 +97,30 @@ class TestImportRateOverflow(unittest.TestCase):
     """
 
     def test_huge_int_inputs_are_refused_by_name(self):
-        for num_files, elapsed in ((10**400, 1.0), (5, 10**400)):
+        cases = (
+            (10**400, 1.0),
+            (5, 10**400),
+            # Both huge ints divide exactly (``10**400 / 10**400 == 1.0``)
+            # where either alone overflows float -- a quotient over
+            # inputs float cannot represent is not a measurable rate.
+            (10**400, 10**400),
+            (10**400, 10**399),
+        )
+        for num_files, elapsed in cases:
+            with self.subTest(num_files=num_files, elapsed=elapsed):
+                with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
+                    _import_rate_files_per_second(num_files, elapsed)
+
+    def test_rate_below_the_print_boundary_is_refused(self):
+        """``:,.0f`` prints a rate under 0.5 files/s as ``0 files/s``.
+
+        ``1`` file in ``3.0`` s is a 0.333... files/s rate that
+        formatted as the dead figure ``0`` over a timed import; the
+        refusal is the dead-figure shape the elapsed guards already
+        refuse at ``%.3f``.  A measurable rate still returns.
+        """
+        self.assertEqual(_import_rate_files_per_second(1000, 2.0), 500.0)
+        for num_files, elapsed in ((1, 3.0), (5, 20.0), (1, 10**30)):
             with self.subTest(num_files=num_files, elapsed=elapsed):
                 with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
                     _import_rate_files_per_second(num_files, elapsed)
@@ -178,6 +201,10 @@ class TestThinClientAvgMs(unittest.TestCase):
             [float("inf")],
             [True],
             [4e-5],  # 0.04 ms mean prints 0.0 at %.1f
+            # Mean passes (0.07 ms) but a single 1e-5 s run prints
+            # ``0.0`` in the per-run ``%.1f`` list beside it -- the
+            # dead-figure shape at the per-run boundary.
+            [1e-5, 1e-5, 1e-5, 1e-5, 0.00031],
             [1e308] * 5,  # ms conversion overflows to inf
             [10**400],
             ["0.01"],
