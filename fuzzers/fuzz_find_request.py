@@ -38,10 +38,11 @@ from typing import Any, cast
 import atheris
 
 with atheris.instrument_imports():
-    from resembl.config import ResemblConfig
+    from resembl.config import MAX_NGRAM_SIZE, ResemblConfig
     from resembl.scoring import MAX_NUM_PERM
     from resembl.server import (
         _MAX_BODY_BYTES,
+        _MAX_TOP_N,
         BadRequestError,
         _FindHandler,
         _parse_find_request,
@@ -173,10 +174,27 @@ def test_one_input(data):
     assert isinstance(request.top_n, int) and not isinstance(
         request.top_n, bool
     ), f"top_n is not an int: {request.top_n!r}"
-    assert request.ngram_size >= 1, f"ngram_size below 1 accepted: {request.ngram_size}"
+    # Both ceilings size downstream work (result rows, shingle windows):
+    # ``top_n`` above the server cap or an over-large n-gram must be a
+    # 400, not an accepted request the handler then has to absorb.
+    assert 1 <= request.top_n <= _MAX_TOP_N, f"top_n out of range: {request.top_n}"
+    assert (
+        1 <= request.ngram_size <= MAX_NGRAM_SIZE
+    ), f"ngram_size out of range: {request.ngram_size}"
     assert (
         2 <= request.num_permutations <= MAX_NUM_PERM
     ), f"num_permutations out of range: {request.num_permutations}"
+    # NaN must be checked before the range asserts: ``0.0 <= nan <= 1.0``
+    # is False, so a range assert first would report an accepted NaN as a
+    # range failure, not name it.  ``math.isnan`` on an int beyond float
+    # range raises OverflowError, so gate on float first — the fields are
+    # floats by construction (``_as_float``), but the harness must not be
+    # the thing that raises.
+    for name in ("jaccard_weight", "effective_threshold", "threshold"):
+        value = getattr(request, name)
+        assert (
+            value is None or not isinstance(value, float) or not math.isnan(value)
+        ), f"{name} was accepted as NaN"
     assert (
         0.0 <= request.jaccard_weight <= 1.0
     ), f"jaccard_weight out of range: {request.jaccard_weight}"
@@ -185,19 +203,6 @@ def test_one_input(data):
     ), f"effective_threshold out of range: {request.effective_threshold}"
     if request.threshold is not None:
         assert 0.0 <= request.threshold <= 1.0, f"threshold out of range: {request.threshold}"
-    # NaN survives a naive range check, then poisons every comparison it
-    # takes part in and serializes as a token no JSON parser accepts.
-    # Check finiteness before the range asserts above can mask it:
-    # ``0.0 <= nan <= 1.0`` is False, so a NaN accepted here would
-    # otherwise be reported as a range failure, not named as NaN.
-    # ``math.isnan`` on an int beyond float range raises OverflowError,
-    # so gate on float first — the fields are floats by construction
-    # (``_as_float``), but the harness must not be the thing that raises.
-    for name in ("jaccard_weight", "effective_threshold", "threshold"):
-        value = getattr(request, name)
-        assert (
-            value is None or not isinstance(value, float) or not math.isnan(value)
-        ), f"{name} was accepted as NaN"
 
 
 def main():

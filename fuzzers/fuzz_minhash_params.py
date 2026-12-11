@@ -114,6 +114,12 @@ def test_one_input(data):
             text, normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
         ).digest()
     except ValueError:
+        # A below-1 ngram shingles every window to the empty tuple, so
+        # every snippet would fingerprint identically: refuse it here,
+        # in the construction, so no caller needs its own check.
+        assert ngram_size < 1 or not (
+            2 <= num_perm <= MAX_NUM_PERM
+        ), f"buildable parameters were refused: ngram_size={ngram_size} num_perm={num_perm}"
         return
 
     # An accepted construction must honour the count it was given: a
@@ -126,21 +132,7 @@ def test_one_input(data):
         len(digest) == num_perm
     ), f"digest length {len(digest)} disagrees with num_perm {num_perm}"
     assert num_perm >= 1, f"num_perm below 1 was accepted: {num_perm}"
-    # An ``ngram_size`` below 1 shingles every token window to the
-    # empty tuple, so every snippet fingerprints identically: the
-    # degenerate shape ``validate_value`` exists to refuse.  If the
-    # construction accepts it, the digests must still differ across
-    # different code — a constant digest is the logic bug.
-    if ngram_size < 1:
-        other = code_create_minhash(
-            "push ebp\nmov ebp, esp\nret",
-            normalize=normalize,
-            ngram_size=ngram_size,
-            num_perm=num_perm,
-        ).digest()
-        assert not (
-            digest == other
-        ).all(), f"ngram_size {ngram_size} fingerprinted different code identically"
+    assert ngram_size >= 1, f"ngram_size below 1 was accepted: {ngram_size}"
 
     # Determinism: the same input must fingerprint identically twice,
     # or a reindex would change existing similarity scores.

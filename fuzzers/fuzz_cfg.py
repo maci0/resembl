@@ -130,8 +130,10 @@ def test_one_input(data):
     assert self_similarity == 1.0, f"self-similarity is {self_similarity}, not 1.0"
     forward = cfg_similarity(graph, other)
     backward = cfg_similarity(other, graph)
-    assert 0.0 <= forward <= 1.0, f"similarity out of range: {forward}"
+    # Finiteness before range: ``0.0 <= nan <= 1.0`` is False, so a
+    # range assert first would misname a NaN similarity as out of range.
     assert math.isfinite(forward), f"similarity is not finite: {forward}"
+    assert 0.0 <= forward <= 1.0, f"similarity out of range: {forward}"
     assert forward == backward, f"similarity is not symmetric: {forward} vs {backward}"
 
 
