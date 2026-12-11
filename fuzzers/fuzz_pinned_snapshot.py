@@ -186,7 +186,13 @@ def _check_rows(rows: list[tuple]) -> None:
         first = list(tampered[0])
         column = random.Random(hash(digest) & 0xFFFFFFFF).randrange(len(first))
         original = first[column]
-        first[column] = b"tampered" if isinstance(original, (bytes, bytearray)) else "tampered"
+        # A tamper value equal to the stored one changes nothing and
+        # the digest proof would fail on the harness, not the code:
+        # a fuzzed text/blob column can already hold "tampered".
+        if isinstance(original, (bytes, bytearray)):
+            first[column] = b"tampered" if bytes(original) != b"tampered" else b"tampered!"
+        else:
+            first[column] = "tampered" if original != "tampered" else "tampered!"
         tampered[0] = tuple(first)
         # As above: schema-shaped rows are never a documented refusal,
         # so a ``ValueError`` here fails the run instead of skipping
@@ -404,11 +410,20 @@ def _test_digest(fdp: atheris.FuzzedDataProvider) -> None:
     # per-value harness.
     candidate = _encoder_value(fdp)
     # Only Inf: SQLite stores NaN as NULL, which the NOT NULL threshold refuses.
+    # The shipped schema's ``ck_lsh_meta_threshold`` (0..1) refuses an
+    # Inf threshold at INSERT, so the corrupt row a hand-edited file
+    # can carry is planted with check constraints ignored -- the same
+    # file-level bypass a corrupt index uses -- and the refusal under
+    # test is ``index_digest``'s, not the schema's.
     if isinstance(candidate, float) and math.isinf(candidate):
-        connection.exec_driver_sql(
-            "INSERT INTO lsh_meta (id, threshold, num_perm) VALUES (1, ?, 128)",
-            (candidate,),
-        )
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints=ON")
+        try:
+            connection.exec_driver_sql(
+                "INSERT INTO lsh_meta (id, threshold, num_perm) VALUES (1, ?, 128)",
+                (candidate,),
+            )
+        finally:
+            connection.exec_driver_sql("PRAGMA ignore_check_constraints=OFF")
         try:
             index_digest(connection)
         except ValueError:

@@ -202,13 +202,30 @@ def _request_is_complete(
     # come; a HEAD is not demanded an answer through that path.
     if method == "HEAD":
         return False
-    for field in (content_type, host, request_id):
+    # Fields rendered latin-1 in ``_request_bytes`` must be latin-1
+    # encodable, or rendering raises before any request is sent; a
+    # character above U+00FF in the path, host or length is such an
+    # input, not a handler hang.
+    for field in (method, path, content_type, host, request_id):
         if any(ch in field for ch in "\r\n\x00"):
+            return False
+        try:
+            field.encode("latin-1")
+        except UnicodeEncodeError:
             return False
     if length_override is None:
         return True
+    # Mirror ``server._content_length_parse`` (ASCII digits only,
+    # optional surrounding space/tab): ``int()`` alone accepts
+    # "+2", "1_0" and non-ASCII digits such as "٢", all of which the
+    # server refuses with 400, so counting them complete would
+    # demand an answer the refusal (or the latin-1 render) cannot
+    # give in the demanded shape.
+    candidate = length_override.strip(" \t")
+    if not candidate or not candidate.isascii() or not candidate.isdecimal():
+        return False
     try:
-        declared = int(length_override)
+        declared = int(candidate)
     except ValueError:
         return False
     return declared == len(body)
@@ -230,9 +247,15 @@ def _read_response(stream: io.BufferedReader) -> tuple[int, dict, str] | None:
         if not status_line:
             return None
         parts = status_line.decode("latin-1").split()
-        if len(parts) < 2 or not parts[1].isdigit():
+        # ``isdigit`` alone admits characters ``int()`` rejects
+        # (e.g. "²", U+00B2 in latin-1) and very long digit strings
+        # ``int()`` rejects past its digit limit; ASCII digits only.
+        if len(parts) < 2 or not parts[1].isascii() or not parts[1].isdigit():
             return None
-        status = int(parts[1])
+        try:
+            status = int(parts[1])
+        except ValueError:
+            return None
         headers: dict[str, str] = {}
         while True:
             line = stream.readline()
@@ -241,11 +264,17 @@ def _read_response(stream: io.BufferedReader) -> tuple[int, dict, str] | None:
             if b":" in line:
                 name, _, value = line.decode("latin-1").partition(":")
                 headers[name.strip().casefold()] = value.strip()
-        length = headers.get("content-length", "0")
-        try:
-            size = int(length)
-        except ValueError:
+        length = headers.get("content-length", "0").strip(" \t")
+        # ASCII digits only, as in ``server._content_length_parse``:
+        # ``int()`` would also accept "+5", "1_0" and non-ASCII
+        # digits, mis-sizing the body read off the wire.
+        if not length or not length.isascii() or not length.isdecimal():
             size = 0
+        else:
+            try:
+                size = int(length)
+            except ValueError:
+                size = 0
         raw = stream.read(size) if 0 < size <= _MAX_BODY_BYTES else b""
         return status, headers, raw.decode("utf-8", errors="replace")
     except OSError, ValueError:
@@ -425,6 +454,25 @@ def test_one_input(data):
     complete = _request_is_complete(
         method, path, content_type, host, request_id, body, length_override
     )
+    if not complete:
+        # ``_request_bytes`` renders latin-1; a field (above all a
+        # fuzzed Content-Length such as a snowman or an Arabic-Indic
+        # digit) carrying a character above U+00FF cannot be rendered
+        # at all, and raising here would report the harness, not the
+        # handler.  The incomplete request is still sent when it
+        # renders, so only the unrenderable shape is skipped.
+        try:
+            for field in (
+                method,
+                path,
+                content_type,
+                host,
+                request_id,
+                "" if length_override is None else length_override,
+            ):
+                field.encode("latin-1")
+        except UnicodeEncodeError:
+            return
     probe = _PROBE_REQUEST
     raw = _request_bytes(
         method,
