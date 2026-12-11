@@ -2553,6 +2553,7 @@ class TestServerMode(_ServeTestCase):
             thread.start()
         for thread in threads:
             thread.join(timeout=30)
+            self.assertFalse(thread.is_alive(), "ensure-tables worker did not finish")
         self.assertEqual(errors, [])
         self.assertIn(engine, lsh_mod._TABLES_ENSURED)
 
@@ -2639,6 +2640,7 @@ class TestServerMode(_ServeTestCase):
                 thread.start()
             for thread in threads:
                 thread.join(timeout=30)
+                self.assertFalse(thread.is_alive(), "minhash worker did not finish")
 
         self.assertEqual(errors, [])
         self.assertEqual(len(fingerprints), 8)
@@ -3006,7 +3008,15 @@ class TestStatelessServe(unittest.TestCase):
             target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
         )
         thread.start()
+
+        # Same LIFO order as _ServeTestCase._start_server: shutdown, join,
+        # check, close -- server_close alone leaves serve_forever spinning
+        # on the closed descriptor.
+        def _assert_loop_stopped() -> None:
+            self.assertFalse(thread.is_alive(), "the serve loop is still running")
+
         self.addCleanup(httpd.server_close)
+        self.addCleanup(_assert_loop_stopped)
         self.addCleanup(thread.join, 10)
         self.addCleanup(httpd.shutdown)
         return httpd.server_address[1]
@@ -3399,6 +3409,9 @@ class TestServerObservability(_ServeTestCase):
         )
         thread.start()
         self.addCleanup(httpd.server_close)
+        self.addCleanup(
+            lambda: self.assertFalse(thread.is_alive(), "the serve loop is still running")
+        )
         self.addCleanup(lambda: thread.join(10))
         self.addCleanup(httpd.shutdown)
         # _stateless_serve sets is_non_loopback for 0.0.0.0; assert it.
@@ -4131,9 +4144,18 @@ class TestServerConcurrency(_ServeTestCase):
         from resembl.lsh import banding_params, lsh_meta_get
         from resembl.models import Snippet
 
+        errors: list[BaseException] = []
+
         def build(threshold: float) -> None:
-            with Session(self._engine) as session:
-                self.assertIsNotNone(lsh_index_build(session, threshold, 128))
+            try:
+                with Session(self._engine) as session:
+                    result = lsh_index_build(session, threshold, 128)
+                    if result is None:
+                        errors.append(
+                            AssertionError(f"index build at threshold {threshold} returned None")
+                        )
+            except BaseException as exc:  # surfaced on the main thread below
+                errors.append(exc)
 
         threads = [
             threading.Thread(target=build, args=(threshold,)) for threshold in (0.5, 0.6, 0.7)
@@ -4144,6 +4166,7 @@ class TestServerConcurrency(_ServeTestCase):
             thread.join(timeout=120)
             self.assertFalse(thread.is_alive(), "index build did not finish")
 
+        self.assertEqual(errors, [])
         meta = lsh_meta_get(self._session)
         self.assertIsNotNone(meta)
         assert meta is not None

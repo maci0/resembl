@@ -129,7 +129,11 @@ class TestDispatchContract(unittest.TestCase):
             target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
         )
         thread.start()
+        # LIFO: shutdown, join, check, close (see test_server._start_server).
         self.addCleanup(httpd.server_close)
+        self.addCleanup(
+            lambda: self.assertFalse(thread.is_alive(), "the serve loop is still running")
+        )
         self.addCleanup(thread.join, 10)
         self.addCleanup(httpd.shutdown)
         self._port = httpd.server_address[1]
