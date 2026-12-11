@@ -504,12 +504,19 @@ def available_cpu_count() -> int:
     """
     process_count = getattr(os, "process_cpu_count", None)
     if callable(process_count):
-        return max(1, int(process_count()))
+        count = process_count()
+        # ``process_cpu_count()`` returns ``None`` when the count is
+        # indeterminable; fall through to the affinity mask instead of
+        # crashing the band sizing every ``--jobs`` default does.
+        if count is not None:
+            return max(1, int(count))
     sched_getaffinity = getattr(os, "sched_getaffinity", None)
     if callable(sched_getaffinity):
         try:
-            return max(1, len(sched_getaffinity(0)))
-        except AttributeError, OSError, ValueError:
+            affinity = sched_getaffinity(0)
+            if affinity:
+                return max(1, len(affinity))
+        except AttributeError, OSError, TypeError, ValueError:
             pass
     return max(1, os.cpu_count() or 1)
 
