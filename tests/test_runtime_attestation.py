@@ -129,7 +129,7 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
         def _leading_digits(component: str) -> str:
             digits = []
             for ch in component:
-                if not ("0" <= ch <= "9"):
+                if not "0" <= ch <= "9":
                     break
                 digits.append(ch)
             return "".join(digits)

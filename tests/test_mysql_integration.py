@@ -89,10 +89,20 @@ class TestMySQLIntegration(unittest.TestCase):
         # One batched fetch instead of a get_by_checksum per row (N+1):
         # all 50 checksums in a single IN query, then mutate via the
         # identity map so the commit below flushes every stale blob.
+        # `col()` is the SQLModel idiom the rest of the tree uses for
+        # IN queries: `Snippet.checksum` is a plain str to ty, which
+        # has no `in_`.
+        from sqlmodel import col
+        from sqlmodel import select as _select
+
         checksums = [checksum for checksum, _name, _code, _mh in items]
+        wanted = set(checksums)
         stale_by_checksum = {
             row.checksum: row
-            for row in self.session.exec(select(Snippet).where(Snippet.checksum.in_(checksums)))
+            for row in self.session.exec(
+                _select(Snippet).where(col(Snippet.checksum).in_(checksums))  # type: ignore[attr-defined]
+            )
+            if row.checksum in wanted
         }
         self.assertEqual(len(stale_by_checksum), 50)
         for checksum, _name, code, _mh in items:

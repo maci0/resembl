@@ -171,6 +171,20 @@ class _ChunkedResponse:
         return b""
 
 
+class _BytesIOWithDelivered(io.BytesIO):
+    """A BytesIO carrying the ``delivered`` the harness asserts on.
+
+    ``io.BytesIO`` has no ``delivered`` attribute, so ty rejects the
+    monkey-patched assignment the harness used to make. Subclassing
+    keeps the real stream's read semantics and names the attribute.
+    """
+
+    def __init__(self, payload: bytes) -> None:
+        super().__init__(payload)
+        #: Every byte this stream will deliver, in delivery order.
+        self.delivered = payload
+
+
 class _LyingResponse:
     """A response stub that reports more bytes than it holds."""
 
@@ -226,8 +240,7 @@ def _build_response(fdp: atheris.FuzzedDataProvider) -> tuple[Any, int]:
     # Bounded: the bounded reader refuses past its limit, so a larger
     # payload only re-proves the same oversize refusal.
     payload = fdp.ConsumeBytes(min(fdp.remaining_bytes(), 4096))
-    stream = io.BytesIO(payload)
-    stream.delivered = payload  # type: ignore[attr-defined]
+    stream = _BytesIOWithDelivered(payload)
     return stream, fdp.ConsumeIntInRange(0, 512)
 
 

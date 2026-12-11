@@ -2198,6 +2198,11 @@ def find(
             query_string = file.read()
         except UnicodeDecodeError:
             _fail("query input is not valid UTF-8.", code=USAGE_ERROR)
+        # file.read() returns str here, but ty widens FileText.read()
+        # to str | None when the handle may be at EOF; _fail raises, so
+        # the None case never reaches _require_query_utf8.
+        if query_string is None:
+            query_string = ""
         _require_query_utf8(query_string)
     elif not sys.stdin.isatty():
         # A piped or redirected query: `resembl find < snippet.asm`.  Only

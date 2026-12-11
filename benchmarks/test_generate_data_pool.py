@@ -224,7 +224,8 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
         def normalized(name: str, index: int, seed: int) -> str:
             with tempfile.TemporaryDirectory() as work:
                 _generate_one((name, index, 10, work, seed))
-                text = open(os.path.join(work, f"{name}.asm"), encoding="utf-8").read()
+                with open(os.path.join(work, f"{name}.asm"), encoding="utf-8") as fh:
+                    text = fh.read()
             text = text.replace(name, "X")
             return re.sub(r"\.(label|end)_\d+_", r".\1_X_", text)
 

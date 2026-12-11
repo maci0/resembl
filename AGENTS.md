@@ -236,7 +236,7 @@ authority that overrides it. The same commit turns `[Unreleased]` into
 `uv lock` (the lockfile records the project's own version) and the
 supported-versions table in `SECURITY.md`; `tests/test_changelog.py` holds the
 manifest, the sections, the break markers and that table to each other. Verify
-`uv run --locked pytest` green and a wheel that answers `resembl --help` before
+`uv run --frozen --extra dev pytest` green and a wheel that answers `resembl --help` before
 tagging; the `Build` workflow runs both halves of that on the tag before it is
 cut. Publish the bytes that workflow attested (`attest` job), since an
 attestation over artifacts nobody published proves nothing to a consumer.
@@ -250,4 +250,4 @@ re-upload.
 
 ## Python type checking
 
-Use `ty` for local Python type checking. Run `uvx ty check` on the relevant paths from the project root, or `uv run ty check` if the project already pins `ty`.
+Use `ty` for local Python type checking. Run `uv run --frozen --extra dev ty check` from the project root (the pinned `ty==1.3.0` in the dev extra; `make types` wraps the same command).

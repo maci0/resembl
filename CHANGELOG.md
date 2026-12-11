@@ -42,6 +42,17 @@ project follows [Semantic Versioning](https://semver.org/).
   reorder a build-time collection between two builds of one commit.
   Build only.
 
+- `make lint` and `make types` pass again on a clean clone: five
+  diagnostics the gates had stopped seeing are fixed at the root (the
+  `find` file path no longer passes a possibly-`None` read to the UTF-8
+  check, the MySQL integration test uses the tree's `col(...).in_(...)`
+  idiom, the response fuzzer's `BytesIO` stub is a named subclass, and
+  two pylint findings in the attestation and benchmark-pool tests are
+  rewritten rather than suppressed). `AGENTS.md`'s release and
+  type-check commands now name the pinned `--frozen --extra dev` form
+  (`uv run --locked pytest` and `uvx ty check` failed or drifted from CI
+  on a clean clone). Build only.
+
 - The MIPS register examples in `docs/tutorial.md` and `docs/api_reference.md`
   and the candidate-scoring description in `docs/flowcharts.md` now match the
   tokenizer and the chunked find path they describe. A bare `$t0` lexes as a
