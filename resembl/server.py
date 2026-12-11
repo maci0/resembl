@@ -61,6 +61,7 @@ from .paths import (
     db_url_mask,
     port_file_cleanup,
     runtime_manifest_path_get,
+    server_port_allowed,
     server_port_path,
     sidecar_lock_byte_ensure,
 )
@@ -3092,7 +3093,23 @@ def serve(
     port_file = server_port_path(db_url, cache_dir_get())
     try:
         with open(port_file, encoding="utf-8") as f:
-            existing_port = int(f.read().strip())
+            advertised = f.read().strip()
+        # Strict ASCII decimal, like ``_content_length_parse``: ``int()``
+        # alone also reads ``1_024``, ``+1024`` and ``-1``, none of which a
+        # server ever publishes.  A value outside the bindable range is
+        # malformed too (``server_port_allowed``, the same rule the find
+        # clients apply): the port file is unauthenticated, so a planted
+        # file naming any listening local service (22, 3306, ...) must read
+        # as no server here as well, not wedge every later ``serve`` behind
+        # a probe of a foreign listener — and a negative value must not
+        # reach ``create_connection`` as a ``gaierror`` fail-closed refusal.
+        existing_port = (
+            int(advertised)
+            if advertised.isascii() and advertised.isdecimal() and len(advertised) <= 5
+            else None
+        )
+        if existing_port is not None and not server_port_allowed(existing_port):
+            existing_port = None
     except OSError, ValueError:
         existing_port = None  # no port file, or malformed
     lock_fd = _advertisement_lock_acquire(port_file, existing_port)
@@ -3109,6 +3126,12 @@ def serve(
                 )
         except ConnectionRefusedError:
             pass  # stale port file — nothing listening; we'll replace it
+        except ValueError:
+            # Release the advertisement lock before refusing: a leaked
+            # descriptor would refuse every later ``serve`` in this
+            # process as a phantom peer, even after the real peer exits.
+            _advertisement_lock_release(lock_fd)
+            raise
         except OSError as exc:
             # A timeout (or any other transport error) does not prove the
             # advertised server is dead: a healthy server under load can
@@ -3116,6 +3139,7 @@ def serve(
             # the live process by overwriting its port file.  Fail
             # closed instead so the caller retries once the first server
             # is confirmed gone.
+            _advertisement_lock_release(lock_fd)
             raise ValueError(
                 "another serve process is already running for this "
                 f"database (port {existing_port})"

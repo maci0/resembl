@@ -421,7 +421,18 @@ def lsh_meta_get(session: Session) -> tuple[float, int] | None:
     if row is None:
         return None
     try:
-        return float(row[0]), int(row[1])
+        # ``int()`` alone truncates a fractional count (``128.9`` read
+        # through a REAL column of a hand-edited database becomes ``128``)
+        # and maps ``True`` to ``1``: both would let ``lsh_meta_matches``
+        # certify an index whose stored identity is not the requested one.
+        # Only an integral value is a count; anything else is the corrupt
+        # row the handler below already routes to a rebuild.
+        num_perm = row[1]
+        if isinstance(num_perm, bool) or (
+            isinstance(num_perm, float) and not num_perm.is_integer()
+        ):
+            raise ValueError(f"non-integral num_perm in lsh_meta row: {num_perm!r}")
+        return float(row[0]), int(num_perm)
     except OverflowError, TypeError, ValueError:
         # A corrupt row (text in the REAL column of a foreign or
         # hand-edited database, a count too large for a float) must not
@@ -525,8 +536,14 @@ def _stamp_get(session: Session, key: str) -> int | None:
     if row is None:
         return None
     try:
+        # A fractional value is corrupt, not a stamp to truncate (``2.9``
+        # must not read back as version 2), and ``OverflowError`` covers a
+        # dialect handing back a non-finite float, which ``int()`` rejects
+        # with that type rather than ``ValueError``.
+        if isinstance(row[0], float) and not row[0].is_integer():
+            return None
         return int(row[0])
-    except TypeError, ValueError:
+    except OverflowError, TypeError, ValueError:
         # A corrupt stamp must not crash every find — treating it as unset
         # routes through the self-healing reindex instead.
         return None
@@ -637,8 +654,12 @@ def fingerprint_stamps_get(session: Session) -> FingerprintStamps:
     values: dict[str, int | None] = dict.fromkeys(_STAMP_KEYS)
     for key, value in rows:
         try:
-            values[key] = int(value)
-        except TypeError, ValueError:
+            # Same corrupt-stamp rule as ``_stamp_get``: a fractional or
+            # non-finite value is unset, never truncated to a stamp.
+            values[key] = (
+                int(value) if not (isinstance(value, float) and not value.is_integer()) else None
+            )
+        except OverflowError, TypeError, ValueError:
             values[key] = None
     return FingerprintStamps(
         version=values[_VERSION_STAMP_KEY],
@@ -731,6 +752,11 @@ def band_buckets(packed: bytes, num_perm: int, b: int, r: int) -> list[str]:
         raise ValueError(
             f"Corrupt MinHash payload: permutation count does not match the expected {num_perm}."
         )
+    # ``True`` is ``1`` to every comparison and slice below, so a boolean
+    # banding would silently band as one band/row instead of failing like
+    # the ``2.5`` float the slice arithmetic already refuses.
+    if isinstance(b, bool) or isinstance(r, bool) or isinstance(num_perm, bool):
+        raise ValueError("Corrupt banding: banding parameters must be integers, not booleans.")
     # The last band must fit inside the fingerprint.  Slicing past the end of
     # the blob yields a short — or empty — slice, whose hex key no longer
     # identifies the band: every over-long band would share the key "", so

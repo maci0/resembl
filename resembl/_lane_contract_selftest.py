@@ -1095,6 +1095,112 @@ def test_pinned_uptime_omitted_from_health_and_metrics() -> None:
             os.environ["RESEMBL_NOW"] = previous
 
 
+def test_stored_counts_are_never_truncated_to_identity() -> None:
+    """Fractional stored counts read as corrupt, never truncated.
+
+    Pre-fix a hand-edited ``lsh_meta`` row with ``num_perm = 128.9``
+    (SQLite's INTEGER affinity keeps the REAL) made
+    :func:`resembl.lsh.lsh_meta_get` return ``(0.5, 128)``, and
+    ``lsh_meta_matches`` then certified the index as the requested
+    128-permutation one.  The corrupt shape must route to the
+    rebuild/missing path (``None``) while a genuine integral row
+    beside it stays exact, so flattening every read would fail here.
+    Boolean banding arguments likewise refused: ``True`` is ``1`` to
+    every slice in :func:`resembl.lsh.band_buckets`.
+    """
+    from sqlmodel import Session, SQLModel, create_engine, text
+
+    import resembl.models  # noqa: F401  (registers every table)
+    from resembl.lsh import band_buckets, fingerprint_stamps_get, lsh_meta_get, lsh_meta_matches
+    from resembl.scoring import code_create_minhash, minhash_pack
+
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.exec(
+            text("INSERT INTO lsh_meta (id, threshold, num_perm) VALUES (1, 0.5, 128.9)")
+        )  # ty: ignore[no-matching-overload]
+        session.commit()
+        meta = lsh_meta_get(session)
+        assert meta is None, f"fractional num_perm must read as missing, got {meta!r}"
+        assert not lsh_meta_matches(meta, 0.5, 128), "truncated identity must never match"
+        session.exec(
+            text("UPDATE lsh_meta SET num_perm = 128 WHERE id = 1")
+        )  # ty: ignore[no-matching-overload]
+        session.commit()
+        assert lsh_meta_get(session) == (0.5, 128), "genuine integral meta must stay exact"
+        assert lsh_meta_matches((0.5, 128), 0.5, 128), "genuine meta must match its request"
+        blob = minhash_pack(code_create_minhash("alpha beta gamma delta"))
+        for bad_b, bad_r in ((True, 2), (2, True)):
+            try:
+                band_buckets(blob, 128, bad_b, bad_r)
+            except ValueError:
+                continue
+            raise AssertionError(f"boolean banding ({bad_b!r}, {bad_r!r}) must be refused")
+        assert band_buckets(blob, 128, 1, 2) == band_buckets(
+            blob, 128, 1, 2
+        ), "genuine banding must stay usable beside the refusals"
+        stamps = fingerprint_stamps_get(session)
+        assert stamps.version is None, "missing stamps must stay unset beside corrupt reads"
+
+
+def test_serve_port_file_out_of_range_reads_as_no_server() -> None:
+    """A planted out-of-range port file cannot wedge ``serve``.
+
+    Pre-fix ``serve`` read the advertisement with a bare ``int()``
+    (accepting ``1_024``/``+1024``/``-1``) and probed whatever came
+    back: a negative value failed closed on the probe's ``gaierror``
+    instead of reading as the malformed file it is, and an
+    out-of-range value wedged every later start behind a foreign
+    listener.  Beside each such file, a genuine live peer must still
+    refuse the second start, so treating every advertisement as
+    stale would fail here.  The refusal must also release the
+    advertisement lock: a restart in this process after the peer
+    exits succeeds only if the refused start did not leak it.
+    """
+    import os
+    import socket
+    import tempfile
+
+    from sqlmodel import SQLModel, create_engine
+
+    import resembl.models  # noqa: F401  (registers every table)
+    from resembl.paths import cache_dir_get, server_port_path
+    from resembl.server import serve
+
+    db_dir = tempfile.mkdtemp()
+    db_url = f"sqlite:///{db_dir}/serve.db"
+    bootstrap = create_engine(db_url)
+    SQLModel.metadata.create_all(bootstrap)
+    bootstrap.dispose()
+    port_file = server_port_path(db_url, cache_dir_get())
+    os.makedirs(os.path.dirname(port_file), exist_ok=True)
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    foreign_port = int(listener.getsockname()[1])
+    try:
+        with open(port_file, "w", encoding="utf-8") as f:
+            f.write(str(foreign_port))
+        try:
+            serve(db_url, port=0)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("a listening peer must still refuse a second serve")
+    finally:
+        listener.close()
+    os.remove(port_file)
+    httpd = serve(db_url, port=0)
+    httpd.server_close()
+    for malformed in ("-1", "22", "1_024", "+2048", "99999", "not-a-port"):
+        with open(port_file, "w", encoding="utf-8") as f:
+            f.write(malformed)
+        httpd = serve(db_url, port=0)
+        httpd.server_close()
+
+
 _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
     test_normalized_find_jaccards_chunk_independent_and_bit_exact,
@@ -1112,6 +1218,8 @@ _CHECKS = (
     test_snippet_list_clamps_window_bounds_to_sql_int_range,
     test_verdictless_figures_null_every_poisoned_shape,
     test_pinned_uptime_omitted_from_health_and_metrics,
+    test_stored_counts_are_never_truncated_to_identity,
+    test_serve_port_file_out_of_range_reads_as_no_server,
 )
 
 
