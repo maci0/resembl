@@ -300,6 +300,7 @@ def _check_control() -> None:
         _check_worker_band_sizing()
         _check_later_chunk_batch_refusal()
         _check_pairwise_mixed_corrupt_lanes()
+        _check_pairwise_majority_tie()
         _CONTROL_PID = os.getpid()
 
 
@@ -1112,6 +1113,65 @@ def _check_pairwise_mixed_corrupt_lanes() -> None:
     assert _DOUBLE_PACK(result) == _DOUBLE_PACK(
         expected
     ), "mixed-sample similarity lanes diverged from the genuine-only exact rational mean"
+
+
+def _check_pairwise_majority_tie() -> None:
+    """Assert the pairwise majority-width tie keeps the earliest width.
+
+    The mixed-corrupt pin has a clear majority (11 genuine rows
+    against one stale row), so a tie-break fault in the
+    ``width_counts`` argmax -- last width wins, or widest wins --
+    passes it while shipping a different sample (and a different
+    exact mean) over a tied corpus.  The documented contract keeps
+    the earliest blob's width on a tie (first-lane cut), so two
+    perm-100 rows checksummed before two perm-50 rows must score
+    over the perm-100 lanes alone.  Non-vacuity: the perm-50 pair's
+    mean (1.0) differs from the perm-100 pair's (0.5), so either
+    tie-break passes only if it keeps the earliest width.
+    """
+    import json as _json
+    from fractions import Fraction
+
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from resembl.diagnostics import _similarity_estimate
+    from resembl.models import Snippet
+
+    def packed(lanes: list[int]) -> bytes:
+        """Return a packed blob carrying *lanes*."""
+        return (
+            MINHASH_MAGIC + struct.pack(">I", len(lanes)) + struct.pack(f">{len(lanes)}I", *lanes)
+        )
+
+    early = [[0] * 100, [0] * 50 + [1] * 50]
+    late = [[0] * 25 + [1] * 25, [0] * 25 + [1] * 25]
+    expected = float(Fraction(50, 100))
+    wrong_tie = float(Fraction(50, 50))
+    assert _DOUBLE_PACK(expected) != _DOUBLE_PACK(
+        wrong_tie
+    ), "tie fixture means collapse; tie-break check would be vacuous"
+
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        for index, lanes in enumerate([*early, *late]):
+            session.add(
+                Snippet(
+                    checksum=f"{index:064d}",
+                    names=_json.dumps([f"row_{index}"]),
+                    code=f"MOV EAX, {index}",
+                    minhash=packed(lanes),
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        session.commit()
+        result, sampled = _similarity_estimate(session, sample_size=1000)
+    assert sampled == 2, f"tie sample kept {sampled} rows, want the 2 earliest-width rows"
+    assert result is not None
+    assert _DOUBLE_PACK(result) == _DOUBLE_PACK(
+        expected
+    ), "majority tie did not keep the earliest width's exact rational mean"
 
 
 def _check_scalar_fallback(candidate: bytes, candidates: list[bytes]) -> None:

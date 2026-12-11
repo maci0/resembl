@@ -193,6 +193,17 @@ _OPTIMAL_CONTROL_CASES: tuple[tuple[float, int, float, float], ...] = (
     # (see ``optimal_param``); the oracle must mirror that scaling or
     # this lane is vacuous exactly where production needed the fix.
     (0.5, 128, 5e-324, 5e-324),
+    # Range endpoints: at threshold 0 every s_pos node is 0 (0**r
+    # terms) and at 1 every s_neg node is 1 (1-(1-1**r)**b terms);
+    # the winner is the last candidate in tie order, (num_perm, 1)
+    # resp. (1, num_perm), which no interior case reaches.  A lane
+    # fault at the bound (a dropped or clamped endpoint candidate)
+    # passes every interior control.  The one-sided forms keep the
+    # opposite endpoint decided by a single non-zero weight.
+    (0.0, 128, 1.0, 1.0),
+    (1.0, 128, 1.0, 1.0),
+    (0.0, 128, 0.0, 1.0),
+    (1.0, 128, 1.0, 0.0),
 )
 
 
