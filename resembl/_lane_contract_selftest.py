@@ -16,6 +16,17 @@ checksum or Jaccard that would hide a differing lane.
 Contracts pinned here (all stated exact in the package docstrings and
 ``docs/api_reference.md``):
 
+- The fingerprint constants are pinned to golden lanes, not only to
+  each other: ``sha1_hash32`` on known inputs, the first/last lanes of
+  the ``RandomState`` permutation tables at seeds 0/1/42, and the packed
+  bytes of a known snippet at 4 and 97 permutations.  Every parity pin
+  below compares two forms that share ``_MERSENNE_PRIME``,
+  ``_MAX_HASH`` and the seed-1 draw, so a one-lane change to any of
+  those constants (or to the modulus/mask applied in ``update`` of
+  both scalar and batched lanes) passes every parity pin while
+  silently changing every stored fingerprint.  The golden literals
+  here are the datasketch-legacy bytes; changing one without updating
+  the literals fails the wheel check.
 - ``minhash_new`` (template-cloned lanes) equals a freshly drawn
   ``MinHash`` lane-for-lane, including the permutation tables, at
   odd and boundary permutation counts.  A clone that shared or
@@ -263,6 +274,109 @@ def test_minhash_new_template_lanes_match_fresh_draw() -> None:
         assert (
             after_write.digest().tolist() == [2**32 - 1] * num_perm
         ), f"num_perm={num_perm}: in-place write through a clone moved the template"
+
+
+def test_fingerprint_constants_match_golden_lanes() -> None:
+    """Golden lanes pin the shared fingerprint constants themselves.
+
+    Every other pin in this module compares two forms built from the
+    same ``_MERSENNE_PRIME`` / ``_MAX_HASH`` / seed-1 permutation
+    draw, so editing any of those constants (or the shared
+    ``% p & max_hash`` fold both ``update`` paths apply) still passes
+    parity while changing every stored fingerprint away from the
+    datasketch-legacy bytes the module docstring promises.  These
+    literals are that promise, from a wheel: the SHA1-prefix lanes,
+    the permutation lanes at three seeds (first and last, so a
+    truncated or reordered draw moves a lane), an empty fingerprint's
+    packed sentinel bytes at an odd width, and one snippet's packed
+    bytes through the real tokenize/shingle/fold entry point.  A
+    fault in any shared constant must move at least one literal.
+    """
+    from resembl.minhash import MinHash, sha1_hash32
+    from resembl.scoring import code_create_minhash, minhash_pack
+
+    assert sha1_hash32(b"") == 0xEEA339DA, "golden SHA1-prefix lane moved (empty input)"
+    assert sha1_hash32(b"MOV EAX, 1") == 0xB02AC19F, "golden SHA1-prefix lane moved (snippet)"
+
+    # (seed, num_perm, first a, first b, last a, last b) — the legacy
+    # RandomState(seed) stream in datasketch's per-permutation order.
+    golden_permutations = (
+        (
+            1,
+            128,
+            775_169_054_918_279_404,
+            1_758_426_461_858_698_312,
+            1_931_671_111_240_692_334,
+            1_454_448_473_341_514_576,
+        ),
+        (
+            1,
+            97,
+            775_169_054_918_279_404,
+            1_758_426_461_858_698_312,
+            2_030_358_702_377_275_717,
+            409_112_435_725_675_790,
+        ),
+        (
+            1,
+            2,
+            775_169_054_918_279_404,
+            1_758_426_461_858_698_312,
+            2_109_959_069_025_162,
+            965_365_488_286_768_773,
+        ),
+        (
+            42,
+            3,
+            2_297_359_619_001_564_596,
+            1_396_682_528_897_996_046,
+            572_192_888_165_898_362,
+            571_748_048_327_668_950,
+        ),
+        (
+            0,
+            3,
+            900_450_186_894_289_456,
+            1_663_700_137_427_455_168,
+            897_522_586_993_417_940,
+            385_428_395_403_958_002,
+        ),
+    )
+    for seed, num_perm, first_a, first_b, last_a, last_b in golden_permutations:
+        perm_a, perm_b = MinHash(num_perm=num_perm, seed=seed).permutations
+        assert int(perm_a[0]) == first_a, f"seed={seed} perm_a[0] lane moved"
+        assert int(perm_b[0]) == first_b, f"seed={seed} perm_b[0] lane moved"
+        assert int(perm_a[-1]) == last_a, f"seed={seed} num_perm={num_perm} perm_a[-1] lane moved"
+        assert int(perm_b[-1]) == last_b, f"seed={seed} num_perm={num_perm} perm_b[-1] lane moved"
+
+    # Empty fingerprint: 97 sentinel lanes (2**32 - 1) in the packed form.
+    empty_packed = minhash_pack(MinHash(num_perm=97, seed=_MINHASH_SEED))
+    assert empty_packed[:8] == b"RMLH" + struct.pack(">I", 97), "empty packed header moved"
+    assert empty_packed[8:] == b"\xff\xff\xff\xff" * 97, "empty packed sentinel lanes moved"
+
+    # One snippet through the real entry point, scalar and batched
+    # folds alike: the packed bytes are the stored contract, compared
+    # byte-for-byte, never through a Jaccard that would hide a lane.
+    golden_packed_4 = bytes.fromhex("524d4c4800000004893f1dbecb0c35cd018ba10e5cf50ff5")
+    snippet = code_create_minhash("MOV EAX, 1", num_perm=4)
+    assert minhash_pack(snippet) == golden_packed_4, (
+        "packed lanes for a known snippet diverged from the golden bytes "
+        "(shared prime/mask/seed constant moved)"
+    )
+    folded = MinHash(num_perm=4, seed=_MINHASH_SEED)
+    folded.update(b"")
+    folded.update(b"MOV EAX, 1")
+    assert folded.digest().tolist() == [
+        3_147_327_809,
+        1_384_602_639,
+        202_954_338,
+        3_047_002_296,
+    ], "scalar fold lanes diverged from the golden digest"
+    batched = MinHash(num_perm=4, seed=_MINHASH_SEED)
+    batched.update_batch([b"", b"MOV EAX, 1"])
+    assert (
+        batched.digest().tolist() == folded.digest().tolist()
+    ), "batched fold lanes diverged from the golden scalar digest"
 
 
 def test_pack_refuses_out_of_uint32_lanes_and_numpy_scalars_score() -> None:
@@ -3083,6 +3197,7 @@ def test_signed_zero_durations_decide_nothing_in_server_paths() -> None:
 
 
 _CHECKS = (
+    test_fingerprint_constants_match_golden_lanes,
     test_minhash_new_template_lanes_match_fresh_draw,
     test_pack_refuses_out_of_uint32_lanes_and_numpy_scalars_score,
     test_normalized_find_jaccards_chunk_independent_and_bit_exact,
