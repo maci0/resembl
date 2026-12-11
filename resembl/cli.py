@@ -570,6 +570,21 @@ def _time_elapsed_row(result: dict) -> tuple[str, str]:
     return ("Time elapsed", value)
 
 
+def _avg_per_item_row(result: dict, label: str = "Avg per snippet") -> tuple[str, str]:
+    """Return the per-item average row, naming a pinned clock beside it.
+
+    The average derives from the elapsed time, so under a pin it reads
+    0.0000ms by construction — the same instant-pass verdict the elapsed
+    row labels.  Naming the pin here too keeps the pair from disagreeing:
+    one row labelled decides nothing, the row under it reading as a
+    measurement.  JSON/CSV output carries the raw figure unchanged.
+    """
+    value = f"{result['avg_time_per_snippet'] * 1000:.4f}ms"
+    if clock_pinned():
+        value += " (pinned: durations read 0.0)"
+    return (label, value)
+
+
 def _echo_kv_table(title: str, rows: list[tuple[str, str]]) -> None:
     """Render ``(key, value)`` rows as the shared two-column result table.
 
@@ -1578,7 +1593,7 @@ def export_cmd(
             _time_elapsed_row(result),
         ]
         if result["num_exported"] > 0:
-            rows.append(("Avg per snippet", f"{result['avg_time_per_snippet'] * 1000:.4f}ms"))
+            rows.append(_avg_per_item_row(result))
         if result.get("num_removed"):
             # A re-run over a directory an earlier export wrote drops the files
             # of snippets that have since been renamed or deleted; say so,
@@ -1610,7 +1625,7 @@ def export_yara_cmd(
         _time_elapsed_row(result),
     ]
     if result["num_exported"] > 0:
-        rows.append(("Avg per rule", f"{result['avg_time_per_snippet'] * 1000:.4f}ms"))
+        rows.append(_avg_per_item_row(result, label="Avg per rule"))
     _echo_kv_table("YARA Export Complete", rows)
 
 
@@ -1872,7 +1887,7 @@ def import_cmd(
             rows.append(("Files skipped", f"{rejects} (empty or unreadable)"))
         rows.append(_time_elapsed_row(stats))
         if file_paths:
-            rows.append(("Avg per snippet", f"{stats['avg_time_per_snippet'] * 1000:.4f}ms"))
+            rows.append(_avg_per_item_row(stats))
         _echo_kv_table("Import Complete", rows)
 
 
@@ -2146,7 +2161,7 @@ def reindex(
             _time_elapsed_row(result),
         ]
         if result["num_reindexed"] > 0:
-            rows.append(("Avg per snippet", f"{result['avg_time_per_snippet'] * 1000:.4f}ms"))
+            rows.append(_avg_per_item_row(result))
         _echo_kv_table("Re-indexing Complete", rows)
 
 
