@@ -57,7 +57,7 @@ _CORPUS_SIZE = len(_SAMPLE_FILES)
 # query; repeating one query instead times whichever caches that query
 # leaves warm (the LSH banding cache at minimum) and, on the first round,
 # the one-shot cold index build.
-_FIND_QUERIES = [open(p, encoding="utf-8").read() for p in _SAMPLE_FILES[:20]]
+_FIND_QUERIES = [_read_text(p) for p in _SAMPLE_FILES[:20]]
 assert _FIND_QUERIES and all(q.strip() for q in _FIND_QUERIES)
 _FIND_ROUNDS = 20
 
@@ -98,7 +98,7 @@ def _benchmark_mode(benchmark) -> str:
     return mode
 
 
-def _check_enabled(benchmark) -> None:
+def _check_enabled(benchmark, expected_rounds: int | None = None) -> None:
     """Refuse to let benchmark-disabled passes read as measurements.
 
     In disabled mode the fixture runs each callable once, untimed, with
@@ -109,6 +109,13 @@ def _check_enabled(benchmark) -> None:
     or addopt flips the mode back, fail loudly naming the mode instead
     of reporting a pass with no rounds behind it.  The plain gate keeps
     its untimed correctness run.
+
+    ``expected_rounds`` is the pedantic case's plumb line: a pedantic
+    benchmark that recorded fewer rounds than requested (an aborted
+    calibration, a future flag capping rounds) must refuse the whole
+    figure, not stand as a smaller sample under the same name.  The
+    plain ``benchmark(...)`` cases pass none: their round count is
+    wall-time-bounded by design, so only ``>= 1`` decides there.
     """
     if benchmark.disabled:
         return
@@ -120,6 +127,13 @@ def _check_enabled(benchmark) -> None:
         "refusing to report a figure with nothing timed (build_mode: "
         f"{benchmark.extra_info.get('build_mode', 'unnamed')})"
     )
+    if expected_rounds is not None:
+        assert rounds == expected_rounds, (
+            f"pedantic benchmark recorded {rounds} rounds, want exactly "
+            f"{expected_rounds}: a capped or aborted run is not the named "
+            "sample and must not be read as it (build_mode: "
+            f"{benchmark.extra_info.get('build_mode', 'unnamed')})"
+        )
 
 
 # --- Pure function benchmarks (no DB) ---
@@ -160,8 +174,17 @@ def test_bench_normalize(benchmark):
 
 
 def test_bench_minhash_small(benchmark):
-    """Benchmark MinHash creation on a small snippet."""
+    """Benchmark MinHash creation on a small snippet.
+
+    One untimed call first: ``code_create_minhash`` clones a cached
+    MinHash template (``minhash_new``), so the first call in a fresh
+    process pays permutation generation the timed repetitions never
+    see.  ``benchmark(...)`` calibration would absorb it untimed by
+    accident of its loop count; warming here makes every timed round
+    the warm-clone work the figure names, on purpose.
+    """
     _benchmark_mode(benchmark)
+    code_create_minhash(_SAMPLE_CODE)
     result = benchmark(code_create_minhash, _SAMPLE_CODE)
     _check_enabled(benchmark)
     assert result.jaccard(result) == 1.0, "minhash must be self-identical"
@@ -173,8 +196,14 @@ def test_bench_minhash_small(benchmark):
 
 
 def test_bench_minhash_large(benchmark):
-    """Benchmark MinHash creation on a larger combined snippet."""
+    """Benchmark MinHash creation on a larger combined snippet.
+
+    Warmed like ``test_bench_minhash_small``: the shared MinHash
+    template is built once, untimed, so no timed round contains the
+    one-shot permutation generation.
+    """
     _benchmark_mode(benchmark)
+    code_create_minhash(_LARGE_CODE)
     result = benchmark(code_create_minhash, _LARGE_CODE)
     _check_enabled(benchmark)
     assert result.jaccard(result) == 1.0, "minhash must be self-identical"
@@ -239,7 +268,7 @@ def test_bench_find_matches(benchmark, db_session):
         warmup_rounds=1,
         iterations=1,
     )
-    _check_enabled(benchmark)
+    _check_enabled(benchmark, expected_rounds=_FIND_ROUNDS)
     assert isinstance(result, list) and result, "find_matches returned no matches"
     assert all(score > 0 for _snippet, score in result), "match scores must be positive"
     scores = [score for _snippet, score in result]

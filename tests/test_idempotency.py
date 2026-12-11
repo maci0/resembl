@@ -360,21 +360,27 @@ class TestReindexWrites(BaseDBTest):
         with patch("concurrent.futures.ProcessPoolExecutor", _CountingExecutor):
             result = db_reindex(self.session, batch_size=5, jobs=2)
         self.assertNotIn("error", result)
+        self.assertEqual(result["num_reindexed"], 11)
         # ``submit`` runs only on the submitting thread, but snapshot the
         # count so a pool-internal submit on a worker thread cannot race
-        # the length read below.
+        # the length read below. The byte comparison runs either way: on
+        # a host where the pool cannot start (sandboxed /dev/shm denies
+        # posix semaphores) db_reindex healed sequentially, and that
+        # outcome must still be byte-checked — only the pool-path claim
+        # is unavailable there, so it is proven below by the count, not
+        # by skipping the comparison that would catch a wrong heal.
         submitted_count = len(submitted)
-        if submitted_count < 2:
-            # The pool could not start here (sandboxed /dev/shm denies posix
-            # semaphores): db_reindex healed sequentially instead.  The
-            # banded-vs-sequential byte comparison below still runs; it
-            # just cannot claim the pool path ran on this machine.
-            self.skipTest("process pool unavailable here; banded run fell back to sequential")
-        self.assertEqual(result["num_reindexed"], 11)
         self.session.expire_all()
         banded = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
         self.assertEqual(banded, sequential)
         self.assertEqual(banded, expected)
+        # The pool path's own verdict: reached only after the bytes are
+        # proven. Fewer than two submits means the banded run never
+        # fanned out on this host (sequential fallback above), so the
+        # pool claim is refused here instead of the whole test skipping
+        # the byte comparison it just passed.
+        if submitted_count < 2:
+            self.skipTest("process pool unavailable here; banded run fell back to sequential")
 
 
 class TestIndexSyncAtomicity(unittest.TestCase):

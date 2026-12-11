@@ -71,6 +71,18 @@ def _template_db_bytes() -> bytes:
 
 _TEMPLATE_DB = _template_db_bytes()
 
+# The template shortcut's own proof, run once at import: a second fresh
+# build must be byte-identical to the template every setUp copies. The
+# claim above (deterministic checksum/minhash, no timestamp column) is
+# what lets ~90 tests skip the fold; if a future column, default or
+# hash input breaks it, this fails at collection naming the shortcut
+# instead of letting byte-comparing tests pass on a stale template.
+assert _template_db_bytes() == _TEMPLATE_DB, (
+    "fresh CLI template builds are not byte-identical; "
+    "the _TEMPLATE_DB copy shortcut in BaseCLITest.setUp is invalid — "
+    "rebuild per test instead"
+)
+
 
 class BaseCLITest(unittest.TestCase):
     """Base class for CLI tests with common setup and helper methods."""

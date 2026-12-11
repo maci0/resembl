@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,9 @@ func BenchmarkServeHealthz(b *testing.B) {
 		req := httptest.NewRequest("GET", "/healthz", nil)
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, req)
+		if w.Code != http.StatusNoContent {
+			b.Fatalf("status %d, want 204 (timing a refusal, not healthz)", w.Code)
+		}
 	}
 }
 
@@ -56,13 +60,32 @@ func BenchmarkServeUnknownPath(b *testing.B) {
 		req.URL.Path = "/nope\x01evil"
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			b.Fatalf("status %d, want 404 (timing a wrong path, not the unknown-path echo)", w.Code)
+		}
 	}
 }
 
+// benchSink keeps a benchmarked return value observable so the compiler
+// cannot delete the call as dead code. Go has no black_box; a
+// package-level sink the loop writes (and a final read keeps) is the
+// idiom testing.B sinks use. A bench that decides nothing must still
+// not time an empty path.
+var benchSink string
+
 func BenchmarkNewRequestIDUnseeded(b *testing.B) {
+	// newRequestID branches on RESEMBL_SEED: an inherited seed in the
+	// shell that runs `go test -bench` would time the seeded draw
+	// under the unseeded name and the two figures would compare
+	// different work. Unset wins over inherited; b.Setenv restores
+	// the caller's value after the bench.
+	if v, present := os.LookupEnv("RESEMBL_SEED"); present && strings.TrimSpace(v) != "" {
+		b.Logf("RESEMBL_SEED inherited; unsetting for the unseeded bench (restored after)")
+	}
+	b.Setenv("RESEMBL_SEED", "")
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_ = newRequestID()
+		benchSink = newRequestID()
 	}
 }
 
@@ -70,7 +93,7 @@ func BenchmarkNewRequestIDSeeded(b *testing.B) {
 	b.Setenv("RESEMBL_SEED", "42")
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_ = newRequestID()
+		benchSink = newRequestID()
 	}
 }
 
@@ -81,7 +104,7 @@ func BenchmarkMetricsRender(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_ = s.metrics.render()
+		benchSink = s.metrics.render()
 	}
 }
 
@@ -111,9 +134,18 @@ func BenchmarkFindPinnedSingle(b *testing.B) {
 	defer pinned.CloseIdleConnections()
 	body := json.RawMessage(`{"query":"ret"}`)
 	b.ReportAllocs()
+	// One untimed dispatch warms the pooled connection before the
+	// clock: b.N calibration would otherwise fold the first dial
+	// into the smallest measured run and the connection setup would
+	// sit in whichever figure happened to measure it.
+	if _, err := pinned.Find(context.Background(), body); err != nil {
+		b.Fatal(err)
+	}
 	for i := 0; i < b.N; i++ {
-		if _, err := pinned.Find(context.Background(), body); err != nil {
+		raw, err := pinned.Find(context.Background(), body)
+		if err != nil {
 			b.Fatal(err)
 		}
+		benchSink = string(raw)
 	}
 }
