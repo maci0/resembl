@@ -140,12 +140,23 @@ class TestBatchMinhashEdgeCases(BaseDBTest):
                         for c in codes
                     ]
                     self.assertEqual(len(batch), len(codes))
-                    for got, want in zip(batch, singles, strict=True):
-                        self.assertEqual(got.digest().tolist(), want.digest().tolist())
+                    # ``digest()`` copies the hashvalues array; comparing the
+                    # copies as lists paid a copy plus a Python-int list per
+                    # lane, twice for the duplicate-lane check.  Comparing
+                    # the arrays is the same lane-for-lane bit comparison
+                    # without the lists, and caching the lane digests stops
+                    # lanes 2 and 5 being copied twice.
+                    got_digests = [m.digest() for m in batch]
+                    want_digests = [m.digest() for m in singles]
+                    for got, want in zip(got_digests, want_digests, strict=True):
+                        self.assertTrue(
+                            (got == want).all(),
+                            f"lane differs for normalize={normalize} num_perm={num_perm}",
+                        )
                     # The duplicate code must occupy two equal lanes, in
                     # place: a compaction or reordering still passes a
                     # set comparison but not this position check.
-                    self.assertEqual(batch[2].digest().tolist(), batch[5].digest().tolist())
+                    self.assertTrue((got_digests[2] == got_digests[5]).all())
 
 
 # snippet_find_matches with empty DB — covers line 496

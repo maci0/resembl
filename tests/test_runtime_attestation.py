@@ -15,16 +15,29 @@ import pytest
 from resembl.runtime_attestation import verify_runtime
 
 
+def _file_sha256(path: str | Path) -> str:
+    """Streamed SHA-256 hex digest of one file.
+
+    ``verify_runtime`` hashes in 1 MiB chunks (see its ``MAX_BYTES`` budget);
+    these tests pin its contract, so manifest building must pay the same
+    streaming cost rather than loading a whole file — the 34 MB interpreter
+    binary is the largest fixture — per ``read_bytes()``.
+    """
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def test_runtime_file_change_and_unknown_module_refuse(tmp_path: Path) -> None:
     module = tmp_path / "module.py"
     module.write_text("value = 1\n", encoding="utf-8")
     executable = str(Path(sys.executable).resolve())
     files = [executable, str(module.resolve())]
     manifest = tmp_path / "manifest.json"
-    manifest.write_text(
-        json.dumps({p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in files})
-    )
-    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    manifest.write_text(json.dumps({p: _file_sha256(p) for p in files}))
+    digest = _file_sha256(manifest)
     with patch.dict(sys.modules, {"fixture": SimpleNamespace(__file__=str(module))}, clear=True):
         verify_runtime(str(manifest), digest)
         module.write_text("value = 2\n", encoding="utf-8")
@@ -73,10 +86,8 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
                         pass
                 paths.add(str(Path(name).resolve()))
         manifest = tmp_path / "runtime.json"
-        manifest.write_text(
-            json.dumps({p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths})
-        )
-        pin = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps({p: _file_sha256(p) for p in paths}))
+        pin = _file_sha256(manifest)
         monkeypatch.setenv("RESEMBL_RUNTIME_MANIFEST", str(manifest))
         body = {
             "query": "ret",
@@ -130,7 +141,7 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
 def _manifest(tmp_path: Path, document: object) -> tuple[str, str]:
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps(document))
-    return str(path), hashlib.sha256(path.read_bytes()).hexdigest()
+    return str(path), _file_sha256(path)
 
 
 @pytest.mark.parametrize(
@@ -160,7 +171,7 @@ def test_oversized_manifest_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "big.json"
     path.write_bytes(b" " * (2 * 1024 * 1024 + 1))
     with pytest.raises(ValueError, match="manifest mismatch"):
-        verify_runtime(str(path), hashlib.sha256(path.read_bytes()).hexdigest())
+        verify_runtime(str(path), _file_sha256(path))
 
 
 def test_manifest_read_stops_at_its_byte_limit(tmp_path: Path) -> None:
@@ -210,7 +221,7 @@ def test_malformed_manifest_is_a_value_error(tmp_path: Path, raw: bytes, message
     path = tmp_path / "manifest.json"
     path.write_bytes(raw)
     with pytest.raises(ValueError, match=message):
-        verify_runtime(str(path), hashlib.sha256(raw).hexdigest())
+        verify_runtime(str(path), _file_sha256(path))
 
 
 @pytest.mark.parametrize("missing", [True, False])
@@ -228,9 +239,7 @@ def test_unreadable_manifest_is_a_value_error(tmp_path: Path, missing: bool) -> 
 
 def test_verification_byte_limit(tmp_path: Path, monkeypatch) -> None:
     executable = str(Path(sys.executable).resolve())
-    path, digest = _manifest(
-        tmp_path, {executable: hashlib.sha256(Path(executable).read_bytes()).hexdigest()}
-    )
+    path, digest = _manifest(tmp_path, {executable: _file_sha256(executable)})
     monkeypatch.setattr("resembl.runtime_attestation.MAX_BYTES", 1)
     with patch.dict(sys.modules, {}, clear=True):
         with pytest.raises(ValueError, match="runtime verification limit"):

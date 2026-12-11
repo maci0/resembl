@@ -9,6 +9,10 @@ from tests.test_cli import BaseCLITest
 # Matches any ANSI escape sequence (CSI sequences and OSC sequences).
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[\d;]*[a-zA-Z]|\x1b\][\d;]*\x07")
 
+#: A quoted 64-hex-digit checksum in JSON output, compiled once rather than
+#: per test call (the module-level ``re.compile``s above are the pattern).
+_CHECKSUM_RE = re.compile(r'"([0-9a-f]{64})"')
+
 
 class TestNoColorOutput(BaseCLITest):
     """Verify that --no-color prevents ANSI/Rich markup in output."""
@@ -80,7 +84,7 @@ class TestCompareAccent(BaseCLITest):
     def test_only_hybrid_score_is_accented(self) -> None:
         self.run_command("add other_snippet 'MOV EBX, 2; RET'")
         listing = self.run_command("--format json list")
-        checksums = re.findall(r'"([0-9a-f]{64})"', listing.stdout)
+        checksums = _CHECKSUM_RE.findall(listing.stdout)
         self.assertEqual(len(checksums), 2)
 
         # NO_COLOR and a dumb TERM are the CI defaults; drop them so Rich
