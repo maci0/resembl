@@ -1434,6 +1434,22 @@ def fingerprints_need_reindex(session: Session, ngram_size: int, num_permutation
         return True  # corrupt blob — a reindex heals it
 
 
+def _hybrid_upper_bound(jaccard: float, jaccard_weight: float) -> float:
+    """Return the hybrid score at the maximum Levenshtein (100).
+
+    Bit-identical to ``score_hybrid(jaccard, 100.0, jaccard_weight)`` for
+    every finite ``jaccard`` in [0, 1] and ``jaccard_weight`` in [0, 1]:
+    the expression and clamp below copy that function's arithmetic term
+    for term, so the bound can never round a few ulps below what a real
+    lev=100 candidate would score and prune a genuine top-n candidate.
+    The per-call argument validation is the only part dropped — the find
+    ranking loop validates the weight once before the loop and feeds
+    jaccards that are counts divided by ``num_perm`` (always in range).
+    """
+    result = (jaccard * 100 * jaccard_weight) + (100.0 * (1 - jaccard_weight))
+    return min(100.0, max(0.0, result))
+
+
 def snippet_find_matches(
     session: Session,
     query_string: str,
@@ -1563,6 +1579,13 @@ def snippet_find_matches(
     # sort that replicates that stable sort, so the returned matches are
     # identical to scoring and fetching everything.
 
+    # Validate the weight once, here, with the same call the survivors'
+    # hybrid computation below makes per candidate: an out-of-domain weight
+    # raises ``ValueError`` before any pruning, exactly as the first
+    # ``score_hybrid`` bound check used to.  ``jaccard`` values are counts
+    # divided by ``num_perm`` (see ``minhash_jaccard_batch``), so they are
+    # always finite and in [0, 1] and need no per-candidate re-validation.
+    score_hybrid(0.0, 100.0, jaccard_weight)
     order = sorted(range(len(keys)), key=lambda i: jaccards[i], reverse=True)
     scored: list[tuple[float, int, Snippet]] = []
     for start in range(0, len(order), 64):
@@ -1570,7 +1593,7 @@ def snippet_find_matches(
         # Best possible hybrid in this batch cannot beat the current top-n.
         if (
             len(scored) >= top_n
-            and score_hybrid(jaccards[batch[0]], 100.0, jaccard_weight) < scored[0][0]
+            and _hybrid_upper_bound(jaccards[batch[0]], jaccard_weight) < scored[0][0]
         ):
             break
         full_rows = _snippets_by_checksums(session, [keys[i] for i in batch])
@@ -1580,13 +1603,9 @@ def snippet_find_matches(
                 continue  # deleted concurrently between the two fetches
             jaccard = jaccards[i]
             # Upper bound on hybrid = the score at the maximum Levenshtein
-            # (100), computed through score_hybrid itself so the bound is
-            # bit-identical to what a real lev=100 candidate would score;
-            # hand-inlined arithmetic can round a few ulps lower and then
-            # prune a genuine top-n candidate.  Candidates strictly below
-            # the current n-th best are provably out and skip the
-            # fuzz.ratio call.
-            if len(scored) >= top_n and score_hybrid(jaccard, 100.0, jaccard_weight) < scored[0][0]:
+            # (100).  Candidates strictly below the current n-th best are
+            # provably out and skip the fuzz.ratio call.
+            if len(scored) >= top_n and _hybrid_upper_bound(jaccard, jaccard_weight) < scored[0][0]:
                 continue
             levenshtein = fuzz.ratio(query_string, snippet.code)
             hybrid = score_hybrid(jaccard, levenshtein, jaccard_weight)
