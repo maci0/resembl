@@ -687,16 +687,27 @@ def _assert_corpus_pinned(case: unittest.TestCase, files: list[str]) -> None:
     and production-vs-scalar parity would still pass -- bit-exact,
     over different files, under the pinned corpus's name.
     """
+    # Snapshot the pin pair under ``_CORPUS_LOCK`` (the lock that
+    # serializes every ``_CORPUS_COUNT``/``_CORPUS_SHA256`` swap -- the
+    # rewrite tests publish both under it): reading the two globals
+    # unlocked lets a concurrent swap land between the count load and
+    # the digest load, pairing one pin version's count with the
+    # other's digest -- the assert then judges the listing against a
+    # pin pair that never existed, refusing (or, by symmetry at a
+    # matching count, passing) a corpus under the wrong pin.
+    with _CORPUS_LOCK:
+        pin_count = _CORPUS_COUNT
+        pin_sha = _CORPUS_SHA256
     case.assertEqual(
         len(files),
-        _CORPUS_COUNT,
-        f"corpus file count changed: {len(files)} files, pin expects {_CORPUS_COUNT}; "
+        pin_count,
+        f"corpus file count changed: {len(files)} files, pin expects {pin_count}; "
         "positional picks would cover different files -- update the corpus pin "
         "in the same commit as the corpus change",
     )
     case.assertEqual(
         _corpus_sha256(files),
-        _CORPUS_SHA256,
+        pin_sha,
         "corpus digest changed (names+contents, sorted): positional picks and "
         "bench slices now cover different files -- update the corpus pin in "
         "the same commit as the corpus change",
@@ -734,11 +745,18 @@ def _reverify_corpus_pinned() -> None:
     so their scratch directories are never judged against the pin.
     """
     files = _corpus_files()
-    if len(files) != _CORPUS_COUNT or _corpus_sha256(files) != _CORPUS_SHA256:
+    # One locked snapshot of the pin pair, as in ``_assert_corpus_pinned``:
+    # ``_corpus_sha256`` below takes time, so an unlocked pair read here
+    # straddles a concurrent pin swap with the count from one pin
+    # version and the digest from the next.
+    with _CORPUS_LOCK:
+        pin_count = _CORPUS_COUNT
+        pin_sha = _CORPUS_SHA256
+    if len(files) != pin_count or _corpus_sha256(files) != pin_sha:
         raise AssertionError(
             "corpus changed during the test (names+contents re-hashed at "
             f"cleanup: {len(files)} files): the verdict named the pinned "
-            f"{_CORPUS_COUNT}-file corpus but read different bytes -- "
+            f"{pin_count}-file corpus but read different bytes -- "
             "update the corpus pin in the same commit as a deliberate "
             "corpus change"
         )
@@ -2491,8 +2509,13 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         # reference is built over ``sorted(picked)``; the 5-file prefix
         # shape below is likewise taken in sorted order.
         sorted_picked = sorted(picked)
+        # Snapshot once through ``_test_data`` (the locked read every
+        # other helper uses): a bare ``_TEST_DATA`` read here could pair
+        # with a directory swapped in by a concurrent test instead of
+        # the pinned corpus this test read above.
+        base = _test_data()
         expected_prepared = [
-            _import_prepare_file((os.path.join(_TEST_DATA, name), 3, 128)) for name in sorted_picked
+            _import_prepare_file((os.path.join(base, name), 3, 128)) for name in sorted_picked
         ]
         # ``snippet_prepare`` returns ``(checksum, name, code, blob)``.
         self.assertEqual(
