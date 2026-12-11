@@ -1492,6 +1492,11 @@ def test_server_latency_figures_never_render_inf() -> None:
     with patch.object(server_module, "monotonic_now", return_value=100.0015):
         assert _health_latency_ms(100.0) == 1.5, "normal ms reading must stay exact"
         assert _health_latency(100.0) == 1.5, "normal ms reading must stay exact"
+    # A huge-int elapsed convertible to float passes the first probe but
+    # its *1000 product overflows ``isfinite``: pre-fix that raised
+    # ``OverflowError`` out of ``_health_latency`` on every /health call.
+    with patch.object(server_module, "monotonic_now", return_value=10**308):
+        assert _health_latency(0) is None, "huge-int ms overflow must decide nothing, not raise"
 
     metrics = _ServerMetrics()
     metrics.record_request("/find", 200, 1e308)
@@ -3033,6 +3038,50 @@ def test_request_seconds_decides_nothing_under_pinned_or_poisoned_clock() -> Non
         assert handler.request_seconds() is None, "unstarted clock must decide nothing"
 
 
+def test_signed_zero_durations_decide_nothing_in_server_paths() -> None:
+    """``-0.0`` elapsed decides nothing everywhere a duration ships.
+
+    ``-0.0 >= 0`` is true, so a bare ``isfinite and >= 0`` probe counted a
+    ``-0.0`` clock reading as a genuine fastest verdict: ``/health``
+    shipped ``-0.0`` ms, metrics rendered ``uptime -0.000``, and
+    ``record_request(-0.0)`` bucketed it as an instant answer.  The CLI
+    text lanes already refused it (``_usable_duration`` sign probe); the
+    server producers now match.  A genuine ``+0.0`` stays exact beside
+    each refusal.
+    """
+    from resembl import server as server_module
+    from resembl.server import _FindHandler, _health_latency, _ServerMetrics
+
+    with patch.object(server_module, "monotonic_now", return_value=-0.0):
+        assert _health_latency(0.0) is None, "-0.0 health latency must decide nothing"
+        metrics = _ServerMetrics()
+        metrics._started = 0.0  # pylint: disable=protected-access
+        assert metrics.uptime_seconds() is None, "-0.0 uptime must decide nothing"
+        assert not any(
+            line.startswith("resembl_server_uptime_seconds ")
+            for line in metrics.render().splitlines()
+        ), "signed-zero uptime must be omitted, not rendered -0.000"
+        handler = _FindHandler.__new__(_FindHandler)
+        handler._request_start = 0.0  # pylint: disable=protected-access
+        assert handler.request_seconds() is None, "-0.0 request duration must decide nothing"
+    with patch.object(server_module, "monotonic_now", return_value=0.0):
+        assert _health_latency(0.0) == 0.0, "genuine +0.0 health latency must stay exact"
+    signed = _ServerMetrics()
+    signed.record_request("/find", 200, -0.0)
+    body = signed.render()
+    assert (
+        "resembl_server_request_latency_unknown_total 1" in body
+    ), "-0.0 recorded duration must count unknown, never an instant answer"
+    assert (
+        'resembl_server_request_duration_seconds_count{path="/find"}' not in body
+    ), "-0.0 must not enter any duration bucket"
+    genuine = _ServerMetrics()
+    genuine.record_request("/find", 200, 0.0)
+    assert (
+        'resembl_server_request_duration_seconds_count{path="/find"} 1' in genuine.render()
+    ), "genuine +0.0 duration must still bucket exactly"
+
+
 _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
     test_pack_refuses_out_of_uint32_lanes_and_numpy_scalars_score,
@@ -3071,6 +3120,7 @@ _CHECKS = (
     test_content_length_parse_refuses_only_unusable_lengths,
     test_worker_band_count_respects_affinity_cap,
     test_request_seconds_decides_nothing_under_pinned_or_poisoned_clock,
+    test_signed_zero_durations_decide_nothing_in_server_paths,
 )
 
 

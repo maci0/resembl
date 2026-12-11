@@ -1362,7 +1362,9 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
             return None
         elapsed = monotonic_now() - self._started
         try:
-            usable = math.isfinite(elapsed) and elapsed >= 0
+            # ``-0.0`` passes ``>= 0`` but renders ``-0.000`` (a signed
+            # fastest verdict, as in ``cli._usable_duration``): refuse it.
+            usable = math.isfinite(elapsed) and elapsed >= 0 and math.copysign(1.0, elapsed) > 0
         except OverflowError, TypeError, ValueError:
             usable = False
         return elapsed if usable else None
@@ -1390,7 +1392,12 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
         # latency) but is never a duration, so it is unusable as well.
         try:
             _finite = (
-                seconds is not None and not isinstance(seconds, bool) and math.isfinite(seconds)
+                seconds is not None
+                and not isinstance(seconds, bool)
+                and math.isfinite(seconds)
+                # ``-0.0`` is finite and ``>= 0`` but renders as a signed
+                # zero verdict: refuse it like ``cli._usable_duration``.
+                and math.copysign(1.0, seconds) > 0
             )
         except OverflowError, TypeError, ValueError:
             _finite = False
@@ -1605,16 +1612,23 @@ def _health_latency(started: float) -> float | None:
         return None
     elapsed = monotonic_now() - started
     try:
-        usable = math.isfinite(elapsed) and elapsed >= 0
+        # ``-0.0`` renders ``-0.0`` ms beside a genuine 0.0 probe: refuse
+        # it like ``cli._usable_duration``.
+        usable = math.isfinite(elapsed) and elapsed >= 0 and math.copysign(1.0, elapsed) > 0
     except OverflowError, TypeError, ValueError:
-        usable = False
+        return None
     if not usable:
         return None
     # Same overflow as :func:`_health_latency_ms`: a finite elapsed above
     # ~1.8e305 s converts to ``inf`` milliseconds, which no JSON parser
-    # accepts and which must never ship as the probe verdict.
+    # accepts and which must never ship as the probe verdict.  A huge-int
+    # elapsed (convertible, so the probe above passed) overflows
+    # ``isfinite`` on the *1000 product the same way: both are ``None``.
     millis = elapsed * 1000
-    if not math.isfinite(millis):
+    try:
+        if not math.isfinite(millis):
+            return None
+    except OverflowError, TypeError, ValueError:
         return None
     return round(millis, 3)
 
@@ -1829,7 +1843,7 @@ class _FindHandler(BaseHTTPRequestHandler):
             return None
         elapsed = monotonic_now() - self._request_start
         try:
-            usable = math.isfinite(elapsed) and elapsed >= 0
+            usable = math.isfinite(elapsed) and elapsed >= 0 and math.copysign(1.0, elapsed) > 0
         except OverflowError, TypeError, ValueError:
             usable = False
         return elapsed if usable else None
@@ -2532,7 +2546,11 @@ class _FindHandler(BaseHTTPRequestHandler):
                         else:
                             _elapsed = monotonic_now() - query_started
                             try:
-                                _usable = math.isfinite(_elapsed) and _elapsed >= 0
+                                _usable = (
+                                    math.isfinite(_elapsed)
+                                    and _elapsed >= 0
+                                    and math.copysign(1.0, _elapsed) > 0
+                                )
                             except OverflowError, TypeError, ValueError:
                                 _usable = False
                             _failed_after = (
