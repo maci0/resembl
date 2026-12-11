@@ -1837,8 +1837,23 @@ class TestBandedImportExactness(unittest.TestCase):
         def wait_latest(futures, return_when):  # type: ignore[no-untyped-def]
             self.assertEqual(return_when, FIRST_COMPLETED)
             self.assertEqual(len(pools), 1, "import must open exactly one pool")
-            waiting = [entry for entry in pools[0].pending if entry[0] in futures]
+            # ``pending`` never shrinks, and the newest entry is always
+            # in ``futures`` (production submits before it waits), so
+            # walking it backwards and stopping after ``len(futures)``
+            # matches bounds the scan to the in-flight window instead
+            # of every submission so far (a full scan per call is
+            # O(n^2) over a 10k-file corpus, as in ``tests/test_main.py``).
+            wanted = set(futures)
+            waiting = []
+            seen = set()
+            for entry in reversed(pools[0].pending):
+                if entry[0] in wanted and entry[0] not in seen:
+                    waiting.append(entry)
+                    seen.add(entry[0])
+                    if len(waiting) >= len(futures):
+                        break
             self.assertTrue(waiting, "import waited with nothing in flight")
+            waiting.reverse()
             entry = next(e for e in reversed(waiting) if not e[0].done())
             future, fn, arg = entry
             future.set_result(fn(arg))
