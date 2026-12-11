@@ -121,10 +121,16 @@ def breaking_major_violations(sections: list[tuple[str, str, str]]) -> list[str]
 
 
 def unreleased_body(text: str) -> str:
-    """Return the body of ``## [Unreleased]``, up to the next release heading."""
+    """Return the body of ``## [Unreleased]``, up to the next release heading.
+
+    A missing heading raises instead of returning ``""``: an empty body
+    parses to zero bullets, so every ``[Unreleased]``-reading test
+    passed vacuously over a changelog with no unreleased section at
+    all -- the verdict decided nothing while reading as a pass.
+    """
     match = _UNRELEASED_RE.search(text)
     if match is None:
-        return ""
+        raise AssertionError("no ## [Unreleased] section")
     rest = text[match.end() :]
     end = rest.find("\n## ")
     return rest if end == -1 else rest[:end]
@@ -141,17 +147,27 @@ def parse_bullets(body: str) -> list[tuple[str, str]]:
     bullets: list[tuple[str, str]] = []
     category = ""
     current: list[str] = []
+    # The heading the current bullet started under.  Flushing with the
+    # live ``category`` misfiled a bullet whenever a ``###`` heading
+    # intervened before the next bullet: a bullet written before the
+    # first heading (category ``""``) read as the heading after it, so
+    # the grouping and Added-exemption checks judged the wrong class.
+    current_category = ""
     for line in body.splitlines():
         if line.startswith("### "):
+            if current:
+                bullets.append(("\n".join(current), current_category))
+                current = []
             category = line[4:].strip()
         elif line.startswith("- "):
             if current:
-                bullets.append(("\n".join(current), category))
+                bullets.append(("\n".join(current), current_category))
             current = [line]
+            current_category = category
         elif current and line.strip():
             current.append(line)
     if current:
-        bullets.append(("\n".join(current), category))
+        bullets.append(("\n".join(current), current_category))
     return bullets
 
 
@@ -365,17 +381,19 @@ class TestChangelog(unittest.TestCase):
         breaking note has to be marked, or a consumer cannot tell what needs
         a migration step.
         """
-        match = _UNRELEASED_RE.search(self.text)
-        if match is None:
-            return
-        rest = self.text[match.end() :]
-        end = rest.find("\n## ")
-        body = rest if end == -1 else rest[:end]
-        lines = body.splitlines()
-        bullets = [line for line in lines if line.startswith("- ")]
-        if not bullets:
-            return
-        for line in lines:
+        # ``unreleased_body`` raises when the heading is gone, so this
+        # verdict cannot pass over a changelog with no ``[Unreleased]``
+        # section.  An empty section (the state right after a release)
+        # still passes: there is nothing to group yet.
+        body = unreleased_body(self.text)
+        # Every bullet must sit under an impact heading: a bullet
+        # before the first ``###`` has no category to group it by and
+        # previously passed unchecked.
+        for bullet, category in parse_bullets(body):
+            self.assertTrue(
+                category, f"[Unreleased] bullet outside any impact heading: {bullet[:80]!r}"
+            )
+        for line in body.splitlines():
             if line.startswith("### "):
                 self.assertRegex(line, _CATEGORY_RE)
             if _BREAKING_LINE_RE.match(line):

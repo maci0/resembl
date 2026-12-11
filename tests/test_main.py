@@ -479,22 +479,15 @@ class TestParallelImportAliasOrderAcrossFlush(unittest.TestCase):
     run for every submission.  It records every submission, so the
     test cannot pass by falling back to sequential -- that would leave
     the recording empty and compare the one-thread code with itself.
-    A real ``spawn`` pool is refused first: where semaphores exist the
-    production pool would spawn, and a fake-only run there would
-    silently stop covering the real thing.
+    Runs on every runner via the fake pool: no ``spawn`` semaphore is
+    needed, and no real pool is refused first, because the
+    alias-merge consumption is production loop logic either way (the
+    real-pool shapes cover the spawn itself).  Skipping where
+    ``spawn`` exists inverted that: the gating runners, which have
+    semaphores, never ran this verdict at all.
     """
 
     def test_parallel_import_alias_merge_matches_sequential(self) -> None:
-        import multiprocessing
-
-        try:
-            with multiprocessing.get_context("spawn").Lock():
-                pass
-        except OSError:
-            pass  # No spawn pool on this runner: the fake below is the only run.
-        else:
-            self.skipTest("spawn pool available; real-pool band edges cover the pool path")
-
         from collections.abc import Callable, Collection
         from concurrent.futures import FIRST_COMPLETED, Future
         from typing import Self

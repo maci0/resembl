@@ -41,13 +41,22 @@ class CollectionGuardTests(unittest.TestCase):
         """
         root = Path(__file__).resolve().parent.parent
         declared: dict[str, int] = {}
+        empty: list[str] = []
         for base in (root / "tests", root / "benchmarks"):
             for p in sorted(base.rglob("test_*.py")):
                 if "__pycache__" in p.parts:
                     continue
+                name = p.relative_to(root).as_posix()
                 count = len(_TEST_DEF_RE.findall(p.read_text(encoding="utf-8")))
                 if count:
-                    declared[p.relative_to(root).as_posix()] = count
+                    declared[name] = count
+                else:
+                    # A file that lost every test (methods renamed out
+                    # of ``test_``) vanished from ``declared`` and from
+                    # collection alike, so the guard passed over it
+                    # without ever naming it. Refuse it instead.
+                    empty.append(name)
+        self.assertEqual(empty, [], "test_*.py files declaring no tests (rotted or renamed away)")
         self.assertTrue(declared, "no declared tests under tests/; guard would pass vacuously")
         result = subprocess.run(
             [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],

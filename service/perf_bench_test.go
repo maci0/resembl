@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -208,8 +209,16 @@ func BenchmarkNewRequestIDUnseeded(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		benchSink = newRequestID()
-		if benchSink == "" {
-			b.Fatalf("newRequestID returned empty at iteration %d (timing no draw)", i)
+		// The draw's proof is its shape, not its non-emptiness: both
+		// branches return 16 hex chars (8 bytes), while the unseeded
+		// error path returns "-" and a stubbed constant return would
+		// be shorter still. An empty check alone passed both while
+		// timing no draw.
+		if len(benchSink) != 16 {
+			b.Fatalf("newRequestID returned %q at iteration %d, want 16 hex chars (timing no draw)", benchSink, i)
+		}
+		if _, err := hex.DecodeString(benchSink); err != nil {
+			b.Fatalf("newRequestID returned non-hex %q at iteration %d (timing no draw)", benchSink, i)
 		}
 	}
 }
@@ -221,8 +230,11 @@ func BenchmarkNewRequestIDSeeded(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		benchSink = newRequestID()
-		if benchSink == "" {
-			b.Fatalf("seeded newRequestID returned empty at iteration %d (timing no draw)", i)
+		if len(benchSink) != 16 {
+			b.Fatalf("seeded newRequestID returned %q at iteration %d, want 16 hex chars (timing no draw)", benchSink, i)
+		}
+		if _, err := hex.DecodeString(benchSink); err != nil {
+			b.Fatalf("seeded newRequestID returned non-hex %q at iteration %d (timing no draw)", benchSink, i)
 		}
 	}
 }
