@@ -200,7 +200,9 @@ def _check_normalized_find(codes: list[str]) -> None:
         dropped = {corrupt_key, stale_key, vanished}
         expected_keys = [key for key in ordered if key not in dropped]
         expected_by_key = {}
-        for row in session.exec(select(Snippet)).all():
+        # Reuse the rows already fetched (with the two drop blobs
+        # written onto them) instead of a second full-table select.
+        for row in rows:
             if row.checksum in dropped:
                 continue
             expected_by_key[row.checksum] = minhash_jaccard(query_packed, row.minhash)
@@ -252,11 +254,15 @@ def _check_raw_find(codes: list[str]) -> None:
             prepared.append(item)
         snippet_add_batch(session, prepared)
         session.commit()
-        candidates = list(session.exec(select(Snippet.checksum)).all())
+        # One row fetch serves both lanes: candidate order comes from
+        # the rows themselves, so the checksum-only select plus a
+        # second full-row select fold into a single query.
+        rows = list(session.exec(select(Snippet)).all())
+        candidates = [row.checksum for row in rows]
         assert len(candidates) == len(codes), "fixture rows missing; check would be vacuous"
         expected_by_checksum = {}
         query_packed = minhash_pack(code_create_minhash(query, False, ngram_size=3, num_perm=128))
-        for row in session.exec(select(Snippet)).all():
+        for row in rows:
             stored = minhash_pack(code_create_minhash(row.code, False, ngram_size=3, num_perm=128))
             expected_by_checksum[row.checksum] = minhash_jaccard(query_packed, stored)
         expected = [expected_by_checksum[key] for key in candidates]

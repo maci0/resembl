@@ -247,7 +247,9 @@ def _check_optimal_param_lanes(
     assert b >= 1 and r >= 1 and b * r <= num_perm, "banding is not a divisor split"
 
 
-def _check_template_lanes(items: list[bytes], num_perm: int) -> None:
+def _check_template_lanes(
+    items: list[bytes], num_perm: int, fresh_digest: list[int] | None = None
+) -> None:
     """Assert template clones equal a fresh ``MinHash`` lane-for-lane.
 
     ``minhash_new`` clones a cached template instead of drawing the
@@ -261,19 +263,30 @@ def _check_template_lanes(items: list[bytes], num_perm: int) -> None:
     through one clone must not move the template or a later clone.
     The permutation tables must differ across lanes, or the compare
     passes over collapsed tables.
+
+    *fresh_digest*, when given, is the already-folded fresh oracle's
+    digest over *items*: the caller folded the same items into a
+    ``MinHash(seed=MINHASH_SEED)`` for its own lane check, so this
+    check compares against that fold instead of re-folding every
+    item scalar-wise a second time (the dominant per-input cost on
+    accepted draws).  The fresh instance is still built here for the
+    permutation-table compares below.
     """
     template_clone = minhash_new(num_perm)
     fresh = MinHash(num_perm=num_perm, seed=MINHASH_SEED)
     batched = minhash_new(num_perm)
+    if fresh_digest is None:
+        for item in items:
+            fresh.update(item)
+        fresh_digest = fresh.digest().tolist()
     for item in items:
         template_clone.update(item)
-        fresh.update(item)
     batched.update_batch(items)
     assert (
-        template_clone.digest().tolist() == fresh.digest().tolist()
+        template_clone.digest().tolist() == fresh_digest
     ), f"num_perm={num_perm}: minhash_new scalar fold diverged from fresh MinHash"
     assert (
-        batched.digest().tolist() == fresh.digest().tolist()
+        batched.digest().tolist() == fresh_digest
     ), f"num_perm={num_perm}: minhash_new batch fold diverged from fresh MinHash"
     assert (
         template_clone.permutations[0].tolist() != template_clone.permutations[1].tolist()
@@ -477,7 +490,10 @@ def test_one_input(data):
     # Template lanes on the same fuzzed items, at the fixed lane width:
     # ``minhash_from_tokens`` above reaches ``minhash_new`` on both
     # sides, so only a fresh-draw oracle sees a copy fault here.
-    _check_template_lanes(lane_items, _LANE_PERM)
+    # ``lane_scalar`` is that fresh oracle (``seed=1 == MINHASH_SEED``)
+    # already folded over every item above, so hand its digest over
+    # instead of re-folding the same items scalar-wise here.
+    _check_template_lanes(lane_items, _LANE_PERM, lane_scalar.digest().tolist())
 
     # Banding lanes: the fixed cases run once per process in
     # ``_check_control`` (see ``_OPTIMAL_CONTROL_CASES``); only the
