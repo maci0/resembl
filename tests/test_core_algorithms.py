@@ -209,6 +209,86 @@ class TestScoreHybrid(unittest.TestCase):
         self.assertEqual(score_hybrid(1.0, 42.0, jaccard_weight=-0.0), 42.0)
         self.assertEqual(score_hybrid(0.0, 42.0, jaccard_weight=5e-324), 42.0)
 
+    def test_hybrid_upper_bound_lanes_match_scalar_bits(self):
+        """``_hybrid_upper_bound`` lanes equal ``score_hybrid(·, 100)`` bits.
+
+        The find ranking loop prunes candidates by this bound, which
+        promises bit-identity with ``score_hybrid(jaccard, 100.0,
+        weight)`` ("a few ulps below … would prune a genuine top-n
+        candidate"); the production loop hoists ``100.0 * (1 - w)`` as
+        ``_lev_term``.  Endpoint pins above only grade the snapped
+        corners, so an interior reassociation -- regrouping the
+        product as ``jaccard * (100 * w)`` -- would pass them while
+        pruning/ranking a hair off.  Every lane is compared as raw
+        float64 bits (sign of zero included) over interior jaccards
+        at non-dyadic weights, in both the plain and hoisted forms,
+        plus the ``-0.0`` lane against ``score_hybrid``'s zero-match
+        snap.  A regrouped-product witness must differ on the
+        fixture, so the bit compare cannot pass over that cheaper
+        lane form (swapping the two sum terms commutes bit-exactly
+        and is not such a form).
+        """
+        from resembl.core import _hybrid_upper_bound
+
+        def bits(value: float) -> bytes:
+            return struct.pack(">d", value)
+
+        jaccards = [0.0, -0.0, 0.1, 1 / 3, 0.5, 0.9, 0.999999, 1.0]
+        weights = [0.0, -0.0, 0.00011, 0.1, 0.4, 1 / 3, 0.9, 1.0]
+        judged = 0
+        reassociated_differs = False
+        for weight in weights:
+            hoisted = 100.0 * (1 - weight)
+            for jaccard in jaccards:
+                judged += 1
+                want = score_hybrid(jaccard, 100.0, weight)
+                self.assertEqual(
+                    bits(_hybrid_upper_bound(jaccard, weight)),
+                    bits(want),
+                    f"bound lane diverged: jaccard={jaccard!r} weight={weight!r}",
+                )
+                self.assertEqual(
+                    bits(_hybrid_upper_bound(jaccard, weight, hoisted)),
+                    bits(want),
+                    f"hoisted bound lane diverged: jaccard={jaccard!r} weight={weight!r}",
+                )
+                regrouped = min(
+                    100.0, max(0.0, (jaccard * (100 * weight)) + (100.0 * (1 - weight)))
+                )
+                if jaccard not in (0.0, 1.0) and bits(regrouped) != bits(want):
+                    reassociated_differs = True
+        self.assertEqual(judged, 64, f"judged {judged} bound lanes, want 64 (table truncated?)")
+        # Seeded random interior lanes, bit-exact against score_hybrid.
+        rng = random.Random(20261211)
+        random_judged = 0
+        for _ in range(512):
+            random_judged += 1
+            jaccard = rng.random()
+            weight = rng.random()
+            want = score_hybrid(jaccard, 100.0, weight)
+            self.assertEqual(
+                bits(_hybrid_upper_bound(jaccard, weight)),
+                bits(want),
+                f"random bound lane diverged: jaccard={jaccard!r} weight={weight!r}",
+            )
+            self.assertEqual(
+                bits(_hybrid_upper_bound(jaccard, weight, 100.0 * (1 - weight))),
+                bits(want),
+                f"random hoisted bound lane diverged: jaccard={jaccard!r} weight={weight!r}",
+            )
+            if not reassociated_differs:
+                regrouped = min(
+                    100.0, max(0.0, (jaccard * (100 * weight)) + (100.0 * (1 - weight)))
+                )
+                if bits(regrouped) != bits(want):
+                    reassociated_differs = True
+        self.assertEqual(random_judged, 512, f"judged {random_judged} random lanes, want 512")
+        self.assertTrue(
+            reassociated_differs,
+            "regrouped bound already matches on this fixture; interior bit check would be vacuous",
+        )
+        self.assertEqual(bits(_hybrid_upper_bound(-0.0, 0.4)), bits(score_hybrid(-0.0, 100.0, 0.4)))
+
     def test_asymmetric_scores(self):
         """Jaccard high, Levenshtein low."""
         # Jaccard=0.9 → 90 * 0.4 = 36, Levenshtein=20 * 0.6 = 12 → 48.
