@@ -60,10 +60,12 @@ var (
 // is the live map net/http requires Header() to return: concurrent
 // map mutation from helper goroutines is the caller's
 // synchronization duty (as with httptest.ResponseRecorder), so
-// Handle seals the map when ServeHTTP returns — a handler that
+// Handle seals the recorder when ServeHTTP returns — a handler that
 // spawns a writer and returns without joining it, then touches
-// Header(), mutates a frozen copy whose writes land nowhere and
-// cannot tear Handle's snapshot under -race. Flush is a no-op
+// Header(), mutates a frozen copy whose writes land nowhere, and
+// its late Write/WriteHeader/Flush are refused or ignored, so
+// neither can tear Handle's snapshot under -race nor grow the
+// body the snapshot length names. Flush is a no-op
 // (headers cannot be sent early in API Gateway), and Unwrap is
 // deliberately absent: there is no underlying writer to flush.
 type response struct {
@@ -78,7 +80,8 @@ type response struct {
 }
 
 // errResponseOverflow is the sentinel Write returns once a response
-// body would pass maxResponse. A fresh errors.New per refused write
+// body would pass maxResponse (and for a write to the sealed recorder
+// after ServeHTTP returned). A fresh errors.New per refused write
 // allocated on a path a handler may hit repeatedly (discard-and-retry
 // loops), and only the verdict matters -- Handle answers
 // errResponseTooLarge either way.
@@ -110,6 +113,9 @@ func (r *response) Header() http.Header {
 func (r *response) Flush() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.sealed {
+		return
+	}
 	// An interim 1xx does not finalize the response in net/http, so a
 	// Flush after one must not latch the implicit 200 over the final
 	// status the handler writes next. Flush with nothing written at
@@ -123,6 +129,9 @@ func (r *response) Flush() {
 func (r *response) WriteHeader(status int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.sealed {
+		return
+	}
 	// Interim 1xx (100-199 except 101) does not latch a final status
 	// in net/http: WriteHeader(103) then WriteHeader(201) answers
 	// 201 there. 101 is terminal there, so it latches here and the
@@ -140,6 +149,12 @@ func (r *response) WriteHeader(status int) {
 func (r *response) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Sealed: ServeHTTP has returned and Handle holds (or held) the
+	// snapshot, so a late orphan write must not grow the frozen body
+	// whose length the snapshot already named. Refuse like overflow.
+	if r.sealed {
+		return 0, errResponseOverflow
+	}
 	if !r.wroteHeader {
 		r.wroteHeader = true
 		r.status = http.StatusOK

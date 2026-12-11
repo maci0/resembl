@@ -96,6 +96,36 @@ func TestResponseOrphanWriterAfterReturn(t *testing.T) {
 	}
 }
 
+// TestSealedRecorderRefusesLateWrites pins the seal on the body and
+// status, not only the header map: after ServeHTTP returns, an
+// orphan writer's late Write must not grow the frozen body (whose
+// length the HEAD snapshot already named, and whose bytes the
+// non-HEAD encode re-reads), and its late WriteHeader/Flush must
+// not move the latched status. Driven at the recorder level so the
+// seal lands before the late calls deterministically -- through
+// Handle the same leak needs the orphan to win a race against the
+// encode, the intermittent form of this fault.
+func TestSealedRecorderRefusesLateWrites(t *testing.T) {
+	w := &response{header: make(http.Header)}
+	if _, err := w.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.sealed = true
+	w.mu.Unlock()
+	if n, err := w.Write([]byte("y")); err == nil || n != 0 {
+		t.Fatalf("late Write = %d, %v; want refused (0, error)", n, err)
+	}
+	w.WriteHeader(http.StatusInternalServerError)
+	w.Flush()
+	if got := w.body.String(); got != "x" {
+		t.Fatalf("sealed body = %q, want %q (late Write leaked)", got, "x")
+	}
+	if w.status != http.StatusOK {
+		t.Fatalf("sealed status = %d, want %d (late WriteHeader/Flush moved it)", w.status, http.StatusOK)
+	}
+}
+
 // TestResponseFlushLatchesStatus pins Flush-before-WriteHeader: a
 // handler that flushes first must answer 200, not leave the recorder
 // in the unwritten state that Handle would default anyway — pinned

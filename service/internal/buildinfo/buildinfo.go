@@ -242,7 +242,10 @@ func buildStringWith(info *debug.BuildInfo, ok bool, shipped bool, reason string
 // The compiler also accepts a value on each flag ("-l=1" caps the
 // inline budget, "-l=-1" disables inlining, "-N=true" disables
 // optimization): the flag name is the field up to its first "=", so
-// a valued form is judged by the same name. Only the package-pattern
+// a valued form is judged by the same name. A separate-word value
+// ("-c 4", recorded verbatim like "-c=4" — verified go1.27.4) is
+// judged with its next field, as externalLink judges a
+// space-separated -linkmode. Only the package-pattern
 // prefix is stripped, once: a valued flag's own "=" must survive to
 // be split off. A "=false" spelling still names the flag —
 // fail-closed, as with -asan: whether the compiler reads it as off
@@ -261,21 +264,48 @@ func buildStringWith(info *debug.BuildInfo, ok bool, shipped bool, reason string
 // closed until it is classified — the cost is a false "not shipped"
 // on a new diagnostic flag, never a shipped claim on new codegen.
 func optimizationDisabled(gcflags string) bool {
-	for _, field := range strings.Fields(gcflags) {
+	fields := strings.Fields(gcflags)
+	for i, field := range fields {
 		// A field that does not lead with "-" carries a package
 		// pattern ("all=-l=1", "example.com/pkg=-N"): drop up to its
 		// first "=" only, so a valued flag's own "=" survives. A
-		// dash-led field ("-l=1") has no pattern to drop.
+		// dash-led field ("-l=1") has no pattern to drop. A bare
+		// value field left by a separate-word flag ("4" after "-c")
+		// carries no "=" to strip and is judged with its flag
+		// below, never on its own.
 		if !strings.HasPrefix(field, "-") {
 			if _, flag, ok := strings.Cut(field, "="); ok {
 				field = flag
+			} else if i > 0 && flagName(fields[i-1]) == "-c" {
+				continue
 			}
 		}
 		if !gcflagClean(field) {
+			// "-c" takes its value as the next field ("-c 4"): the
+			// bare flag judged alone would fail closed on a clean
+			// build, so a following value field makes it clean
+			// exactly as "-c=4" is. A trailing "-c" with no value
+			// field still fails closed; "-c" followed by another
+			// flag is likewise no value.
+			if field == "-c" && i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "-") {
+				continue
+			}
 			return true
 		}
 	}
 	return false
+}
+
+// flagName returns field with any package pattern stripped (the
+// text after its first "=" when it does not lead with "-"), as
+// optimizationDisabled strips it inline.
+func flagName(field string) string {
+	if !strings.HasPrefix(field, "-") {
+		if _, flag, ok := strings.Cut(field, "="); ok {
+			return flag
+		}
+	}
+	return field
 }
 
 // gcflagClean reports whether one recorded -gcflags field (package
@@ -313,7 +343,10 @@ func gcflagClean(field string) bool {
 // value stays clean (heap knob). Everything else — softfloat,
 // loopvar/loopvarhash, tailcall, escapealiascheck, rangefunccheck,
 // libfuzzer, pgodevirtualize/pgoinline/alignhot, wrapglobalmapctl,
-// fipshash, converthash, fmahash, the inliner knobs
+// converthash/fmahash (hash values for use in debugging changes to
+// platform-dependent float-to-int conversion / multiply-add use:
+// the hash is a report, not codegen, so they stay clean below even
+// though the first names a float conversion), the inliner knobs
 // (inlbudgetslack/inlscoreadj expand or re-score the inline budget,
 // inlfuncswithclosures/inlstaticinit allow inlining the shipped
 // build does not — verified: their help text names a codegen
