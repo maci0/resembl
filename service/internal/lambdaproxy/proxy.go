@@ -33,20 +33,23 @@ var (
 )
 
 type response struct {
-	header   http.Header
-	status   int
-	body     bytes.Buffer
-	overflow bool
+	header      http.Header
+	status      int
+	body        bytes.Buffer
+	overflow    bool
+	wroteHeader bool
 }
 
 func (r *response) Header() http.Header { return r.header }
 func (r *response) WriteHeader(status int) {
-	if r.status == 0 {
+	if !r.wroteHeader {
+		r.wroteHeader = true
 		r.status = status
 	}
 }
 func (r *response) Write(p []byte) (int, error) {
-	if r.status == 0 {
+	if !r.wroteHeader {
+		r.wroteHeader = true
 		r.status = http.StatusOK
 	}
 	if len(p) > maxResponse-r.body.Len() {
@@ -165,8 +168,16 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	if w.overflow {
 		return bad(http.StatusBadGateway)
 	}
-	if w.status == 0 {
+	if !w.wroteHeader {
 		w.status = http.StatusOK
+	}
+	// API Gateway carries only 100-599 (the fuzz invariant); a handler
+	// status outside that range (0 from an explicit WriteHeader(0), a
+	// negative, 99, 600+) cannot be forwarded verbatim. Fail closed as
+	// a bad gateway, like an oversized response, instead of emitting a
+	// status no gateway client can parse.
+	if w.status < 100 || w.status > 599 {
+		return bad(http.StatusBadGateway)
 	}
 	out := events.APIGatewayV2HTTPResponse{StatusCode: w.status, Headers: map[string]string{}}
 	// A HEAD answer carries no body: the Python server sends the

@@ -291,6 +291,40 @@ func TestMissingEventMethodDoesNotDispatchAsGet(t *testing.T) {
 	}
 	out, err = Handle(context.Background(), handler, event(http.MethodGet, "/healthz"))
 	if err != nil || out.StatusCode != http.StatusNoContent || calls != 1 || seenMethod != http.MethodGet {
-		t.Fatalf("valid GET changed: status=%d calls=%d method=%q error=%v", out.StatusCode, calls, seenMethod, err)
+		t.Fatalf(
+			"valid GET changed: status=%d calls=%d method=%q error=%v",
+			out.StatusCode, calls, seenMethod, err,
+		)
+	}
+}
+
+func TestInvalidHandlerStatusRefused(t *testing.T) {
+	// A status outside the 100-599 gateway range must not pass through
+	// verbatim, and an explicit WriteHeader(0) is a written header: the
+	// old status==0 sentinel let a later WriteHeader(201) overwrite it
+	// and forwarded -1/99/999 untouched. Both now answer the 502
+	// envelope; a valid first status is untouched.
+	cases := []struct {
+		name string
+		h    http.HandlerFunc
+		want int
+	}{
+		{"zero then 201", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(0)
+			w.WriteHeader(201)
+			w.Write([]byte("x"))
+		}, http.StatusBadGateway},
+		{"999", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(999) }, http.StatusBadGateway},
+		{"99", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(99) }, http.StatusBadGateway},
+		{"negative", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(-1) }, http.StatusBadGateway},
+		{"600", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(600) }, http.StatusBadGateway},
+		{"valid 201", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(201); w.Write([]byte("x")) }, 201},
+		{"valid 599", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(599) }, 599},
+	}
+	for _, tc := range cases {
+		out, err := Handle(context.Background(), tc.h, event("GET", "/x"))
+		if err != nil || out.StatusCode != tc.want {
+			t.Errorf("%s: status=%d want %d err=%v", tc.name, out.StatusCode, tc.want, err)
+		}
 	}
 }

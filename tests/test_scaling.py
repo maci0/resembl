@@ -160,7 +160,9 @@ class TestMinHashStorage(BaseScalingTest):
         self.assertEqual(len(raw), 8 + 4 * NUM_PERMUTATIONS)
         self.assertTrue(raw.startswith(b"RMLH"))
         restored = minhash_unpack(raw)
-        self.assertAlmostEqual(m.jaccard(restored), 1.0, places=6)
+        # Identical lanes: count == num_perm, so the ratio is exactly 1.0
+        # (dyadic), not merely within places=6 of it.
+        self.assertEqual(m.jaccard(restored), 1.0)
 
     def test_pack_self_describing_permutation_count(self):
         m = code_create_minhash("nop")
@@ -380,7 +382,9 @@ class TestBatchConsistency(BaseScalingTest):
         singles = [code_create_minhash(c) for c in codes]
         batch = code_create_minhash_batch(codes)
         for m1, m2 in zip(singles, batch, strict=True):
-            self.assertAlmostEqual(m1.jaccard(m2), 1.0, places=6)
+            # Batch parity is lane-identical, so the jaccard is exactly
+            # 1.0 (count == num_perm), not merely close to it.
+            self.assertEqual(m1.jaccard(m2), 1.0)
 
     def test_batch_weighted_shingling(self):
         """Weighted insertion must apply in batch mode too (rare instrs)."""
@@ -429,7 +433,9 @@ class TestBatchConsistency(BaseScalingTest):
         db_reindex(self.session)
         self.session.expire_all()
         after = require_value(self.session.exec(select(Snippet)).first()).get_minhash_obj()
-        self.assertAlmostEqual(before.jaccard(after), 1.0, places=6)
+        # Reindex recomputes from the same code deterministically, so the
+        # lanes are identical and the jaccard is exactly 1.0.
+        self.assertEqual(before.jaccard(after), 1.0)
 
     def test_parallel_reindex_matches_sequential(self):
         """db_reindex(jobs=N) must produce the same fingerprints as jobs=1."""
