@@ -306,13 +306,16 @@ var latencyClassQuoted = func() [4]string {
 	return quoted
 }()
 
-// quotedLabelsOf resolves a rendered label/class pair to its
-// pre-quoted spellings, falling back to appendQuoted's own spelling
-// for a pair record never produced (render only iterates keys
-// record wrote, so the fallback is unreachable today; it keeps the
-// fast path from changing output if a future label joins the maps).
-func quotedLabelsOf(label, class string) (string, string) {
-	li, ci := latencyLabelIndex(label), statusClassIndexOfLabel(class)
+// quotedLabelsOf resolves a rendered label/class pair at the indices
+// render already derived for its bucket lookups, falling back to
+// appendQuoted's own spelling for a pair record never produced
+// (render only iterates keys record wrote, so the fallback is
+// unreachable today; it keeps the fast path from changing output if
+// a future label joins the maps). Taking the indices instead of
+// re-deriving them here drops a second switch pair per series per
+// scrape; the index test it folds in is verbatim the one this
+// resolver made before.
+func quotedLabelsOf(label, class string, li, ci int) (string, string) {
 	if latencyLabels[li] == label && latencyClasses[ci] == class {
 		return latencyLabelQuoted[li], latencyClassQuoted[ci]
 	}
@@ -537,8 +540,10 @@ func (m *serviceMetrics) render() string {
 		// Pre-quoted label/class (see latencyLabelQuoted): this series
 		// previously re-scanned both spellings with appendQuoted on
 		// each of its 12 lines. Resolved once here and reused verbatim
-		// on every line -- same bytes, same order.
-		qLabel, qClass := quotedLabelsOf(label, class)
+		// on every line -- same bytes, same order. The indices above
+		// serve both the bucket keys and this lookup, so neither the
+		// switches nor the table compares run twice per series.
+		qLabel, qClass := quotedLabelsOf(label, class, labelIdx, classIdx)
 		var cumulative int64
 		for idx, boundQuoted := range latencyBucketQuoted {
 			cumulative += m.buckets[bucketKeys[labelIdx][classIdx][idx]]
