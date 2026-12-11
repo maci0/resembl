@@ -652,8 +652,9 @@ def _lexed_pass(
         # One whitespace probe per token: both the checksum-string branch
         # below and the token-output skip ask it, and Text tokens are
         # ~47% of the stream, so re-probing re-scans every whitespace run
-        # twice per snippet on the import hot path.
-        is_whitespace = bool(flags & _TT_WS) and value.isspace()
+        # twice per snippet on the import hot path.  ``flags & _TT_WS`` is
+        # already 0-or-truthy, so no ``bool()`` copy per token.
+        is_whitespace = (flags & _TT_WS) and value.isspace()
 
         if want_normalized and (flags & _TT_TEXT) == 0:
             # Collapse whitespace: a checksum must not depend on how the
@@ -679,8 +680,8 @@ def _lexed_pass(
             continue
 
         # Text tokens are whitespace in NASM (~47% of all tokens): they never
-        # survive the ``value.strip()`` tail, so skipping them here avoids the
-        # ``lower()`` + register/mem-size probes every other token pays.
+        # survive the whitespace tail below, so skipping them here avoids
+        # the ``lower()`` + register/mem-size probes every other token pays.
         if is_whitespace:
             continue
 
@@ -688,21 +689,24 @@ def _lexed_pass(
             if flags & _TT_REGISTER:
                 append("REG")
                 continue
-            # Pygments already classifies registers; the string check covers
-            # register spellings the lexer misses.  Registers are ASCII; the
-            # fold is ASCII-only, not ``casefold``: ``casefold`` maps a
-            # non-ASCII spelling *into* the set (KELVIN SIGN U+212A -> "k",
-            # LONG S U+017F -> "s"), so U+212A would read as the k register.
-            # Computed once and reused instead of per-branch.
-            lower = value.translate(_ASCII_LOWER_TABLE)
-            if lower in ALL_REGISTERS:
-                append("REG")
-                continue
+            # Number/label classes read only the flags, so they decide
+            # before the fold below is built: a number or label token
+            # never paid for a ``lower`` string no branch would read.
+            # The register and mem-size checks keep their relative order.
             if flags & _TT_NUMBER:
                 append("IMM")
                 continue
             if flags & _TT_LABEL or (flags & _TT_NAME and value.endswith(":")):
                 append("LABEL")
+                continue
+            # Pygments already classifies registers; the string check covers
+            # register spellings the lexer misses.  Registers are ASCII; the
+            # fold is ASCII-only, not ``casefold``: ``casefold`` maps a
+            # non-ASCII spelling *into* the set (KELVIN SIGN U+212A -> "k",
+            # LONG S U+017F -> "s"), so U+212A would read as the k register.
+            lower = value.translate(_ASCII_LOWER_TABLE)
+            if lower in ALL_REGISTERS:
+                append("REG")
                 continue
             if lower in _MEM_SIZE_WORDS:
                 append("MEM_SIZE")
@@ -715,8 +719,13 @@ def _lexed_pass(
         # with either would read as an ASCII mnemonic it is not. A leading
         # ``isupper()`` would only decide between ``value`` and the folded
         # spelling — the same string, since the fold is the identity on an
-        # all-uppercase value — so the extra scan was wasted.
-        if not (flags & _TT_PUNCT) and value.strip():
+        # all-uppercase value — so the extra scan was wasted.  The gate is
+        # ``not value.isspace()`` rather than ``value.strip()``: the two
+        # agree on every code point (``strip()`` is empty exactly when the
+        # string is empty or all-whitespace), and ``isspace`` scans without
+        # building the stripped copy the tail then discards.  The empty
+        # string is not space, so it still needs the ``value`` conjunct.
+        if not (flags & _TT_PUNCT) and value and not value.isspace():
             append(value.translate(_ASCII_UPPER_TABLE))
 
     normalized = "".join(normalized_parts).strip() if want_normalized else ""

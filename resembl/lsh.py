@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import struct
 import threading
 import weakref
 from collections.abc import Generator, Mapping, Sequence
@@ -39,7 +40,7 @@ from sqlmodel import Session, col, select, text
 
 from .models import FINGERPRINT_VERSION, LSH_BUCKET_KEY_MAX, AppMeta
 from .paths import _ASCII_LOWER_TABLE
-from .scoring import MINHASH_MAGIC, minhash_num_perm, minhash_pack
+from .scoring import MAX_NUM_PERM, MINHASH_MAGIC, minhash_num_perm, minhash_pack
 
 if TYPE_CHECKING:
     from .minhash import MinHash
@@ -746,12 +747,29 @@ def band_buckets(packed: bytes, num_perm: int, b: int, r: int) -> list[str]:
     does not fit the fingerprint (``b * r > num_perm``) raise ``ValueError``
     rather than low-level ``struct`` errors.
     """
-    if len(packed) < 8 or not packed.startswith(MINHASH_MAGIC):
-        raise ValueError("Corrupt MinHash payload: missing RMLH magic.")
-    if minhash_num_perm(packed) != num_perm:
-        raise ValueError(
-            f"Corrupt MinHash payload: permutation count does not match the expected {num_perm}."
-        )
+    # Fast path: a well-formed blob at the expected count skips the full
+    # header parse in ``minhash_num_perm`` (a function call plus its range
+    # and length checks) — the index build bands every snippet this way.
+    # ``len == 8 + 4 * num_perm`` with the count in the accepted range and
+    # the header carrying that count is exactly what the parse below
+    # accepts, so the verdict is identical; anything else falls through
+    # to the parse for its precise error.  A bool/float count never takes
+    # the fast path (``type(...) is int`` excludes ``True``, unlike
+    # ``isinstance``).  The ``b``/``r`` bool check below still runs here.
+    if not (
+        type(num_perm) is int  # pylint: disable=unidiomatic-typecheck
+        and 2 <= num_perm <= MAX_NUM_PERM
+        and len(packed) == 8 + 4 * num_perm
+        and packed[:4] == MINHASH_MAGIC
+        and struct.unpack_from(">I", packed, 4)[0] == num_perm
+    ):
+        if len(packed) < 8 or not packed.startswith(MINHASH_MAGIC):
+            raise ValueError("Corrupt MinHash payload: missing RMLH magic.")
+        if minhash_num_perm(packed) != num_perm:
+            raise ValueError(
+                "Corrupt MinHash payload: permutation count does not match "
+                f"the expected {num_perm}."
+            )
     # ``True`` is ``1`` to every comparison and slice below, so a boolean
     # banding would silently band as one band/row instead of failing like
     # the ``2.5`` float the slice arithmetic already refuses.
