@@ -113,6 +113,25 @@ def _text_value(fdp: atheris.FuzzedDataProvider) -> str:
     return str(value)
 
 
+def _code_value(fdp: atheris.FuzzedDataProvider) -> str:
+    """Return one fuzzer-chosen code value the schema accepts.
+
+    ``ck_snippet_code`` requires a non-whitespace character to
+    remain after stripping space/tab/newline/CR, and whitespace-only
+    code is unreachable by every writer, so a ``_text_value`` draw of
+    ``""``/whitespace would fail at INSERT -- a harness crash, not a
+    digest verdict.  SQLite sees a string ending at its first NUL
+    (``length`` stops there), so a draw of ``"\\x00x"`` also fails.
+    Prepending ``"x"`` when nothing countable precedes the first
+    NUL keeps the fuzzed shape reachable.
+    """
+    value = _text_value(fdp)
+    head = value.split("\x00", 1)[0]
+    if not head.strip(" \t\n\r"):
+        value = "x" + value
+    return value
+
+
 def _build_rows(fdp: atheris.FuzzedDataProvider) -> list[tuple]:
     """Return snapshot rows for the snippet table."""
     rows: list[tuple] = []
@@ -121,7 +140,7 @@ def _build_rows(fdp: atheris.FuzzedDataProvider) -> list[tuple]:
             (
                 f"checksum-{len(rows)}",
                 _text_value(fdp),
-                _text_value(fdp),
+                _code_value(fdp),
                 _blob_value(fdp),
                 _text_value(fdp),
                 _text_value(fdp) if fdp.ConsumeBool() else None,
@@ -229,18 +248,23 @@ def _check_blob_vs_text() -> None:
     the proof runs once per process (the ``_CONTROL_PID`` pattern in
     ``fuzz_config_file.py`` -- a forked child has a new pid and
     re-proves it) instead of re-hashing two databases per input.
+    ``_CONNECTION_LOCK`` (defined below) serializes the check-then-act
+    and the proof body, which reset the shared connection's tables:
+    without it two threads both pass the pid check and interleave
+    reset/insert/digest over one another's rows.
     """
     global _BLOB_VS_TEXT_PID  # pylint: disable=global-statement
-    if os.getpid() == _BLOB_VS_TEXT_PID:
-        return
-    _BLOB_VS_TEXT_PID = os.getpid()
-    try:
-        blob_digest = _rows_digest([("c", "[]", "ret", b"ab", "[]", None)])
-        text_digest = _rows_digest([("c", "[]", "ret", "ab", "[]", None)])
-    except ValueError as exc:
-        raise AssertionError("fixed blob/text rows were refused") from exc
-    assert blob_digest != text_digest, "blob and text with same bytes share a digest"
-    assert hashlib.sha256(b"ab").hexdigest() not in (blob_digest, text_digest)
+    with _CONNECTION_LOCK:
+        if os.getpid() == _BLOB_VS_TEXT_PID:
+            return
+        _BLOB_VS_TEXT_PID = os.getpid()
+        try:
+            blob_digest = _rows_digest([("c", "[]", "ret", b"ab", "[]", None)])
+            text_digest = _rows_digest([("c", "[]", "ret", "ab", "[]", None)])
+        except ValueError as exc:
+            raise AssertionError("fixed blob/text rows were refused") from exc
+        assert blob_digest != text_digest, "blob and text with same bytes share a digest"
+        assert hashlib.sha256(b"ab").hexdigest() not in (blob_digest, text_digest)
 
 
 #: A real SQLite connection built once per process: ``index_digest``
@@ -431,12 +455,16 @@ def _check_control() -> None:
     """
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
+    # ``_CONNECTION_LOCK`` serializes the check-then-act (the
+    # ``_check_blob_vs_text`` pattern above): racing threads would
+    # both pass the pid check and run the control body concurrently.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    for value in (1, 1.5, "ret", b"ab", None, True):
-        _check_encoded(value, _snapshot_value(value))
+    with _CONNECTION_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        for value in (1, 1.5, "ret", b"ab", None, True):
+            _check_encoded(value, _snapshot_value(value))
 
 
 def _test_value(fdp: atheris.FuzzedDataProvider) -> None:
@@ -506,11 +534,54 @@ def _test_digest_locked(fdp: atheris.FuzzedDataProvider) -> None:
         except ValueError:
             return
         raise AssertionError(f"a stored {candidate} threshold was not refused")
-    if isinstance(candidate, (int, float, str, bytes)):
+    # Only a value SQLite can store in the TEXT ``value`` column is
+    # placed: ``bool`` is an ``int`` subclass SQLite stores as 1/0,
+    # ``bytes``/``memoryview`` it stores as a BLOB the TEXT affinity
+    # leaves untouched, and a finite float/NaN it stores as REAL/NULL
+    # -- each read back through ``_snapshot_value`` on this path, so a
+    # refusal is a bug, not a skip.  ``None``/hostile shapes have no
+    # stored form to place; the branch names that instead of falling
+    # through silently, so the digest below is never read as having
+    # hashed a candidate that was never inserted.
+    placed = False
+    if candidate is None or isinstance(candidate, (list, dict, tuple, object)):
+        pass  # No SQLite storage form: nothing to place (see above).
+    elif isinstance(candidate, float) and math.isnan(candidate):
+        # SQLite stores NaN as NULL, so the placed value reads back
+        # as ``["null", None]`` -- the NULL arm of the encoder.
         connection.exec_driver_sql(
             "INSERT INTO app_meta (key, value) VALUES (?, ?)",
-            ("fuzz-key", str(candidate)),
+            ("fuzz-key", candidate),
         )
+        placed = True
+    elif isinstance(candidate, memoryview):
+        connection.exec_driver_sql(
+            "INSERT INTO app_meta (key, value) VALUES (?, ?)",
+            ("fuzz-key", bytes(candidate)),
+        )
+        placed = True
+    elif isinstance(candidate, bool):
+        connection.exec_driver_sql(
+            "INSERT INTO app_meta (key, value) VALUES (?, ?)",
+            ("fuzz-key", int(candidate)),
+        )
+        placed = True
+    elif isinstance(candidate, (int, float, str, bytes)):
+        # ``str(...)`` for the TEXT-affinity cases only: a bytes
+        # candidate read back as TEXT would hash as ``str(b"...")``,
+        # never the blob arm, so bytes go in as the blob itself.
+        connection.exec_driver_sql(
+            "INSERT INTO app_meta (key, value) VALUES (?, ?)",
+            ("fuzz-key", candidate if isinstance(candidate, bytes) else str(candidate)),
+        )
+        placed = True
+    else:  # pragma: no cover - _encoder_value returns only the shapes above
+        raise AssertionError(f"unplaceable candidate shape: {type(candidate).__name__}")
+    if placed:
+        stored = connection.exec_driver_sql(
+            "SELECT value FROM app_meta WHERE key = 'fuzz-key'"
+        ).fetchone()
+        assert stored is not None and len(stored) == 1, "placed app_meta row did not store"
 
     # Past the Inf branch every row this input placed is schema-typed,
     # so the digest must answer: a refusal here fails instead of
