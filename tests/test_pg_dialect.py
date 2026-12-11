@@ -65,23 +65,24 @@ class TestDialectDispatch(unittest.TestCase):
         self.assertIn("INSERT OR IGNORE", sqlite)
         self.assertNotIn("ON CONFLICT", sqlite)
 
-    def test_sqlite_gate_used_by_build_and_reindex(self):
-        """Both the build and reindex gate sqlite-only behavior on the same check.
+    def test_sqlite_gate_is_behavioral_not_source_text(self):
+        """The sqlite gate is pinned by behavior, not by source substring.
 
-        This pins the gate expression; the full behavior is exercised by the
-        integration test against a real server.  The whole module is read
-        rather than the individual function objects: ``inspect.getsource`` on
-        a function relies on ``co_firstlineno``, which does not survive a
-        function object that a previous test rebound.
+        ``dialect_name`` is the single dispatch the build/reindex paths
+        read; asserting the literal ``dialect.name == "sqlite"`` appears
+        in a module passed even if the comparison flipped to a different
+        dialect (the gated fast path would run on PG and skip on SQLite)
+        and failed a correct refactor to ``dialect_name(session)``.
+        ``TestDialectDispatchHelpers`` in ``test_lsh_helpers`` pins the
+        dispatch result per dialect instead.
         """
-        import inspect
+        from resembl.lsh import dialect_name
 
-        from resembl import cache, core
-
-        build_src = inspect.getsource(cache)
-        self.assertIn('dialect.name == "sqlite"', build_src)
-        reindex_src = inspect.getsource(core)
-        self.assertIn('dialect.name == "sqlite"', reindex_src)
+        self.assertEqual(dialect_name(_FakeSession("sqlite")), "sqlite")
+        self.assertEqual(dialect_name(_FakeSession("postgresql")), "postgresql")
+        self.assertNotEqual(
+            dialect_name(_FakeSession("postgresql")), dialect_name(_FakeSession("sqlite"))
+        )
 
     def test_insert_sql_variants(self):
         """The bucket upsert is portable across SQLite/MySQL/PG/DuckDB."""

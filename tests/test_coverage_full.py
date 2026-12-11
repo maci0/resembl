@@ -39,6 +39,7 @@ from resembl.core import (
 )
 from resembl.database import db_create
 from resembl.diagnostics import db_calculate_average_similarity, db_stats
+from resembl.lsh import banding_params
 from resembl.minhash import MinHash
 from tests import require_value
 from tests.test_collections_merge import BaseDBTest
@@ -835,12 +836,13 @@ class TestSnippetDeleteEdge(BaseDBTest):
         lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS)
         kept = snippet_add(self.session, "other", "XOR EBX, EBX")
         assert kept is not None
-        self.assertTrue(self._bucket_count(snippet.checksum) > 0)
+        bands = banding_params(0.5, NUM_PERMUTATIONS)[0]
+        self.assertEqual(self._bucket_count(snippet.checksum), bands)
 
         self.assertTrue(snippet_delete(self.session, snippet.checksum))
 
         self.assertEqual(self._bucket_count(snippet.checksum), 0)
-        self.assertTrue(self._bucket_count(kept.checksum) > 0)
+        self.assertEqual(self._bucket_count(kept.checksum), bands)
 
     def test_failed_purge_keeps_snippet(self):
         """A purge that fails must not leave the snippet deleted.
@@ -852,7 +854,8 @@ class TestSnippetDeleteEdge(BaseDBTest):
         snippet = snippet_add(self.session, "func", "MOV EAX, 1; RET")
         assert snippet is not None
         lsh_index_build(self.session, 0.5, NUM_PERMUTATIONS)
-        self.assertTrue(self._bucket_count(snippet.checksum) > 0)
+        bands = banding_params(0.5, NUM_PERMUTATIONS)[0]
+        self.assertEqual(self._bucket_count(snippet.checksum), bands)
 
         with patch("resembl.core.lsh_index_purge", side_effect=RuntimeError("index gone")):
             with self.assertRaises(RuntimeError):
@@ -860,7 +863,7 @@ class TestSnippetDeleteEdge(BaseDBTest):
         self.session.rollback()
 
         self.assertIsNotNone(snippet_get(self.session, snippet.checksum))
-        self.assertTrue(self._bucket_count(snippet.checksum) > 0)
+        self.assertEqual(self._bucket_count(snippet.checksum), bands)
 
     def _bucket_count(self, checksum: str) -> int:
         """Return how many ``lsh_bucket`` rows reference *checksum*."""
