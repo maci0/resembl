@@ -93,12 +93,19 @@ func plainServiceBin(t *testing.T) string {
 		t.Fatalf("plain build: %v", plainServiceBinErr)
 	}
 	dst := filepath.Join(t.TempDir(), "resembl-service-testbin")
-	data, err := os.ReadFile(plainServiceBinPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dst, data, 0o755); err != nil {
-		t.Fatal(err)
+	// Hardlink instead of read+write per caller: the binary is
+	// ~11 MiB and only ever executed, never written in place, so
+	// sharing the inode costs a directory entry (~30us measured)
+	// against a full read+write per caller. A cross-device temp
+	// dir ($TMPDIR vs the test's) falls back to the copy.
+	if err := os.Link(plainServiceBinPath, dst); err != nil {
+		data, readErr := os.ReadFile(plainServiceBinPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if writeErr := os.WriteFile(dst, data, 0o755); writeErr != nil {
+			t.Fatal(writeErr)
+		}
 	}
 	return dst
 }

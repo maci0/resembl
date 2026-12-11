@@ -1033,10 +1033,22 @@ class TestFindCandidateJaccardsChunkAlignment(unittest.TestCase):
             blobs[checksums[4]] = b"garbage-not-packed"
             blobs[checksums[9]] = stale
             blobs[checksums[16]] = b"RMLH" + struct.pack(">I", 128) + b"short"
-            for key in corrupt_at:
-                row = session.get(Snippet, checksums[key])
-                assert row is not None
-                row.minhash = blobs[checksums[key]]
+            # One IN fetch for all corrupt rows instead of a PK lookup
+            # (SELECT) per row; the dict above already proved all 23
+            # checksums exist, and the length check pins this fetch so
+            # a dropped row cannot mutate silently fewer lanes.
+            from sqlmodel import col
+
+            corrupt = list(
+                session.exec(
+                    select(Snippet).where(
+                        col(Snippet.checksum).in_([checksums[key] for key in corrupt_at])  # type: ignore[attr-defined]
+                    )
+                ).all()
+            )
+            self.assertEqual(len(corrupt), len(corrupt_at))
+            for row in corrupt:
+                row.minhash = blobs[row.checksum]
             session.commit()
             session.expire_all()
 
@@ -1154,17 +1166,20 @@ class TestRawFindCandidateJaccardsChunkAlignment(unittest.TestCase):
             ]
             snippet_add_batch(session, prepared)
             session.commit()
-            candidates = list(session.exec(select(Snippet.checksum)).all())
+            # One column fetch (checksum, code) serves both the
+            # candidate list and the oracle fingerprints: the old pair
+            # of scans re-read every row, and the full-entity scan
+            # materialized names/minhash/tags the oracle never reads.
+            pairs = list(session.exec(select(Snippet.checksum, Snippet.code)).all())
+            candidates = [checksum for checksum, _code in pairs]
             self.assertEqual(len(candidates), len(codes))
             query_packed = minhash_pack(
                 code_create_minhash(query, False, ngram_size=3, num_perm=97)
             )
             expected_by_key = {}
-            for row in session.exec(select(Snippet)).all():
-                stored = minhash_pack(
-                    code_create_minhash(row.code, False, ngram_size=3, num_perm=97)
-                )
-                expected_by_key[row.checksum] = minhash_jaccard(query_packed, stored)
+            for checksum, code in pairs:
+                stored = minhash_pack(code_create_minhash(code, False, ngram_size=3, num_perm=97))
+                expected_by_key[checksum] = minhash_jaccard(query_packed, stored)
             expected = [expected_by_key[key] for key in candidates]
             self.assertIn(1.0, expected, "exact-text lane missing; check would be vacuous")
             self.assertTrue(

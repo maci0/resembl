@@ -659,7 +659,11 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             session.delete(rows[5])
             session.delete(rows[6])
             session.commit()
-            self.assertEqual(len(list(session.exec(select(Snippet)).all())), 1)
+            # COUNT(*) in the database instead of fetching every
+            # remaining Snippet row (code + minhash columns included)
+            # into Python just to take its length -- the same pattern
+            # ``test_collection_is_one_row_per_name`` uses above.
+            self.assertEqual(session.exec(select(func.count()).select_from(Snippet)).one(), 1)
             none_got, none_compared = _similarity_estimate(session, 100)
             self.assertIsNone(none_got)
             self.assertEqual(none_compared, 1)
