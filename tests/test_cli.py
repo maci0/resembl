@@ -43,9 +43,12 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 #: every test (and ``test_tags`` via ``BaseCLITest``).
 _CLI_COMMAND = get_command(cli.app)
 
-#: Compiled once: assertRegex compiles per call; hoist the two patterns this file asserts.
+#: Compiled once: assertRegex compiles per call; hoist every pattern this file asserts.
 _ONE_RE = re.compile(r"\b1\b")
 _RESEMBL_VERSION_RE = re.compile(r"^resembl \S+")
+_LSH_THRESHOLD_RE = re.compile(r"lsh_threshold\s*│\s*0\.6\s*│")
+_TOP_N_5_RE = re.compile(r"top_n\s*│\s*5\s*│")
+_TOP_N_20_RE = re.compile(r"top_n\s*│\s*20\s*│")
 
 
 def _template_db_bytes() -> bytes:
@@ -663,8 +666,8 @@ class TestCLIConfig(BaseCLITest):
             # passed when lsh_threshold showed any other value that
             # contains "0.6" (e.g. a neighbouring 0.60 cell) or when
             # "top_n" appeared only inside another key's name.
-            self.assertRegex(list_result.stdout, r"lsh_threshold\s*│\s*0\.6\s*│")
-            self.assertRegex(list_result.stdout, r"top_n\s*│\s*5\s*│")
+            self.assertRegex(list_result.stdout, _LSH_THRESHOLD_RE)
+            self.assertRegex(list_result.stdout, _TOP_N_5_RE)
 
     def test_config_set_invalid_key(self):
         """`config set` should reject invalid keys."""
@@ -767,8 +770,8 @@ class TestCLIConfig(BaseCLITest):
             # ``assertNotIn("20")`` also passed when "20" was absent
             # because the whole top_n row vanished, not because the
             # unset fell back to the default.
-            self.assertRegex(list_result.stdout, r"top_n\s*│\s*5\s*│")
-            self.assertNotRegex(list_result.stdout, r"top_n\s*│\s*20\s*│")
+            self.assertRegex(list_result.stdout, _TOP_N_5_RE)
+            self.assertNotRegex(list_result.stdout, _TOP_N_20_RE)
 
 
 class TestCLIOptions(BaseCLITest):

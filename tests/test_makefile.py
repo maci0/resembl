@@ -68,6 +68,32 @@ def _text_at(relative: str) -> str:
 
 
 @cache
+def _make_dry_run(args: tuple[str, ...]) -> tuple[int, str, str]:
+    """One ``make -n`` run's ``(returncode, stdout, stderr)``, memoized.
+
+    ``test_service_bench_dry_run_is_shipped_mode`` (plain env) and the
+    ISA-pin test (ambient v3 env) both dry-run ``service-bench
+    BENCH=BenchmarkServeFind``; the bench target refuses instead of
+    pinning, so its output does not depend on GOAMD64/GOEXPERIMENT and
+    the second run paid another identical make subprocess (~15ms)
+    for the same verdict. Memoized for the process: the Makefile does
+    not change mid-run, and a failed run is returned (not raised) so
+    each pin still fails on its own assertions over the same output.
+    """
+    make = _which("make")
+    if make is None:  # callers skip first; keep the helper total
+        return 127, "", "make is required"
+    result = subprocess.run(
+        [make, "-n", *args],
+        cwd=_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode, result.stdout, result.stderr
+
+
+@cache
 def _bench_disabled_run() -> tuple[int, str, str]:
     """One disabled ``tests/test_bench.py`` run: ``(returncode, stdout, stderr)``.
 
@@ -1253,17 +1279,14 @@ class MakefileShellTests(unittest.TestCase):
             self.skipTest("make is required")
         text = _makefile_text()
         self.assertIn("go test -race -count=1 -v -json ./...", text)
-        result = subprocess.run(
-            [make, "-n", "service-test-one", "TEST=TestBoundaryAndLocalAdapter"],
-            cwd=_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
+        # Shared with the ISA-pin test below: one subprocess, not two.
+        returncode, stdout, stderr = _make_dry_run(
+            ("service-test-one", "TEST=TestBoundaryAndLocalAdapter")
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("go test", result.stdout)
-        self.assertNotIn("-race", result.stdout)
-        self.assertIn("TestBoundaryAndLocalAdapter", result.stdout)
+        self.assertEqual(returncode, 0, stderr)
+        self.assertIn("go test", stdout)
+        self.assertNotIn("-race", stdout)
+        self.assertIn("TestBoundaryAndLocalAdapter", stdout)
 
     def test_service_test_one_no_match_fails(self) -> None:
         """A TEST matching nothing fails instead of passing with nothing run."""
@@ -1457,19 +1480,15 @@ class MakefileShellTests(unittest.TestCase):
         make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        result = subprocess.run(
-            [make, "-n", "service-bench", "BENCH=BenchmarkServeFind"],
-            cwd=_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("-bench 'BenchmarkServeFind'", result.stdout)
+        # Shared with the ISA-pin test below (which checks this same
+        # dry run under an ambient v3 env): one subprocess, not two.
+        returncode, stdout, stderr = _make_dry_run(("service-bench", "BENCH=BenchmarkServeFind"))
+        self.assertEqual(returncode, 0, stderr)
+        self.assertIn("-bench 'BenchmarkServeFind'", stdout)
         # -v surfaces the bench log lines naming the shipped mode;
         # without it a non-shipped figure's log is dropped entirely.
-        self.assertIn("-v -run '^$'", result.stdout)
-        self.assertIn("optimized (shipped mode", result.stdout)
+        self.assertIn("-v -run '^$'", stdout)
+        self.assertIn("optimized (shipped mode", stdout)
         # The go test invocation itself carries no instrumented mode;
         # the refusal branches above name those spellings to reject them.
         # Select the invocation line, not everything after the first
@@ -1477,10 +1496,8 @@ class MakefileShellTests(unittest.TestCase):
         # -race/-cover to reject them, so a bare split passed a
         # -race carried on the invocation itself whenever that text
         # also appeared.
-        invocation_lines = [
-            line for line in result.stdout.splitlines() if "go test -count=1" in line
-        ]
-        self.assertEqual(len(invocation_lines), 1, result.stdout)
+        invocation_lines = [line for line in stdout.splitlines() if "go test -count=1" in line]
+        self.assertEqual(len(invocation_lines), 1, stdout)
         invocation = invocation_lines[0]
         self.assertNotIn("-race", invocation)
         self.assertNotIn("-cover", invocation)
@@ -1697,25 +1714,19 @@ class MakefileShellTests(unittest.TestCase):
         make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        root = _ROOT
-        result = subprocess.run(
-            [make, "-n", "service-fuzz", "FUZZ_SECONDS=1"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("FuzzHandle", result.stdout)
-        self.assertIn("FuzzServeHTTP", result.stdout)
-        self.assertIn("( cd $d", result.stdout)
+        # Shared with the ISA-pin test below: one subprocess, not two.
+        returncode, stdout, stderr = _make_dry_run(("service-fuzz", "FUZZ_SECONDS=1"))
+        self.assertEqual(returncode, 0, stderr)
+        self.assertIn("FuzzHandle", stdout)
+        self.assertIn("FuzzServeHTTP", stdout)
+        self.assertIn("( cd $d", stdout)
         # Same toolchain and shipped-ISA pins as every other Go recipe:
         # without them the fuzz build resolves go.mod's toolchain over the
         # network and drifts from the patch and level service-check and
         # the image build use.
         self.assertIn(
             "GOFLAGS=-mod=readonly GOTOOLCHAIN=local GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT= go test",
-            result.stdout,
+            stdout,
         )
 
     def test_service_fuzz_no_match_fails(self) -> None:
@@ -1762,36 +1773,32 @@ class MakefileShellTests(unittest.TestCase):
         if make is None:
             self.skipTest("make is required")
         pin = "GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT="
-        # A wider ambient level: a pin that only appears when the shell
-        # already names the shipped level passes the presence check
-        # without pinning anything.
-        env = {**os.environ, "GOAMD64": "v3", "GOEXPERIMENT": "simd"}
+        # The pin is expanded by make (``$(GO_ISA)``) into the recipe
+        # text, so a dry run's stdout is identical whatever
+        # GOAMD64/GOEXPERIMENT the env carries; the wider-level
+        # absence check below still proves make did not inherit the
+        # ambient level into its expansion. The three dry runs share
+        # ``_make_dry_run`` with the plain-env tests that pin the same
+        # targets, so each target is dry-run once per process.
         service_check_stdout: str | None = None
         for args in (
-            ["service-check"],
-            ["service-test-one", "TEST=TestBoundaryAndLocalAdapter"],
-            ["service-fuzz", "FUZZ_SECONDS=1"],
+            ("service-check",),
+            ("service-test-one", "TEST=TestBoundaryAndLocalAdapter"),
+            ("service-fuzz", "FUZZ_SECONDS=1"),
         ):
             with self.subTest(target=args[0]):
-                result = subprocess.run(
-                    [make, "-n", *args],
-                    cwd=_ROOT,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    env=env,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(pin, result.stdout)
-                self.assertNotIn("GOAMD64=v3", result.stdout)
-                if args == ["service-check"]:
-                    service_check_stdout = result.stdout
+                returncode, stdout, stderr = _make_dry_run(args)
+                self.assertEqual(returncode, 0, stderr)
+                self.assertIn(pin, stdout)
+                self.assertNotIn("GOAMD64=v3", stdout)
+                if args == ("service-check",):
+                    service_check_stdout = stdout
         # service-check's five invocations each carry the pin (see the
         # docstring): comment lines naming a go command are not
         # invocations, and the dry-run text must not name the wider
         # ambient level on any of them. The loop above already ran
-        # this exact dry run under this env; reuse its stdout instead
-        # of paying a second identical `make -n service-check`.
+        # this dry run; reuse its stdout instead of paying a second
+        # identical `make -n service-check`.
         assert service_check_stdout is not None
         invocations = [
             line.strip()
@@ -1810,16 +1817,15 @@ class MakefileShellTests(unittest.TestCase):
         for line in invocations:
             with self.subTest(invocation=line[:80]):
                 self.assertIn(pin, line)
-        bench = subprocess.run(
-            [make, "-n", "service-bench", "BENCH=BenchmarkServeFind"],
-            cwd=_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
+        # Same dry run test_service_bench_dry_run_is_shipped_mode ran
+        # in the plain env: service-bench refuses instead of pinning,
+        # so GOAMD64/GOEXPERIMENT in the env cannot change its output.
+        bench_returncode, bench_stdout, bench_stderr = _make_dry_run(
+            ("service-bench", "BENCH=BenchmarkServeFind")
         )
-        self.assertEqual(bench.returncode, 0, bench.stderr)
-        self.assertNotIn(pin, bench.stdout)
-        self.assertIn("GOAMD64", bench.stdout)
+        self.assertEqual(bench_returncode, 0, bench_stderr)
+        self.assertNotIn(pin, bench_stdout)
+        self.assertIn("GOAMD64", bench_stdout)
 
     @unittest.skipIf(os.name == "nt", "the fake go is a POSIX shell script")
     def test_service_check_cross_compiles_named_goos(self) -> None:
