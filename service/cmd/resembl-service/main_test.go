@@ -345,7 +345,7 @@ func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 			// Fail-closed complement: a non-shipped mode must carry
 			// the not-comparable verdict, and the shipped mode must
 			// not. Without this a reason string could name the
-			// instrumentation yet let the figure pass as shipped.
+			// instrumentation yet let the figure pass as the shipped mode.
 			if name == "plain" {
 				if strings.Contains(text, "not the shipped mode") || strings.Contains(text, "unknown mode") {
 					t.Fatalf("%s %s: shipped build wrongly denied: %q", name, arg, out)
@@ -353,6 +353,47 @@ func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 			} else if !strings.Contains(text, "not the shipped mode") {
 				t.Fatalf("%s %s: non-shipped build lacks not-comparable verdict: %q", name, arg, out)
 			}
+		}
+	}
+}
+
+// TestVersionFlagGrammarForms pins the valued forms at the shipped
+// entry point: `-version=true` names the mode and exits 0, while
+// `-version=false` and `-version=banana` refuse through the flag
+// grammar (exit 1, no mode line) instead of dying as an undefined
+// flag. A raw exact-args check passed `-version=true` as undefined,
+// so a figure taken with that spelling named no mode at all.
+func TestVersionFlagGrammarForms(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
+	command := exec.Command("go", "build", "-o", bin, ".")
+	command.Env = append(scrubbedBuildEnv(),
+		"GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	for _, tc := range []struct {
+		arg      string
+		wantOK   bool
+		wantMode bool
+	}{
+		{"-version=true", true, true},
+		{"--version=true", true, true},
+		{"-version=false", false, false},
+		{"-version=banana", false, false},
+	} {
+		out, err := exec.Command(bin, tc.arg).CombinedOutput()
+		if tc.wantOK && err != nil {
+			t.Fatalf("%s: %v\n%s", tc.arg, err, out)
+		}
+		if !tc.wantOK && err == nil {
+			t.Fatalf("%s: exit 0, want refusal\n%s", tc.arg, out)
+		}
+		namesMode := strings.Contains(string(out), "resembl-service build: go ")
+		if namesMode != tc.wantMode {
+			t.Fatalf("%s: names mode %v, want %v: %q", tc.arg, namesMode, tc.wantMode, out)
+		}
+		if tc.wantOK && !strings.Contains(string(out), "optimized (shipped mode") {
+			t.Fatalf("%s: plain build does not name shipped mode: %q", tc.arg, out)
 		}
 	}
 }

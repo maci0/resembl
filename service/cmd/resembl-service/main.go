@@ -74,11 +74,32 @@ func main() {
 func newServer(args []string) (*http.Server, *service.PinnedSQLiteEngine, error) {
 	// -version names the build mode a timing/profile from this binary
 	// was taken in, before any flag or custody validation can exit.
-	if len(args) == 1 && (args[0] == "-version" || args[0] == "--version") {
-		fmt.Println(buildinfo.String())
-		os.Exit(0)
+	// The bool flag is registered before Parse instead of a raw len==1
+	// check, so `-version=true`, `-version=false` and `--version x`
+	// follow the standard flag grammar instead of dying as an
+	// undefined flag or printing after unknown-flag usage. Only the
+	// true form exits; a false form continues into normal validation.
+	version := false
+	versionProbe := flag.NewFlagSet("resembl-service-version", flag.ContinueOnError)
+	versionProbe.SetOutput(os.Stderr)
+	versionProbe.BoolVar(&version, "version", false, "name the build mode and exit")
+	if len(args) > 0 && (args[0] == "-version" || args[0] == "--version" ||
+		strings.HasPrefix(args[0], "-version=") || strings.HasPrefix(args[0], "--version=")) {
+		if err := versionProbe.Parse(args); err != nil {
+			return nil, nil, err
+		}
+		if version {
+			fmt.Println(buildinfo.String())
+			os.Exit(0)
+		}
+		// -version=false: fall through to the full flag set below,
+		// re-parsing from the start so the remaining flags validate.
 	}
 	flags := flag.NewFlagSet("resembl-service", flag.ContinueOnError)
+	// Register -version on the real set too: a `-version=false`
+	// fall-through (or `-version` after other flags) must parse
+	// instead of reporting an undefined flag that names no mode.
+	flags.BoolVar(&version, "version", false, "name the build mode and exit")
 	address := flags.String("listen", "127.0.0.1:8080", "listen address")
 	engineURL := flags.String("engine", "http://127.0.0.1:8081", "isolated loopback Resembl engine")
 	index := flags.String("index-sha256", "", "verified SQLite index snapshot digest")
@@ -91,6 +112,10 @@ func newServer(args []string) (*http.Server, *service.PinnedSQLiteEngine, error)
 	timeout := flags.Duration("timeout", 30*time.Second, "per-request timeout")
 	if err := flags.Parse(args); err != nil {
 		return nil, nil, err
+	}
+	if version {
+		fmt.Println(buildinfo.String())
+		os.Exit(0)
 	}
 	if *resource == "" {
 		return nil, nil, errors.New("-resource is required")
