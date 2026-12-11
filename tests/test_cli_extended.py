@@ -1507,11 +1507,20 @@ class TestCLIServeLifecycle(BaseCLITest):
         }
 
     def _start_serve(self, cache_dir):
+        # DEVNULL, not PIPE: nothing here reads the child's streams --
+        # ``_wait_for_port_file`` reports a dead serve by exit code --
+        # and an undrained PIPE deadlocks a chatty serve: once the
+        # ~64 KiB pipe buffer fills (slow-request warnings go to
+        # stderr), the child blocks in write(2) forever while this
+        # parent blocks in ``wait`` -- the stop signal is never even
+        # sent.  ``benchmarks/benchmark_scale.py`` keeps serve stderr
+        # on a tempfile for the same reason.  The pipes also stayed
+        # open after ``wait`` (only GC closed the fds).
         return subprocess.Popen(
             [sys.executable, "-m", "resembl.cli", "serve"],
             env=self._serve_env(cache_dir),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
             **serve_stop_flags(),
@@ -1596,6 +1605,63 @@ class TestCLIServeLifecycle(BaseCLITest):
             time.sleep(poll_interval)
             poll_interval = min(poll_interval * 2, 0.5)
         raise AssertionError(f"serve did not write {port_file} within {timeout:g}s")
+
+    def test_start_serve_does_not_deadlock_on_child_output(self):
+        """A serve that floods its streams must still shut down.
+
+        The shape is pinned with a stand-in child: the old
+        ``_start_serve`` wired stdout/stderr to PIPEs nobody drained,
+        so a serve emitting more than the pipe buffer (slow-request
+        warnings on stderr) blocked in write(2) while the parent
+        blocked in ``wait`` -- and ``process_stop`` was never reached.
+        Flood-then-sleep proves the parent's stop/wait path completes:
+        under PIPEs this child never exits and the ``fail`` fires.
+        The config assertion below is what pins ``_start_serve``: the
+        stand-in proves the shape, the ``assertIs`` proves the helper
+        still wires it.
+        """
+        started = self._start_serve(tempfile.mkdtemp())
+        self.assertIs(started.stdout, None, "_start_serve must not PIPE stdout")
+        self.assertIs(started.stderr, None, "_start_serve must not PIPE stderr")
+        process_stop(started)
+        try:
+            started.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            started.kill()
+            started.wait(timeout=5)
+            self.fail("serve did not exit after the stop request")
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import sys, time;"
+                    "sys.stdout.write('x' * 200000); sys.stdout.flush();"
+                    "sys.stderr.write('y' * 200000); sys.stderr.flush();"
+                    "time.sleep(30)"
+                ),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            **serve_stop_flags(),
+        )
+        try:
+            # Give the flood time to fill any pipe buffer, then ask
+            # the child to stop exactly as the serve tests do.
+            import time
+
+            time.sleep(1)
+            process_stop(proc)
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                self.fail("flooding child did not exit after the stop request")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
 
     def test_wait_for_port_file_oversized_digits_poll_to_timeout(self):
         """A >4300-digit port file polls to the verdict, never crashes.
