@@ -2325,6 +2325,232 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         # Empty candidate list answers empty, as the scalar fold does.
         self.assertEqual(minhash_jaccard_batch(query, []), [])
 
+    def test_pooled_import_matches_sequential_bytes_on_corpus(self):
+        """Pooled ``import`` bands equal one-thread bytes on corpus files.
+
+        ``db_reindex`` bands are pinned above; the other banded form
+        that ships -- ``resembl import --jobs > 0`` splitting files
+        across a process pool -- was pinned only on synthetic
+        one-line files.  Here the files are real corpus ``.asm``
+        rows (including the largest by tokens): the pooled import
+        (``jobs=2``) must store the same ``(checksum, names,
+        minhash)`` rows in the same rowid order as the sequential
+        import (``jobs=0``) of the same files, and both must match
+        the per-file ``snippet_prepare`` reference positionally, so
+        a completion-order application, a dropped short tail, or a
+        silently sequential fallback writes one file's fingerprint
+        under another's name (or drops a row) while reporting full
+        success.
+
+        The pool is a counting ``ThreadPoolExecutor`` stand-in
+        (``ProcessPoolExecutor`` swapped out, ``mp_context``
+        dropped): every submitted job must be recorded exactly
+        once, the submitted paths must concatenate to the sorted
+        file list, and more than one worker thread must have run a
+        job -- a sequential fallback submits nothing and fails the
+        count instead of comparing one-thread code with itself.
+        (The banded-reindex pin above uses an inline executor
+        because ``db_reindex`` applies results positionally from
+        batch futures; ``import`` consumes preparation futures in
+        submission order, so real threads exercise that ordering:
+        a later file finishing first must stay queued behind its
+        earlier sibling.)  Destinations start empty (fresh
+        databases, no pre-seeded row), so an unwritten row shows as
+        a missing entry rather than surviving noise.
+
+        Non-vacuity: picked corpus blobs must be distinct, so a
+        replayed band cannot pass positionally; the shape is an odd
+        file count (13) with a 5-file prefix shape beside it, so a
+        short final batch and fewer files than the in-flight window
+        are both exercised.
+        """
+        from contextvars import Context
+        from typing import cast
+
+        from click import Command
+        from click.testing import CliRunner
+        from click.testing import Result as ClickResult
+        from sqlmodel import Session, SQLModel, create_engine
+        from typer.main import get_command
+
+        from resembl import cli, database
+        from resembl.cli import _import_prepare_file
+
+        files = _corpus_files()
+        _assert_corpus_pinned(self, files)
+        largest = _largest_by_tokens(files)
+        picked = list(
+            dict.fromkeys((files[0], files[len(files) // 2], files[-1], largest, *files[1:14]))
+        )[:13]
+        self.assertEqual(len(picked), 13, "corpus pick shrank; pooled-import shapes would change")
+        texts = {name: _read(name) for name in picked}
+        expected_blobs = [_blob_for_text(texts[name]) for name in picked]
+        self.assertEqual(
+            len(set(expected_blobs)),
+            len(expected_blobs),
+            "picked corpus blobs are not distinct; pooled-import byte check would be vacuous",
+        )
+        # Per-file sequential reference: what ``jobs=0`` must store,
+        # positionally in sorted-path order (``import`` sorts its walk
+        # result).  ``picked`` itself is in head/mid/tail order, so the
+        # reference is built over ``sorted(picked)``; the 5-file prefix
+        # shape below is likewise taken in sorted order.
+        sorted_picked = sorted(picked)
+        expected_prepared = [
+            _import_prepare_file((os.path.join(_TEST_DATA, name), 3, 128)) for name in sorted_picked
+        ]
+        # ``snippet_prepare`` returns ``(checksum, name, code, blob)``.
+        self.assertEqual(
+            [item[1] if item is not None else None for item in expected_prepared],
+            [os.path.splitext(name)[0] for name in sorted_picked],
+        )
+        expected_rows = [
+            (item[0], (item[1],), item[3]) if item is not None else None
+            for item in expected_prepared
+        ]
+        self.assertNotIn(None, expected_rows, "a picked corpus file must prepare cleanly")
+        cli_command = get_command(cli.app)
+
+        def _snapshot(db_path: str) -> list[tuple[str, tuple[str, ...], bytes]]:
+            engine = create_engine(f"sqlite:///{db_path}")
+            try:
+                with Session(engine) as session:
+                    rows = (
+                        session.connection()
+                        .exec_driver_sql(
+                            "SELECT checksum, names, minhash FROM snippet ORDER BY rowid"
+                        )
+                        .all()
+                    )
+                return [
+                    (checksum, tuple(json.loads(names)), bytes(blob))
+                    for checksum, names, blob in rows
+                ]
+            finally:
+                engine.dispose()
+
+        def _import_into(
+            work_dir: str, shape_names: list[str], jobs: int
+        ) -> tuple[ClickResult, list[object], set[int]]:
+            import_dir = os.path.join(work_dir, "src")
+            os.makedirs(import_dir, exist_ok=True)
+            for name in shape_names:
+                with open(os.path.join(import_dir, name), "w", encoding="utf-8") as handle:
+                    handle.write(texts[name])
+            db_path = os.path.join(work_dir, f"import-{jobs}.db")
+            engine = create_engine(f"sqlite:///{db_path}")
+            try:
+                SQLModel.metadata.create_all(engine)
+            finally:
+                engine.dispose()
+            submitted: list[object] = []
+            worker_idents: set[int] = set()
+            submitted_lock = threading.Lock()
+
+            class _CountingPool(concurrent.futures.ThreadPoolExecutor):
+                """Threaded stand-in: records each job once, tracks workers."""
+
+                # pylint: disable=arguments-differ
+                def submit(self, fn, *args, **kwargs):
+                    with submitted_lock:
+                        submitted.append(args[0] if args else None)
+
+                    def _run():
+                        with submitted_lock:
+                            worker_idents.add(threading.get_ident())
+                        return fn(*args, **kwargs)
+
+                    return super().submit(_run)
+
+                # pylint: enable=arguments-differ
+
+            def _pool_factory(*_args: object, **kwargs: object):
+                kwargs.pop("mp_context", None)
+                max_workers = kwargs.get("max_workers")
+                return _CountingPool(
+                    max_workers=max_workers if isinstance(max_workers, int) else None
+                )
+
+            pool_patch = (
+                patch("resembl.cli.ProcessPoolExecutor", _pool_factory) if jobs > 0 else None
+            )
+            if pool_patch is not None:
+                pool_patch.start()
+            try:
+                with (
+                    patch.object(database, "_engine", None),
+                    patch.object(cli, "state", cli.State()),
+                    patch.object(cli, "_active_session", None),
+                ):
+                    result = Context().run(
+                        CliRunner().invoke,
+                        cast("Command", cli_command),
+                        f"--format json import --force --jobs {jobs} {import_dir}".split(),
+                        env={"DATABASE_URL": f"sqlite:///{db_path}"},
+                        catch_exceptions=False,
+                    )
+            finally:
+                if pool_patch is not None:
+                    pool_patch.stop()
+            return result, submitted, worker_idents
+
+        for shape_names in (sorted_picked, sorted_picked[:5]):
+            with self.subTest(files=len(shape_names)):
+                with tempfile.TemporaryDirectory() as work_dir:
+                    # Sequential reference first: ``jobs=0`` must already
+                    # match the per-file prepared rows positionally, or
+                    # the pooled comparison grades the wrong reference.
+                    seq_dir = os.path.join(work_dir, "seq")
+                    os.makedirs(seq_dir)
+                    seq_result, _seq_submitted, _seq_idents = _import_into(
+                        seq_dir, shape_names, jobs=0
+                    )
+                    self.assertEqual(seq_result.exit_code, 0, seq_result.output)
+                    seq_rows = _snapshot(os.path.join(seq_dir, "import-0.db"))
+                    shape_expected = expected_rows[: len(shape_names)]
+                    self.assertEqual(
+                        seq_rows,
+                        shape_expected,
+                        "sequential import rows differ from snippet_prepare reference",
+                    )
+                    par_dir = os.path.join(work_dir, "par")
+                    os.makedirs(par_dir)
+                    par_result, submitted, worker_idents = _import_into(
+                        par_dir, shape_names, jobs=2
+                    )
+                    self.assertEqual(par_result.exit_code, 0, par_result.output)
+                    self.assertEqual(
+                        len(submitted),
+                        len(shape_names),
+                        "every file must be submitted to the pool exactly once",
+                    )
+                    submitted_paths: list[str] = []
+                    for job in submitted:
+                        self.assertIsInstance(job, tuple)
+                        job_tuple: tuple[object, ...] = job  # ty: ignore[invalid-assignment]
+                        self.assertEqual(len(job_tuple), 3, f"malformed job: {job!r}")
+                        self.assertIsInstance(job_tuple[0], str)
+                        submitted_paths.append(cast("str", job_tuple[0]))
+                    expected_paths = [
+                        os.path.join(par_dir, "src", name) for name in sorted(shape_names)
+                    ]
+                    self.assertEqual(
+                        submitted_paths,
+                        expected_paths,
+                        "pooled jobs not in sorted-path order or not every file once",
+                    )
+                    self.assertGreater(
+                        len(worker_idents),
+                        1,
+                        "banded import fell back to one thread",
+                    )
+                    par_rows = _snapshot(os.path.join(par_dir, "import-2.db"))
+                    self.assertEqual(
+                        par_rows,
+                        seq_rows,
+                        "pooled import bytes/order differ from sequential",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
