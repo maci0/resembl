@@ -22,7 +22,12 @@ grade completion-order application at the cap.  The
 synthetic tests pin those equalities on generated blobs; this file pins
 them on the real ``.asm`` corpus in this directory, so a lane-order or
 reduction change that only surfaces on real token streams (rare
-instructions, duplicated code, empty-token files) fails here.
+instructions weighted into the largest file, functions long enough to
+cross ``update_batch`` passes, and the shortest files falling below
+the shingle width) fails here.  The corpus carries no duplicated
+texts and no empty-token file -- every file tokenizes to at least
+two tokens and all 689 fingerprints are distinct -- so duplicate-code
+and empty-code shapes are pinned synthetically elsewhere, not here.
 
 Float lanes are compared as raw float64 bits (``struct.pack(">d", ...)``),
 not ``==``: ``0.0 == -0.0`` hides a signed-zero lane, which the exact
@@ -227,22 +232,25 @@ def _corpus_files() -> list[str]:
     canonical listing with its own stale one.  Callers get a copy: the
     returned list is theirs to slice or mutate without corrupting the
     canonical listing other callers (and the digest snapshot) read.
-    ``_corpus_sha256`` recognizes the canonical listing by comparing
-    against this cached object directly, never by identity with a
-    returned copy.
+    ``_corpus_sha256`` hashes whichever listing it is handed, fresh
+    from disk on every call; no identity check against this cached
+    object decides anything.
 
     Only regular files are listed: a directory, FIFO, device or
     socket named ``*.asm`` satisfies the suffix but holds no corpus
-    bytes -- the pin digest would fail on it with a cryptic
-    ``IsADirectoryError``, and opening a FIFO for the digest would
-    block until a writer appears, hanging the verdict instead of
-    refusing it.  ``os.path.isfile`` follows symlinks, so a symlink
-    to a regular corpus file still lists (the import path reads
-    through it identically), while a broken or looping symlink does
-    not.  A non-regular ``*.asm`` entry is therefore excluded here
-    and named by the pin assert's unpinned-importable check below
-    only when the import path would load it -- it never does, so
-    such an entry is simply not corpus and must not move any pick.
+    bytes -- hashing a directory would fail with a cryptic
+    ``IsADirectoryError``, and opening a FIFO would block until a
+    writer appears, hanging the verdict instead of refusing it.
+    ``os.path.isfile`` follows symlinks, so a symlink to a regular
+    corpus file still lists (the import path reads through it
+    identically), while a broken or looping symlink does not.  A
+    non-regular ``*.asm`` entry is excluded here, and that exclusion
+    is exactly what the pin refuses: the import walk classifies a
+    FIFO or broken symlink under a snippet extension as a file to
+    open (a FIFO would block the import; a broken symlink is
+    counted skipped), so ``_unpinned_importable_files`` names it
+    and the pin assert fails over it -- never silently, and never
+    by opening it here.
     """
     global _CORPUS_FILES
     with _CORPUS_LOCK:
@@ -955,14 +963,20 @@ class TestCorpusPinUnderRewrite(unittest.TestCase):
                     _BLOBS.update(saved_blobs)
 
     def test_non_regular_asm_entries_are_not_corpus(self):
-        """A directory or broken symlink named ``*.asm`` never lists.
+        """Non-regular and nested snippet entries never list as corpus.
 
-        Neither holds corpus bytes: the directory would fail the pin
-        digest with ``IsADirectoryError`` and a FIFO would block it
-        forever, while a symlink to a regular file lists and reads
-        through, as the import path does.  The pin constants are not
-        consulted here, only the listing the pin and every pick
-        read.
+        A directory, FIFO or broken symlink named ``*.asm`` holds no
+        corpus bytes -- hashing the directory would fail cryptically
+        and opening the FIFO would block -- while a symlink to a
+        regular file lists and reads through, as the import path
+        does.  The pin constants are not consulted here, only the
+        listing the pin and every pick read.  The unpinned check is
+        pinned beside it: the import walk classifies the FIFO and
+        the broken symlink as files to open and descends into the
+        ``dir.asm`` directory, so each entry must be named there --
+        that refusal, by name and without opening the FIFO, is what
+        keeps a planted non-corpus entry from passing the pin
+        silently.
         """
         global _TEST_DATA
         with tempfile.TemporaryDirectory() as scratch:
@@ -970,13 +984,22 @@ class TestCorpusPinUnderRewrite(unittest.TestCase):
                 handle.write("MOV EAX, 1\nRET\n")
             os.symlink(os.path.join(scratch, "real.asm"), os.path.join(scratch, "linked.asm"))
             os.mkdir(os.path.join(scratch, "dir.asm"))
+            with open(
+                os.path.join(scratch, "dir.asm", "inner.txt"), "w", encoding="utf-8"
+            ) as handle:
+                handle.write("MOV EAX, 1\nRET\n")
             os.symlink(os.path.join(scratch, "missing.asm"), os.path.join(scratch, "broken.asm"))
+            unpinned = ["broken.asm", os.path.join("dir.asm", "inner.txt")]
+            if hasattr(os, "mkfifo"):
+                os.mkfifo(os.path.join(scratch, "fifo.asm"))
+                unpinned.append("fifo.asm")
             with _CORPUS_LOCK:
                 saved_data = _TEST_DATA
                 _TEST_DATA = scratch
             try:
                 self.assertEqual(_corpus_files(), ["linked.asm", "real.asm"])
                 self.assertEqual(_read("linked.asm"), "MOV EAX, 1\nRET\n")
+                self.assertEqual(_unpinned_importable_files(_corpus_files()), sorted(unpinned))
             finally:
                 with _CORPUS_LOCK:
                     _TEST_DATA = saved_data
@@ -1520,6 +1543,81 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             _float_bits([objects[zero_pair[0]].jaccard(objects[zero_pair[1]])]),
             _float_bits([0.0]),
             "zero-match lane at 97 must be +0.0 on the object path",
+        )
+
+    def test_short_corpus_files_match_fallback_oracle_below_shingle_width(self):
+        """Files shorter than the shingle width fingerprint by the joined fallback.
+
+        Every other corpus pick carries at least eight tokens, so the
+        ``len(tokens) < ngram_size`` branch -- fingerprint the joined
+        token string in one ``update`` instead of shingle windows --
+        never ran in this suite: a fault there (an empty sentinel, a
+        windowed fold over too-short tokens) passed every parity test
+        over the pinned corpus.  The corpus does carry the shape: a
+        2-token file below the default width 3, and 4-token files
+        that fall back only at width 5.  Derive both sets from the
+        pinned listing by token count, require each shape present,
+        and pin every fallback blob byte-for-byte against an
+        independent oracle -- a fresh ``MinHash`` fed the joined
+        tokens in one ``update`` -- plus bit-exact batch/scalar
+        Jaccard lanes over the width-3 blobs.  No short blob may
+        collapse onto the empty-code sentinel or another short
+        file's blob, the 2-token file's blob must be the same join at
+        widths 3 and 5, and a 4-token file's width-5 fallback blob
+        must differ from its width-3 windowed blob (a parameter-key
+        mix in the blob cache would answer one width with the other).
+
+        Non-vacuity: the sets are derived from the pinned bytes, not
+        assumed -- a missing shape fails its presence assert, and a
+        derived file at or past the width fails its range assert, so
+        the fallback comparisons below cannot grade windowed files.
+        """
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        tokens_by_file = {name: _tokens_for_file(name) for name in files}
+        below_default = [name for name in files if len(tokens_by_file[name]) < 3]
+        below_five = [name for name in files if 3 <= len(tokens_by_file[name]) < 5]
+        self.assertTrue(below_default, "no corpus file below width 3; fallback untested")
+        self.assertTrue(below_five, "no corpus file below width 5 at width 3; fallback untested")
+        empty_blob = _blob_for_text("")
+
+        def fallback_blob(name: str) -> bytes:
+            oracle = MinHash(num_perm=128)
+            oracle.update(" ".join(tokens_by_file[name]).encode("utf8", errors="surrogatepass"))
+            return minhash_pack(oracle)
+
+        for ngram_size, names in ((3, below_default), (5, below_default + below_five)):
+            blobs = [_corpus_blob(name, ngram_size=ngram_size) for name in names]
+            self.assertEqual(len(set(blobs)), len(blobs), "short corpus blobs are not distinct")
+            for name, blob in zip(names, blobs, strict=True):
+                with self.subTest(corpus_file=name, ngram_size=ngram_size):
+                    self.assertLess(len(tokens_by_file[name]), ngram_size)
+                    self.assertNotEqual(
+                        blob, empty_blob, "short file collapsed onto the empty sentinel"
+                    )
+                    self.assertEqual(blob, fallback_blob(name))
+        # Width-keying: the sub-width-3 file joins identically at both
+        # widths, while a 4-token file windows at 3 and falls back at 5.
+        joined_name = below_default[0]
+        self.assertEqual(
+            _corpus_blob(joined_name, ngram_size=3), _corpus_blob(joined_name, ngram_size=5)
+        )
+        windowed_name = below_five[0]
+        self.assertNotEqual(
+            _corpus_blob(windowed_name, ngram_size=3), _corpus_blob(windowed_name, ngram_size=5)
+        )
+        # Batch lanes over the fallback blobs agree with scalar bits.
+        largest = _largest_by_tokens(files)
+        candidates = [*_corpus_blobs(below_default, ngram_size=3), _corpus_blob(largest)]
+        query = candidates[0]
+        expected = [minhash_jaccard(query, blob) for blob in candidates]
+        self.assertEqual(
+            expected[0], 1.0, "exact-text lane missing; fallback parity would be vacuous"
+        )
+        self.assertEqual(
+            _float_bits(minhash_jaccard_batch(query, candidates)),
+            _float_bits(expected),
         )
 
     def test_update_batch_matches_scalar_update_on_corpus_tokens(self):
