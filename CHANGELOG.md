@@ -8,6 +8,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The `README.md` mascot image now reserves its 200x200 rendered box before it
+  loads (`height="200"` beside `width="200"`, from the asset's intrinsic
+  640x640 aspect) and loads lazily off the critical path (`loading="lazy"`,
+  `decoding="async"`). It is the only image the entry page renders, at
+  38,765 bytes for a 200px box; with only `width` set, the browser had no
+  height to reserve until the PNG arrived.
 - **Breaking:** `POST /score` bounds the work of one request, not only each text. A `source` or
   candidate is at most 256 KiB as UTF-8 (`resembl.server.MAX_SCORE_TEXT_BYTES`, was 1 MiB), and a
   request whose `source` bytes times its candidates' total bytes is over 2^36
