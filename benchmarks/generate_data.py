@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 
 DEFAULT_NUM_FILES = 1000
 DEFAULT_DATA_DIR = "data"
@@ -70,6 +71,28 @@ _UNARY_OPS = frozenset(("inc", "dec", "neg"))
 _block_generators: list = []
 
 
+def _operand32(rand: Callable[[], float], randbelow: Callable[[int], int]) -> str:
+    """Build one width-32 operand from bound RNG methods.
+
+    The block generators always need width 32 for a whole block, so
+    they resolve the stream's bound methods once and pass them here
+    per instruction.  Draw order is :func:`get_random_operand`'s for
+    size 32: one ``random()`` draw, then the same ``_randbelow``
+    draws in branch order, so seeded output is byte-identical to
+    routing every operand through the validating helper -- which
+    re-checked the literal ``32`` and re-fetched ``rng._randbelow``
+    per operand for a value fixed for the block.
+    """
+    rand_value = rand()
+    if rand_value < 0.6:  # 60% chance of a register
+        return REGISTERS_32[randbelow(_LEN_REGISTERS_32)]
+    if rand_value < 0.9:  # 30% chance of a memory operand
+        base_reg = REGISTERS_32[randbelow(_LEN_REGISTERS_32)]
+        return f"dword [{base_reg}+{4 + randbelow(253):#x}]"
+    # 10% chance of an immediate value
+    return f"{randbelow(0x10000):#x}"
+
+
 def get_random_operand(size: int = 32, rng: random.Random | None = None) -> str:
     """Returns a random operand (register, memory, or immediate).
 
@@ -122,17 +145,19 @@ def generate_arithmetic_block(num_instructions: int, rng: random.Random | None =
     lines = ["; --- Arithmetic Block ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
-    operand = get_random_operand
+    rand = rng.random
+    operand = _operand32
     for _ in range(num_instructions):
         # ``choice(seq)`` is ``seq[self._randbelow(len(seq))]``; indexing
-        # directly spends the same draw without the call layer. Operand
-        # calls pass ``(32, rng)`` positionally -- the default width and
-        # the same stream -- instead of a keyword binding per call.
+        # directly spends the same draw without the call layer. Operands
+        # are width 32 for the whole block: the bound methods are passed
+        # directly, skipping the per-operand ``size`` re-validation and
+        # RNG method re-fetch the public helper would repeat verbatim.
         op = ARITHMETIC_OPS[randbelow(_LEN_ARITHMETIC_OPS)]
         if op in _UNARY_OPS:
-            append(f"    {op} {operand(32, rng)}")
+            append(f"    {op} {operand(rand, randbelow)}")
         else:
-            append(f"    {op} {operand(32, rng)}, {operand(32, rng)}")
+            append(f"    {op} {operand(rand, randbelow)}, {operand(rand, randbelow)}")
     return lines
 
 
@@ -143,10 +168,11 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
     lines = ["; --- Bitwise Block ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
-    operand = get_random_operand
+    rand = rng.random
+    operand = _operand32
     for _ in range(num_instructions):
         op = BITWISE_OPS[randbelow(_LEN_BITWISE_OPS)]
-        reg = operand(32, rng)
+        reg = operand(rand, randbelow)
         # Draw the number unconditionally (as the ``choice([...])`` form
         # did: the list was built, so its element was drawn, on every
         # instruction), then let a coin pick it or ``"cl"``.  The forms
@@ -169,10 +195,11 @@ def generate_stack_block(num_instructions: int, rng: random.Random | None = None
     lines = ["; --- Stack Manipulation ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
-    operand = get_random_operand
+    rand = rng.random
+    operand = _operand32
     for _ in range(num_instructions):
         op = STACK_OPS[randbelow(_LEN_STACK_OPS)]
-        append(f"    {op} {operand(32, rng)}")
+        append(f"    {op} {operand(rand, randbelow)}")
     return lines
 
 
@@ -183,10 +210,11 @@ def generate_data_block(num_instructions: int, rng: random.Random | None = None)
     lines = ["; --- Data Movement ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
-    operand = get_random_operand
+    rand = rng.random
+    operand = _operand32
     for _ in range(num_instructions):
         op = DATA_OPS[randbelow(_LEN_DATA_OPS)]
-        append(f"    {op} {operand(32, rng)}, {operand(32, rng)}")
+        append(f"    {op} {operand(rand, randbelow)}, {operand(rand, randbelow)}")
     return lines
 
 
@@ -198,7 +226,8 @@ def generate_control_flow_block(
         rng = random._inst  # pylint: disable=protected-access
     lines = ["; --- Control Flow Block ---"]
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
-    operand = get_random_operand
+    rand = rng.random
+    operand = _operand32
     # ``len(function_names)`` taken once: the caller builds this list
     # once per file and this block never mutates it, so the length is
     # a per-file constant (as ``_LEN_*`` above) -- but the ``call``
@@ -206,7 +235,7 @@ def generate_control_flow_block(
     # Same value, same ``_randbelow`` draw, byte-identical output.
     num_function_names = len(function_names)
     op = TEST_OPS[randbelow(_LEN_TEST_OPS)]
-    lines.append(f"    {op} {operand(32, rng)}, {operand(32, rng)}")
+    lines.append(f"    {op} {operand(rand, randbelow)}, {operand(rand, randbelow)}")
     jump_op = CONDITIONAL_JUMPS[randbelow(_LEN_CONDITIONAL_JUMPS)]
     lines.append(f"    {jump_op} .label_{label_id}")
 
