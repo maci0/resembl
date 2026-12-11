@@ -119,10 +119,13 @@ def _numpy_simd_extensions() -> str:
     Vector work here is numpy's; the wheel dispatches at runtime, so
     the dispatched targets name the lanes timed: the baseline plus
     every ``__cpu_dispatch__`` entry whose ``__cpu_features__`` entry
-    is set. Raw host features would name AVX512F even under
-    ``NPY_DISABLE_CPU_FEATURES``, where ``__cpu_features__`` keeps
-    reporting the host but dispatched loops ran at the baseline, so a
-    figure saved there would read as wide-lane timing it never took.
+    is set. ``__cpu_features__`` alone does not settle a target the
+    operator disabled by feature name: ``NPY_DISABLE_CPU_FEATURES=
+    AVX512F`` (the common knob) leaves every dispatch target reading
+    True while the wide loops no longer run, so a figure saved there
+    would read as wide-lane timing it never took. The disabled set
+    is therefore named beside the dispatched targets whenever the
+    variable is present, instead of trusting the dict alone.
     Import failure names itself, and a reshaped dict (``__cpu_features__``
     a ``None``, a list, ...) degrades to that same named fallback
     instead of crashing ``_benchmark_mode`` and losing the mode line
@@ -143,12 +146,16 @@ def _numpy_simd_extensions() -> str:
     try:
         dispatched = [f for f in __cpu_dispatch__ if __cpu_features__.get(f)]
         named = [*__cpu_baseline__, *dispatched]
-        return "+".join(named) if named else "none"
+        text = "+".join(named) if named else "none"
     except Exception:  # pylint: disable=broad-exception-caught
         # A reshaped runtime dict must name itself like an import
         # failure, instead of crashing ``_benchmark_mode`` and losing
         # the mode line every figure rides on.
         return "unavailable (numpy import failed)"
+    disabled = os.environ.get("NPY_DISABLE_CPU_FEATURES", "").split()
+    if disabled:
+        text = f"{text} (disabled: {' '.join(disabled)})"
+    return text
 
 
 def _benchmark_mode(benchmark) -> str:
@@ -449,13 +456,22 @@ def test_bench_find_matches(benchmark, db_session):
             _missed_rounds.append((_count_missed, len(_matches)))
         return outcome
 
-    _count, result = benchmark.pedantic(
-        _timed_find,
-        setup=_setup,
-        rounds=_FIND_ROUNDS,
-        warmup_rounds=1,
-        iterations=1,
-    )
+    # Freeze GC across the whole pedantic run, as the plain cases do
+    # around their timed call: fixture warm-up/calibration call the
+    # target untimed, but a periodic collection during any measured
+    # round lands in that round's time (find allocates per round), so
+    # one collection flips a round's verdict the same way it does for
+    # the tokenize/minhash figures. The fixture runner only re-enables
+    # GC it saw enabled at runner creation, so a pause taken before
+    # ``pedantic`` is restored by the ``with`` exit, not the fixture.
+    with _gc_paused():
+        _count, result = benchmark.pedantic(
+            _timed_find,
+            setup=_setup,
+            rounds=_FIND_ROUNDS,
+            warmup_rounds=1,
+            iterations=1,
+        )
     assert not _missed_rounds, (
         f"{len(_missed_rounds)} find round(s) returned no exact self-match "
         f"(candidate/result counts: {_missed_rounds}): those rounds timed "
@@ -565,6 +581,23 @@ def _check_harness_pins() -> None:
         assert (
             _numpy_simd_extensions() == "X86_V2"
         ), f"baseline-only run must name only the baseline, got {_numpy_simd_extensions()!r}"
+    # The dict alone overclaims under a feature-name disable:
+    # ``NPY_DISABLE_CPU_FEATURES=AVX512F`` leaves every dispatch entry
+    # True (measured: features stay set, wide loops stop), so the
+    # disabled set must ride beside the dispatched targets whenever
+    # the variable is present.
+    with (
+        _mock.patch.dict(
+            sys.modules,
+            {"numpy._core._multiarray_umath": _fake_umath},
+            clear=False,
+        ),
+        _mock.patch.dict(os.environ, {"NPY_DISABLE_CPU_FEATURES": "AVX512F"}),
+    ):
+        _got = _numpy_simd_extensions()
+        assert (
+            _got == "X86_V2+X86_V3+X86_V4 (disabled: AVX512F)"
+        ), f"disabled features must be named beside dispatched targets, got {_got!r}"
     fake = _FakeBenchmark(1)
     with pytest.raises(AssertionError, match="want at least"):
         _check_enabled(fake)
