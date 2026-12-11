@@ -90,7 +90,12 @@ _WIDE_LEVEL_RE = re.compile(
     # ``v[2-9]`` followed by ``\b`` let ``v10`` pass as the baseline
     # (the word boundary after ``v1``), the same hole the GOAMD64
     # arm already closes for ``v10``. ``v1`` itself must not fire.
-    r"(?:native|x86-64-v(?:[2-9]|\d{2,})|armv8(?:\.[1-9])|[a-z0-9_]*native)\b"
+    # No trailing ``\b`` on the native arm: ``native_x`` (a suffixed
+    # native spelling) put an underscore where ``\b`` needs a
+    # non-word char, so the whole march arm missed it and read the
+    # host level as shipped. The ``x86-64-v<N>``/``armv8.x`` arms keep
+    # ``\b`` -- their values end at a word boundary by construction.
+    r"(?:[a-z0-9_]*native|x86-64-v(?:[2-9]|\d{2,})\b|armv8(?:\.[1-9])\b)"
 )
 _RESOLVING_RUN_RE = re.compile(r"uv run\b[^`\n]*--locked\b")
 # Compiled once at import instead of re-parsed per call, like the patterns
@@ -430,6 +435,14 @@ class CiImagePinTests(unittest.TestCase):
             # baseline ``v1`` plus a trailing ``0`` and passed it.
             "-march=x86-64-v10\n",
             "-march=x86-64-v20\n",
+            # Every native spelling the build flags take: a leading
+            # dash/dash-dash, the ``-mcpu=``/``--target-cpu=`` forms,
+            # and a native value suffixed past the word boundary.
+            # The shipped-level list below must stay clean for the
+            # baseline spelling of each.
+            "-mcpu=native\n",
+            "--target-cpu=native\n",
+            "-march=native_x\n",
         ):
             with self.subTest(widened=widened.strip()):
                 self.assertIsNotNone(wide_level.search(widened), widened.strip())

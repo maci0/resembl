@@ -500,3 +500,93 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestPinnedBatchDuplicateQueriesDispatchEachOccurrence pins the
+// banded fan-out's identity contract at a shape the distinct-query
+// tests cannot reach: when one query text repeats across bands (and
+// across a wave boundary), each occurrence is its own job. The
+// envelope must carry one entry per occurrence in query order,
+// byte-for-byte, and the backend must see every occurrence exactly
+// once -- a fan-out deduped by query text (a map keyed on the query,
+// or a wave slot reused for a repeated text) would collapse the
+// repeats into fewer backend calls while the distinct-query shapes
+// above still pass. The contract is exact bytes, so expected bytes
+// are built independently of FindBatch, as in the sibling tests.
+func TestPinnedBatchDuplicateQueriesDispatchEachOccurrence(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	queries := make([]string, 0, maxBatchFanOut+2)
+	queries = append(queries, "dup")
+	for i := 1; i < maxBatchFanOut; i++ {
+		queries = append(queries, fmt.Sprintf("q%02d", i))
+	}
+	queries = append(queries, "dup", "dup")
+	var mu sync.Mutex
+	perQuery := make(map[string]int)
+	var calls atomic.Int64
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		perQuery[body.Query]++
+		mu.Unlock()
+		quoted, _ := json.Marshal(body.Query)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	rawQueries, err := json.Marshal(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := make([]json.RawMessage, 0, len(queries))
+	for _, q := range queries {
+		quoted, mErr := json.Marshal(q)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entry, mErr := json.Marshal(map[string]json.RawMessage{"echo": quoted, "query": quoted})
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entries = append(entries, entry)
+	}
+	want, err := json.Marshal(map[string]any{"results": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("duplicate-query batch bytes differ (occurrence dropped/reordered):\n got %s\nwant %s", got, want)
+	}
+	if gotCalls := calls.Load(); gotCalls != int64(len(queries)) {
+		t.Fatalf("backend calls = %d, want %d (every occurrence exactly once)", gotCalls, len(queries))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := perQuery["dup"]; got != 3 {
+		t.Fatalf("repeated query dispatched %d times, want 3 (one per occurrence)", got)
+	}
+	for _, q := range queries {
+		if q == "dup" {
+			continue
+		}
+		if perQuery[q] != 1 {
+			t.Fatalf("query %q dispatched %d times, want exactly once", q, perQuery[q])
+		}
+	}
+}
