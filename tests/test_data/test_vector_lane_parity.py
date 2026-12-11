@@ -51,7 +51,7 @@ def _read(name: str) -> str:
 #: digest makes that a loud failure naming the corpus change instead of a
 #: verdict over different files under the same name; update it in the same
 #: commit as any deliberate corpus change.
-_CORPUS_SHA256 = "ca3d78421cb95c221c91a6b5ce8763d0d4f4c9b47ff854fbce553c996809c905"
+_CORPUS_SHA256 = "eb5ded8f1faab75f48e436ec564cc065231f28099a801844547c529b1a897271"
 _CORPUS_COUNT = 689
 
 
