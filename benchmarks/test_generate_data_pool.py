@@ -56,6 +56,18 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "stored 3"):
                 require_imported_count({}, 5)
+        # ``True == 1`` and ``1.0 == 1``: a bool or float count must not
+        # satisfy an exact count of 1.
+        for payload in ({"num_snippets": True}, {"num_snippets": 1.0}):
+            with self.subTest(payload=payload):
+                with patch("benchmarks.benchmark.run_json_command", return_value=payload):
+                    with self.assertRaises(RuntimeError):
+                        require_imported_count({}, 1)
+        for payload in ({"num_reindexed": True}, {"num_reindexed": 1.0}):
+            with self.subTest(payload=payload):
+                with patch("benchmarks.benchmark.run_json_command", return_value=payload):
+                    with self.assertRaises(RuntimeError):
+                        require_reindexed_count({}, 1)
 
     def test_find_work_refuses_dead_paths(self):
         dead = (
@@ -63,6 +75,11 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             {"lsh_candidates": 2, "matches": []},
             {"lsh_candidates": 2, "matches": [{"score": 42.0}]},
             {"matches": [{"score": 100.0}]},
+            {"lsh_candidates": 1, "matches": [{"score": 99.99999999999999 - 1e-6}]},
+            {"lsh_candidates": 1, "matches": [{"score": "100.0"}]},
+            {"lsh_candidates": 1, "matches": [{"score": float("nan")}]},
+            {"lsh_candidates": 1, "matches": [{"score": float("inf")}]},
+            {"lsh_candidates": 1, "matches": [{"score": True}]},
         )
         for payload in dead:
             with self.subTest(payload=payload):
@@ -74,6 +91,10 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             {"lsh_candidates": 1, "matches": [{"score": 99.4}]}, "run", self_match=False
         )
         require_find_work({"lsh_candidates": 1, "matches": [{"score": 100.0}]}, "find")
+        # A perfect match at a weight whose weighted sum rounds one ulp
+        # below 100 (score_hybrid(1.0, 100.0, 0.0007) == 99.99999999999999)
+        # is still a self-match: ``== 100.0`` refused it.
+        require_find_work({"lsh_candidates": 1, "matches": [{"score": 99.99999999999999}]}, "find")
 
     def test_reindexed_count_mismatch_is_refused(self):
         # Reindex exits 0 over an empty database, so its count is the

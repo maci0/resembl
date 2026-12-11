@@ -23,15 +23,15 @@ BENCHMARK_SCRIPT = os.path.join(REPO_ROOT, "benchmarks", "benchmark.py")
 
 # Compiled once at import: _timing_seconds runs per pattern per test, and
 # re.search on a raw string goes through the re cache on every call.
-_IMPORT_TIMING_RE = re.compile(r"Import took: ([0-9.]+) seconds")
-_FIND_TIMING_RE = re.compile(r"Find took: ([0-9.]+) seconds")
+_IMPORT_TIMING_RE = re.compile(r"Import took: ([0-9]+(?:\.[0-9]+)?) seconds")
+_FIND_TIMING_RE = re.compile(r"Find took: ([0-9]+(?:\.[0-9]+)?) seconds")
 _SCALE_TIMING_RES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"Import took: ([0-9.]+)s"), "import"),
-    (re.compile(r"Cold find took: ([0-9.]+)s"), "cold find"),
-    (re.compile(r"Warm find took: ([0-9.]+)s"), "warm find"),
-    (re.compile(r"Reindex took: ([0-9.]+)s"), "reindex"),
+    (re.compile(r"Import took: ([0-9]+(?:\.[0-9]+)?)s"), "import"),
+    (re.compile(r"Cold find took: ([0-9]+(?:\.[0-9]+)?)s"), "cold find"),
+    (re.compile(r"Warm find took: ([0-9]+(?:\.[0-9]+)?)s"), "warm find"),
+    (re.compile(r"Reindex took: ([0-9]+(?:\.[0-9]+)?)s"), "reindex"),
 )
-_THIN_CLIENT_RE = re.compile(r"Thin-client warm find via serve: ([0-9.]+) ms amortized")
+_THIN_CLIENT_RE = re.compile(r"Thin-client warm find via serve: ([0-9]+(?:\.[0-9]+)?) ms amortized")
 
 
 def _timing_seconds(pattern: re.Pattern[str] | str, output: str, label: str) -> float:
@@ -53,7 +53,14 @@ def _timing_seconds(pattern: re.Pattern[str] | str, output: str, label: str) -> 
         raise AssertionError(
             f"benchmark printed {len(matches)} {label} timings, want exactly 1:\n{output}"
         )
-    seconds = float(matches[0])
+    try:
+        seconds = float(matches[0])
+    except ValueError as exc:
+        # A caller-supplied pattern may capture a malformed number
+        # ("1.2.3", ".") that the built-in patterns now refuse at the
+        # regex; name it with the same AssertionError verdict shape
+        # instead of leaking a bare ValueError from the helper.
+        raise AssertionError(f"benchmark {label} timing is not a number: {matches[0]!r}") from exc
     # The pattern only matches decimal digits, so a printed ``0.000``
     # (a sub-0.5ms run rounded away by the ``%.3f``/``%.4f`` format, or
     # no work at all) parses to exactly 0.0; NaN cannot reach here from
@@ -73,6 +80,8 @@ class TestTimingSecondsRefusesAmbiguousOutput(unittest.TestCase):
             ("no timing here", "absent"),
             ("Import took: 0.0000 seconds", "dead (0.0000 rounds a no-work run)"),
             ("Import took: 1.0000 seconds\nImport took: 2.0000 seconds", "two runs"),
+            ("Import took: . seconds", "bare dot is not a number"),
+            ("Import took: 1.2.3 seconds", "two dots is not a number"),
         ):
             with self.subTest(why=why):
                 with self.assertRaises(AssertionError):

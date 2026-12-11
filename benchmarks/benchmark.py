@@ -7,6 +7,7 @@ This script measures the performance of two key operations:
 """
 
 import json
+import math
 import os
 import platform
 import random
@@ -189,6 +190,41 @@ def run_json_command(command, extra_env=None):
     return payload
 
 
+def _is_exact_count(value, expected: int) -> bool:
+    """Return whether *value* is exactly the integer *expected*.
+
+    ``True == 1`` and ``1.0 == 1`` in Python, so a bare ``!=`` accepts a
+    JSON ``true`` or ``1.0`` where a count of 1 is meant -- the same
+    bool/int conflation ``require_find_work`` already refuses for
+    ``lsh_candidates``. A count is an ``int`` (never ``bool``, never a
+    float that happens to compare equal) equal to *expected*.
+    """
+    return isinstance(value, int) and not isinstance(value, bool) and value == expected
+
+
+def _is_perfect_score(value) -> bool:
+    """Return whether *value* is a perfect 100 score, up to float rounding.
+
+    A perfect match scores ``score_hybrid(1.0, 100.0, w)``, which for
+    many weights lands one ulp below 100 in binary floating point
+    (w=0.0007: 99.99999999999999) even though the clamp in
+    ``score_hybrid`` caps the over-100 side. ``== 100.0`` therefore
+    refused a genuine self-match. Accept within a few ulp of 100
+    (``abs_tol=1e-9`` -- far above the ~1e-14 rounding, far below any
+    real score gap), and refuse non-numeric, bool and non-finite
+    values: NaN compares false against everything and must not pass,
+    and ``True``/``"100.0"`` are not scores.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        if not math.isfinite(value):
+            return False
+    except OverflowError:
+        return False
+    return math.isclose(value, 100.0, rel_tol=0.0, abs_tol=1e-9)
+
+
 def require_imported_count(extra_env, expected: int) -> None:
     """Refuse a run that stored fewer snippets than files presented.
 
@@ -199,7 +235,7 @@ def require_imported_count(extra_env, expected: int) -> None:
     run before any figure is printed.
     """
     stored = run_json_command(["-o", "json", "stats"], extra_env=extra_env).get("num_snippets")
-    if stored != expected:
+    if not _is_exact_count(stored, expected):
         raise RuntimeError(
             f"benchmark import stored {stored!r} snippets, expected {expected}: "
             "the timed figure covered a smaller corpus than it names"
@@ -223,7 +259,7 @@ def require_reindexed_count(extra_env, expected: int) -> None:
     reindexed = run_json_command(["-o", "json", "reindex", "--force"], extra_env=extra_env).get(
         "num_reindexed"
     )
-    if reindexed != expected:
+    if not _is_exact_count(reindexed, expected):
         raise RuntimeError(
             f"benchmark reindex reindexed {reindexed!r} snippets, expected {expected}: "
             "the timed figure covered a smaller corpus than it names"
@@ -251,7 +287,9 @@ def require_find_work(payload: dict, label: str, *, self_match: bool = True) -> 
         raise RuntimeError(f"{label} reached zero LSH candidates: {payload!r}")
     if not isinstance(matches, list) or not matches:
         raise RuntimeError(f"{label} returned no matches: {payload!r}")
-    if self_match and not any(m.get("score") == 100.0 for m in matches if isinstance(m, dict)):
+    if self_match and not any(
+        _is_perfect_score(m.get("score")) for m in matches if isinstance(m, dict)
+    ):
         raise RuntimeError(f"{label} did not self-match its corpus query at 100: {payload!r}")
 
 
