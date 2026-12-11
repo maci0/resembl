@@ -65,7 +65,7 @@ Once your environment is set up, you are ready to start contributing. This secti
 All work should be tracked via the GitHub Issues tab. This practice encourages communication and prevents multiple people from working on the same thing or effort being wasted on a change that doesn't align with the project's direction.  
 
 - **For New Contributors:** A great place to start is by looking for issues tagged with `good first issue`. These are typically well-defined, smaller tasks that are perfect for getting familiar with the codebase and contribution process.  
-- **For All Contributors:** Before starting work on a new feature, a significant refactor, or a complex bug fix, please check if an issue already exists. If not, open a new one to discuss the proposed change with the maintainers. Agree on the approach there before writing code.
+- **For All Contributors:** Before starting work on a new feature, a significant refactor, or a complex bug fix, check if an issue already exists. If not, open a new one to discuss the proposed change with the maintainers. Agree on the approach there before writing code.
 
 ### Create a Branch
 Trunk-based: commit straight to `main` in small, verified, self-contained
@@ -89,7 +89,7 @@ number, provides valuable context at a glance.
 resembl is developed test-first.
 
 - **Test-Driven Development (TDD):** We strongly encourage TDD.
-    - For new features, please write a failing test that captures the feature's requirements before you implement the feature itself.
+    - For new features, write a failing test that captures the feature's requirements before you implement the feature itself.
     - For bug fixes, first write a test that reproduces the bug. This verifies the bug's existence and provides a clear signal when the fix is working correctly.
 
 - **Run Tests Locally:** You can run the full test suite at any time with the following command:
@@ -111,7 +111,7 @@ resembl is developed test-first.
     ```bash
     make bench
     ```
-    `make help` lists every target: `sync`, `install`, `format`, `lint`, `types`, `hygiene`, `test`, `test-one`, `bench`, `benchmarks`, `coverage`, `db-test`, `backup`, `backup-drill`, `backup-restore-drill`, `service-check`, `service-test-one`, `service-fuzz`, `fuzz`, `check`, `dist`, `dist-verify`, `sbom`.
+    `make help` lists every target: `sync`, `install`, `format`, `lint`, `types`, `hygiene`, `test`, `test-one`, `bench`, `benchmarks`, `coverage`, `db-test`, `backup`, `backup-drill`, `backup-restore-drill`, `service-check`, `service-test-one`, `service-bench`, `service-fuzz`, `fuzz`, `check`, `dist`, `dist-verify`, `sbom`.
 
 - **Database Integration Tests:** `tests/test_pg_integration.py` and `tests/test_mysql_integration.py` skip themselves unless `RESEMBL_TEST_PG_URL` and `RESEMBL_TEST_MYSQL_URL` are set, so the suite is green without a database server. CI sets both and runs them, which means a local `uv run --frozen --extra dev pytest` covers strictly less than CI. If your change touches the PostgreSQL or MySQL dialects, point the variables at your own servers and run those two modules:
     ```bash
@@ -145,7 +145,7 @@ resembl is developed test-first.
     make fuzz FUZZER=fuzz_code_tokenize.py FUZZ_SECONDS=300
     ```
 
-- **Code Style and Quality:** As configured during setup, our pre-commit hooks will automatically run `black` for formatting, `ruff` and `pylint` for linting, and `ty` for static type checking before each commit. You do not need to run these tools manually. If a hook fails, the commit will be aborted, and you will see an error message indicating what needs to be fixed. Simply correct the issue and attempt the commit again.  
+- **Code Style and Quality:** As configured during setup, our pre-commit hooks will automatically run `black` for formatting, `ruff` and `pylint` for linting, and `ty` for static type checking before each commit. You do not need to run these tools manually. If a hook fails, the commit will be aborted, and you will see an error message indicating what needs to be fixed. Correct the issue and attempt the commit again.  
 
 ### Commit Your Changes
 Once your code and tests are ready, stage your changes and commit them. This action will trigger the pre-commit hooks.
@@ -250,7 +250,7 @@ This includes:
 Dependencies represent a long-term maintenance cost and security liability. Therefore, they should be added sparingly and only when they provide significant value that cannot be reasonably achieved otherwise.
 
 - **Principle of Parsimony:** Before adding a new dependency, consider if the functionality can be implemented with the existing toolset.
-- **Discussion First:** If you believe a new dependency is necessary, please open an issue first to discuss its purpose, benefits, and potential alternatives with the maintainers.
+- **Discussion First:** If you believe a new dependency is necessary, open an issue first to discuss its purpose, benefits, and potential alternatives with the maintainers.
 - **Adding a Dependency:** If a new dependency is approved, add it to the project using uv. Do not manually edit `pyproject.toml`.
     ```bash
     # For a runtime dependency
@@ -301,7 +301,7 @@ Once your pull request is submitted, it will go through a review process. Here i
 
 - **Automated Checks:** As soon as you open the pull request, GitHub Actions will automatically run our full CI pipeline. This includes running the test suite on Linux, the one job that carries the two PostgreSQL and MySQL services, and a second portability job on macOS and Windows, where those two integration modules skip themselves, lint, type, and style checks (Python 3.14 compatibility and the default Python 3.15 runtime are tested), and building the release artifacts twice to confirm the two builds are byte-identical. The PR cannot be merged if these checks fail.
 - **Human Review:** A project maintainer will review your code for correctness, architectural soundness, and adherence to project standards.
-- **Responding to Feedback:** It is common for reviewers to request changes. This is a normal and healthy part of the collaborative process. Please engage in the discussion and address the feedback by pushing new commits to your branch. The pull request will update automatically.
+- **Responding to Feedback:** It is common for reviewers to request changes. This is a normal and healthy part of the collaborative process. Engage in the discussion and address the feedback by pushing new commits to your branch. The pull request will update automatically.
 - **Approval and Merge:** Once all automated checks are passing and a maintainer has approved the changes, your pull request will be merged.
 
 ## Part 6: Releasing

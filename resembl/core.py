@@ -1544,8 +1544,8 @@ def snippet_find_matches(
     # what keeps find fast when a query lands in a crowded band (thousands
     # of candidates at scale).
     #
-    # The candidates are walked in bounded chunks (:func:`_
-    # find_candidate_jaccards`), so peak memory is a function of the chunk
+    # The candidates are walked in bounded chunks
+    # (``_find_candidate_jaccards``), so peak memory is a function of the chunk
     # size rather than of the band population: a band holding 100k snippets
     # (routine on a large corpus, and every snippet at a low threshold) used
     # to materialize every candidate's fingerprint, the whole
