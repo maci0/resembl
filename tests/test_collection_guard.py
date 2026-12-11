@@ -21,7 +21,10 @@ import unittest
 from pathlib import Path
 
 #: Declared-test definition, compiled once instead of per scanned file.
-_TEST_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+test_", re.MULTILINE)
+# Bytes pattern matched over read_bytes(): the scan needs only ASCII
+# ``def test_`` lines, so decoding every file first is wasted work on
+# a ~40-file sweep. Semantics are unchanged from the str pattern.
+_TEST_DEF_RE = re.compile(rb"^\s*(?:async\s+)?def\s+test_", re.MULTILINE)
 
 
 class CollectionGuardTests(unittest.TestCase):
@@ -47,7 +50,7 @@ class CollectionGuardTests(unittest.TestCase):
                 if "__pycache__" in p.parts:
                     continue
                 name = p.relative_to(root).as_posix()
-                count = len(_TEST_DEF_RE.findall(p.read_text(encoding="utf-8")))
+                count = len(_TEST_DEF_RE.findall(p.read_bytes()))
                 if count:
                     declared[name] = count
                 else:

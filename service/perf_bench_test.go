@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -246,6 +245,25 @@ func BenchmarkServeUnknownPath(b *testing.B) {
 // still not time an empty path.
 var benchSink string
 
+// benchSinkBytes is benchSink's byte twin for a bench whose subject
+// already returns bytes: sinking the raw slice avoids a string copy
+// per iteration charged to the subject's figure.
+var benchSinkBytes []byte
+
+// isHex reports whether every byte of s is an ASCII hex digit --
+// hex.DecodeString's alphabet, without its []byte allocation inside
+// the timed loop. Callers pin the length first, so the even-length
+// half of DecodeString's contract is already discharged there.
+func isHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
 func BenchmarkNewRequestIDUnseeded(b *testing.B) {
 	b.Log("bench level: " + benchLevel())
 	// newRequestID branches on RESEMBL_SEED: an inherited seed in the
@@ -269,7 +287,7 @@ func BenchmarkNewRequestIDUnseeded(b *testing.B) {
 		if len(benchSink) != 16 {
 			b.Fatalf("newRequestID returned %q at iteration %d, want 16 hex chars (timing no draw)", benchSink, i)
 		}
-		if _, err := hex.DecodeString(benchSink); err != nil {
+		if !isHex(benchSink) {
 			b.Fatalf("newRequestID returned non-hex %q at iteration %d (timing no draw)", benchSink, i)
 		}
 	}
@@ -285,7 +303,7 @@ func BenchmarkNewRequestIDSeeded(b *testing.B) {
 		if len(benchSink) != 16 {
 			b.Fatalf("seeded newRequestID returned %q at iteration %d, want 16 hex chars (timing no draw)", benchSink, i)
 		}
-		if _, err := hex.DecodeString(benchSink); err != nil {
+		if !isHex(benchSink) {
 			b.Fatalf("seeded newRequestID returned non-hex %q at iteration %d (timing no draw)", benchSink, i)
 		}
 	}
@@ -355,6 +373,7 @@ func BenchmarkFindPinnedSingle(b *testing.B) {
 	}
 	defer pinned.CloseIdleConnections()
 	body := json.RawMessage(`{"query":"ret"}`)
+	wantResult := []byte(`{"matches":[]}`)
 	b.ReportAllocs()
 	// One untimed dispatch warms the pooled connection before the
 	// clock: b.N calibration would otherwise fold the first dial
@@ -374,12 +393,12 @@ func BenchmarkFindPinnedSingle(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		benchSink = string(raw)
+		benchSinkBytes = raw
 		// Every iteration, not only the last sink value: a dispatch
 		// returning a substituted result on earlier iterations times
 		// a shorter path under the pinned name.
-		if benchSink != `{"matches":[]}` {
-			b.Fatalf("iteration %d timed result %q, want the backend result", i, benchSink)
+		if !bytes.Equal(benchSinkBytes, wantResult) {
+			b.Fatalf("iteration %d timed result %q, want the backend result", i, benchSinkBytes)
 		}
 	}
 	// Warm-up plus one dispatch per timed iteration, each returning the
@@ -388,7 +407,7 @@ func BenchmarkFindPinnedSingle(b *testing.B) {
 	if got, want := hits.Load(), int64(b.N)+1; got != want {
 		b.Fatalf("backend reached %d times, want %d (warm-up + %d iterations)", got, want, b.N)
 	}
-	if benchSink != `{"matches":[]}` {
-		b.Fatalf("timed result %q, want the backend result", benchSink)
+	if !bytes.Equal(benchSinkBytes, wantResult) {
+		b.Fatalf("timed result %q, want the backend result", benchSinkBytes)
 	}
 }
