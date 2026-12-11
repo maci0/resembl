@@ -13,24 +13,25 @@ graph LR
     end
 
     subgraph "Processing"
-        B{Normalize Code & Generate Tokens}
-        C{Calculate SHA256 Checksum of Normalized Code}
+        B{Normalize Name and Code, Lex Tokens Once}
+        C{Calculate SHA256 Checksum of Normalized Code and Tokens}
         D{Snippet with Checksum Exists in DB?}
     end
 
     subgraph "Existing Snippet Path"
-        D -- Yes --> E[Add New Name as Alias to Existing Snippet]
+        D -- Yes --> E[Merge Name as Alias if New]
     end
 
     subgraph "New Snippet Path"
         D -- No --> F{Generate MinHash from Tokens}
-        F --> G[Store Snippet in DB: Checksum, Names, Code, MinHash]
-        G --> H[Add Snippet to DB-backed LSH Index, if one is built]
+        F --> G[Store Snippet in DB]
+        G --> H[Add to DB-backed LSH Index in Same Transaction, if Built]
     end
 
     subgraph "Output"
         E --> I[Show Confirmation]
         H --> I
+        I --> J[Reconcile Fingerprint Stamps]
     end
 
     A --> B --> C --> D
@@ -112,17 +113,19 @@ graph LR
     end
 
     subgraph "File Discovery"
-        F --> G["Glob for *.asm and *.txt files recursively"]
+        F --> G["Walk for *.asm and *.txt files recursively, case-insensitive"]
+        G --> G2{"Any files found?"}
+        G2 -- No --> E2[Error: No files found]
     end
 
     subgraph "Parallel Preparation"
-        G --> H["Process pool (--jobs) lexes + fingerprints each file"]
-        H --> I[Chunked batched write to DB]
+        G2 -- Yes --> H["Process pool (--jobs) lexes + fingerprints each file"]
+        H --> I["Chunked batched write to DB (10,000 prepared files)"]
     end
 
     subgraph "Dedup & Index"
         I --> J{Checksum Already Exists?}
-        J -- Yes --> K[Add Filename as Alias]
+        J -- Yes --> K[Merge Filename as Alias]
         J -- No --> L[Insert New Snippet; update LSH index incrementally]
     end
 
@@ -168,12 +171,16 @@ graph LR
         H --> I["Sanitize Primary Name for Filesystem Safety"]
         I --> J{Resolved Path Within Export Dir?}
         J -- No --> K[Skip and Warn]
-        J -- Yes --> L["Write Code to 'name.asm' File"]
+        K --> X
+        J -- Yes --> L{"Name Already Used (case-insensitive)?"}
+        L -- Yes --> M["Write to 'name-checksum12.asm'"]
+        L -- No --> N["Write Code to 'name.asm' File"]
+        M --> X
+        N --> X
     end
 
     subgraph "Convergence"
-        L --> X["Remove Stale Files Listed in Previous Manifest"]
-        K --> X
+        X["Remove Stale Files Listed in Previous Manifest"]
         X --> Y["Write Export Manifest for Next Run"]
     end
 

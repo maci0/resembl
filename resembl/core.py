@@ -501,7 +501,7 @@ def _db_backup_reuse(backup_dir: str, content_hash: str) -> str | None:
     A backup is reusable when its per-backup manifest records the same
     :func:`_db_content_hash` and the backup file is still present.  A
     missing, unreadable, or legacy (pre-hash) manifest never matches, so
-    those backups are simply not reused — a fresh one is written instead.
+    those backups are not reused — a fresh one is written instead.
     Candidates are scanned newest-first and the first match wins: a
     duplicate run follows the run that produced it, so the matching
     backup is among the newest — and scanning (rather than trusting one
@@ -2153,7 +2153,7 @@ def db_reindex(
 
     The fingerprints are invalidated *before* the update: any built index is
     cleared up front, so a crash mid-reindex can never leave a stale index
-    behind (the next ``find`` simply rebuilds it from whatever fingerprints
+    behind (the next ``find`` rebuilds it from whatever fingerprints
     are stored).  On SQLite the writes are committed periodically so the WAL
     stays bounded — a single transaction spanning the whole reindex would
     grow the WAL to the size of the database and force one huge checkpoint
@@ -2420,7 +2420,7 @@ _SNIPPET_LIST_DEFAULT_LIMIT = 1000
 #: (signed 64-bit).  A window bound above it -- a ``--range`` end typed
 #: with thirty digits, say -- overflows the DBAPI bind (``OverflowError:
 #: Python int too large to convert to SQLite INTEGER``) where semantically
-#: it is simply a window past the last row.  Clamping to this bound at the
+#: it is a window past the last row.  Clamping to this bound at the
 #: bind preserves the window: no table holds 2**63 rows, so an offset or
 #: limit past the end selects the same rows clamped or not.
 _SQL_INT_MAX = 2**63 - 1

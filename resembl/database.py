@@ -130,7 +130,7 @@ def get_engine() -> Engine:
 #: (measured: 7 of 8 threads starting together on a fresh file).  One
 #: process-wide lock is enough: schema creation is a startup-only cost,
 #: and separate engines in one process (tests, two ``serve`` generations)
-#: simply serialize their one-time DDL.  The retry in
+#: serialize their one-time DDL.  The retry in
 #: :func:`ensure_schema` covers the cross-process half a lock cannot.
 _SCHEMA_LOCK = threading.Lock()
 

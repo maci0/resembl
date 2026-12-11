@@ -362,6 +362,11 @@ which carries SQL and file paths. A failed probe is a normal answer, not an
 incident, so it is logged at WARNING once per poll rather than raising a
 traceback.
 
+When `RESEMBL_NOW` pins the clock, every duration reads `0.0` by
+construction, so the server omits `uptime_seconds` and `latency_ms`
+instead of reporting a false zero and adds
+`"clock": "pinned (durations read 0.0)"` to the reply.
+
 A `--stateless` server has no database to probe: answering is its readiness,
 and the reply is always `200`:
 
@@ -372,7 +377,7 @@ and the reply is always `200`:
 ### `GET /metrics`
 
 Counters for the served request path, in the Prometheus text exposition
-format (`Content-Type: text/plain; version=0.0.4`). The only label is the
+format (`Content-Type: text/plain; version=0.0.4; charset=utf-8`). The only label is the
 request path, and a path outside `/find`, `/find-batch`, `/find-pinned`, `/score`,
 `/band-keys`, `/scheme`, `/health`, `/metrics` and `/runtime-generation` is folded into
 `other`, so a crafted path cannot grow the series count.
@@ -387,6 +392,8 @@ request path, and a path outside `/find`, `/find-batch`, `/find-pinned`, `/score
 | `resembl_server_result_cache_hit_ratio` | gauge | Share of lookups answered from the version-guarded cache. |
 | `resembl_server_query_errors_total{path}` | counter | Queries that failed inside an otherwise-`200` `/find-batch` request. |
 | `resembl_server_handler_rejected_total` | counter | Connections closed because every handler slot was held; no HTTP response was written, so this is the saturation signal the request counter cannot see. |
+| `resembl_server_request_latency_unknown_total` | counter | Answered requests with no usable latency reading (a pinned clock, or a backwards or non-finite clock step). |
+| `resembl_clock_pinned` | gauge | `1` while `RESEMBL_NOW` pins durations to `0.0`; absent otherwise. |
 
 A find is ~1.4 ms uncached, so the `le="0.001"` and `le="0.005"` buckets
 separate a cache hit from a cold find. The counters are in-process and reset

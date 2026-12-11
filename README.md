@@ -249,6 +249,7 @@ resembl/
 ├── resembl/
 │   ├── __init__.py
 │   ├── __main__.py
+│   ├── _lane_contract_selftest.py
 │   ├── cache.py
 │   ├── cli.py
 │   ├── clispec.py

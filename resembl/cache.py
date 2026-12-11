@@ -10,7 +10,7 @@ Legacy pickle cache files (written by pre-SQLite versions) are *not* loaded:
 an index cache is untrusted executable content once unpickled, so anyone who
 can plant a file under the user's cache directory would otherwise gain code
 execution the next time ``find`` runs.  Stale cache files are ignored and
-removed by the next write operation; the index simply rebuilds from the
+removed by the next write operation; the index rebuilds from the
 database instead.
 """
 
