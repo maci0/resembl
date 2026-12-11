@@ -31,38 +31,46 @@ _SAMPLE_FILES = sorted(
 
 assert _SAMPLE_FILES, "test corpus is missing: no .asm files in tests/test_data"
 
-# Read every corpus file exactly once as bytes; the fingerprint, sample
-# code, large-code join and find queries all derive from this cache
-# instead of re-reading the 689-file corpus per consumer at import.
-_CORPUS_BYTES: dict[str, bytes] = {}
-for _path in _SAMPLE_FILES:
+# Hash every corpus file at import (the fingerprint below), but retain
+# only the first twenty files' bytes: they are the only slices any
+# consumer reads (sample, large-code join, find queries, DB fixture),
+# so retaining all 689 files (~660 KB) bought nothing. Files past the
+# retained slice are streamed through the digest in chunks and dropped,
+# so session memory stays at the retained slice instead of the corpus.
+_RETAINED_LIMIT = 20
+_RETAINED_BYTES: dict[str, bytes] = {}
+_corpus_digest = hashlib.sha256()
+for _index, _path in enumerate(_SAMPLE_FILES):
+    _corpus_digest.update(os.path.basename(_path).encode("utf-8"))
     with open(_path, "rb") as _f:
-        _CORPUS_BYTES[_path] = _f.read()
+        if _index < _RETAINED_LIMIT:
+            _data = _f.read()
+            _RETAINED_BYTES[_path] = _data
+            _corpus_digest.update(_data)
+        else:
+            while _chunk := _f.read(65536):
+                _corpus_digest.update(_chunk)
+_CORPUS_DIGEST = _corpus_digest.hexdigest()
+_CORPUS_FINGERPRINT = _CORPUS_DIGEST[:16]
+_CORPUS_SIZE = len(_SAMPLE_FILES)
 
-_SAMPLE_CODE = _CORPUS_BYTES[_SAMPLE_FILES[0]].decode("utf-8")
+_SAMPLE_CODE = _RETAINED_BYTES[_SAMPLE_FILES[0]].decode("utf-8")
 
 assert _SAMPLE_CODE.strip(), "first corpus file is empty"
 
 
 def _read_text(path: str) -> str:
-    """Return the cached corpus text for ``path`` (single disk read)."""
-    return _CORPUS_BYTES[path].decode("utf-8")
+    """Return the retained corpus text for ``path`` (first ``_RETAINED_LIMIT`` files)."""
+    return _RETAINED_BYTES[path].decode("utf-8")
 
 
 _LARGE_CODE = "\n".join(_read_text(p) for p in _SAMPLE_FILES[:5])
 
-# Names plus contents of every corpus file this suite reads its workload
-# from, hashed once at import.  Recorded in each benchmark's ``extra_info``
-# so a saved figure names the workload it timed: without it, a corpus (or
-# sample-selection) change silently moves every verdict's sample and two
-# figures read as comparable when they timed different inputs.
-_corpus_digest = hashlib.sha256()
-for _path in _SAMPLE_FILES:
-    _corpus_digest.update(os.path.basename(_path).encode("utf-8"))
-    _corpus_digest.update(_CORPUS_BYTES[_path])
-_CORPUS_DIGEST = _corpus_digest.hexdigest()
-_CORPUS_FINGERPRINT = _CORPUS_DIGEST[:16]
-_CORPUS_SIZE = len(_SAMPLE_FILES)
+# The corpus digest above (names plus contents of every file, in order)
+# is recorded in each benchmark's ``extra_info`` so a saved figure names
+# the workload it timed: without it, a corpus (or sample-selection)
+# change silently moves every verdict's sample and two figures read as
+# comparable when they timed different inputs.
 
 # Queries for the find benchmark: one per populated snippet, in sorted-file
 # order.  Rotating them means a round never re-times the previous round's

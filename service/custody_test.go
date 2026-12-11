@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -264,19 +265,27 @@ func TestCustodyValidationRejectionReleasesOnlyKnownStatuses(t *testing.T) {
 		{503, http.StatusServiceUnavailable},
 		{302, http.StatusServiceUnavailable},
 	}
+	// One backend and one engine for every subtest: the handler reads
+	// the status to answer from a per-request variable, never from
+	// per-subtest server state, so nine listeners plus nine clients
+	// (each with its own transport) bought nothing over one shared pair.
+	// Subtests stay sequential (no t.Parallel), so the variable is
+	// written before its request and read during it, with no race.
+	var backendStatus atomic.Int64
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(int(backendStatus.Load()))
+		_, _ = w.Write([]byte(`{"error":"rejected"}`))
+	}))
+	defer backend.Close()
+	engine, err := NewLocalEngine(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
 	for _, tc := range cases {
 		status, want := tc.status, tc.want
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(status)
-				_, _ = w.Write([]byte(`{"error":"rejected"}`))
-			}))
-			defer backend.Close()
-			engine, err := NewLocalEngine(backend.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer engine.CloseIdleConnections()
+			backendStatus.Store(int64(status))
 			dir := t.TempDir()
 			if err := os.Chmod(dir, 0700); err != nil {
 				t.Fatal(err)

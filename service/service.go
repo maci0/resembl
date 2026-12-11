@@ -458,7 +458,11 @@ func (m *serviceMetrics) render() string {
 		buf = append(buf, ",le="...)
 		buf = appendQuoted(buf, "+Inf")
 		buf = append(buf, "} "...)
-		buf = strconv.AppendInt(buf, m.counts[key], 10)
+		// One counts lookup per series: the +Inf bucket and the count
+		// line below name the same value, and hashing the key twice
+		// more per series on every scrape was repeated work.
+		count := m.counts[key]
+		buf = strconv.AppendInt(buf, count, 10)
 		buf = append(buf, '\n')
 		buf = append(buf, "resembl_service_request_duration_seconds_sum{path="...)
 		buf = appendQuoted(buf, label)
@@ -472,7 +476,7 @@ func (m *serviceMetrics) render() string {
 		buf = append(buf, ",status_class="...)
 		buf = appendQuoted(buf, class)
 		buf = append(buf, "} "...)
-		buf = strconv.AppendInt(buf, m.counts[key], 10)
+		buf = strconv.AppendInt(buf, count, 10)
 		buf = append(buf, '\n')
 	}
 	return string(buf)
