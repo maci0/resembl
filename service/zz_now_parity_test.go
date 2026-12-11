@@ -152,22 +152,37 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 	authority := authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil })
 	// -000000: Python accepts, Go rejects -- asserted separately so
 	// the known divergence names itself instead of hiding in a list.
+	judgedDivergent := 0
 	for _, v := range []string{"2024-06-01T12:00:00-000000"} {
+		judgedDivergent++
 		t.Setenv("RESEMBL_NOW", v)
 		if _, err := New(authority, okEngine{}, "index", 1, time.Second); err == nil {
 			t.Errorf("RESEMBL_NOW=%q accepted; Python accepts unknown offset in this spelling -- update the parity note", v)
 		}
 	}
+	if judgedDivergent != 1 {
+		t.Fatalf("judged %d divergent spellings, want 1 (table truncated?)", judgedDivergent)
+	}
+	judgedValid := 0
 	for _, v := range valid {
+		judgedValid++
 		t.Setenv("RESEMBL_NOW", v)
 		if _, err := New(authority, okEngine{}, "index", 1, time.Second); err != nil {
 			t.Errorf("RESEMBL_NOW=%q rejected, Python accepts", v)
 		}
 	}
+	if judgedValid != 34 {
+		t.Fatalf("judged %d valid spellings, want 34 (table truncated?)", judgedValid)
+	}
+	judgedInvalid := 0
 	for _, v := range invalid {
+		judgedInvalid++
 		t.Setenv("RESEMBL_NOW", v)
 		if _, err := New(authority, okEngine{}, "index", 1, time.Second); err == nil {
 			t.Errorf("RESEMBL_NOW=%q accepted, Python rejects", v)
 		}
+	}
+	if judgedInvalid != 57 {
+		t.Fatalf("judged %d invalid spellings, want 57 (table truncated?)", judgedInvalid)
 	}
 }

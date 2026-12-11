@@ -871,12 +871,17 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
             (0.5, 128, 5e-324, 5e-324),
             (0.5, 128, 0.0, 5e-324),
         ]
+        judged = 0
         for threshold, num_perm, w_fp, w_fn in cases:
+            judged += 1
             with self.subTest(threshold=threshold, num_perm=num_perm, w_fp=w_fp, w_fn=w_fn):
                 self.assertEqual(
                     optimal_param(threshold, num_perm, w_fp, w_fn),
                     scalar_best(threshold, num_perm, w_fp, w_fn),
                 )
+        self.assertEqual(
+            judged, 11, f"judged {judged} scalar-reference cases, want 11 (table truncated?)"
+        )
         # The documented near-tie flip itself: thresholds 9e-7 apart band
         # differently, and each side must keep its own winner.
         self.assertEqual(optimal_param(0.1406, 128, 0.5, 0.5), (59, 2))

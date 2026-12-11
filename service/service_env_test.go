@@ -33,6 +33,7 @@ func TestNewAcceptsValidNowForms(t *testing.T) {
 	// Stateless allow-all authorizer, hoisted out of the loop: New only
 	// nil-checks it, so one value serves every spelling.
 	authority := authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil })
+	judged := 0
 	for _, v := range []string{
 		"2024-06-01T12:00:00+0000",
 		"2024-06-01T12:00:00+000000",
@@ -48,15 +49,20 @@ func TestNewAcceptsValidNowForms(t *testing.T) {
 		"2024-06-01t12:00:00z",
 		"2024-06-01 12:00:00Z",
 	} {
+		judged++
 		t.Setenv("RESEMBL_NOW", v)
 		if _, err := New(authority, okEngine{}, "index", 1, time.Second); err != nil {
 			t.Fatalf("RESEMBL_NOW=%q rejected: %v", v, err)
 		}
 	}
+	if judged != 13 {
+		t.Fatalf("judged %d valid now forms, want 13 (table truncated?)", judged)
+	}
 }
 
 func TestNewRejectsOutOfRangeOffsetNow(t *testing.T) {
 	authority := authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil })
+	judged := 0
 	for _, v := range []string{
 		"2024-06-01T12:00:00+24:00",
 		"2024-06-01T12:00:00+24",
@@ -67,25 +73,34 @@ func TestNewRejectsOutOfRangeOffsetNow(t *testing.T) {
 		"2024-06-01T12:00:00+235960",
 		"2024-06-01T12:00:00+000060",
 	} {
+		judged++
 		t.Setenv("RESEMBL_NOW", v)
 		if _, err := New(authority, okEngine{}, "index", 1, time.Second); err == nil {
 			t.Fatalf("RESEMBL_NOW=%q accepted, want rejection", v)
 		}
 	}
+	if judged != 8 {
+		t.Fatalf("judged %d out-of-range now forms, want 8 (table truncated?)", judged)
+	}
 }
 
 func TestNewRejectsUnknownOffsetNow(t *testing.T) {
 	authority := authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil })
+	judged := 0
 	for _, v := range []string{
 		"2024-06-01T12:00:00-00:00",
 		"2024-06-01T12:00:00-0000",
 		"2024-06-01T12:00:00-00",
 		"2024-06-01T12:00:00-00:00:00",
 	} {
+		judged++
 		t.Setenv("RESEMBL_NOW", v)
 		if _, err := New(authority, okEngine{}, "index", 1, time.Second); err == nil {
 			t.Fatalf("RESEMBL_NOW=%q accepted, want rejection", v)
 		}
+	}
+	if judged != 4 {
+		t.Fatalf("judged %d unknown-offset now forms, want 4 (table truncated?)", judged)
 	}
 }
 

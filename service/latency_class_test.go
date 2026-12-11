@@ -250,6 +250,15 @@ func TestLatencyHistogramConcurrentRecordRender(t *testing.T) {
 	wg.Wait()
 	out := m.render()
 	total := workers * perWorker
+	// Pin the literal fan-out, not just the symbols: a workers/perWorker
+	// drift that shrank both sides would keep the would-pass totals
+	// consistent while judging a fraction of the concurrent units.
+	if workers != 8 || perWorker != 200 || total != 1600 {
+		t.Fatalf("concurrent case shrank: workers=%d perWorker=%d total=%d, want 8/200/1600", workers, perWorker, total)
+	}
+	// Refuse a vacuous want table: a truncated list would pass having
+	// judged fewer result lines than cases (8 workers x 2 classes).
+	judged := 0
 	for _, want := range []string{
 		fmt.Sprintf("resembl_service_requests_total{path=\"/v1/find\",status=\"200\"} %d\n", total),
 		fmt.Sprintf("resembl_service_requests_total{path=\"/v1/find\",status=\"503\"} %d\n", total),
@@ -259,8 +268,12 @@ func TestLatencyHistogramConcurrentRecordRender(t *testing.T) {
 		fmt.Sprintf("resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"0.5\"} %d\n", total),
 		fmt.Sprintf("resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"5xx\",le=\"0.001\"} %d\n", total),
 	} {
+		judged++
 		if !strings.Contains(out, want) {
 			t.Fatalf("concurrent render missing %q:\n%s", want, out)
 		}
+	}
+	if judged != 7 {
+		t.Fatalf("judged %d concurrent result lines, want 7 (table truncated?)", judged)
 	}
 }
