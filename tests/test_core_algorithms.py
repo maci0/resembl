@@ -598,7 +598,9 @@ class TestSnippetLex(unittest.TestCase):
 
     def test_matches_the_separate_helpers(self):
         """One fused pass must yield what the two helpers yield."""
+        judged = 0
         for code in self._sample():
+            judged += 1
             with self.subTest(code=code):
                 lexed = snippet_lex(code)
                 self.assertIsNotNone(lexed)
@@ -606,6 +608,9 @@ class TestSnippetLex(unittest.TestCase):
                 checksum, tokens = lexed
                 self.assertEqual(checksum, string_checksum(code))
                 self.assertEqual(tokens, code_tokenize(code))
+        # An emptied sample list would iterate zero times and pass
+        # having judged no lexing parity.
+        self.assertEqual(judged, 3, f"judged {judged} lex samples, want 3 (sample truncated?)")
 
     def test_empty_code_has_no_lexed_form(self):
         """Blank and whitespace-only code has nothing to fingerprint."""

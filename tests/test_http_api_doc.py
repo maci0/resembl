@@ -98,6 +98,13 @@ class TestHttpApiDoc(unittest.TestCase):
         # promises an error the server cannot produce.
         self.assertEqual(answered - documented, set())
         self.assertEqual(documented - answered, set())
+        # Vacuity guards: a renamed _respond shape or a reworded table
+        # row that empties either side would pass the equalities above
+        # having judged no status -- a case never reaching the work.
+        self.assertTrue(answered, "no _respond statuses scanned; check would be vacuous")
+        self.assertTrue(
+            documented, "no status rows parsed from the Errors table; check would be vacuous"
+        )
 
 
 if __name__ == "__main__":

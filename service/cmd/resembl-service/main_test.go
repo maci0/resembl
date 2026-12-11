@@ -358,6 +358,13 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 			t.Fatalf("%s: %v", key, fail)
 		}
 	}
+	// Vacuity guard: a truncated builds table would judge fewer
+	// builds and pass, letting a wide-level timing the gate never
+	// checked merge as the shipped level. Pin bins (one per named
+	// case) against the shipped + simd + wide-level cases above.
+	if len(bins) != 2+len(wideLevels) {
+		t.Fatalf("judged %d instruction-set builds, want %d (table truncated?)", len(bins), 2+len(wideLevels))
+	}
 }
 
 // buildError carries a failed `go build`'s combined output to the test
@@ -448,6 +455,14 @@ func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 	var probeMu sync.Mutex
 	probeErrs := make(map[string]error)
 	var probeWG sync.WaitGroup
+	// Vacuity guard: a truncated builds table would judge fewer
+	// modes and pass, letting a timing from a mode the gate never
+	// checked (unoptimized, race, cover) merge as the shipped mode.
+	// Pin bins against the five named cases above, as the
+	// bad-configuration table pins its count.
+	if len(bins) != 5 {
+		t.Fatalf("judged %d build-mode builds, want 5 (table truncated?)", len(bins))
+	}
 	for name, build := range builds {
 		bin := bins[name]
 		for _, arg := range []string{"-version", "--version"} {

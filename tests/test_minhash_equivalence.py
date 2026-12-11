@@ -131,15 +131,21 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
             [],
         ]
         empty_digest = MinHash(num_perm=num_perm).digest()
+        judged_bands = 0
         for band in batches:
             if not band:
                 continue
+            judged_bands += 1
             probe = MinHash(num_perm=num_perm)
             probe.update_batch(band)
             self.assertTrue(
                 bool(np.any(probe.digest() != empty_digest)),
                 "band leaves the empty sentinel; a skipped fold would hide",
             )
+        # The empty band is skipped above by design; require the
+        # remaining three bands were each probed, or a truncated
+        # batches list passes with no band proven to move a digest.
+        self.assertEqual(judged_bands, 3, f"judged {judged_bands} non-empty bands, want 3")
         sequential = MinHash(num_perm=num_perm)
         for batch in batches:
             sequential.update_batch(batch)

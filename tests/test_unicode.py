@@ -127,7 +127,11 @@ class TestChecksumIdentity(unittest.TestCase):
         self.assertEqual(string_checksum(_NFC_CODE), string_checksum(_NFD_CODE))
 
     def test_nfd_and_nfc_code_tokenize_the_same(self):
-        self.assertEqual(code_tokenize(_NFC_CODE), code_tokenize(_NFD_CODE))
+        tokens = code_tokenize(_NFC_CODE)
+        # A tokenize returning [] for both spellings would pass the
+        # equality having judged no token: pin the non-empty stream.
+        self.assertTrue(tokens, "NFC code tokenized to nothing; equality would be vacuous")
+        self.assertEqual(tokens, code_tokenize(_NFD_CODE))
 
     def test_different_code_still_hashes_differently(self):
         """The normalization must not collapse genuinely different snippets."""

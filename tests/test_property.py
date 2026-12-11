@@ -192,6 +192,13 @@ class TestPropertyNormalize(unittest.TestCase):
             get_lexer().get_tokens(normalize_unicode(code)), True
         )
         tokens_twice = code_tokenize(normalized, normalize=True)
+        # Both sides empty passes having judged no token stream --
+        # unless the normalized text itself is blank (the hypothesis
+        # generator's empty case), where [] is the correct verdict.
+        if normalized.strip():
+            self.assertTrue(
+                tokens_once, "normalized code lexed to no tokens; check would be vacuous"
+            )
         self.assertEqual(tokens_once, tokens_twice)
 
 
