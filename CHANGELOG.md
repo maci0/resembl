@@ -34,6 +34,15 @@ project follows [Semantic Versioning](https://semver.org/).
   Coverage workflows fail (`if-no-files-found: error`) when pytest wrote
   no report, instead of passing with the per-test times silently absent.
 
+- `docs/man.md` and `docs/tutorial.md` now match the code they describe. The
+  man page's `serve` entry names the exact configured loopback bind IP among
+  the `Host` values a loopback bind answers, lists the `501` paths a
+  `--stateless` server refuses (`/find`, `/find-batch`, `/find-pinned`,
+  `GET /runtime-generation`), and shows `[-v]` in the synopsis. The tutorial
+  no longer lists the RISC-V register `fa7` as ARM, and drops an
+  unreproducible hybrid score for cross-architecture adds in favor of the
+  measured `add eax, ebx` / `add r0, r1` pair (72.7).
+
 - The pre-commit hooks, the Build workflow's smoke install and the documented
   service image build now pin what they run. The black, ruff and pylint hooks
   name `--extra dev` like the ty hook and `make test` (those tools live in the

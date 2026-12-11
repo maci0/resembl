@@ -151,7 +151,7 @@ Global options go before the subcommand: `resembl --format json find ...`.
 
 ### Database
 
-**serve** [--host HOST] [--port PORT] [--stateless] [--allow-unauthenticated]
+**serve** [--host HOST] [--port PORT] [--stateless] [--allow-unauthenticated] [-v]
 :   Start a warm server for this database (default: loopback, auto-assigned
     port).  `find` then talks to it over localhost in a few milliseconds
     instead of paying ~450 ms of interpreter startup per query; the port file
@@ -179,15 +179,18 @@ Global options go before the subcommand: `resembl --format json find ...`.
     record carries a per-request correlation id, and a request slower than a
     second is recorded without `-v`.  On a
     loopback bind it answers `403` to a request whose `Host` header is not
-    `127.0.0.1`, `localhost` or `::1`, so a page that rebinds its hostname
-    onto 127.0.0.1 cannot reach the endpoints.  A non-loopback `--host`
+    `127.0.0.1`, `localhost`, `::1` or the exact configured loopback bind IP
+    (with or without the port; IPv6 literals are bracketed), so a page that
+    rebinds its hostname onto 127.0.0.1 cannot reach the endpoints.  A
+    non-loopback `--host`
     is refused unless `--allow-unauthenticated` is given (with the flag,
     it warns that the server is unauthenticated and proceeds). On a
     non-loopback bind without a token, `/score`, `/band-keys`, `/scheme`
     and `/metrics` answer `403`; loopback binds answer normally.
     `--stateless` opens no database and writes no port file: the server
     answers `/score`, `/band-keys`, `/scheme`, `/health` and `/metrics`, and
-    `501` to the find paths, so replicas behind a load balancer share no
+    `501` to `/find`, `/find-batch`, `/find-pinned` and
+    `GET /runtime-generation`, so replicas behind a load balancer share no
     state. With `RESEMBL_SERVE_TOKEN` set it requires
     `Authorization: Bearer <token>` on every path but `/health` (`401`
     otherwise), and a non-loopback bind needs no `--allow-unauthenticated`
