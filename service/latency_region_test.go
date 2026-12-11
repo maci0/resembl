@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"io"
+	"math"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -97,5 +98,69 @@ func TestLatencyStillRecordsHandlerWork(t *testing.T) {
 	}
 	if n := s.metrics.counts[[2]string{"/v1/find", "2xx"}]; n != 2 {
 		t.Fatalf("/v1/find count %d, want 2 (recorded, not dropped)", n)
+	}
+}
+
+// TestFiniteLatencyAboveTopBucketStillSums pins the sum/count contract
+// for finite samples past the top bound: 31s requests count only in
+// +Inf but must still contribute to _sum, or sum/count renders an
+// average of 0 for a series whose every observation is in +Inf.
+// Non-finite samples contribute nothing; -Inf must not land in the
+// first finite bucket as if it were 0.
+func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
+	newMetrics := func() *serviceMetrics {
+		return &serviceMetrics{
+			requests: make(map[[2]string]int64),
+			buckets:  make(map[[3]interface{}]int64),
+			sums:     make(map[[2]string]float64),
+			counts:   make(map[[2]string]int64),
+		}
+	}
+	key := [2]string{"/v1/find", "2xx"}
+	m := newMetrics()
+	m.record("/v1/find", 200, 31.0)
+	m.record("/v1/find", 200, 31.0)
+	if got := m.sums[key]; got != 62.0 {
+		t.Fatalf("finite above-top sum = %v, want 62 (31+31)", got)
+	}
+	if n := m.counts[key]; n != 2 {
+		t.Fatalf("count = %d, want 2", n)
+	}
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		m := newMetrics()
+		m.record("/v1/find", 200, bad)
+		if got := m.sums[key]; got != 0 {
+			t.Fatalf("non-finite sample contributed %v to sum, want 0", got)
+		}
+		if m.buckets[[3]interface{}{"/v1/find", "2xx", 0}] != 0 {
+			t.Fatalf("non-finite sample landed in first finite bucket")
+		}
+		out := m.render()
+		if strings.Contains(out, "NaN") || !strings.Contains(out, "le=\"+Inf\"} 1") {
+			t.Fatalf("non-finite sample must count only in +Inf")
+		}
+	}
+	m = newMetrics()
+	m.record("/v1/find", 200, math.MaxFloat64)
+	m.record("/v1/find", 200, math.MaxFloat64)
+	if got := m.sums[key]; math.IsInf(got, 0) || math.IsNaN(got) {
+		t.Fatalf("finite overflow sum = %v, want finite saturation", got)
+	}
+}
+
+// TestNegativeUptimeClampsToZero pins that a backwards clock step
+// between started and a scrape renders uptime 0.000, not a negative
+// duration a rate() would read as a restart.
+func TestNegativeUptimeClampsToZero(t *testing.T) {
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+		started:  time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC),
+		now:      func() time.Time { return time.Date(2024, 6, 1, 11, 0, 0, 0, time.UTC) },
+	}
+	if out := m.render(); !strings.Contains(out, "resembl_service_uptime_seconds 0.000") {
+		t.Fatalf("negative uptime not clamped")
 	}
 }

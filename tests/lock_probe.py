@@ -33,12 +33,18 @@ def _valid_timeout(timeout: float) -> float:
     legitimately waits that long, and the cap keeps the deadline
     representable on every platform clock.
     """
-    if math.isnan(timeout):
-        raise AssertionError("timeout must not be NaN")
-    if math.isinf(timeout):
-        raise AssertionError("timeout must be finite, not infinite")
+    # Compare before converting: math.isnan/isinf and the :g format
+    # convert to float, so a huge int (10**400) raised OverflowError
+    # instead of the promised AssertionError, and a huge negative
+    # never reached the negative check. Integer comparisons are exact
+    # at any magnitude; only floats need the NaN/Inf probes.
     if timeout < 0:
-        raise AssertionError(f"timeout must be non-negative, got {timeout:g}s")
+        raise AssertionError(f"timeout must be non-negative, got {timeout!r}")
+    if isinstance(timeout, float):
+        if math.isnan(timeout):
+            raise AssertionError("timeout must not be NaN")
+        if math.isinf(timeout):
+            raise AssertionError("timeout must be finite, not infinite")
     return min(timeout, 86_400.0)
 
 

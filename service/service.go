@@ -174,19 +174,30 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	// between started and capture makes it negative, and a NaN/+Inf
 	// sample would poison sums forever (rendered as a literal NaN/+Inf
 	// line, invalid Prometheus exposition) even after valid samples.
-	// Requests above every finite bound, including non-finite ones,
-	// already count only in +Inf via the SearchFloat64s miss below.
-	aboveAll := math.IsNaN(seconds) || seconds > latencyBuckets[len(latencyBuckets)-1]
-	if seconds < 0 || math.IsNaN(seconds) {
+	// Non-finite samples count only in the +Inf bucket and contribute
+	// nothing to the sum; finite samples above the top bound still
+	// count only in +Inf but must contribute to the sum, or a series
+	// of e.g. 31s requests renders sum=0/count=N (average 0) while
+	// every observation sits in +Inf.
+	nonFinite := math.IsNaN(seconds) || math.IsInf(seconds, 0)
+	aboveAll := nonFinite || seconds > latencyBuckets[len(latencyBuckets)-1]
+	if seconds < 0 || nonFinite {
 		seconds = 0
 	}
-	if aboveAll {
-		// +Inf / above-top samples contribute nothing finite to the sum
-		// (adding +Inf or MaxFloat64*2 would render an infinite sum) and
-		// count only in the +Inf bucket; a saturating add would fabricate
-		// a huge finite latency. Finite samples accumulate exactly.
+	if nonFinite {
+		// NaN/+Inf/-Inf contribute nothing finite to the sum (adding
+		// +Inf, or MaxFloat64 twice, would render an infinite sum) and
+		// count only in the +Inf bucket; a saturating add would
+		// fabricate a huge finite latency. Finite samples accumulate.
 	} else {
-		m.sums[key] += seconds
+		next := m.sums[key] + seconds
+		if math.IsInf(next, 0) {
+			// Saturate finite overflow (only reachable with synthetic
+			// samples near MaxFloat64; a real Duration is <= ~9.2e9s):
+			// a finite ceiling beats rendering +Inf.
+			next = math.MaxFloat64
+		}
+		m.sums[key] = next
 	}
 	m.counts[key]++
 	if !aboveAll {
@@ -221,7 +232,14 @@ func (m *serviceMetrics) render() string {
 	if now == nil {
 		now = time.Now
 	}
-	fmt.Fprintf(&b, "resembl_service_uptime_seconds %.3f\n", now().Sub(m.started).Seconds())
+	// Clamp a backwards clock step (or a pinned RESEMBL_NOW ahead of a
+	// later real read) at zero: negative uptime is not a duration the
+	// process has been up, and rate() over it reads as a restart.
+	uptime := now().Sub(m.started)
+	if uptime < 0 {
+		uptime = 0
+	}
+	fmt.Fprintf(&b, "resembl_service_uptime_seconds %.3f\n", uptime.Seconds())
 	b.WriteString("# HELP resembl_service_busy_total Requests refused because every concurrency slot was held.\n# TYPE resembl_service_busy_total counter\n")
 	fmt.Fprintf(&b, "resembl_service_busy_total %d\n", m.busy)
 	b.WriteString("# HELP resembl_service_requests_total Requests answered, by path and status.\n# TYPE resembl_service_requests_total counter\n")
