@@ -83,6 +83,24 @@ Contracts pinned here (all stated exact in the package docstrings and
   ``time_elapsed`` are nulled by ``cli._verdictless_averages``, and the
   result-cache hit ratio is omitted (not ``0.000000``) while no lookup
   has happened (``server._ServerMetrics.render``).
+- ``db_backup`` refuses a non-integer ``keep`` before any backup work:
+  ``2.5`` would reach the retention prune's slice arithmetic as a
+  ``TypeError`` after the backup file was already written, ``nan``
+  compares false against every count and silently disables retention,
+  and ``True`` reads as a one-backup retention nobody asked for.
+- ``snippet_add_batch`` refuses a ``batch_size`` below 1 or
+  non-integer before inserting: a negative step made
+  ``range(0, len(rows), batch_size)`` empty, so nothing was inserted
+  while the result reported the rows added.
+- ``snippet_list`` clamps its window bounds to the signed-64-bit bind
+  range: a ``--range`` end or offset above 2**63-1 overflowed the
+  DBAPI bind instead of selecting the (empty or full) window past the
+  last row that the bound names.
+- Text duration rows decide nothing either: ``cli._time_elapsed_row``
+  and ``cli._avg_per_item_row`` refuse a negative/NaN/``inf`` reading
+  (and an average whose seconds-to-milliseconds conversion overflows)
+  with no figure, where the JSON path nulls the same readings and a
+  genuine reading stays exact beside each refusal.
 
 Run directly, the module prints one line per check and exits
 non-zero on the first failure; under pytest it is collected as
@@ -695,6 +713,149 @@ def test_no_verdict_duration_figures_are_nulled_or_omitted() -> None:
     ), "hit ratio with zero lookups is undefined, not 0.000000"
 
 
+def test_text_duration_rows_never_render_non_finite_figures() -> None:
+    """Table duration rows carry no figure for unusable readings.
+
+    The JSON path nulls an unusable ``time_elapsed``/average
+    (:func:`resembl.cli._verdictless_averages`), but the text rows are
+    built from the raw result: pre-fix ``f"{inf:.4f}s"`` rendered
+    ``"infs"``/``"nans"``/``"-1.0000s"`` and a finite average above
+    ~1.8e305 s overflowed ``* 1000`` to ``"infms"`` (a huge-int average
+    raised ``OverflowError``), each reading as a verdict beside a
+    genuine measurement.  A normal reading stays exact beside each
+    refusal, so flattening every figure would fail here.
+    """
+    from resembl.cli import _avg_per_item_row, _time_elapsed_row
+
+    for bad_elapsed in (-1.0, float("nan"), float("inf"), float("-inf"), 10**400):
+        label, value = _time_elapsed_row({"time_elapsed": bad_elapsed})
+        assert label == "Time elapsed"
+        assert (
+            value == "not measured (unusable reading)"
+        ), f"unusable elapsed {bad_elapsed!r} must carry no figure, got {value!r}"
+    assert _time_elapsed_row({"time_elapsed": 0.3}) == (
+        "Time elapsed",
+        "0.3000s",
+    ), "genuine elapsed must stay exact"
+    assert _time_elapsed_row({"time_elapsed": 0}) == (
+        "Time elapsed",
+        "0.0000s",
+    ), "a zero reading is a real (if uninformative) figure, not a refusal"
+    for bad_average in (-1.0, float("nan"), float("inf"), 1e308, 10**400):
+        label, value = _avg_per_item_row({"avg_time_per_snippet": bad_average})
+        assert label == "Avg per snippet"
+        assert (
+            value == "not measured (unusable reading)"
+        ), f"unusable average {bad_average!r} must carry no figure, got {value!r}"
+    assert _avg_per_item_row({"avg_time_per_snippet": None}) == (
+        "Avg per snippet",
+        "not measured (no items)",
+    ), "the no-items refusal must keep its own name"
+    assert _avg_per_item_row({"avg_time_per_snippet": 0.0025}) == (
+        "Avg per snippet",
+        "2.5000ms",
+    ), "genuine average must stay exact"
+    assert _avg_per_item_row({"avg_time_per_snippet": 0}) == (
+        "Avg per snippet",
+        "0.0000ms",
+    ), "a zero average is a real figure, not a refusal"
+
+
+def test_backup_refuses_non_integer_keep_before_any_work() -> None:
+    """``db_backup`` raises ``ValueError`` for a non-integer *keep*.
+
+    Pre-fix a ``2.5`` keep reached ``_db_backup_prune``'s slice
+    arithmetic and crashed with ``TypeError`` after the backup was
+    already written, a ``nan`` keep compared false against every
+    count and silently disabled retention (nothing pruned, success
+    reported), and ``True`` read as keep-one retention.  The guard is
+    the function's first statement, so passing an in-memory session
+    proves the refusal happens before any file work, and the genuine
+    ``keep=1`` path stays covered by the backup suite beside it.
+    """
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from resembl.core import db_backup
+
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        for bad_keep in (0, -1, 2.5, float("nan"), float("inf"), True, "7", None):
+            try:
+                db_backup(
+                    session, "unused-backup-dir", keep=bad_keep  # ty: ignore[invalid-argument-type]
+                )
+            except ValueError:
+                continue
+            raise AssertionError(f"keep={bad_keep!r} must be refused with ValueError")
+
+
+def test_add_batch_refuses_unusable_batch_size_and_inserts_genuine_rows() -> None:
+    """A negative/non-integer ``batch_size`` inserts nothing and says so.
+
+    Pre-fix ``snippet_add_batch(..., batch_size=-1)`` stepped
+    ``range(0, len(rows), -1)`` (empty), so the insert loop ran zero
+    times while the result reported ``added=1`` and the database held
+    zero rows: silent data loss behind a success report.  Zero and
+    non-integer sizes raised ``ValueError`` from ``range`` itself.
+    A genuine size beside the refusals proves the guard did not
+    flatten the real path.
+    """
+    from sqlmodel import Session, SQLModel, create_engine, select
+
+    from resembl.core import snippet_add_batch, snippet_prepare
+    from resembl.models import Snippet
+
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        prepared_item = snippet_prepare("batch_guard", "mov eax, 1\nret")
+        assert prepared_item is not None
+        prepared = [prepared_item]
+        for bad_size in (-1, 0, 2.5, float("nan"), True, "5"):
+            try:
+                snippet_add_batch(
+                    session, prepared, batch_size=bad_size  # ty: ignore[invalid-argument-type]
+                )
+            except ValueError:
+                continue
+            raise AssertionError(f"batch_size={bad_size!r} must be refused with ValueError")
+        assert len(session.exec(select(Snippet)).all()) == 0, "refused batches must insert nothing"
+        result = snippet_add_batch(session, prepared, batch_size=1)
+        session.commit()
+        assert result["added"] == 1, f"genuine batch must insert, got {result!r}"
+        assert (
+            len(session.exec(select(Snippet)).all()) == 1
+        ), "genuine batch_size=1 must store the row its result reports"
+
+
+def test_snippet_list_clamps_window_bounds_to_sql_int_range() -> None:
+    """Huge window bounds select their window instead of overflowing.
+
+    Pre-fix ``snippet_list(s, 0, 10**30)``, a start offset of
+    ``10**30``, and ``limit=10**30`` all raised ``OverflowError`` from
+    the DBAPI bind (signed 64-bit), where the bounds name a window
+    past the last row.  Beside each refusal-free huge bound, a normal
+    window on the same fixture proves the clamp kept the ordinary
+    bounds exact.
+    """
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from resembl.core import snippet_add, snippet_list
+
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        snippet_add(session, "window_guard", "mov eax, 1\nret")
+        session.commit()
+        huge = 10**30
+        assert len(snippet_list(session, 0, huge)) == 1, "huge end must list from the start"
+        assert len(snippet_list(session, huge)) == 0, "huge start must list nothing"
+        assert len(snippet_list(session, 0, limit=huge)) == 1, "huge limit must list from the start"
+        assert len(snippet_list(session, 0, 1)) == 1, "genuine window must stay exact"
+        assert len(snippet_list(session, 1)) == 0, "genuine offset must stay exact"
+
+
 _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
     test_normalized_find_jaccards_chunk_independent_and_bit_exact,
@@ -704,6 +865,10 @@ _CHECKS = (
     test_similarity_estimate_lanes_match_exact_rational_mean,
     test_server_latency_figures_never_render_inf,
     test_no_verdict_duration_figures_are_nulled_or_omitted,
+    test_text_duration_rows_never_render_non_finite_figures,
+    test_backup_refuses_non_integer_keep_before_any_work,
+    test_add_batch_refuses_unusable_batch_size_and_inserts_genuine_rows,
+    test_snippet_list_clamps_window_bounds_to_sql_int_range,
 )
 
 

@@ -1062,7 +1062,16 @@ def snippet_add_batch(
     stamped into a complete index that lacks it (see ``snippet_add``).
     The lock is reentrant, so the IntegrityError retry below re-enters
     freely.  Separate processes are not serialized by it.
+
+    A *batch_size* below 1 raises :class:`ValueError`, as does a
+    non-integer one: ``range(0, len(rows), batch_size)`` with a negative
+    step is empty, so a negative size silently inserted nothing while
+    the result reported the rows added; zero raised ``ValueError`` from
+    ``range`` with a message naming neither this parameter nor its
+    bound, and ``2.5``/``nan`` failed the same way from deeper inside.
     """
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size!r}")
     with index_build_lock(session):
         return _snippet_add_batch_locked(
             session,
@@ -2233,6 +2242,15 @@ def snippet_compare(
 
 _SNIPPET_LIST_DEFAULT_LIMIT = 1000
 
+#: Largest integer every supported backend binds as an ``OFFSET``/``LIMIT``
+#: (signed 64-bit).  A window bound above it -- a ``--range`` end typed
+#: with thirty digits, say -- overflows the DBAPI bind (``OverflowError:
+#: Python int too large to convert to SQLite INTEGER``) where semantically
+#: it is simply a window past the last row.  Clamping to this bound at the
+#: bind preserves the window: no table holds 2**63 rows, so an offset or
+#: limit past the end selects the same rows clamped or not.
+_SQL_INT_MAX = 2**63 - 1
+
 
 #: Sentinel for ``snippet_list``'s ``limit``: distinguishes "not given"
 #: (apply :data:`_SNIPPET_LIST_DEFAULT_LIMIT`) from an explicit
@@ -2296,7 +2314,10 @@ def snippet_list(
         # and callers may need the code column.
         return list(
             session.exec(
-                select(Snippet).order_by(Snippet.checksum).offset(start).limit(limit)
+                select(Snippet)
+                .order_by(Snippet.checksum)
+                .offset(min(start, _SQL_INT_MAX))
+                .limit(min(limit, _SQL_INT_MAX))
             ).all()
         )
     if isinstance(limit, _SnippetListLimitUnset):
@@ -2307,8 +2328,8 @@ def snippet_list(
         rows = session.exec(
             select(Snippet.checksum, Snippet.names)
             .order_by(Snippet.checksum)
-            .offset(start)
-            .limit(limit)
+            .offset(min(start, _SQL_INT_MAX))
+            .limit(min(limit, _SQL_INT_MAX))
         ).all()
         return [
             Snippet(checksum=checksum, names=names, code="", minhash=b"")
@@ -3146,6 +3167,11 @@ def db_backup(session: Session, backup_dir: str, *, keep: int = 7) -> dict:
     are removed after the new one is durably in place, so a pruning failure
     can never cost the backup just taken.  A ``keep`` below 1 raises
     :class:`ValueError`: zero would delete the backup this call just wrote.
+    A non-integer ``keep`` is refused the same way: ``2.5`` reaches the
+    prune's slice arithmetic as a ``TypeError`` after the backup is
+    already written, ``nan`` compares false against every count and
+    silently disables retention, and ``True`` reads as a one-backup
+    retention nobody asked for.
     Pruning never deletes the backup this call just wrote, even when the
     directory already holds more than *keep* files: the new backup is
     marked ``preserve`` across the prune, so an oversized directory
@@ -3164,7 +3190,7 @@ def db_backup(session: Session, backup_dir: str, *, keep: int = 7) -> dict:
     This is a warning in the result, not an error: the caller decides
     whether to fail loud (the CLI does, the library does not).
     """
-    if keep < 1:
+    if isinstance(keep, bool) or not isinstance(keep, int) or keep < 1:
         raise ValueError("keep must be at least 1")
     bind = session.get_bind()
     if not hasattr(bind, "dialect") or bind.dialect.name != "sqlite":
@@ -4050,7 +4076,10 @@ def snippet_version_list(
     if limit is not None:
         if limit <= 0:
             return []
-        stmt = stmt.limit(limit)
+        # Same bind clamp as ``snippet_list``: a limit above the signed
+        # 64-bit range overflows the DBAPI bind instead of capping the
+        # fetch at every row that exists.
+        stmt = stmt.limit(limit if not isinstance(limit, int) else min(limit, _SQL_INT_MAX))
     rows = session.exec(stmt).yield_per(1000)
     return [
         {"id": vid, "snippet_checksum": s_checksum, "created_at": created_at}

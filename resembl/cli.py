@@ -661,8 +661,14 @@ def _time_elapsed_row(result: dict) -> tuple[str, str]:
     printing that beside ``Avg per snippet`` with no label reads as an
     instant pass against any budget, so the pin is named wherever the
     figure is printed.  JSON/CSV output (``_echo_format``) carries the
-    raw figure unchanged: parsers read fields, not prose.
+    raw figure unchanged: parsers read fields, not prose.  An unusable
+    reading (negative/NaN/``inf`` from a poisoned clock) carries no
+    figure here either: ``f"{float('inf'):.4f}s"`` is ``"infs"``, a
+    verdict-shaped token beside a genuine measurement, where the JSON
+    path nulls the same reading (:func:`_verdictless_averages`).
     """
+    if not _usable_duration(result["time_elapsed"]):
+        return ("Time elapsed", "not measured (unusable reading)")
     value = f"{result['time_elapsed']:.4f}s"
     if clock_pinned():
         value += " (pinned: durations read 0.0)"
@@ -683,7 +689,20 @@ def _avg_per_item_row(result: dict, label: str = "Avg per snippet") -> tuple[str
     average = result["avg_time_per_snippet"]
     if average is None:
         return (label, "not measured (no items)")
-    value = f"{average * 1000:.4f}ms"
+    # A finite average above ~1.8e305 s overflows the seconds-to-
+    # milliseconds conversion to ``inf`` (``"infms"``), and a NaN/negative
+    # average formats as a verdict-shaped token: both are unusable
+    # readings, like the average guard in :func:`_verdictless_averages`,
+    # and carry no figure here.  A huge-int average raises OverflowError
+    # on the float conversion inside ``_usable_duration``'s check too, so
+    # it lands here instead of crashing the table.
+    try:
+        millis = average * 1000
+    except OverflowError, TypeError, ValueError:
+        return (label, "not measured (unusable reading)")
+    if not _usable_duration(millis):
+        return (label, "not measured (unusable reading)")
+    value = f"{millis:.4f}ms"
     if clock_pinned():
         value += " (pinned: durations read 0.0)"
     return (label, value)
