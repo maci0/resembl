@@ -30,43 +30,109 @@ _DATABASE_VARIABLES = ("RESEMBL_DATABASE_URL", "DATABASE_URL")
 _PIN_VARIABLES = ("RESEMBL_NOW", "RESEMBL_SEED")
 
 
+def _benchmark_refusal(config: pytest.Config) -> str | None:
+    """Name why a ``test_bench.py`` invocation times nothing, else ``None``.
+
+    The parsed options, never the flag text: ``-o addopts=`` (and
+    ``PYTEST_ADDOPTS``) spellings carry no ``--benchmark-...`` text
+    for the Makefile scan, yet parse to the same verdict. Two modes
+    time nothing while exiting 0:
+
+    - ``--benchmark-skip`` skips every benchmark test;
+      ``--benchmark-enable`` does not override it in either order.
+    - ``--benchmark-disable`` runs each callable once untimed.
+      ``pyproject.toml`` addopts carries it for the plain gate, so
+      addopts alone is the legal untimed correctness run -- but an
+      invocation that also asked to time (``--benchmark-enable``,
+      the spelling ``make bench``/``test-one`` pass, in its own
+      args or in an ``-o addopts=`` value) with disable also parsed
+      on reports green with no rounds: pytest-benchmark computes
+      ``disabled = benchmark_disable and not benchmark_enable``
+      only when enable wins outright, and an enable parsed beside
+      a disable from another source (addopts ``--benchmark-disable``
+      after the command-line ``--benchmark-enable``) leaves
+      ``benchmark_disable`` set, which its session reads as
+      disabled. The refusal is therefore: enable asked, disable
+      parsed on. An invocation with no enable asked is the untimed
+      gate and passes; enable parsed on with disable off times and
+      passes.
+
+    ``build_mode`` in ``test_bench.py`` names the mode beside figures
+    already taken; this refusal covers the run that never reaches it
+    (skip) or reaches it untimed under a timed name (disable).
+    """
+    invoked_args = list(config.invocation_params.args)
+    invoked = " ".join(invoked_args)
+    if "test_bench.py" not in invoked:
+        return None
+    if config.getoption("benchmark_skip", False):
+        return (
+            "--benchmark-skip is active, so every benchmark test skips "
+            "and nothing is timed (--benchmark-enable does not override "
+            "--benchmark-skip in either order); drop --benchmark-skip "
+            "(including -o addopts= spelling) to time"
+        )
+    # Parsed dests are separate store_true flags. A timed invocation
+    # asks with ``--benchmark-enable`` (own args, or inside an
+    # ``-o addopts=`` value); if ``--benchmark-disable`` also parsed
+    # on -- from addopts in pyproject, ``-o addopts=``, or
+    # PYTEST_ADDOPTS -- the session runs untimed. Read both dests
+    # through getoption so missing-plugin shapes degrade to no
+    # refusal rather than AttributeError.
+    enable_asked = "--benchmark-enable" in invoked
+    disable_parsed = bool(config.getoption("benchmark_disable", False))
+    enable_parsed = bool(config.getoption("benchmark_enable", False))
+    if enable_asked and disable_parsed and not enable_parsed:
+        return (
+            "--benchmark-disable is active beside --benchmark-enable, so "
+            "this timed run times nothing (each callable runs once "
+            "untimed and exits green); drop --benchmark-disable "
+            "(including -o addopts= and PYTEST_ADDOPTS spellings) to time"
+        )
+    if enable_asked and disable_parsed and enable_parsed:
+        # Both parsed on: pytest-benchmark's session disables only
+        # when disable wins outright (``disable and not enable``),
+        # so this shape times -- unless an addopts disable arrived
+        # after the command-line enable, which the parsed pair
+        # cannot order. The command-line order is in the invocation
+        # args: an ``-o addopts=...--benchmark-disable`` token after
+        # ``--benchmark-enable`` (or a PYTEST_ADDOPTS disable, which
+        # pytest applies after addopts) flips the fixture to
+        # disabled even with both dests set. Refuse that order by
+        # token position in the joined invocation.
+        enable_at = invoked.find("--benchmark-enable")
+        disable_at = invoked.rfind("--benchmark-disable")
+        addopts_at = invoked.find("addopts=")
+        env_disable = "--benchmark-disable" in os.environ.get("PYTEST_ADDOPTS", "")
+        if env_disable or 0 <= enable_at < addopts_at < disable_at:
+            return (
+                "--benchmark-disable after --benchmark-enable (addopts= "
+                "or PYTEST_ADDOPTS) disables this timed run, so it "
+                "times nothing (each callable runs once untimed and "
+                "exits green); drop --benchmark-disable to time"
+            )
+    return None
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """Drop exported databases and pins; give the session its own config/cache.
 
-    Refuse a ``--benchmark-skip`` figure on a ``test_bench.py`` run:
-    pytest-benchmark's ``--benchmark-skip`` skips every benchmark
-    test and exits 0, and ``--benchmark-enable`` does not override
-    it in either flag order, so ``make bench
-    PYTEST_ARGS=--benchmark-skip`` timed nothing while reporting
-    green. The Makefile's text scan cannot see the
-    ``-o addopts=--benchmark-skip`` spelling, but the parsed option
-    is the same either way, so the refusal reads
-    ``config.option`` here rather than the flag text. The plain
-    gate keeps ``--benchmark-disable`` from ``addopts`` (untimed
-    correctness runs), and ``--benchmark-skip`` on any other file
-    stays legal.
+    Refuse a ``test_bench.py`` run that asked for a figure but times
+    nothing (``--benchmark-skip``, or enable-then-disable), reading
+    the parsed option so ``-o addopts=`` spellings refuse too; see
+    :func:`_benchmark_refusal`. ``make bench``/``test-one`` name
+    ``test_bench.py`` on the pytest command line (``make bench``
+    passes the file; ``test-one`` the file or one ``test_bench_...``
+    nodeid under it), and GNU make does not export MAKECMDGOALS to
+    recipes, so the invocation -- not the shell text -- is checked.
+    The plain gate (``--benchmark-disable`` from ``addopts``, every
+    non-benchmark test) asked for no figure and stays untouched.
     """
     for name in _DATABASE_VARIABLES + _PIN_VARIABLES:
         os.environ.pop(name, None)
-    # ``make bench``/``test-one`` name ``test_bench.py`` on the pytest
-    # command line (``make bench`` passes the file; ``test-one`` the
-    # file or one ``test_bench_...`` nodeid under it), and GNU make
-    # does not export MAKECMDGOALS to recipes, so the invocation --
-    # not the shell text -- is checked. A direct
-    # ``pytest --benchmark-skip`` run on the same file is likewise
-    # refused: it asked for a figure and timed nothing. A plain-gate
-    # run (``--benchmark-disable`` from ``addopts``, every non-benchmark
-    # test) never carries ``benchmark_skip``, so it is untouched.
-    invoked = " ".join(config.invocation_params.args)
-    if "test_bench.py" in invoked:
-        option = config.option
-        if getattr(option, "benchmark_skip", False):
-            raise pytest.UsageError(
-                "benchmark run refused: --benchmark-skip is active, so every "
-                "benchmark test skips and nothing is timed (--benchmark-enable "
-                "does not override --benchmark-skip in either order); "
-                "drop --benchmark-skip (including -o addopts= spelling) to time"
-            )
+    refusal = _benchmark_refusal(config)
+    if refusal is not None:
+        raise pytest.UsageError(f"benchmark run refused: {refusal}")
     scratch = Path(tempfile.mkdtemp(prefix="resembl-tests-"))
     config.add_cleanup(lambda: _remove_tree(scratch))
     os.environ["RESEMBL_CONFIG_DIR"] = str(scratch / "config")

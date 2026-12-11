@@ -219,6 +219,71 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("carries --benchmark-disable", result.stdout + result.stderr)
         self.assertIn("test-one", result.stdout + result.stderr)
 
+    def test_bench_refuses_addopts_benchmark_disable(self) -> None:
+        """``-o addopts=--benchmark-disable`` after enable times nothing.
+
+        The Makefile text scan looks for `` --benchmark-disable `` in
+        PYTEST_ARGS, which the ``-o addopts=`` spelling evades, yet
+        pytest applies addopts after the command-line
+        ``--benchmark-enable`` and the run passes green untimed --
+        the same vacuous spelling ``--benchmark-skip`` already
+        refuses in ``conftest.py``. Drive the real target, plus the
+        direct ``--benchmark-enable -o addopts=--benchmark-disable``
+        invocation and the ``PYTEST_ADDOPTS`` env spelling, so each
+        parsed source refuses by name. The plain gate (addopts
+        disable alone, no enable asked) stays legal and is pinned
+        by the disabled-run check elsewhere.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        cases = [
+            [make, "bench", "PYTEST_ARGS=-o addopts=--benchmark-disable"],
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_bench.py",
+                "--benchmark-enable",
+                "-o",
+                "addopts=--benchmark-disable",
+                "-p",
+                "no:cacheprovider",
+            ],
+        ]
+        for argv in cases:
+            with self.subTest(argv=argv[1]):
+                result = subprocess.run(
+                    argv,
+                    cwd=_ROOT,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=False,
+                    timeout=300,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(
+                    "benchmark run refused: --benchmark-disable",
+                    result.stdout + result.stderr,
+                )
+        env_result = subprocess.run(
+            [make, "bench"],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=300,
+            env={**os.environ, "PYTEST_ADDOPTS": "--benchmark-disable"},
+        )
+        self.assertNotEqual(env_result.returncode, 0, env_result.stdout + env_result.stderr)
+        self.assertIn(
+            "benchmark run refused: --benchmark-disable",
+            env_result.stdout + env_result.stderr,
+        )
+
     def test_bench_refuses_benchmark_skip(self) -> None:
         """``--benchmark-skip`` refuses instead of exiting 0 having timed nothing.
 
