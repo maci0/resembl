@@ -54,6 +54,17 @@ project follows [Semantic Versioning](https://semver.org/).
   database are gitignored and excluded from the hygiene test's binary
   set so a clean clone no longer fails it, and the concurrent-fold test
   binds its loop variables so `ruff check .` passes again.
+
+- Snippets and version rows with empty or whitespace-only code are now
+  rejected by the database on every backend, matching the lexer that
+  already refuses such code (a stored blank row could never be
+  fingerprinted or found). Existing SQLite databases rebuild the two
+  tables on open and PostgreSQL/MySQL add the check in place; a blank
+  row refuses the open rather than being silently blessed. DuckDB
+  enforces the check on databases it creates; it cannot add one to an
+  existing table, so a pre-existing DuckDB database keeps its rows and
+  the application-level refusal still applies.
+
 - Existing PostgreSQL and MySQL databases now receive the foreign keys
   (`snippet.collection`, `snippetversion`/`lsh_bucket` cascades) and the
   `lsh_bucket` shape checks (`band >= 0`, non-empty bucket key) on open,

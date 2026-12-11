@@ -252,6 +252,14 @@ class SnippetVersion(SQLModel, table=True):
             ondelete="CASCADE",
             name="fk_snippetversion_snippet_checksum",
         ),
+        # Same invariant as `ck_snippet_code`: version history copies
+        # stored code, and a blank copy could never be restored or
+        # fingerprinted.
+        CheckConstraint(
+            "length(replace(replace(replace(replace(code, ' ', ''), '\t', ''), "
+            "'\n', ''), '\r', '')) > 0",
+            name="ck_snippetversion_code",
+        ),
     )
 
     id: int | None = Field(
@@ -322,6 +330,21 @@ class Snippet(SQLModel, table=True):
         # copy primary keys verbatim, so an empty key is unreachable by
         # `get_by_checksum` and would only poison prefix resolution.
         CheckConstraint("length(checksum) > 0", name="ck_snippet_checksum"),
+        # Whitespace-only code is unreachable by every writer
+        # (`_snippet_lex_tokens` returns None for it, `snippet_prepare`
+        # then yields no row, and merge skips such source rows): a row
+        # stored anyway could never be fingerprinted, lexed, or found.
+        # `replace` is portable across SQLite/PostgreSQL/MySQL/DuckDB
+        # in a way `trim(code, chars)` (SQLite/DuckDB only) and
+        # PG/MySQL space-only `trim` are not: strip every whitespace
+        # character and require a non-whitespace character to remain.
+        # Transient (code="", minhash=b"") Snippet objects built by
+        # `snippet_list` are never flushed, so they never meet it.
+        CheckConstraint(
+            "length(replace(replace(replace(replace(code, ' ', ''), '\t', ''), "
+            "'\n', ''), '\r', '')) > 0",
+            name="ck_snippet_code",
+        ),
     )
 
     checksum: str = Field(primary_key=True, max_length=64)

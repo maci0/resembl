@@ -39,6 +39,20 @@ class _MySQLRecorder:
         return []
 
 
+# The recorder collapses every whitespace run (the tab/LF/CR literals in
+# ck_*_code become single spaces), so the expected text is the split form.
+_CODE_CHECK_COLLAPSED = (
+    "length(replace(replace(replace(replace(code, ' ', ''), ' ', ''), ' ', ''), ' ', '')) > 0"
+)
+_SNIPPET_CODE_ALTER = (
+    f"ALTER TABLE snippet ADD CONSTRAINT ck_snippet_code CHECK ({_CODE_CHECK_COLLAPSED})"
+)
+_SNIPPETVERSION_CODE_ALTER = (
+    "ALTER TABLE snippetversion ADD CONSTRAINT ck_snippetversion_code "
+    f"CHECK ({_CODE_CHECK_COLLAPSED})"
+)
+
+
 class TestEnsureIndexesOnMySQL(unittest.TestCase):
     def test_statements_are_mysql_ddl(self):
         """MySQL has no CREATE INDEX IF NOT EXISTS, needs a TEXT prefix length,
@@ -100,9 +114,15 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_checksum "
                     "CHECK (length(checksum) > 0)"
                 ),
+                (_SNIPPET_CODE_ALTER),
                 (
                     "ALTER TABLE snippet ADD CONSTRAINT fk_snippet_collection "
                     "FOREIGN KEY (collection) REFERENCES collection (name) ON DELETE SET NULL"
+                ),
+                (
+                    "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                    "AND CONSTRAINT_TYPE = 'CHECK'"
                 ),
                 (
                     "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE "
@@ -115,6 +135,7 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s "
                     "AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY ORDINAL_POSITION"
                 ),
+                (_SNIPPETVERSION_CODE_ALTER),
                 (
                     "ALTER TABLE snippetversion ADD CONSTRAINT fk_snippetversion_snippet_checksum "
                     "FOREIGN KEY (snippet_checksum) REFERENCES snippet (checksum) ON DELETE CASCADE"
@@ -199,15 +220,22 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
             ),
             "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_checksum CHECK (length(checksum) > 0)",
+            _SNIPPET_CODE_ALTER,
             (
                 "ALTER TABLE snippet ADD CONSTRAINT fk_snippet_collection "
                 "FOREIGN KEY (collection) REFERENCES collection (name) ON DELETE SET NULL"
+            ),
+            (
+                "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                "AND CONSTRAINT_TYPE = 'CHECK'"
             ),
             (
                 "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE "
                 "FROM information_schema.REFERENTIAL_CONSTRAINTS "
                 "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s"
             ),
+            _SNIPPETVERSION_CODE_ALTER,
             (
                 "ALTER TABLE snippetversion ADD CONSTRAINT fk_snippetversion_snippet_checksum "
                 "FOREIGN KEY (snippet_checksum) REFERENCES snippet (checksum) ON DELETE CASCADE"
@@ -361,6 +389,63 @@ class TestLSHBucketChecks(unittest.TestCase):
         engine.dispose()
 
 
+class TestEmptyCodeChecks(unittest.TestCase):
+    """Whitespace-only code is unreachable by every writer; reject it at the write.
+
+    ``_snippet_lex_tokens`` returns ``None`` for empty or whitespace-only
+    code, so ``snippet_add``, the import batch path, and merge all refuse
+    or skip such rows.  A raw write that lands one anyway would store a
+    snippet no query can fingerprint, lex, or search — the empty-key
+    checks' sibling, enforced on the code both ``snippet`` and
+    ``snippetversion`` carry.
+    """
+
+    def test_blank_code_rows_are_rejected(self):
+        from sqlalchemy.exc import IntegrityError
+        from sqlmodel import Session, SQLModel
+
+        from resembl.database import create_db_engine
+        from resembl.models import Snippet, SnippetVersion
+
+        engine = create_db_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            # Ordinary row lands first: version history needs its parent,
+            # and the checks must reject only the blank code.
+            session.add(Snippet(checksum="a" * 64, names="[]", code="ret", minhash=b"x", tags="[]"))
+            session.commit()
+            session.add(
+                SnippetVersion(
+                    id=1,
+                    snippet_checksum="a" * 64,
+                    code="ret",
+                    minhash=b"x",
+                    created_at="2024-01-01",
+                )
+            )
+            session.commit()
+            for code in ("", "   ", "\n\t"):
+                session.add(
+                    Snippet(checksum="b" * 64, names="[]", code=code, minhash=b"x", tags="[]")
+                )
+                with self.assertRaises(IntegrityError, msg=f"snippet code={code!r}"):
+                    session.commit()
+                session.rollback()
+                session.add(
+                    SnippetVersion(
+                        id=2,
+                        snippet_checksum="a" * 64,
+                        code=code,
+                        minhash=b"x",
+                        created_at="2024-01-01",
+                    )
+                )
+                with self.assertRaises(IntegrityError, msg=f"version code={code!r}"):
+                    session.commit()
+                session.rollback()
+        engine.dispose()
+
+
 class TestEmptyKeyChecks(unittest.TestCase):
     """Empty primary keys are unreachable by every lookup; reject them at the write."""
 
@@ -481,6 +566,11 @@ class TestEmptyKeyChecks(unittest.TestCase):
                     "INSERT INTO collection VALUES ('','d','2024-01-01T00:00:00Z')",
                     "INSERT INTO snippet VALUES ('','[]','x',X'78','[]',NULL)",
                     "INSERT INTO app_meta VALUES ('','v')",
+                    "INSERT INTO snippet VALUES ('b1','[]','   ',X'78','[]',NULL)",
+                    (
+                        "INSERT INTO snippetversion VALUES (2,'legacy1','',X'78',"
+                        "'2024-01-01T00:00:00Z')"
+                    ),
                 ):
                     with self.assertRaises(IntegrityError):
                         with engine.begin() as conn2:

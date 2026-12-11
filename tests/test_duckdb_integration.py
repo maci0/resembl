@@ -360,8 +360,21 @@ class TestDuckDBIntegration(unittest.TestCase):
             max_size=20,
         )
 
+        # Code must carry a non-whitespace character: the application
+        # lexes empty/whitespace-only code to no row, and ck_snippet_code
+        # now enforces the same at the database level (the sibling of the
+        # empty-collection exclusion in col_strategy below).
+        code_strategy = st.text(
+            alphabet=st.characters(
+                blacklist_categories=("Cs",),
+                blacklist_characters="\x00",
+            ),
+            min_size=1,
+            max_size=200,
+        ).filter(lambda s: s.strip(" \t\n\r"))
+
         @given(
-            code=arbitrary,
+            code=code_strategy,
             name=arbitrary,
             checksum=checksum,
             blob=st.binary(max_size=64),

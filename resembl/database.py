@@ -592,8 +592,8 @@ def _ensure_constraints_sqlite(eng: Engine) -> None:
         "lsh_meta": {"ck_lsh_meta_id", "ck_lsh_meta_threshold", "ck_lsh_meta_num_perm"},
         "collection": {"ck_collection_name"},
         "app_meta": {"ck_app_meta_key"},
-        "snippet": {"fk_snippet_collection", "ck_snippet_checksum"},
-        "snippetversion": {"fk_snippetversion_snippet_checksum"},
+        "snippet": {"fk_snippet_collection", "ck_snippet_checksum", "ck_snippet_code"},
+        "snippetversion": {"fk_snippetversion_snippet_checksum", "ck_snippetversion_code"},
         "lsh_bucket": {
             "fk_lsh_bucket_checksum",
             "ck_lsh_bucket_band",
