@@ -136,9 +136,14 @@ class _SkipCaseErrorError(Exception):
     """
 
 
+#: Pre-parsed ``">d"`` packer: ``struct.pack`` re-parses the format
+#: string on every call, and this runs per lane per chunk size.
+_DOUBLE_PACK = struct.Struct(">d").pack
+
+
 def _float_bits(values: list[float]) -> list[bytes]:
     """Raw big-endian float64 bits per lane, sign of zero included."""
-    return [struct.pack(">d", value) for value in values]
+    return [_DOUBLE_PACK(value) for value in values]
 
 
 def _fuzzed_codes(fdp: atheris.FuzzedDataProvider, count: int) -> list[str]:

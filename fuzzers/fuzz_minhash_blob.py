@@ -140,6 +140,14 @@ _INVERT_TABLE = bytes(range(255, -1, -1))
 _CONTROL_FLIPPED_LAST = _CONTROL[:-1] + bytes((_CONTROL[-1] ^ 0xFF,))
 _CONTROL_ZEROED = MINHASH_MAGIC + _CONTROL[4:8] + _CONTROL[8:].translate(_INVERT_TABLE)
 
+#: Pre-parsed ``">d"`` packer: ``struct.pack`` re-parses the format
+#: string on every call, and the lane checks pack every lane per input.
+_DOUBLE_PACK = struct.Struct(">d").pack
+
+#: Pre-parsed 97-lane packer for the odd-width fixtures below: every
+#: ``packed`` call re-parsed ``">97I"`` per blob.
+_LANES_97_PACK = struct.Struct(">97I").pack
+
 
 def _payload(fdp: atheris.FuzzedDataProvider, length: int) -> bytes:
     """Return *length* fuzzer-chosen hash-value bytes."""
@@ -340,7 +348,7 @@ def test_one_input(data):
     # flipped/zeroed controls are fixed blobs, built once at import.
     candidates = [_CONTROL, candidate, _CONTROL_FLIPPED_LAST, _CONTROL_ZEROED]
     expected = [minhash_jaccard(candidate, c) for c in candidates]
-    expected_bits = [struct.pack(">d", value) for value in expected]
+    expected_bits = [_DOUBLE_PACK(value) for value in expected]
     for chunk_size in (1, 50_000):
         batch = minhash_jaccard_batch(candidate, candidates, chunk_size=chunk_size)
         assert len(batch) == len(
@@ -350,7 +358,7 @@ def test_one_input(data):
             batch == expected
         ), f"batch jaccard disagrees with the scalar jaccard at chunk_size={chunk_size}"
         assert [
-            struct.pack(">d", value) for value in batch
+            _DOUBLE_PACK(value) for value in batch
         ] == expected_bits, (
             f"batch jaccard bits disagree with the scalar jaccard at chunk_size={chunk_size}"
         )
@@ -403,13 +411,13 @@ def _check_odd_width_lanes(query_lanes: tuple[int, ...]) -> None:
     at a chunk size that leaves a short final batch.
     """
     width = 97
-    # Header and lane format are fixed for this call: build once, not per blob.
+    # Header carries the fixed width; the lane packer is the
+    # module-level pre-parsed ``>97I`` (see ``_LANES_97_PACK``).
     header = MINHASH_MAGIC + struct.pack(">I", width)
-    fmt = f">{width}I"
 
     def packed(lanes: tuple[int, ...]) -> bytes:
         """Return a packed blob carrying *lanes* at the odd width."""
-        return header + struct.pack(fmt, *lanes)
+        return header + _LANES_97_PACK(*lanes)
 
     query = packed(query_lanes)
     # Flipping the low bit always differs (including the 2**32-1 -> 2**32-2
@@ -422,7 +430,7 @@ def _check_odd_width_lanes(query_lanes: tuple[int, ...]) -> None:
         packed((query_lanes[0], *flipped[1:])),  # exactly one: interior
     ]
     expected = [minhash_jaccard(query, candidate) for candidate in candidates]
-    expected_bits = [struct.pack(">d", value) for value in expected]
+    expected_bits = [_DOUBLE_PACK(value) for value in expected]
     assert any(
         0.0 < value < 1.0 for value in expected
     ), "odd-width lanes collapsed to endpoints; bit compare would be vacuous"
@@ -430,7 +438,7 @@ def _check_odd_width_lanes(query_lanes: tuple[int, ...]) -> None:
         batch = minhash_jaccard_batch(query, candidates, chunk_size=chunk_size)
         assert len(batch) == len(candidates), f"odd-width batch length at chunk_size={chunk_size}"
         assert [
-            struct.pack(">d", value) for value in batch
+            _DOUBLE_PACK(value) for value in batch
         ] == expected_bits, (
             f"odd-width batch lanes disagree with scalar bits at chunk_size={chunk_size}"
         )
@@ -439,8 +447,8 @@ def _check_odd_width_lanes(query_lanes: tuple[int, ...]) -> None:
     # first also pins the unpacked digest lanes to the packed ones.
     query_obj = minhash_unpack(query)
     for candidate, expected_value in zip(candidates, expected, strict=True):
-        assert struct.pack(">d", query_obj.jaccard(minhash_unpack(candidate))) == struct.pack(
-            ">d", expected_value
+        assert _DOUBLE_PACK(query_obj.jaccard(minhash_unpack(candidate))) == _DOUBLE_PACK(
+            expected_value
         ), "object MinHash.jaccard lanes disagree with scalar bits at odd width"
 
 
@@ -493,18 +501,18 @@ def _check_tied_lanes(query_lanes: tuple[int, ...], candidates: list[tuple[int, 
     import numpy as np
 
     width = len(query_lanes)
-    # Header and lane format are fixed for this call: build once, not per blob.
+    # Callers pass 97-wide lanes; the lane packer is the
+    # module-level pre-parsed ``>97I`` (see ``_LANES_97_PACK``).
     header = MINHASH_MAGIC + struct.pack(">I", width)
-    fmt = f">{width}I"
 
     def packed(lanes: tuple[int, ...]) -> bytes:
         """Return a packed blob carrying *lanes* at the odd width."""
-        return header + struct.pack(fmt, *lanes)
+        return header + _LANES_97_PACK(*lanes)
 
     query = packed(query_lanes)
     blobs = [packed(candidate) for candidate in candidates]
     expected = [minhash_jaccard(query, blob) for blob in blobs]
-    expected_bits = [struct.pack(">d", value) for value in expected]
+    expected_bits = [_DOUBLE_PACK(value) for value in expected]
     interior = [value for value in expected if 0.0 < value < 1.0]
     assert len(interior) >= 5, f"tied lanes gave few interior counts: {expected}"
     assert len(set(interior)) > 1, f"interior lanes collapsed to one count: {expected}"
@@ -524,12 +532,12 @@ def _check_tied_lanes(query_lanes: tuple[int, ...], candidates: list[tuple[int, 
         ), f"lane {value!r}: scalar reference is not the exact rational count/perm"
     float32_lanes = [float(np.float32(count) / np.float32(width)) for count in counts]
     assert [
-        struct.pack(">d", value) for value in float32_lanes
+        _DOUBLE_PACK(value) for value in float32_lanes
     ] != expected_bits, "float32 lanes already match scalar bits; bit check would be vacuous"
     batch = minhash_jaccard_batch(query, blobs, chunk_size=3)
     assert len(batch) == len(blobs), "tied-lane batch length disagrees"
     assert [
-        struct.pack(">d", value) for value in batch
+        _DOUBLE_PACK(value) for value in batch
     ] == expected_bits, "batch jaccard lanes diverged from scalar bits (tied/short-final chunk)"
 
 
@@ -588,8 +596,8 @@ def _check_pairwise_average() -> None:
             )
         session.commit()
         got = db_calculate_average_similarity(session, sample_size=1000)
-    assert struct.pack(">d", got) == struct.pack(
-        ">d", expected
+    assert _DOUBLE_PACK(got) == _DOUBLE_PACK(
+        expected
     ), f"pairwise average {got!r} is not the exact rational mean {expected!r}"
 
 
@@ -656,8 +664,8 @@ def _check_pairwise_sampled() -> None:
     assert sampled == sample_size, f"sampled count {sampled} != cap {sample_size}"
     assert all_sampled == len(rows), "all-rows fixture shrank; sampled compare would be vacuous"
     assert result is not None and all_result is not None
-    assert struct.pack(">d", result) != struct.pack(
-        ">d", all_result
+    assert _DOUBLE_PACK(result) != _DOUBLE_PACK(
+        all_result
     ), "sampled lane returned the all-rows mean; sampling never engaged"
     perm = len(rows[0])
     # ``pairs`` is fixed for this call: compute it once, not per subset.
@@ -669,8 +677,8 @@ def _check_pairwise_sampled() -> None:
             for i, left in enumerate(subset)
             for right in subset[i + 1 :]
         )
-        subset_means.add(struct.pack(">d", float(Fraction(total, perm * pairs))))
-    assert struct.pack(">d", result) in subset_means, (
+        subset_means.add(_DOUBLE_PACK(float(Fraction(total, perm * pairs))))
+    assert _DOUBLE_PACK(result) in subset_means, (
         "sampled pairwise mean is not the exact rational mean of any "
         f"{sample_size}-row subset: {result!r}"
     )

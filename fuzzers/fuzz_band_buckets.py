@@ -182,9 +182,11 @@ def _check_band_buckets(blob: bytes, fdp: atheris.FuzzedDataProvider) -> None:
     # lowercase hex keys of length 8*r and still passes the tail and
     # fixed-point checks below, so only this comparison catches it.
     lanes = struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm])
+    # One pre-parsed packer for every band: ``struct.pack`` re-parses
+    # the format string per band (``b_value`` up to 260 per input).
+    pack_band = struct.Struct(f">{r_value}I").pack
     expected_keys = [
-        struct.pack(f">{r_value}I", *lanes[i * r_value : (i + 1) * r_value]).hex()
-        for i in range(b_value)
+        pack_band(*lanes[i * r_value : (i + 1) * r_value]).hex() for i in range(b_value)
     ]
     assert (
         keys == expected_keys
@@ -231,8 +233,9 @@ def _check_control() -> None:
         # this shape check green on every run, including runs whose
         # fuzzed split is refused before the per-call exact check.
         control_lanes = struct.unpack(">128I", _CONTROL[8 : 8 + 4 * 128])
+        pack_five = struct.Struct(">5I").pack
         assert keys == [
-            struct.pack(">5I", *control_lanes[i * 5 : (i + 1) * 5]).hex() for i in range(4)
+            pack_five(*control_lanes[i * 5 : (i + 1) * 5]).hex() for i in range(4)
         ], f"control band keys disagree with scalar lane slicing: {keys!r}"
         _CONTROL_PID = os.getpid()
 
