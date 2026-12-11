@@ -201,6 +201,26 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 		}
 	}
 	key := [2]string{"/v1/find", "2xx"}
+	// Exact top-bound edge: 30s is <= the largest bound, so it counts
+	// in le="30" (and therefore only there among finite buckets);
+	// 31s above counts solely in +Inf. A ">=" for the aboveAll test
+	// would push the exact-bound sample to +Inf alone while the
+	// 31s probe below still passed. 30.0 and 31.0 are exact in
+	// binary floating point, so == and the rendered labels are exact.
+	atBound := newMetrics()
+	atBound.record("/v1/find", 200, 30.0)
+	if got, n, _ := atBound.snapshot(key); got != 30.0 || n != 1 {
+		t.Fatalf("at-top-bound sum/count = %v/%d, want 30/1", got, n)
+	}
+	atBound.mu.Lock()
+	atBoundTop := atBound.buckets[[3]interface{}{"/v1/find", "2xx", 8}]
+	atBound.mu.Unlock()
+	if atBoundTop != 1 {
+		t.Fatalf("exact top-bound sample in le=30 bucket = %d, want 1", atBoundTop)
+	}
+	if out := atBound.render(); !strings.Contains(out, "le=\"30\"} 1") {
+		t.Fatalf("exact top-bound sample must count in le=30: %s", out)
+	}
 	m := newMetrics()
 	m.record("/v1/find", 200, 31.0)
 	m.record("/v1/find", 200, 31.0)

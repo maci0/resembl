@@ -694,7 +694,11 @@ class CiImagePinTests(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 self.assertNotRegex(text, _RUN_UV_SYNC_RE, "sync without retries")
             syncing += text.count("uses: ./.github/actions/uv-sync")
-        self.assertGreater(syncing, 0)
+        # Exact count, not >0: five sync jobs (coverage 1, pylint 1,
+        # tests 3) run through the retrying action; a >0 check passed
+        # a workflow that dropped the action for a bare sync in one
+        # job while another job still used it.
+        self.assertEqual(syncing, 5)
 
     def test_os_classifiers_match_ci_portability_matrix(self) -> None:
         """pyproject.toml OS classifiers name exactly the CI-tested platforms.

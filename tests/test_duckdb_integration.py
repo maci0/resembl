@@ -66,7 +66,12 @@ class TestDuckDBIntegration(unittest.TestCase):
         num_candidates, matches = snippet_find_matches(
             self.session, "push ebx\nmov eax, 5\npop ebx\nret", top_n=5
         )
-        self.assertGreater(num_candidates, 0)
+        # Exact count, not a bare >0: every one of the 50 snippets
+        # shares push/pop/ret bands with the query, so the candidate
+        # set is the whole corpus. A >0 check passed a query path
+        # that returned a single candidate (or double-counted past
+        # the corpus) while len(matches)==5 still held.
+        self.assertEqual(num_candidates, 50)
         self.assertEqual(len(matches), 5)
         self.assertIsNotNone(lsh_meta_get(self.session))
 

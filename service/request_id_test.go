@@ -107,8 +107,34 @@ func TestSuppliedRequestIDIsAdopted(t *testing.T) {
 }
 
 func TestOversizedOrControlCharRequestIDIsReminted(t *testing.T) {
+	var boundaryForwarded forwardedRequestID
+	boundaryService := requestIDService(t, &boundaryForwarded)
+	// Boundary: exactly 64 bytes is adopted verbatim. The cap is in
+	// bytes (Go len), not runes: 32 two-byte runes (64 bytes) adopt,
+	// while 33 (66 bytes, in the rejection list below) remints,
+	// matching the Python service's len(supplied.encode()). An
+	// off-by-one or a rune count would remint the max-length id and
+	// break proxy correlation, invisible to the rejection probes.
+	for _, boundary := range []string{strings.Repeat("x", 64), strings.Repeat("\u00e9", 32)} {
+		reqB := httptest.NewRequest("POST", "/v1/find", strings.NewReader(`{"query":"ret"}`))
+		reqB.Header.Set("X-Request-Id", boundary)
+		wB := httptest.NewRecorder()
+		boundaryService.ServeHTTP(wB, reqB)
+		if wB.Code != 200 {
+			t.Fatalf("status %d, want 200 for boundary id", wB.Code)
+		}
+		if got := wB.Header().Get("X-Request-Id"); got != boundary {
+			t.Fatalf("response X-Request-Id %q, want boundary %q adopted", got, boundary)
+		}
+		if boundaryForwarded.get() != boundary {
+			t.Fatalf("engine saw X-Request-Id %q, want boundary %q", boundaryForwarded.get(), boundary)
+		}
+	}
 	s := requestIDService(t, nil)
-	for _, bad := range []string{strings.Repeat("x", 65), "bad\x7fid", "bad\nid", "bad\u0085id", "bad\u2028id", "bad\u2029id"} {
+	for _, bad := range []string{
+		strings.Repeat("x", 65), strings.Repeat("\u00e9", 33),
+		"bad\x7fid", "bad\nid", "bad\u0085id", "bad\u2028id", "bad\u2029id",
+	} {
 		req := httptest.NewRequest("POST", "/v1/find", strings.NewReader(`{"query":"ret"}`))
 		req.Header.Set("X-Request-Id", bad)
 		w := httptest.NewRecorder()
