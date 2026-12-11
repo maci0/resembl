@@ -121,6 +121,77 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 	}
 }
 
+// TestSubnormalLatencyLanesKeepTheirBits pins the subnormal lane the
+// boundary tests above never land: the smallest subnormal, a mid-range
+// subnormal and the largest subnormal (just below the smallest normal).
+// A lane form that flushed subnormals to zero -- or a bucket search
+// whose fast path treats a tiny value as the negative-zero case --
+// would pass every normal-range sample while dropping these lanes
+// with a zeroed sum. Each lane is compared bit-for-bit (sign included)
+// against the scalar accumulation in record order, never by tolerance,
+// and must cumulate into the first bucket: a subnormal sits below
+// every bound, so le="0.001" holds it.
+func TestSubnormalLatencyLanesKeepTheirBits(t *testing.T) {
+	lanes := []float64{
+		math.Float64frombits(0x0000000000000001), // smallest subnormal
+		math.Float64frombits(0x0008000000000000), // mid-range subnormal
+		math.Float64frombits(0x000fffffffffffff), // largest subnormal
+	}
+	// 2^-1022 is the smallest normal; every lane must sit strictly
+	// below it (still positive). Guard the fixture itself: if a
+	// literal ever drifted into the normal range the bit compare
+	// below would pin the wrong lane.
+	const smallestNormal = 0x001p-1022
+	for _, lane := range lanes {
+		if !(lane > 0 && lane < smallestNormal) {
+			t.Fatalf("fixture lane %v (%x) is not a positive subnormal", lane, math.Float64bits(lane))
+		}
+		m := &serviceMetrics{
+			requests: make(map[[2]string]int64),
+			buckets:  make(map[[3]interface{}]int64),
+			sums:     make(map[[2]string]float64),
+			counts:   make(map[[2]string]int64),
+		}
+		m.record("/v1/find", 200, lane)
+		sum, n, _ := m.snapshot([2]string{"/v1/find", "2xx"})
+		if n != 1 || math.Float64bits(sum) != math.Float64bits(lane) {
+			t.Fatalf("subnormal lane %v (%x): sum bits/count = %v (%x)/%d, want bit-equal to the lane itself",
+				lane, math.Float64bits(lane), sum, math.Float64bits(sum), n)
+		}
+		out := m.render()
+		if want := `path="/v1/find",status_class="2xx",le="0.001"} 1`; !strings.Contains(out, want) {
+			t.Fatalf("subnormal lane %v: want first-bucket cumulative %q:\n%s", lane, want, out)
+		}
+		// The rendered sum formats with %f (6 decimals): a subnormal
+		// legitimately renders "0.000000". That is the shipped
+		// formatting, not a flush -- the bit compare above is the
+		// exactness proof, the render check only pins the bucket.
+		if !strings.Contains(out, `resembl_service_request_duration_seconds_sum{path="/v1/find",status_class="2xx"} 0.000000`) {
+			t.Fatalf("subnormal lane %v rendered sum missing:\n%s", lane, out)
+		}
+	}
+	// A negative subnormal clamps like every negative sample: the
+	// clamp zeroes it before the add, so the sum stays +0 (never -0)
+	// and it lands in the first bucket. Pinning the sign here keeps a
+	// future fast path from treating a tiny negative as a signed zero
+	// that survives into the sum bits.
+	neg := math.Float64frombits(0x8000000000000001)
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	m.record("/v1/find", 200, neg)
+	sum, n, _ := m.snapshot([2]string{"/v1/find", "2xx"})
+	if n != 1 || math.Float64bits(sum) != math.Float64bits(0.0) {
+		t.Fatalf("negative subnormal: sum bits/count = %v (%x)/%d, want +0 bits/1", sum, math.Float64bits(sum), n)
+	}
+	if want := `path="/v1/find",status_class="2xx",le="0.001"} 1`; !strings.Contains(m.render(), want) {
+		t.Fatalf("negative subnormal: want first-bucket cumulative %q:\n%s", want, m.render())
+	}
+}
+
 // TestEveryLatencyBucketLaneCumulativeCounts pins every histogram
 // lane, not only the endpoints the boundary tests name: samples
 // exactly on each bound (three on le="0.05", the rest one each --

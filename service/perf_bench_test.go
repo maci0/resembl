@@ -130,11 +130,27 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 			t.Fatalf("benchLevel must name its arch %q: %q", runtime.GOARCH, got)
 		}
 	}
-	raw, err := os.ReadFile("perf_bench_test.go")
+	// Scan every _test.go file in the package, not only this one: a
+	// benchmark added to a sibling test file must carry the same
+	// level-naming verdict, or it times an unnamed level while the
+	// figures spoken for the shipped level stand beside it.
+	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := string(raw)
+	var srcBuilder strings.Builder
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		raw, readErr := os.ReadFile(entry.Name())
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		srcBuilder.Write(raw)
+		srcBuilder.WriteByte('\n')
+	}
+	src := srcBuilder.String()
 	if !strings.Contains(src, "func Benchmark") {
 		t.Fatal("no Benchmark found; level-naming coverage is vacuous")
 	}

@@ -191,7 +191,14 @@ class TestParallelImportBandEdges(unittest.TestCase):
         return [(tuple(json.loads(names)), code, blob) for names, code, blob in rows]
 
     def _import_with(
-        self, tmp: str, src: Path, jobs: int, db_name: str, *, parallel: bool = False
+        self,
+        tmp: str,
+        src: Path,
+        jobs: int,
+        db_name: str,
+        *,
+        parallel: bool = False,
+        witness_log: Path | None = None,
     ) -> list[tuple[tuple[str, ...], str, bytes]]:
         db_path = os.path.join(tmp, db_name)
         env = {
@@ -201,6 +208,31 @@ class TestParallelImportBandEdges(unittest.TestCase):
             "RESEMBL_CONFIG_DIR": os.path.join(tmp, "cfg"),
             "RESEMBL_CACHE_DIR": os.path.join(tmp, "cache"),
         }
+        if witness_log is not None:
+            # Positive pool proof for parallel runs (the stderr refusal
+            # below is only negative evidence: a pool that started, did
+            # one file, and died without logging the fallback line
+            # would pass it). A ``sitecustomize`` module on the child's
+            # PYTHONPATH appends ``pid ppid`` for every interpreter the
+            # child starts -- the CLI process (parented by this test)
+            # and, on the parallel path, each spawn worker (parented
+            # by the CLI process). The caller asserts a worker line.
+            site_dir = Path(tmp) / "band_witness_site"
+            site_dir.mkdir()
+            (site_dir / "sitecustomize.py").write_text(
+                "import os\n"
+                "_witness_path = os.environ.get('RESEMBL_BAND_WITNESS')\n"
+                "if _witness_path:\n"
+                "    try:\n"
+                "        _fh = open(_witness_path, 'a')\n"
+                "        _fh.write(str(os.getpid()) + ' ' + str(os.getppid()) + chr(10))\n"
+                "        _fh.close()\n"
+                "    except OSError:\n"
+                "        pass\n",
+                encoding="utf-8",
+            )
+            env["PYTHONPATH"] = f"{site_dir}{os.pathsep}{REPO_ROOT}"
+            env["RESEMBL_BAND_WITNESS"] = str(witness_log)
         result = subprocess.run(
             [
                 sys.executable,
@@ -230,11 +262,43 @@ class TestParallelImportBandEdges(unittest.TestCase):
                 "parallel import fell back to sequential; pool verdict is void",
             )
             self.assertNotIn("Parallel import preparation failed", result.stderr)
+            self._assert_pool_ran(witness_log)
         file_count = len(list(src.glob("*.asm")))
         self.assertEqual(json.loads(result.stdout)["num_imported"], file_count)
         rows = self._rows(db_path)
         self.assertEqual(len(rows), file_count)
         return rows
+
+    def _assert_pool_ran(self, witness_log: Path | None) -> None:
+        """Refuse a parallel verdict whose pool never ran a worker.
+
+        The witness lines are ``pid ppid`` per interpreter start: the
+        CLI subprocess is parented by this test process, a spawn
+        worker is parented by the CLI subprocess. At least one line
+        whose parent is not this test process proves a worker
+        interpreter actually started -- without it the band-edge
+        compare could be the one-thread code measured against
+        itself through a fallback that logged nothing.
+        """
+        self.assertIsNotNone(witness_log, "parallel band-edge run carries no pool witness")
+        assert witness_log is not None
+        self.assertTrue(
+            witness_log.exists(),
+            f"pool witness missing at {witness_log}: no interpreter "
+            "recorded a start, so no worker ran",
+        )
+        worker_pids = {
+            pid
+            for line in witness_log.read_text(encoding="utf-8").splitlines()
+            if len(line.split()) == 2
+            for pid, ppid in [line.split()]
+            if ppid != str(os.getpid())
+        }
+        self.assertTrue(
+            worker_pids,
+            "pool witness names no worker interpreter (every start is "
+            "parented by this test): the pool never ran a band",
+        )
 
     def test_parallel_import_matches_sequential_at_band_edges(self) -> None:
         import multiprocessing
@@ -255,12 +319,15 @@ class TestParallelImportBandEdges(unittest.TestCase):
                     (src / f"s{i:02d}.asm").write_text(
                         f"MOV EAX, {i}\nNOP\nRET\n", encoding="utf-8"
                     )
+                witness_log = Path(tmp) / "band_witness.log"
                 sequential = self._import_with(tmp, src, 0, "seq.db")
                 self.assertEqual(
                     [names for names, _code, _blob in sequential],
                     [(f"s{i:02d}",) for i in range(file_count)],
                 )
-                parallel = self._import_with(tmp, src, jobs, "par.db", parallel=True)
+                parallel = self._import_with(
+                    tmp, src, jobs, "par.db", parallel=True, witness_log=witness_log
+                )
                 self.assertEqual(parallel, sequential)
 
 

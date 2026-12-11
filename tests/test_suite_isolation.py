@@ -58,7 +58,7 @@ def _held_open(path: str) -> bool:
 
 class TestWorkflowGoIsaPins(unittest.TestCase):
     def test_every_go_driving_workflow_pins_the_shipped_isa_level(self):
-        """Every workflow that installs Go names the shipped ISA level.
+        """Every workflow that drives Go names the shipped ISA level.
 
         The shipped Go level is GOAMD64=v1/GOARM64=v8.0 with no
         experiment (service.yml, the Dockerfile and the Makefile
@@ -79,7 +79,24 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
         checked = 0
         for workflow in workflows:
             text = workflow.read_text(encoding="utf-8")
-            if "actions/setup-go@" not in text:
+            # A workflow can drive Go without the setup-go action: a
+            # ``run:`` step invoking ``go``/``make service-*`` on a
+            # runner that happens to carry a Go toolchain tests the
+            # ambient ISA level, exactly the hole the pin exists to
+            # close. ``setup-go`` is only one spelling of driving Go;
+            # gate on Go-driving steps (``go test``/``go build``/
+            # ``go vet``/``go run``, ``make service-*``/``make coverage``,
+            # or the setup-go action itself), never on the action.
+            _go_driving = (
+                "actions/setup-go@" in text
+                or "make service-check" in text
+                or "make service-test-one" in text
+                or "make coverage" in text
+                or re.search(
+                    r"(?m)^[ \t]*(?:-[ \t]*)?(?:run:[ \t]*)?go (?:test|build|vet|run)\b", text
+                )
+            )
+            if not _go_driving:
                 continue
             checked += 1
             for needle in ("  GOAMD64: v1\n", "  GOARM64: v8.0\n", '  GOEXPERIMENT: ""\n'):
@@ -90,17 +107,17 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             # workflow pin) pass while its Go steps run the wider
             # level. Every GOAMD64/GOARM64/GOEXPERIMENT assignment in
             # a Go-driving workflow must name the shipped level.
-            import re
-
             shipped = {"GOAMD64": "v1", "GOARM64": "v8.0", "GOEXPERIMENT": '""'}
-            for _indent, var, value in re.findall(r"(?m)^(\s*)(GOAMD64|GOARM64|GOEXPERIMENT):[ \t]*(.+?)[ \t]*$", text):
+            for _indent, var, value in re.findall(
+                r"(?m)^(\s*)(GOAMD64|GOARM64|GOEXPERIMENT):[ \t]*(.+?)[ \t]*$", text
+            ):
                 with self.subTest(workflow=workflow.name, assignment=f"{var}={value.strip()}"):
                     self.assertEqual(
                         value.strip(),
                         shipped[var],
                         f"{workflow.name}: {var}={value.strip()!r} widens the shipped level",
                     )
-            # Every job that installs Go must itself or its workflow
+            # Every job that drives Go must itself or its workflow
             # carry all three pins before its go/make-service steps:
             # a second job without env inherits only the workflow
             # `env:` block, which text presence above cannot prove
@@ -114,10 +131,17 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
                 needle.strip() in workflow_env
                 for needle in ("GOAMD64: v1", "GOARM64: v8.0", 'GOEXPERIMENT: ""')
             )
-            jobs_text = text.split(chr(10)+"jobs:",1)[1] if chr(10)+"jobs:" in text else ""
+            jobs_text = text.split(chr(10) + "jobs:", 1)[1] if chr(10) + "jobs:" in text else ""
             job_chunks = re.split(r"(?m)^  (?=[\w-]+:\s*$)", jobs_text)
             for chunk in job_chunks:
-                if "actions/setup-go@" not in chunk:
+                if not (
+                    "actions/setup-go@" in chunk
+                    or "make service-" in chunk
+                    or "make coverage" in chunk
+                    or re.search(
+                        r"(?m)^[ \t]*(?:-[ \t]*)?(?:run:[ \t]*)?go (?:test|build|vet|run)\b", chunk
+                    )
+                ):
                     continue
                 with self.subTest(workflow=workflow.name, job_pin="per-job shipped level"):
                     if has_workflow_pin:
