@@ -321,6 +321,12 @@ def _is_exact_count(value, expected: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value == expected
 
 
+#: ``4 * math.ulp(100.0)``, computed once: ``math.ulp`` of a constant
+#: is a frame-constant invariant, so recomputing it per match row in
+#: :func:`require_find_work` only re-paid the call.
+_PERFECT_SCORE_TOLERANCE = 4 * math.ulp(100.0)
+
+
 def _is_perfect_score(value) -> bool:
     """Return whether *value* is a perfect 100 score, up to float rounding.
 
@@ -348,7 +354,7 @@ def _is_perfect_score(value) -> bool:
     # ``abs_tol=1e-9`` boundary admitted at exactly the edge. A few ulps
     # of headroom covers the weighted-sum rounding ``score_hybrid``
     # accumulates without admitting a measurably imperfect score.
-    return abs(value - 100.0) <= 4 * math.ulp(100.0)
+    return abs(value - 100.0) <= _PERFECT_SCORE_TOLERANCE
 
 
 def require_imported_count(extra_env, expected: int) -> None:

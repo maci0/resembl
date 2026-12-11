@@ -528,8 +528,10 @@ def _generate_files_body(
     listing = os.listdir(data_dir)
     foreign_count = 0
     foreign_min: str | None = None
+    sweep: list[str] = []
     for filename in listing:
         if filename.startswith("generated_func_"):
+            sweep.append(filename)
             continue
         if filename.endswith(".asm"):
             foreign_count += 1
@@ -541,9 +543,8 @@ def _generate_files_body(
             f"{data_dir} already holds {foreign_count} .asm file(s) (e.g. {foreign_min}); "
             "generation writes exactly num_files files, so name an empty directory"
         )
-    for filename in listing:
-        if filename.startswith("generated_func_"):
-            os.remove(os.path.join(data_dir, filename))
+    for filename in sweep:
+        os.remove(os.path.join(data_dir, filename))
 
     # Generation is now O(n); the process pool only pays off for large runs
     # (spawning workers costs a couple of seconds regardless of size).
