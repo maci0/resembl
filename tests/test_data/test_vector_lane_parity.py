@@ -5016,6 +5016,144 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                 "empty mask and zero cpu_count must floor at 1",
             )
 
+    def test_optimal_param_threshold_edges_match_scalar_fsum_on_corpus_widths(self):
+        """Edge thresholds 0.0/1.0 lanes equal the scalar ``fsum`` winner.
+
+        The sibling quadrature pin above covers thresholds strictly
+        inside (0, 1) (0.05--0.8), where both FP and FN lane terms
+        are live.  At the contract's inclusive edges one side
+        collapses: at 0.0 every FP term is zero and the winner is
+        decided by FN alone (equal/FN weights pick ``(num_perm, 1)``,
+        FP-only picks the first candidate ``(1, 1)``); at 1.0 the
+        mirror holds (equal/FP pick ``(1, num_perm)``, FN-only picks
+        ``(1, 1)``).  A lane fault that swapped the FP/FN weights,
+        substituted ``s_pos`` for ``s_neg`` (or the reverse), or
+        dropped the subnormal-weight normalization therefore moves
+        the edge winner while every interior case above still
+        passes.  The reference recomputes the documented terms with
+        a plain-Python scalar loop and ``math.fsum`` at the corpus
+        widths (128 default, 97 non-dyadic, 100 similarity pick),
+        proven shipped below from real corpus fingerprint headers.
+
+        Non-vacuity: swapping the one-sided weights must move the
+        scalar winner at each edge, and the equal-weight winners
+        must sit at opposite corners (``(num_perm, 1)`` at 0.0,
+        ``(1, num_perm)`` at 1.0), so a collapsed-edge fault cannot
+        pass over a fixture whose winners coincide.
+        """
+        from resembl.minhash import _quad_nodes_weights
+
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        picked = files[::61]
+        nodes, weights = _quad_nodes_weights()
+        node_list = nodes.tolist()
+        weight_list = weights.tolist()
+
+        def scalar_best(
+            threshold: float, num_perm: int, w_fp: float, w_fn: float
+        ) -> tuple[int, int]:
+            # Same documented normalization and first-minimum scan as
+            # the sibling pin's reference (scale by the larger weight;
+            # both-zero stays zero), re-derived here so this pin
+            # grades the edge lanes without sharing the sibling's
+            # interior-case loop.
+            scale = max(w_fp, w_fn)
+            if scale > 0.0:
+                fp_w, fn_w = w_fp / scale, w_fn / scale
+            else:
+                fp_w, fn_w = 0.0, 0.0
+            s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list]
+            s_neg_list = [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
+            fp_factor = [weight * (threshold / 2.0) for weight in weight_list]
+            fn_factor = [weight * ((1.0 - threshold) / 2.0) for weight in weight_list]
+            inners = {
+                r: (
+                    [1.0 - s_pos**r for s_pos in s_pos_list],
+                    [1.0 - s_neg**r for s_neg in s_neg_list],
+                )
+                for r in range(1, num_perm + 1)
+            }
+            best_pair: tuple[int, int] | None = None
+            best_err: float | None = None
+            for b in range(1, num_perm + 1):
+                for r in range(1, num_perm // b + 1):
+                    fp_inner, fn_inner = inners[r]
+                    fp_terms = [
+                        fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(len(node_list))
+                    ]
+                    fn_terms = [
+                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b))
+                        for i in range(len(node_list))
+                    ]
+                    err = math.fsum(fp_terms) * fp_w + math.fsum(fn_terms) * fn_w
+                    if best_err is None or err < best_err:
+                        best_err = err
+                        best_pair = (b, r)
+            assert best_pair is not None
+            return best_pair
+
+        # Shipped widths, proven against real corpus fingerprints.
+        for num_perm in (128, 97, 100):
+            blobs = _corpus_blobs(picked, num_perm=num_perm)
+            self.assertEqual(
+                len(set(blobs)),
+                len(blobs),
+                f"picked corpus blobs at {num_perm} are not distinct; "
+                "edge width guard would be vacuous",
+            )
+            self.assertEqual(
+                {minhash_num_perm(blob) for blob in blobs},
+                {num_perm},
+                f"corpus blobs do not carry the shipped width {num_perm}",
+            )
+
+        # Non-vacuity: one-sided weight swaps move the winner at
+        # each edge, and the equal-weight corners are opposite.
+        for threshold in (0.0, 1.0):
+            self.assertNotEqual(
+                scalar_best(threshold, 128, 1.0, 0.0),
+                scalar_best(threshold, 128, 0.0, 1.0),
+                f"one-sided weights coincide at threshold {threshold}; "
+                "edge parity would be vacuous",
+            )
+        self.assertNotEqual(
+            scalar_best(0.0, 128, 0.5, 0.5),
+            scalar_best(1.0, 128, 0.5, 0.5),
+            "equal-weight edge corners coincide; edge parity would be vacuous",
+        )
+
+        edge_weights = ((0.5, 0.5), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0), (5e-324, 5e-324))
+        cases = [
+            *[
+                (threshold, num_perm, w_fp, w_fn)
+                for num_perm in (128, 97, 100)
+                for threshold in (0.0, 1.0)
+                for w_fp, w_fn in edge_weights
+            ],
+            (0.0, 128, 5e-324, 1.0),
+            (1.0, 128, 1.0, 5e-324),
+        ]
+        for threshold, num_perm, w_fp, w_fn in cases:
+            with self.subTest(threshold=threshold, num_perm=num_perm, weights=(w_fp, w_fn)):
+                want = scalar_best(threshold, num_perm, w_fp, w_fn)
+                got = optimal_param(threshold, num_perm, w_fp, w_fn)
+                self.assertEqual(
+                    got,
+                    want,
+                    f"threshold={threshold} num_perm={num_perm} weights=({w_fp}, {w_fn}): "
+                    f"edge quadrature lanes picked {got}, scalar fsum reference picked {want}",
+                )
+                # Equal-weight edges also pin banding_params, the
+                # shipped LSH entry point, at its corners.
+                if (w_fp, w_fn) == (0.5, 0.5):
+                    self.assertEqual(
+                        banding_params(threshold, num_perm),
+                        want,
+                        "banding_params diverged from the scalar winner at the edge",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
