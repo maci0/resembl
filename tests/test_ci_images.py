@@ -195,12 +195,36 @@ class CiImagePinTests(unittest.TestCase):
         }
         for workflow in _WORKFLOWS:
             texts[workflow.name] = _cached_text(workflow)
+        # Every spelling a build can carry the level in: ``KEY=value``,
+        # a quoted value, and the YAML ``KEY: value`` env form a workflow
+        # uses. ``GOARM64`` above the shipped ``v8.0`` is the same fault
+        # on ARM (buildinfo names ``v8.5``/``v9`` not-shipped), so it is
+        # judged here too, not only the amd64 levels.
         wide_level = re.compile(
-            r"GOAMD64\s*=\s*v[234]\b|march=native|mcpu=native|target-cpu=native"
+            r"GOAMD64\s*[:=]\s*[\"']?v[234]\b"
+            r"|GOARM64\s*[:=]\s*[\"']?v(?:8\.[1-9]\d*|9)\b"
+            r"|march=native|mcpu=native|target-cpu=native"
         )
         for name, text in texts.items():
             with self.subTest(file=name):
                 self.assertIsNone(wide_level.search(text), f"{name} widens the shipped ISA level")
+        # Planted faults: each spelling below widens the level and must
+        # be caught, or the check above passes a widened build as the
+        # shipped one and its figures read as comparable when they are
+        # not. The shipped levels themselves must not fire.
+        for widened in (
+            "GOAMD64=v3\n",
+            'GOAMD64 = "v3"\n',
+            "GOAMD64: v3\n",
+            "GOAMD64='v2'\n",
+            "GOARM64=v8.5\n",
+            "GOARM64: v9.0\n",
+        ):
+            with self.subTest(widened=widened.strip()):
+                self.assertIsNotNone(wide_level.search(widened), widened.strip())
+        for shipped in ("GOAMD64=v1\n", "GOAMD64: v1\n", "GOARM64=v8.0\n"):
+            with self.subTest(shipped=shipped.strip()):
+                self.assertIsNone(wide_level.search(shipped), shipped.strip())
 
     def test_service_dockerfile_is_digest_pinned(self) -> None:
         text = _cached_text(_ROOT / "service" / "Dockerfile")
@@ -738,6 +762,11 @@ class CiImagePinTests(unittest.TestCase):
             writer_text = makefile if rel.endswith("coverage.yml") else text
             with self.subTest(workflow=rel):
                 self.assertNotIn("if-no-files-found: warn", text)
+                # A `continue-on-error` writer step turns a failing
+                # suite into a green job whose junit file still uploads
+                # (`if: always()` below): the timings would read as a
+                # passing verdict over failures nobody gated on.
+                self.assertNotIn("continue-on-error", text)
                 self.assertIn("if-no-files-found: error", text)
                 # Every --junitxml writer must be one of the paired
                 # files, and every pair must be written and uploaded.

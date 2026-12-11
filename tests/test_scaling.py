@@ -2565,14 +2565,38 @@ class TestBenchmarkWorkload(BaseScalingTest):
     """
 
     def test_bench_run_suffix_changes_only_the_cache_key(self):
+        import re
+
         from resembl.core import code_tokenize
         from resembl.server import _query_cache_key
 
+        # The count and suffix come from the benchmark source, not a
+        # copy typed here: a duplicated ``5`` kept passing when the
+        # benchmark's run count or suffix shape changed, proving a
+        # workload the benchmark no longer times while its timed texts
+        # could share a cache entry or differ in tokens.
+        benchmark_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(
+            os.path.join(benchmark_root, "benchmarks", "benchmark_scale.py"),
+            encoding="utf-8",
+        ) as handle:
+            benchmark_source = handle.read()
+        runs_match = re.search(r"(?m)^\s+n_runs = (\d+)\s*$", benchmark_source)
+        self.assertIsNotNone(runs_match, "benchmark_scale.py names no n_runs for its timed loop")
+        assert runs_match is not None  # narrow for the type checker
+        n_runs = int(runs_match.group(1))
+        self.assertGreater(n_runs, 0, "benchmark timed loop runs nothing")
+        self.assertIn(
+            'f"{query_text}\\n; bench run {run}\\n"',
+            benchmark_source,
+            "benchmark timed suffix changed shape; this test must re-prove it",
+        )
+
         query = "push ebp\nmov ebp, esp\nmov eax, dword [esp+0x10]\npop ebp\nret"
-        timed = [f"{query}\n; bench run {run}\n" for run in range(5)]
+        timed = [f"{query}\n; bench run {run}\n" for run in range(n_runs)]
 
         keys = [_query_cache_key(text) for text in timed]
-        self.assertEqual(len(set(keys)), 5, "timed runs must not share a result-cache entry")
+        self.assertEqual(len(set(keys)), n_runs, "timed runs must not share a result-cache entry")
         self.assertNotIn(_query_cache_key(query), keys)
 
         base_tokens = code_tokenize(query)
@@ -2603,7 +2627,7 @@ class TestBenchmarkWorkload(BaseScalingTest):
             self.assertEqual(
                 [(s.checksum, s.name_list, score) for s, score in suffixed],
                 [(s.checksum, s.name_list, score) for s, score in first],
-                "the five timed queries differ only in a comment digit",
+                "the timed queries differ only in a comment digit",
             )
 
     def test_generation_refuses_non_positive_counts(self):
