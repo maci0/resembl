@@ -1,7 +1,9 @@
 package service
 
 import (
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/maci0/resembl/service/internal/buildinfo"
@@ -97,5 +99,48 @@ func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 	}
 	if !strings.Contains(out, want) {
 		t.Fatalf("render missing build-mode line %q:\n%s", want, out)
+	}
+}
+
+// TestLatencyHistogramConcurrentRecordRender exercises the same maps
+// from many goroutines as concurrent handlers do: record writes the
+// four maps while render reads them, and the interleaved calls here
+// would race (or lose counts) if either side dropped the mutex.
+func TestLatencyHistogramConcurrentRecordRender(t *testing.T) {
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	const workers = 8
+	const perWorker = 200
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < perWorker; i++ {
+				m.record("/v1/find", 200, 0.4)
+				m.record("/v1/find", 503, 0.001)
+				_ = m.render()
+			}
+		}()
+	}
+	wg.Wait()
+	out := m.render()
+	total := workers * perWorker
+	for _, want := range []string{
+		fmt.Sprintf("resembl_service_requests_total{path=\"/v1/find\",status=\"200\"} %d\n", total),
+		fmt.Sprintf("resembl_service_requests_total{path=\"/v1/find\",status=\"503\"} %d\n", total),
+		fmt.Sprintf("resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"2xx\"} %d\n", total),
+		fmt.Sprintf("resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"5xx\"} %d\n", total),
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"0.001\"} 0\n",
+		fmt.Sprintf("resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"0.5\"} %d\n", total),
+		fmt.Sprintf("resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"5xx\",le=\"0.001\"} %d\n", total),
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("concurrent render missing %q:\n%s", want, out)
+		}
 	}
 }
