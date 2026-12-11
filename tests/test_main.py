@@ -379,8 +379,26 @@ class TestParallelImportAliasOrderAcrossFlush(unittest.TestCase):
         ) -> tuple[set[Future], set[Future]]:
             self.assertEqual(return_when, FIRST_COMPLETED)
             self.assertEqual(len(pools), 1)
-            waiting = [entry for entry in pools[0].pending if entry[0] in futures]
-            future, fn, arg = [entry for entry in waiting if not entry[0].done()][-1]
+            # ``pending`` never shrinks, so scanning it per call made
+            # this O(n^2) over the 10k-file corpus (one full scan per
+            # wait). The in-flight window is ``max(jobs * 4, 16)``
+            # (16 here), so walking ``pending`` backwards stopping at
+            # the first ``len(futures)`` matches finds newest-first
+            # work over the window alone: the newest pending entry is
+            # always in ``futures`` (production submits before it
+            # waits), so the walk visits only that window.
+            wanted = set(futures)
+            waiting: list[tuple] = []
+            seen: set[Future] = set()
+            for entry in reversed(pools[0].pending):
+                if entry[0] in wanted and entry[0] not in seen:
+                    waiting.append(entry)
+                    seen.add(entry[0])
+                    if len(waiting) >= len(futures):
+                        break
+            waiting.reverse()
+            # ``waiting`` is in submission order; finish newest first.
+            future, fn, arg = next(entry for entry in reversed(waiting) if not entry[0].done())
             future.set_result(fn(arg))
             finished.append(os.path.basename(arg[0]))
             done = {entry[0] for entry in waiting if entry[0].done()}

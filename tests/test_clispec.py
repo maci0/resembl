@@ -2,11 +2,9 @@
 
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import unittest
-from contextlib import closing
 
 from tests.test_cli import BaseCLITest
 
@@ -121,9 +119,20 @@ class TestSchema(unittest.TestCase):
 class TestDeclaredEffects(BaseCLITest):
     """``read_only`` is declared exactly for the commands that leave the database unchanged."""
 
-    def _dump(self) -> list[str]:
-        with closing(sqlite3.connect(self.db_name)) as connection:
-            return list(connection.iterdump())
+    def _dump(self) -> bytes:
+        # ``iterdump`` renders the whole database (schema + every row)
+        # as text, and the caller compares two dumps per command (14
+        # commands), so the full render was paid 28 times. A raw file
+        # hash is the same unchanged-database verdict for far less
+        # work: any write changes the bytes (a read-only command
+        # leaves the file untouched), so hash the file instead.
+        import hashlib
+
+        digest = hashlib.sha256()
+        with open(self.db_name, "rb") as handle:
+            for chunk in iter(lambda: handle.read(64 << 10), b""):
+                digest.update(chunk)
+        return digest.digest()
 
     def test_every_read_only_command_leaves_the_database_unchanged(self) -> None:
         workdir = os.path.dirname(self.db_name)
