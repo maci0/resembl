@@ -43,6 +43,7 @@ traffic.
 """
 
 import json
+import os
 import re
 import sys
 import threading
@@ -250,7 +251,45 @@ def test_one_input(data):
     body = json.loads(json.dumps(body))
     assert isinstance(body, dict)
     with _CASE_LOCK:
+        _check_control()
         _run_case(body, "manifest.json" if fdp.ConsumeBool() else None)
+
+
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
+def _check_control() -> None:
+    """Assert fixed gated and passing bodies answer as documented.
+
+    Without this control a handler that answered ``503`` for every
+    body passes most inputs: a missing manifest and a hostile
+    identity field legitimately answer ``503`` with no runtime
+    check, and only a body past every gate proves the check ran.
+    Caller holds ``_CASE_LOCK`` (see ``test_one_input``).
+    """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
+    artifact = "a" * 64
+    good = {
+        "artifact_sha256": artifact,
+        "generation": _GENERATION,
+        "index_sha256": "0" * 64,
+        "query": "mov eax, 1\nret",
+    }
+    _MANIFEST[0] = "manifest.json"
+    answers, verified = _answer(good)
+    assert verified == [("manifest.json", artifact)], f"control runtime not checked: {verified!r}"
+    assert answers == [(400, {"error": _STOPPED})], f"control passing body drifted: {answers!r}"
+    _MANIFEST[0] = None
+    answers, verified = _answer(good)
+    assert answers == [(503, {"error": "runtime identity unavailable"})], answers
+    assert not verified
 
 
 def _run_case(body: dict[str, Any], manifest: str | None) -> None:

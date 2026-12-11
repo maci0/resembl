@@ -416,6 +416,30 @@ def _documented_refusal(value) -> bool:
     return not isinstance(value, (int, str, bytes, memoryview)) and value is not None
 
 
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
+def _check_control() -> None:
+    """Assert fixed documented values encode, every run.
+
+    ``_test_value`` already refuses an undocumented encoder
+    refusal, and ``_test_digest`` already fails a refused
+    schema-shaped row; without this control an encoder that
+    refused every documented value on inputs that never reach
+    ``_test_value`` would still pass the digest and row cases.
+    """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
+    for value in (1, 1.5, "ret", b"ab", None, True):
+        _check_encoded(value, _snapshot_value(value))
+
+
 def _test_value(fdp: atheris.FuzzedDataProvider) -> None:
     """Drive ``_snapshot_value`` with one fuzzed value."""
     value = _encoder_value(fdp)
@@ -519,6 +543,7 @@ def _test_digest_locked(fdp: atheris.FuzzedDataProvider) -> None:
 
 
 def test_one_input(data):
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     if fdp.ConsumeBool():
         _test_value(fdp)

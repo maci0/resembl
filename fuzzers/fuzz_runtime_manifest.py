@@ -367,8 +367,51 @@ def test_one_input(data):
         _run_case(fdp)
 
 
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
+def _check_control() -> None:
+    """Assert a fixed well-formed manifest verifies clean, every run.
+
+    Without this control a verifier that refused every
+    manifest passes most inputs: hostile, short and wrong-
+    digest cases legitimately raise ``ValueError``, and only
+    a well-formed manifest at its real digest proves the
+    accepted path still runs.  Caller holds ``_CASE_LOCK``.
+    """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
+    with tempfile.TemporaryDirectory() as tmp:
+        _warm_imports()
+        digests = _real_digests(tmp)
+        path = os.path.join(tmp, "manifest.json")
+        with open(path, "wb") as fh:
+            fh.write(json.dumps(digests).encode())
+        raw = Path(path).read_bytes()
+        module = os.path.join(tmp, "module.py")
+        saved_modules = dict(sys.modules)
+        warm = {name: saved_modules[name] for name in _WARM_MODULES if name in saved_modules}
+        try:
+            with mock.patch.dict(
+                sys.modules,
+                {"fuzz_fixture": SimpleNamespace(__file__=module), **warm},
+                clear=True,
+            ):
+                verify_runtime(path, hashlib.sha256(raw).hexdigest())
+        finally:
+            sys.modules.clear()
+            sys.modules.update(saved_modules)
+
+
 def _run_case(fdp: atheris.FuzzedDataProvider) -> None:
     """Run one manifest case; caller holds ``_CASE_LOCK``."""
+    _check_control()
     with tempfile.TemporaryDirectory() as tmp:
         # Warm before building digests: ``_drive`` clears
         # ``sys.modules`` to the warm set and ``verify_runtime``

@@ -43,6 +43,7 @@ rather than uniformly: a uniformly drawn count is almost never a
 buildable one, so the accepted path would never be reached.
 """
 
+import os
 import sys
 
 import atheris
@@ -110,7 +111,46 @@ def _param(fdp: atheris.FuzzedDataProvider) -> int:
     return _EDGE_VALUES[fdp.ConsumeIntInRange(0, len(_EDGE_VALUES) - 1)]
 
 
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
+def _check_control() -> None:
+    """Assert fixed buildable parameters construct, every run.
+
+    Without this control a construction that refused every
+    parameter set passes most inputs: an unbuildable draw
+    legitimately takes the ``ValueError`` return, and only a
+    buildable draw proves the accepted path still runs.
+    """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
+    text = "mov eax, 1\nret"
+    digest = code_create_minhash(text, normalize=True, ngram_size=2, num_perm=16).digest()
+    assert len(digest) == 16, f"control digest length drifted: {len(digest)}"
+    assert (
+        code_create_minhash(text, normalize=True, ngram_size=2, num_perm=16).digest() == digest
+    ).all(), "control digest is not deterministic"
+    batch = code_create_minhash_batch([text, "ret", ""], normalize=True, ngram_size=2, num_perm=16)
+    assert len(batch) == 3
+    for batch_text, batch_minhash in zip([text, "ret", ""], batch, strict=True):
+        expected = code_create_minhash(
+            batch_text, normalize=True, ngram_size=2, num_perm=16
+        ).digest()
+        assert (batch_minhash.digest() == expected).all(), "control batch disagrees"
+    tokens = code_tokenize(text, True)
+    assert (
+        minhash_from_tokens(tokens, 2, 16).digest() == digest
+    ).all(), "control token-level digest disagrees"
+
+
 def test_one_input(data):
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     text = _text(fdp)
     ngram_size = _param(fdp)

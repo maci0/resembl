@@ -236,7 +236,42 @@ def _test_bytes_locked(data: bytes) -> None:
     assert cfg.to_dict() == snapshot, "merge is not idempotent"
 
 
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
+def _check_control() -> None:
+    """Assert a fixed well-formed file reads back and applies, every run.
+
+    Without this control a reader that answered ``({}, None)`` for
+    every file passes: every fuzzed document asserts only that the
+    result merges in-bounds and idempotently, both true when the
+    reader returns nothing.
+    """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
+    _test_bytes(b'top_n = 7\nlsh_threshold = 0.7\nformat = "csv"\n')
+    with _FILE_LOCK:
+        path = _config_path()
+        with open(path, "wb") as fh:
+            fh.write(b'top_n = 7\nlsh_threshold = 0.7\nformat = "csv"\n')
+        with mock.patch.object(_config_module, "config_path_get", return_value=path):
+            config, error = _read_config_file()
+    assert error is None, f"control config read reported {error!r}"
+    assert config == {
+        "top_n": 7,
+        "lsh_threshold": 0.7,
+        "format": "csv",
+    }, f"control config was not read back: {config!r}"
+
+
 def test_one_input(data):
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     _test_bytes(_build_document(fdp))
 

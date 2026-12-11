@@ -383,7 +383,46 @@ def _test_cfg_number(fdp: atheris.FuzzedDataProvider) -> None:
     assert _cfg_number(body, "top_n", int) == _cfg_number(body, "top_n", int)
 
 
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
+def _check_control() -> None:
+    """Assert fixed accepted inputs read back, every run.
+
+    Without this control a ``_load_config`` that answered ``{}``
+    and a ``_cfg_number`` that answered the default for every key
+    pass: every fuzzed file asserts only determinism and value
+    shapes, and every fuzzed coercion only bounds and type, both
+    true of the empty/default answers.  The bounded reader is
+    already pinned by its fixed-point assert in ``_test_response``.
+    """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
+    with _FILE_LOCK:
+        path = _config_path()
+        with open(path, "wb") as fh:
+            fh.write(b"top_n = 7\nlsh_threshold = 0.7\n")
+        with mock.patch.object(_find_client_module, "config_path_get", return_value=path):
+            config = _load_config()
+    assert config == {
+        "top_n": 7,
+        "lsh_threshold": 0.7,
+    }, f"control config was not read back: {config!r}"
+    assert _cfg_number({"top_n": 7}, "top_n", int) == 7, "control top_n coercion drifted"
+    assert _cfg_number({"top_n": "abc"}, "top_n", int) == 5, "control bad top_n not defaulted"
+    assert (
+        _cfg_number({"lsh_threshold": 0.7}, "lsh_threshold", float) == 0.7
+    ), "control threshold coercion drifted"
+
+
 def test_one_input(data):
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     mode = fdp.ConsumeIntInRange(0, 2)
     if mode == 0:

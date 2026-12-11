@@ -36,6 +36,7 @@ sees exactly the types ``tomllib`` can produce.
 
 import json
 import math
+import os
 import sys
 from typing import Any
 
@@ -129,7 +130,47 @@ def _check_config(cfg: ResemblConfig) -> None:
             assert value < bounds.high, f"{name} above range: {value!r}"
 
 
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
+def _check_control() -> None:
+    """Assert fixed well-formed values are applied, every run.
+
+    Without this control a no-op ``update`` passes: every fuzzed
+    body asserts only that the merged config stays in bounds and is
+    idempotent, both true of the untouched defaults.
+    """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
+    cfg = ResemblConfig()
+    cfg.update(
+        {
+            "top_n": 7,
+            "lsh_threshold": 0.7,
+            "format": "csv",
+            "num_permutations": 64,
+            "ngram_size": 2,
+            "jaccard_weight": 0.9,
+        }
+    )
+    assert cfg.to_dict() == {
+        "lsh_threshold": 0.7,
+        "num_permutations": 64,
+        "top_n": 7,
+        "ngram_size": 2,
+        "jaccard_weight": 0.9,
+        "format": "csv",
+    }, f"control update was not applied: {cfg.to_dict()!r}"
+
+
 def test_one_input(data):
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     body = _build_body(fdp)
     # Round-trip through JSON so the harness sees exactly the types

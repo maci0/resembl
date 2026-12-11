@@ -446,7 +446,39 @@ def _shutdown_server() -> None:
         thread.join(timeout=5.0)
 
 
+#: Pid of the process that has proved the fixed control (a forked child
+#: has a new pid and re-proves it).
+_CONTROL_PID = -1
+
+
+def _check_control() -> None:
+    """Assert fixed parseable-complete requests classify, every run.
+
+    Without this control probes that classified every request
+    incomplete or unparseable would pass: ``test_one_input``
+    returns before any envelope assert on those inputs alone,
+    so no live request would ever be judged.  The fixed pair
+    covers both answers of each probe.
+    """
+    # The fixed control cannot change between inputs: prove it once per
+    # process (a forked child has a new pid and re-proves it), not per input.
+    global _CONTROL_PID  # pylint: disable=global-statement
+    if os.getpid() == _CONTROL_PID:
+        return
+    _CONTROL_PID = os.getpid()
+    body = json.dumps({"source": "mov eax, 1", "candidates": ["mov eax, 1"]}).encode()
+    assert _is_parseable_request("POST", "/score"), "control parseable request refused"
+    assert not _is_parseable_request("BAD METHOD", "/score"), "control unparseable accepted"
+    assert _request_is_complete(
+        "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, None
+    ), "control complete request refused"
+    assert not _request_is_complete(
+        "POST", "/score", "application/json", "127.0.0.1:1", "abc-123", body, "0"
+    ), "control truncated request accepted"
+
+
 def test_one_input(data):
+    _check_control()
     fdp = atheris.FuzzedDataProvider(data)
     method = _pick(fdp, _METHODS)
     path = _pick(fdp, _PATHS)
