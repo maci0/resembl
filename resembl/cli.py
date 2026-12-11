@@ -1671,13 +1671,20 @@ def app_callback(
     state.quiet = quiet
 
     if no_color:
+        # ``no_color=True`` alone still emits weight escapes (bold/dim):
+        # rich keeps attributes with no foreground.  ``color_system=None``
+        # is what makes --no-color mean no escapes at all.
         console = Console(
-            no_color=True, highlight=False, legacy_windows=_legacy_windows_for(sys.stdout)
+            no_color=True,
+            color_system=None,
+            highlight=False,
+            legacy_windows=_legacy_windows_for(sys.stdout),
         )
         err_console = _bind_err_console(
             Console(
                 stderr=True,
                 no_color=True,
+                color_system=None,
                 highlight=False,
                 legacy_windows=_legacy_windows_for(sys.stderr),
             )

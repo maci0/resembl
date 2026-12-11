@@ -8,6 +8,10 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `--no-color` now emits no ANSI escapes at all: rich's `no_color`
+  keeps weight attributes (bold/dim), so the flag still leaked
+  `\x1b[1m` sequences into stats/list/add/config-list output; the
+  consoles now also set `color_system=None`.
 - The Build workflow now names its skipped provenance attestation on
   non-tag runs (a `note:` line in the `dist` job log), so a green
   push or pull-request run no longer reads as attested when the

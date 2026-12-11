@@ -28,15 +28,6 @@ class TestNoColorOutput(BaseCLITest):
     #: :meth:`_run_no_color`, whose paired plain run must emit ANSI
     #: first: a gate whose control run is plain fails loudly instead of
     #: passing over an empty path, in CI and locally alike.
-    #:
-    #: Known gap, named rather than hidden: the Rich consoles behind
-    #: stats/list/add/config-list still leak bold under FORCE_COLOR
-    #: (rich keeps weight escapes with ``no_color=True``; the fix is
-    #: ``color_system=None`` beside ``no_color=True`` in ``resembl/cli.py``).
-    #: Those gates therefore skip with this reason printed (``-rs``)
-    #: instead of passing vacuously: a named skip here decides nothing
-    #: and cannot be mistaken for proof the flag works. Once the console
-    #: is fixed the same assertion passes with no test change.
     _FORCING_ENV: ClassVar[dict[str, str]] = {"FORCE_COLOR": "1", "TERM": "xterm-256color"}
 
     def _run_no_color(self, command: str):
@@ -57,65 +48,15 @@ class TestNoColorOutput(BaseCLITest):
             )
             return self.run_process(command)
 
-    _BOLD_ONLY = frozenset({"\x1b[1m", "\x1b[2m", "\x1b[0m"})
-
-    def _assert_no_ansi(self, text: str, label: str, *, known_leak: bool = False) -> None:
-        """Assert that a string contains no ANSI escape sequences.
-
-        ``known_leak`` names gates over the consoles that still leak
-        bold under FORCE_COLOR: ANSI was already proved live by the
-        control run, so a leak there skips with the reason named
-        instead of failing on the console bug or passing vacuously.
-        Any other escape (or any escape with ``known_leak`` False)
-        still fails. Callers checking both streams must use
-        :meth:`_assert_no_ansi_both` so the skip fires only after
-        every stream has been checked.
-        """
+    def _assert_no_ansi(self, text: str, label: str) -> None:
+        """Assert that a string contains no ANSI escape sequences."""
         matches = ANSI_ESCAPE_RE.findall(text)
-        if known_leak and matches and set(matches) <= self._BOLD_ONLY:
-            self.skipTest(
-                "known console leak: --no-color still emits bold escapes "
-                f"in {label} ({len(matches)} escapes); fix is color_system=None "
-                "beside no_color=True in resembl/cli.py -- this gate decides nothing until then"
-            )
         self.assertEqual(matches, [], f"ANSI escapes found in {label}: {matches!r}")
 
-    def _assert_no_ansi_both(self, stdout: str, stderr: str, *, known_leak: bool = False) -> None:
-        """Assert both streams escape-free, skipping only once both are bold-only.
-
-        ``skipTest`` raises, so checking stdout first with
-        :meth:`_assert_no_ansi` would skip before stderr is ever
-        examined: a colour escape newly leaked to stderr would pass
-        behind the stdout bold-only skip. Collect every stream's
-        escapes first: any non-bold escape in either stream fails;
-        only when every escape present is bold-only may the known
-        leak skip, naming both streams so the verdict says which
-        consoles still leak.
-        """
-        streams = (("stdout", stdout), ("stderr", stderr))
-        found = {label: ANSI_ESCAPE_RE.findall(text) for label, text in streams}
-        if known_leak:
-            leaking = [
-                f"{label} ({len(matches)} escapes)"
-                for label, matches in found.items()
-                if matches and set(matches) <= self._BOLD_ONLY
-            ]
-            nonbold = {
-                label: [m for m in matches if m not in self._BOLD_ONLY]
-                for label, matches in found.items()
-            }
-            nonbold = {label: bad for label, bad in nonbold.items() if bad}
-            self.assertEqual(nonbold, {}, f"non-bold ANSI escapes found: {nonbold!r}")
-            if leaking:
-                self.skipTest(
-                    "known console leak: --no-color still emits bold escapes in "
-                    + ", ".join(leaking)
-                    + "; fix is color_system=None beside no_color=True in "
-                    "resembl/cli.py -- this gate decides nothing until then"
-                )
-            return
-        for label, _text in streams:
-            self.assertEqual(found[label], [], f"ANSI escapes found in {label}: {found[label]!r}")
+    def _assert_no_ansi_both(self, stdout: str, stderr: str) -> None:
+        """Assert both streams escape-free (no weight-only leak either)."""
+        self._assert_no_ansi(stdout, "stdout")
+        self._assert_no_ansi(stderr, "stderr")
 
     def test_no_color_help(self) -> None:
         """--help output with --no-color should be escape-free."""
@@ -137,14 +78,14 @@ class TestNoColorOutput(BaseCLITest):
         )
         self.assertIsNotNone(count_row, result.stdout)
         self.assertRegex(count_row or "", _COUNT_RE)
-        self._assert_no_ansi_both(result.stdout, result.stderr, known_leak=True)
+        self._assert_no_ansi_both(result.stdout, result.stderr)
 
     def test_no_color_add(self) -> None:
         """add command with --no-color should produce plain text."""
         result = self._run_no_color("--no-color add test_snippet 'MOV EAX, 1'")
         self.assertEqual(result.returncode, 0)
         self.assertIn("now has names: test_snippet", result.stdout)
-        self._assert_no_ansi_both(result.stdout, result.stderr, known_leak=True)
+        self._assert_no_ansi_both(result.stdout, result.stderr)
 
     def test_no_color_list(self) -> None:
         """list command with --no-color should produce plain text."""
@@ -157,14 +98,14 @@ class TestNoColorOutput(BaseCLITest):
         self.assertEqual(result.returncode, 0)
         self.assertIn("test_snippet", result.stdout)
         self.assertIn("mysnippet", result.stdout)
-        self._assert_no_ansi_both(result.stdout, result.stderr, known_leak=True)
+        self._assert_no_ansi_both(result.stdout, result.stderr)
 
     def test_no_color_config_list(self) -> None:
         """config list command with --no-color should produce plain text."""
         result = self._run_no_color("--no-color config list")
         self.assertEqual(result.returncode, 0)
         self.assertIn("lsh_threshold", result.stdout)
-        self._assert_no_ansi_both(result.stdout, result.stderr, known_leak=True)
+        self._assert_no_ansi_both(result.stdout, result.stderr)
 
 
 class TestCompareAccent(BaseCLITest):

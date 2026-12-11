@@ -24,7 +24,14 @@ class TestCache(unittest.TestCase):
     """Tests for caching functionality."""
 
     def setUp(self):
-        """Set up a mock session for each test."""
+        """Set up a mock session for each test.
+
+        The mock is only for the legacy-cache file tests, which never
+        reach a query.  Tests that exercise a real build path use their
+        own in-memory engine instead: a MagicMock accepts any SQL, so a
+        build that skipped validation and queried anyway would still
+        return a value from the mock and pass.
+        """
         self.session = MagicMock()
         # LSH metadata lookup (SQLite-backed index) returns "no index built".
         self.session.exec.return_value.one_or_none.return_value = None
@@ -242,21 +249,37 @@ class TestCache(unittest.TestCase):
         valid threshold 1.0), ``1`` as a band-less threshold, and a
         huge int as non-finite-overflow -- all must return None via
         the ValueError path, never raise TypeError/OverflowError.
+
+        Driven against a real in-memory engine, not the mock session:
+        validation must refuse before any query, and a build that
+        skipped it would query the real tables and fail here instead
+        of being handed a mock answer.  Each refusal also leaves no
+        index metadata behind.
         """
-        for threshold in (
-            2.0,
-            -1.0,
-            -0.004,
-            float("nan"),
-            float("inf"),
-            float("-inf"),
-            True,
-            1,
-            10**400,
-        ):
-            with self.subTest(threshold=threshold):
-                with self.assertLogs("resembl", level="ERROR"):
-                    self.assertIsNone(lsh_index_build(self.session, threshold, 128))
+        from sqlmodel import Session, SQLModel, create_engine
+
+        import resembl.models  # noqa: F401
+        from resembl.lsh import lsh_meta_get
+
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            for threshold in (
+                2.0,
+                -1.0,
+                -0.004,
+                float("nan"),
+                float("inf"),
+                float("-inf"),
+                True,
+                1,
+                10**400,
+            ):
+                with self.subTest(threshold=threshold):
+                    with self.assertLogs("resembl", level="ERROR"):
+                        self.assertIsNone(lsh_index_build(session, threshold, 128))
+                    self.assertIsNone(lsh_meta_get(session))
+        engine.dispose()
 
     def test_cache_dir_respects_env_override(self):
         """Verify that cache_dir_get reads the env var at call time."""
