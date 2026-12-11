@@ -68,6 +68,13 @@ type response struct {
 	wroteHeader bool
 }
 
+// errResponseOverflow is the sentinel Write returns once a response
+// body would pass maxResponse. A fresh errors.New per refused write
+// allocated on a path a handler may hit repeatedly (discard-and-retry
+// loops), and only the verdict matters -- Handle answers
+// errResponseTooLarge either way.
+var errResponseOverflow = errors.New("response too large")
+
 // Header returns the live header map, as net/http requires: handlers
 // mutate it directly between WriteHeader calls, without going through
 // Write. Callers must not retain it past ServeHTTP. Concurrent Header()
@@ -107,7 +114,7 @@ func (r *response) Write(p []byte) (int, error) {
 	}
 	if len(p) > maxResponse-r.body.Len() {
 		r.overflow = true
-		return 0, errors.New("response too large")
+		return 0, errResponseOverflow
 	}
 	return r.body.Write(p)
 }
@@ -282,13 +289,20 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// bytes and header values so the encoding below never aliases
 	// the recorder's buffer. Latching the default status happens
 	// inside the lock, replacing the old unlocked `if !wroteHeader`.
+	// A refused overflow answers with the pre-marshalled envelope, so
+	// no snapshot copy is made for it; a HEAD invocation still needs
+	// its body length, but encodes nothing (below).
 	w.mu.Lock()
 	if !w.wroteHeader {
 		w.wroteHeader = true
 		w.status = http.StatusOK
 	}
 	status, overflow := w.status, w.overflow
-	bodyBytes := append([]byte(nil), w.body.Bytes()...)
+	var bodyBytes []byte
+	if !overflow && !isHead {
+		bodyBytes = append([]byte(nil), w.body.Bytes()...)
+	}
+	bodyLen := w.body.Len()
 	headerCopy := make(http.Header, len(w.header))
 	for k, vs := range w.header {
 		headerCopy[k] = append([]string(nil), vs...)
@@ -333,7 +347,7 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		}
 	}
 	if isHead && headerCopy.Get("Content-Length") == "" {
-		out.Headers["Content-Length"] = strconv.Itoa(len(bodyBytes))
+		out.Headers["Content-Length"] = strconv.Itoa(bodyLen)
 	}
 	return out, nil
 }

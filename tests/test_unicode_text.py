@@ -19,6 +19,7 @@ from email.message import Message
 from typing import ClassVar
 from unittest.mock import patch
 
+from sqlalchemy import func
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, SQLModel, create_engine, select
@@ -72,8 +73,13 @@ class BaseDBTest(unittest.TestCase):
     workers are separate processes and do not share ``_engine``.
     """
 
-    _TABLES_REVERSED: ClassVar[list[str]] = [
-        table.name for table in reversed(SQLModel.metadata.sorted_tables)
+    # Precompiled DELETE statements (child tables first, by reverse
+    # dependency order): tearDown runs per test, and rebuilding a
+    # TextClause per table per test was repeat parse work on the
+    # suite's hottest path. Table names are fixed by the ORM metadata,
+    # never user input, so interpolating them stays sound here.
+    _DELETE_REVERSED: ClassVar[list] = [
+        sql_text(f"DELETE FROM {table.name}") for table in reversed(SQLModel.metadata.sorted_tables)
     ]
 
     @classmethod
@@ -92,8 +98,8 @@ class BaseDBTest(unittest.TestCase):
     def tearDown(self):
         self.session.close()
         with Session(self.engine) as session:
-            for name in self._TABLES_REVERSED:
-                OrmSession.execute(session, sql_text(f"DELETE FROM {name}"))
+            for statement in self._DELETE_REVERSED:
+                OrmSession.execute(session, statement)
             session.commit()
 
 
@@ -258,7 +264,9 @@ class TestNameNormalization(BaseDBTest):
     def test_collection_is_one_row_per_name(self):
         collection_create(self.session, _NFD_NAME)
         collection_create(self.session, _NFC_NAME)
-        self.assertEqual(len(self.session.exec(select(Collection)).all()), 1)
+        # COUNT(*) in the database instead of fetching every Collection
+        # row into Python just to take its length.
+        self.assertEqual(self.session.exec(select(func.count()).select_from(Collection)).one(), 1)
 
     def test_collection_lookup_and_delete_accept_either_spelling(self):
         snippet = require_value(snippet_add(self.session, "unused", "MOV EAX, 1"))
@@ -317,8 +325,8 @@ class TestNameNormalization(BaseDBTest):
             result = db_merge(self.session, source_path)
 
         self.assertEqual(result["skipped"], 1)
-        stored = self.session.exec(select(Snippet.names)).all()
-        self.assertEqual(json.loads(stored[0]), ["unused", _NFC_NAME])
+        stored = self.session.exec(select(Snippet.names)).one()
+        self.assertEqual(json.loads(stored), ["unused", _NFC_NAME])
 
     def test_merged_new_snippet_names_are_found_by_lookup(self):
         """A source row's names are written as resembl writes them, not copied verbatim.
