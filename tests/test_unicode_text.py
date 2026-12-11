@@ -679,6 +679,96 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             session.close()
             engine.dispose()
 
+    def test_estimate_bits_survive_mixed_perm_and_corrupt_rows(self):
+        """Skipped lanes never shift survivors; mean stays exact in bits.
+
+        ``_similarity_estimate`` drops rows whose blob is corrupt, at a
+        stale permutation count, or trailing bytes past the first row's
+        count, *before* the NumPy lanes are reshaped (``diagnostics``
+        docstring: a mixed-perm database must not crash ``stats``).
+        The all-well-formed test above cannot see a drop that keeps
+        going but misaligns the survivors: admitting a trailing row
+        would reshape across a row boundary, and admitting a stale row
+        would move the mean's denominator.  Oracle is an independent
+        interpreted-lane ``Fraction`` mean over exactly the survivors
+        at a non-dyadic perm (97); bad rows sit between survivors in
+        checksum order so a shift pairs lanes with the wrong row.
+        Non-vacuity: survivors include an interior pair and a zero
+        pair, the mean is interior, and admitting any bad row (or the
+        trailing row's extra lanes) moves the bits.
+        """
+        import struct
+        from fractions import Fraction
+
+        from sqlmodel import Session, SQLModel, create_engine
+
+        from resembl.diagnostics import _similarity_estimate
+        from resembl.models import Snippet
+
+        def packed(num_perm, values):
+            return (
+                b"RMLH"
+                + struct.pack(">I", num_perm)
+                + b"".join(struct.pack(">I", lane) for lane in values)
+            )
+
+        num_perm = 97
+        survivor_rows = [
+            [7] * num_perm,
+            [7] * 50 + [8] * 47,
+            [9] * num_perm,
+            [7] + [9] * 96,
+        ]
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        session = Session(engine)
+        try:
+            # Checksum order interleaves bad rows with survivors.
+            stored = [
+                packed(num_perm, survivor_rows[0]),
+                packed(4, [7] * 4),  # stale perm: skipped by length cut
+                b"garbage-not-packed",  # corrupt: skipped at ensure-packed
+                packed(num_perm, survivor_rows[1]),
+                packed(num_perm, survivor_rows[2]) + b"XX",  # trailing: skipped
+                packed(num_perm, survivor_rows[2]),
+                packed(num_perm, survivor_rows[3]),
+            ]
+            for index, blob in enumerate(stored):
+                session.add(
+                    Snippet(
+                        checksum=f"{index:064d}",
+                        names=json.dumps([f"mix_{index}"]),
+                        code=f"MOV EAX, {index}\nRET",
+                        minhash=blob,
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+            session.commit()
+            total = sum(
+                sum(1 for a, b in zip(left, right, strict=True) if a == b)
+                for i, left in enumerate(survivor_rows)
+                for right in survivor_rows[i + 1 :]
+            )
+            pairs = len(survivor_rows) * (len(survivor_rows) - 1) // 2
+            expected = float(Fraction(total, num_perm * pairs))
+            self.assertTrue(0.0 < expected < 1.0, "mean not interior; bits check vacuous")
+            self.assertTrue(
+                any(
+                    0 < sum(1 for a, b in zip(left, right, strict=True) if a == b) < num_perm
+                    for i, left in enumerate(survivor_rows)
+                    for right in survivor_rows[i + 1 :]
+                ),
+                "no interior survivor pair; skipped-lane shift would hide",
+            )
+            got, compared = _similarity_estimate(session, 100)
+            self.assertEqual(compared, len(survivor_rows))
+            self.assertIsNotNone(got)
+            self.assertEqual(struct.pack(">d", require_value(got)), struct.pack(">d", expected))
+        finally:
+            session.close()
+            engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

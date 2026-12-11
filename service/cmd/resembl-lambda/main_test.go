@@ -84,8 +84,15 @@ func TestScrubbedBuildEnvCopiesAreIsolated(t *testing.T) {
 			t.Fatalf("caller append leaked into cached env: %q", kv)
 		}
 	}
+	// Every fan-out worker must run exactly once: the leak channel
+	// below is silent when no worker reports, so a worker skipped
+	// (never started, or panicked before its check) would pass
+	// vacuously. Count completions; require all 8 — the same
+	// every-job-once proof the parallel build tests assert per
+	// build name.
 	var wg sync.WaitGroup
 	bad := make(chan string, 8)
+	var ran atomic.Int32
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
@@ -96,15 +103,18 @@ func TestScrubbedBuildEnvCopiesAreIsolated(t *testing.T) {
 				key, _, _ := strings.Cut(kv, "=")
 				if key == "GOAMD64" || key == "GOARM64" || key == "GOEXPERIMENT" {
 					bad <- kv
-					return
 				}
 			}
+			ran.Add(1)
 		}()
 	}
 	wg.Wait()
 	close(bad)
 	for kv := range bad {
 		t.Fatalf("concurrent scrubbed env leaked %q", kv)
+	}
+	if got := ran.Load(); got != 8 {
+		t.Fatalf("concurrent scrubbed env: %d of 8 workers ran", got)
 	}
 }
 
