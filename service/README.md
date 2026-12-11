@@ -37,7 +37,7 @@ The experimental `PinnedSQLiteEngine` calls `/find-pinned` on a compatible warm 
 
 `/v1/find-batch` fans each query through the pinned `/find-pinned` path (one upstream call per query, preserving the snapshot proof per result); it answers `501` only when the configured engine is not a `BatchEngine`.
 
-Run the checks with `make service-check` from the repository root (needs Go 1.27 or newer). It saves the `go test -json` event stream (every test's pass/fail/skip with elapsed) to `build/junit-go.json`; the Go service workflow uploads it `if: always()` like the Python junit timings, so a failed or cancelled run still leaves per-test times to read.
+Run the checks with `make service-check` from the repository root (needs Go 1.27 or newer). It saves the `go test -json` event stream (every test's pass/fail/skip with elapsed) to `build/junit-go.json`; the Go service workflow uploads it `if: always()` like the Python junit timings, so a failed or cancelled run still leaves per-test times to read. Every Go recipe (`service-check`, `service-bench`, `service-test-one`, `service-fuzz`) first refuses a non-empty effective `GOEXPERIMENT` or a non-`off` effective `GOFIPS140` read back through `go env`: an empty `GOEXPERIMENT=` prefix does not override a GOENV-file value (`go env -w GOEXPERIMENT=simd`), so without the read-back the edit loop and fuzzer passed on different codegen while naming the shipped pin. Clear it with `go env -u GOEXPERIMENT` / `go env -u GOFIPS140`.
 
 ## Container image
 

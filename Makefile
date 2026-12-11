@@ -170,7 +170,29 @@ GO_CHECK = if ! command -v go >/dev/null 2>&1; then \
 # GOEXPERIMENT=simd still builds simd under an empty env prefix), so
 # service-bench also refuses a non-empty effective GOEXPERIMENT read
 # back through `go env` before timing; the gates and edit loop pin.
+# The empty GOEXPERIMENT= prefix likewise does not override a GOENV-file
+# GOFIPS140 (and pins no GOFIPS140): the same effective-value read-back
+# refuses a set experiment or a non-off FIPS module in every Go recipe
+# (GO_EFFECTIVE_CHECK below, shared by service-check, service-bench,
+# service-test-one and service-fuzz), so the edit loop cannot pass on
+# different codegen while naming the pin. A GOENV-file GOAMD64/GOARM64
+# level is pinned over by the prefix, as in service-bench.
 GO_ISA := GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=
+
+# Refuse a non-shipped effective GOEXPERIMENT/GOFIPS140 before any go
+# invocation: read back through `go env` (env prefix cannot override a
+# GOENV-file experiment, see GO_ISA above). One definition so every Go
+# recipe refuses identically; `$(or $(MAKECMDGOALS),...)` names the
+# target in the refusal, as GO_CHECK does. GOFIPS140=off records no
+# FIPS build (buildinfo refuses any recorded value) and stays allowed.
+GO_EFFECTIVE_CHECK = eff_exp=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go env GOEXPERIMENT 2>/dev/null); \
+	eff_fips=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go env GOFIPS140 2>/dev/null); \
+	if [ -n "$$eff_exp" ]; then \
+		echo "make $(or $(MAKECMDGOALS),service-check): effective GOEXPERIMENT=$$eff_exp is set (GOENV file or toolchain default beyond the empty env); shipped builds record none, so refusing to run different code. Clear it with 'go env -u GOEXPERIMENT' (see service/README.md)."; exit 1; \
+	fi; \
+	case "$$eff_fips" in ""|off) ;; *) \
+		echo "make $(or $(MAKECMDGOALS),service-check): effective GOFIPS140=$$eff_fips is set (GOENV file or toolchain default beyond the empty env); shipped builds record none, so refusing to run different code. Clear it with 'go env -u GOFIPS140' (see service/README.md)."; exit 1 ;; \
+	esac
 
 .DEFAULT_GOAL := help
 
@@ -641,14 +663,7 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 		exit 1; \
 	fi
 	@$(GO_CHECK)
-	@eff_exp=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go env GOEXPERIMENT 2>/dev/null); \
-	eff_fips=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go env GOFIPS140 2>/dev/null); \
-	if [ -n "$$eff_exp" ]; then \
-		echo "make service-check: effective GOEXPERIMENT=$$eff_exp is set (GOENV file or toolchain default beyond the empty env); shipped builds record none, so refusing to gate different code. Clear it with 'go env -u GOEXPERIMENT' (see service/README.md)."; exit 1; \
-	fi; \
-	case "$$eff_fips" in ""|off) ;; *) \
-		echo "make service-check: effective GOFIPS140=$$eff_fips is set (GOENV file or toolchain default beyond the empty env); shipped builds record none, so refusing to gate different code. Clear it with 'go env -u GOFIPS140' (see service/README.md)."; exit 1 ;; \
-	esac
+	@$(GO_EFFECTIVE_CHECK)
 	@unformatted=$$(gofmt -s -l service); \
 	if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi
 	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go vet ./...
@@ -779,6 +794,7 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 		echo "Use 'make service-bench BENCH=<name>' (shipped mode only) for a figure."; exit 1 ;; \
 	esac
 	@$(GO_CHECK)
+	@$(GO_EFFECTIVE_CHECK)
 	@out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go test -count=1 -run '$(TEST)' -v $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
 	echo "$$out"; \
 	case "$$out" in *"no tests to run"*) echo "service-test-one: TEST='$(TEST)' matched no test in PKG='$(PKG)' (nothing ran)"; exit 1 ;; esac; \
@@ -908,14 +924,7 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 		echo "make service-bench: GOEXPERIMENT=$${GOEXPERIMENT} is set; shipped builds record none, so refusing to time different code."; exit 1; \
 	fi
 	@$(GO_CHECK)
-	@eff_exp=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go env GOEXPERIMENT 2>/dev/null); \
-	eff_fips=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go env GOFIPS140 2>/dev/null); \
-	if [ -n "$$eff_exp" ]; then \
-		echo "make service-bench: effective GOEXPERIMENT=$$eff_exp is set (GOENV file or toolchain default beyond the empty env); shipped builds record none, so refusing to time different code. Clear it with 'go env -u GOEXPERIMENT' (see service/README.md)."; exit 1; \
-	fi; \
-	case "$$eff_fips" in ""|off) ;; *) \
-		echo "make service-bench: effective GOFIPS140=$$eff_fips is set (GOENV file or toolchain default beyond the empty env); shipped builds record none, so refusing to time different code. Clear it with 'go env -u GOFIPS140' (see service/README.md)."; exit 1 ;; \
-	esac
+	@$(GO_EFFECTIVE_CHECK)
 	@if [ -n "$${GOFLAGS:-}" ]; then \
 		echo "note: service-bench pins GOFLAGS=-mod=readonly for its own go test, so an inherited GOFLAGS (e.g. $$(printf '%s' "$${GOFLAGS}" | cut -c1-60)) does not reach the timed build"; \
 	fi
@@ -966,6 +975,7 @@ service-fuzz:  ## Fuzz the Go service targets for FUZZ_SECONDS, or one via FUZZE
 		*[!0-9]*) echo "make service-fuzz: FUZZ_SECONDS='$(FUZZ_SECONDS)' is not a bare non-negative integer; pass e.g. FUZZ_SECONDS=1."; exit 1 ;; \
 	esac
 	@$(GO_CHECK)
+	@$(GO_EFFECTIVE_CHECK)
 	@for t in $(if $(FUZZER),$(FUZZER),FuzzHandle FuzzServeHTTP); do \
 		case $$t in FuzzHandle) d=service/internal/lambdaproxy ;; *) d=service ;; esac; \
 		echo "== fuzz $$t in $$d for $(FUZZ_SECONDS)s"; \

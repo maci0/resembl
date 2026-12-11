@@ -56,6 +56,14 @@ def _go_test_list(root: Path) -> set[str]:
         GOAMD64="v1",
         GOARM64="v8.0",
         GOEXPERIMENT="",
+        # Pin GOFIPS140 off: a non-empty env value overrides a
+        # GOENV-file FIPS module (verified go1.27.4, unlike empty
+        # GOEXPERIMENT=), so listing compiles the shipped codegen.
+        # A GOENV-file GOEXPERIMENT still escapes the empty pin
+        # (Makefile GO_EFFECTIVE_CHECK); -list only names collected
+        # tests, which an experiment does not change, and the
+        # Makefile gates refuse it before running any test binary.
+        GOFIPS140="off",
     )
     result = subprocess.run(
         [shutil.which("go") or "go", "test", "-list", ".*", "./..."],

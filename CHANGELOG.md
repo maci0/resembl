@@ -46,7 +46,15 @@ project follows [Semantic Versioning](https://semver.org/).
   refuses tab/CR-separated `-bench`/`-cover` spellings and
   `-coverprofile` like its sibling flags, `service-bench` scans the
   same normalized text, and both it and `service-check` refuse a
-  non-empty effective `GOFIPS140` before timing or gating.
+  non-empty effective `GOFIPS140` before timing or gating. The same
+  effective read-back now also gates `service-test-one` and
+  `service-fuzz` (one shared `GO_EFFECTIVE_CHECK`): a GOENV-file
+  `GOEXPERIMENT=simd` or `GOFIPS140=latest` previously passed the
+  edit loop and fuzzed different codegen while every line named
+  the shipped pin. The runtime-attestation Go half likewise skips
+  visibly on an effective experiment instead of passing on it.
+  Clear a refusal with `go env -u GOEXPERIMENT` /
+  `go env -u GOFIPS140`.
 - The database now rejects stored LSH parameters above the
   4096-permutation cap and empty `app_meta` stamp values at write
   time (existing databases gain the checks on the next `table_ensure`),

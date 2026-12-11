@@ -791,6 +791,10 @@ class MakefileShellTests(unittest.TestCase):
             "all-skip": (
                 "#!/bin/sh\n"
                 'if [ "$1" = "version" ]; then echo "go version go1.27.4 linux/amd64"; exit 0; fi\n'
+                # Attestation reads effective GOEXPERIMENT before `go test`:
+                # answer empty (shipped) so the skip-shape is the verdict.
+                'case " $* " in *" env GOEXPERIMENT "*) exit 0;;\n'
+                ' *" env GOFIPS140 "*) echo off; exit 0;; esac\n'
                 'echo "=== RUN   TestActualWarmEngine"\n'
                 'echo "--- SKIP: TestActualWarmEngine (0.00s)"\n'
                 'echo "=== RUN   TestRealPinnedEngineWithAuthorityBoundary"\n'
@@ -801,6 +805,8 @@ class MakefileShellTests(unittest.TestCase):
             "no-tests": (
                 "#!/bin/sh\n"
                 'if [ "$1" = "version" ]; then echo "go version go1.27.4 linux/amd64"; exit 0; fi\n'
+                'case " $* " in *" env GOEXPERIMENT "*) exit 0;;\n'
+                ' *" env GOFIPS140 "*) echo off; exit 0;; esac\n'
                 'echo "testing: warning: no tests to run"\n'
                 'echo "PASS"\n'
                 "exit 0\n"
@@ -1793,6 +1799,11 @@ class MakefileShellTests(unittest.TestCase):
             (bin_dir / "go").write_text(
                 "#!/bin/sh\n"
                 'if [ "$1" = "version" ]; then echo "go version go1.27.4 linux/amd64"; exit 0; fi\n'
+                # GO_EFFECTIVE_CHECK reads `go env GOEXPERIMENT/GOFIPS140`
+                # before the test run: answer empty/off (shipped) so the
+                # skip-shape below, not the mode refusal, is the verdict.
+                'case " $* " in *" env GOEXPERIMENT "*) exit 0;;\n'
+                ' *" env GOFIPS140 "*) echo off; exit 0;; esac\n'
                 'echo "=== RUN   TestFixtureGated"\n'
                 'echo "--- SKIP: TestFixtureGated (0.00s)"\n'
                 'echo "PASS"\n'
@@ -1813,6 +1824,59 @@ class MakefileShellTests(unittest.TestCase):
             )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("matched a test that skipped", result.stdout + result.stderr)
+
+    def test_service_test_one_and_fuzz_refuse_goenv_experiment(self) -> None:
+        """A GOENV-file experiment/fips refuses the edit loop and fuzzer too.
+
+        ``GOEXPERIMENT=`` as an env prefix does not override a
+        ``go env -w`` value (verified go1.27.4), so service-test-one
+        passed on simd codegen and service-fuzz fuzzed it while every
+        line named the shipped pin -- the same gap service-check and
+        service-bench already refuse. Both recipes now share the
+        effective read-back and refuse before any go test runs.
+        """
+        go = _which("go")
+        make = _which("make")
+        if make is None or go is None:
+            self.skipTest("make and go are required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            goenv = os.path.join(directory, "goenv")
+            env = dict(os.environ)
+            env["GOENV"] = goenv
+            for key in ("GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFIPS140"):
+                env.pop(key, None)
+            for target, argv_tail in (
+                (
+                    "service-test-one",
+                    ["TEST=TestBoundaryAndLocalAdapter"],
+                ),
+                ("service-fuzz", ["FUZZER=FuzzServeHTTP", "FUZZ_SECONDS=1"]),
+            ):
+                for body, needle in (
+                    ("GOEXPERIMENT=simd\n", "effective GOEXPERIMENT=simd"),
+                    ("GOFIPS140=latest\n", "effective GOFIPS140=latest"),
+                ):
+                    with self.subTest(target=target, needle=needle):
+                        Path(goenv).write_text(body, encoding="utf-8")
+                        result = subprocess.run(
+                            [make, target, *argv_tail],
+                            cwd=root,
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            timeout=120,
+                        )
+                        out = result.stdout + result.stderr
+                        self.assertNotEqual(result.returncode, 0, out)
+                        self.assertIn(needle, out)
+                        self.assertIn("refusing to run different code", out)
+                        self.assertNotIn("--- PASS", out)
+                        # The fuzz engine's own lines only; the refusal
+                        # line itself names the target (`service-fuzz:`).
+                        self.assertNotIn("\nfuzz:", out)
+                        self.assertNotIn("== fuzz", out)
 
     def test_service_bench_dry_run_is_shipped_mode(self) -> None:
         """The bench step times one named benchmark, plain, never -race."""
@@ -2049,7 +2113,7 @@ class MakefileShellTests(unittest.TestCase):
             out = result.stdout + result.stderr
             self.assertNotEqual(result.returncode, 0, out)
             self.assertIn("effective GOEXPERIMENT=simd", out)
-            self.assertIn("refusing to gate different code", out)
+            self.assertIn("refusing to run different code", out)
             self.assertNotIn("FAIL", out)
             Path(goenv).write_text("GOFIPS140=latest\n", encoding="utf-8")
             result = subprocess.run(
@@ -2064,7 +2128,7 @@ class MakefileShellTests(unittest.TestCase):
             out = result.stdout + result.stderr
             self.assertNotEqual(result.returncode, 0, out)
             self.assertIn("effective GOFIPS140=latest", out)
-            self.assertIn("refusing to gate different code", out)
+            self.assertIn("refusing to run different code", out)
             self.assertNotIn("FAIL", out)
 
     def test_service_bench_times_in_shipped_mode(self) -> None:
@@ -2165,7 +2229,7 @@ class MakefileShellTests(unittest.TestCase):
             out = result.stdout + result.stderr
             self.assertNotEqual(result.returncode, 0, out)
             self.assertIn("effective GOEXPERIMENT=simd", out)
-            self.assertIn("refusing to time different code", out)
+            self.assertIn("refusing to run different code", out)
             self.assertNotIn("ns/op", out)
 
             Path(goenv).write_text("GOFIPS140=latest\n", encoding="utf-8")
@@ -2181,7 +2245,7 @@ class MakefileShellTests(unittest.TestCase):
             out = result.stdout + result.stderr
             self.assertNotEqual(result.returncode, 0, out)
             self.assertIn("effective GOFIPS140=latest", out)
-            self.assertIn("refusing to time different code", out)
+            self.assertIn("refusing to run different code", out)
             self.assertNotIn("ns/op", out)
 
     def test_service_fuzz_dry_run_returns_to_module_root(self) -> None:
@@ -2337,6 +2401,17 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn(pin, bench_stdout)
         self.assertIn("go env GOEXPERIMENT", bench_stdout)
         self.assertIn("effective GOEXPERIMENT=", bench_stdout)
+        # The same effective read-back gates the edit loop and the
+        # fuzzer: an empty GOEXPERIMENT= prefix does not override a
+        # GOENV-file experiment (see GO_ISA), so without it
+        # service-test-one passed on simd codegen and service-fuzz
+        # fuzzed it, each naming the shipped pin. One shared
+        # GO_EFFECTIVE_CHECK definition expands into every Go recipe.
+        assert service_check_stdout is not None
+        self.assertIn("go env GOFIPS140", service_check_stdout)
+        self.assertIn("effective GOFIPS140=", service_check_stdout)
+        self.assertIn("go env GOFIPS140", bench_stdout)
+        self.assertIn("effective GOFIPS140=", bench_stdout)
 
     @unittest.skipIf(os.name == "nt", "the fake go is a POSIX shell script")
     def test_service_check_cross_compiles_named_goos(self) -> None:

@@ -293,11 +293,47 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
             GOAMD64="v1",
             GOARM64="v8.0",
             GOEXPERIMENT="",
+            # Pin GOFIPS140 off: a non-empty env value overrides a
+            # GOENV-file FIPS module too (verified go1.27.4, unlike
+            # empty GOEXPERIMENT= below), so no exported or GOENV-file
+            # value builds the FIPS module in this subprocess.
+            GOFIPS140="off",
             RESEMBL_TEST_ENGINE_URL=url,
             RESEMBL_TEST_INDEX=index,
             RESEMBL_TEST_ARTIFACT=pin,
             RESEMBL_TEST_GENERATION=httpd.runtime_generation,
         )
+        # Effective GOEXPERIMENT still escapes the empty pin above: an
+        # empty GOEXPERIMENT= env prefix does not override a GOENV-file
+        # value (verified go1.27.4, the Makefile's GO_EFFECTIVE_CHECK
+        # finding), so a contributor with `go env -w GOEXPERIMENT=simd`
+        # ran these two real-engine tests on different codegen while the
+        # attestation named the shipped pin. Read the effective value
+        # back through `go env` in this same env (GOENV file included)
+        # and skip the Go half -- visibly, like the too-old skip above --
+        # rather than passing it on code that never ships. GOFIPS140
+        # needs no read-back: the off pin above overrides the GOENV
+        # file, and off records no FIPS build (buildinfo refuses any
+        # recorded value).
+        _eff_exp = subprocess.run(
+            [go, "-C", "service", "env", "GOEXPERIMENT"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+            timeout=30,
+        )
+        _exp = _eff_exp.stdout.strip()
+        if _eff_exp.returncode == 0 and _exp != "":
+            print(
+                f"note: the Go half of this test was skipped (effective GOEXPERIMENT={_exp!r} "
+                "is set beyond the shipped empty pin; clear it with "
+                "'go env -u GOEXPERIMENT'); the Python half passed."
+            )
+            pytest.skip(
+                f"Python half passed; the Go half needs no effective GOEXPERIMENT "
+                f"(found GOEXPERIMENT={_exp})"
+            )
         # The warm engine is live for this whole block, so both real-engine
         # Go tests must RUN here: a `-run` pattern is a regexp, and a
         # renamed, deleted or env-skipped test makes `go test` exit 0
