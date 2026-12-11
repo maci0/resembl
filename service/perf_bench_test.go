@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -152,6 +154,14 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 	// benchLevel() emits it directly.
 	lvlCall := []byte("benchLevel()")
 	svcLogCall := []byte("benchSvcLog(")
+	// A benchmark body must also sink its result or count its work:
+	// a loop whose call returns into nothing lets the compiler delete
+	// it as dead code and times an empty loop under the bench name.
+	// benchSinkBytes contains benchSink, so the byte sink credits too.
+	sinkCall := []byte("benchSink")
+	engCall := []byte("eng.calls")
+	hitsCall := []byte("hits.Load")
+	snapshotCall := []byte("snapshot(")
 	sawBenchmark := false
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
@@ -196,6 +206,12 @@ func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
 			if !bytes.Contains(body, lvlCall) &&
 				!bytes.Contains(body, svcLogCall) {
 				t.Errorf("Benchmark%s never names its ISA level (no benchLevel/benchSvcLog)", string(nameBytes))
+			}
+			if !bytes.Contains(body, sinkCall) &&
+				!bytes.Contains(body, engCall) &&
+				!bytes.Contains(body, hitsCall) &&
+				!bytes.Contains(body, snapshotCall) {
+				t.Errorf("Benchmark%s has no result sink or work counter (no benchSink/eng.calls/hits.Load/snapshot): compiler may delete the timed call", string(nameBytes))
 			}
 		}
 	}
@@ -260,6 +276,14 @@ func BenchmarkServeHealthz(b *testing.B) {
 		req := httptest.NewRequest("GET", "/healthz", nil)
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, req)
+		// Sink the body, not only the status: a 204 carries no body,
+		// so asserting emptiness every iteration proves the healthz
+		// dispatch ran to completion and keeps the handler's writes
+		// observable to the compiler (no benchSink needed beyond the
+		// body read here).
+		if got := w.Body.Bytes(); len(got) != 0 {
+			b.Fatalf("iteration %d timed healthz body %q, want empty (timing a non-healthz answer)", i, got)
+		}
 		if w.Code != http.StatusNoContent {
 			b.Fatalf("status %d, want 204 (timing a refusal, not healthz)", w.Code)
 		}
@@ -422,6 +446,17 @@ func BenchmarkMetricsRecord(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		s.metrics.record("/v1/find", 200, 0.001)
+		// Per-iteration proof, not only the post-loop total: a
+		// refactor that folded later iterations away (or refused
+		// them into latency_unknown) would still leave a matching
+		// prefix count only if the check read a snapshot taken
+		// mid-loop; reading the live count the same iteration it
+		// was written pins every iteration to its record. The
+		// lock is the measuring tool's own cost here, already
+		// charged to record's lock in the subject.
+		if _, n, _ := s.metrics.snapshot([2]string{"/v1/find", "2xx"}); n != int64(i+1) {
+			b.Fatalf("iteration %d metrics recorded %d samples, want %d (timing a path that skips the record)", i, n, i+1)
+		}
 	}
 	// record has no return value to sink, so prove its work landed
 	// instead: the (path, class) count must equal b.N exactly (this
@@ -513,6 +548,73 @@ func BenchmarkFindPinnedSingle(b *testing.B) {
 	}
 	if !bytes.Equal(benchSinkBytes, wantResult) {
 		b.Fatalf("timed result %q, want the backend result", benchSinkBytes)
+	}
+}
+
+// BenchmarkFindPinnedBatch measures the batch the single-item bench
+// cannot reach: FindBatch with queries fanned out over pooled
+// connections. Without it a fan-out change (pool size, waves,
+// per-item marshal) has no verdict at all -- the single figure
+// passes a batch regression unseen. Backend echoes one result per
+// query and counts every hit, so a dropped, duplicated or
+// substituted item fails here instead of timing a shorter batch.
+func BenchmarkFindPinnedBatch(b *testing.B) {
+	b.Log("bench level: " + benchLevel())
+	benchMode(b)
+	pin := strings.Repeat("a", 64)
+	var hits atomic.Int64
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		quoted, _ := json.Marshal(req.Query)
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"gen","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	pinned, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "gen")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer pinned.CloseIdleConnections()
+	const batchSize = 8
+	queries := make([]json.RawMessage, batchSize)
+	entries := make([]json.RawMessage, batchSize)
+	for i := 0; i < batchSize; i++ {
+		q := fmt.Sprintf("q%d", i)
+		queries[i] = json.RawMessage(strconv.Quote(q))
+		entries[i] = json.RawMessage(`{"echo":` + strconv.Quote(q) + `,"query":` + strconv.Quote(q) + `}`)
+	}
+	batchBody, err := json.Marshal(map[string]any{"queries": queries})
+	if err != nil {
+		b.Fatal(err)
+	}
+	wantBatch, err := json.Marshal(map[string]any{"results": entries})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	if _, err := pinned.FindBatch(context.Background(), json.RawMessage(batchBody)); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		raw, err := pinned.FindBatch(context.Background(), json.RawMessage(batchBody))
+		if err != nil {
+			b.Fatal(err)
+		}
+		benchSinkBytes = raw
+		if !bytes.Equal(benchSinkBytes, wantBatch) {
+			b.Fatalf("iteration %d timed batch result %q, want %d backend results", i, benchSinkBytes, batchSize)
+		}
+	}
+	if got, want := hits.Load(), int64(batchSize)*(int64(b.N)+1); got != want {
+		b.Fatalf("backend reached %d times, want %d (%d per batch x (warm-up + %d iterations))", got, want, batchSize, b.N)
+	}
+	if !bytes.Equal(benchSinkBytes, wantBatch) {
+		b.Fatalf("timed batch result %q, want %d backend results", benchSinkBytes, batchSize)
 	}
 }
 
