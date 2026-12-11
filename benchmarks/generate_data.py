@@ -30,6 +30,29 @@ DEFAULT_DATA_DIR = "data"
 _held_lock = threading.Lock()
 _held_dirs: dict[threading.Thread, dict[str, int]] = {}
 
+# One unseeded stream per thread for ``_generate_one``: constructing a
+# fresh ``random.Random()`` per file pays an OS-entropy seed plus a full
+# MT19937 state init (~12 us) for every file, so an unseeded 50k-file
+# generation spent ~0.6 s merely constructing generators nobody reads
+# seeded output from.  A thread-local stream keeps the property the
+# per-file stream exists for -- concurrent generation in threads or
+# reused pool workers never interleaves draws on one generator, because
+# each thread draws only from its own -- while successive unseeded files
+# in one thread continue that thread's stream (uniform draws, exactly
+# as a fresh entropy seed's were; unseeded output makes no
+# reproducibility promise, and seeded files never touch this).
+_unseeded_local = threading.local()
+
+
+def _unseeded_rng() -> random.Random:
+    """Return this thread's reused unseeded generator, built on first use."""
+    rng = getattr(_unseeded_local, "rng", None)
+    if rng is None:
+        rng = random.Random()
+        _unseeded_local.rng = rng
+    return rng
+
+
 REGISTERS_32 = ["eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp"]
 REGISTERS_8 = ["al", "ah", "bl", "bh", "cl", "ch", "dl", "dh"]
 ARITHMETIC_OPS = ["add", "sub", "and", "or", "xor", "inc", "dec", "neg"]
@@ -293,7 +316,7 @@ def _generate_one(args: tuple[str, int, int, str, int | None]) -> None:
     # the identical stream, so two differently-seeded corpora silently
     # share files shifted by one.  A string seed keeps the pair distinct
     # for every (seed, index), including negative seeds.
-    rng = random.Random(f"{seed}:{i}") if seed is not None else random.Random()
+    rng = random.Random(f"{seed}:{i}") if seed is not None else _unseeded_rng()
     _generate_one_rng(rng, name, i, num_files, data_dir)
 
 

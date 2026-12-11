@@ -445,11 +445,18 @@ def corpus_digest(data_dir: str, num_files: int) -> str:
     separator = b"\0"
     join = os.path.join
     update = digest.update
+    # The directory is encoded once, outside the loop: bytes
+    # %-formatting then names each file without building the str name
+    # only to encode it into a second allocation per file.  Same bytes
+    # (``%04d`` is ``:04d`` for every int here), so the digest is
+    # unchanged; a missing file still raises ``FileNotFoundError`` from
+    # the same open, now over the bytes path.
+    dir_bytes = os.fsencode(data_dir)
     for i in range(num_files):
-        name = f"generated_func_{i:04d}.asm"
-        update(name.encode())
+        name_bytes = b"generated_func_%04d.asm" % i
+        update(name_bytes)
         update(separator)
-        with open(join(data_dir, name), "rb") as corpus_file:
+        with open(join(dir_bytes, name_bytes), "rb") as corpus_file:
             while chunk := corpus_file.read(1024 * 1024):
                 update(chunk)
         update(separator)

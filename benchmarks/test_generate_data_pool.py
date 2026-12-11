@@ -53,6 +53,7 @@ from benchmarks.generate_data import (
     _generate_one,
     _held_dirs,
     _held_lock,
+    _unseeded_rng,
     generate_files,
     get_random_operand,
 )
@@ -1029,6 +1030,29 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
             normalized("generated_func_0001", 1, -1),
             normalized("generated_func_0000", 0, 0),
         )
+
+    def test_unseeded_rng_is_one_stream_per_thread(self) -> None:
+        """Unseeded files reuse this thread's stream, never a shared one.
+
+        The thread-local reuse exists so an unseeded generation does
+        not pay a fresh OS-entropy ``Random()`` construction per file.
+        The property it must keep is the per-file stream's: draws in
+        one thread come from one generator (successive calls return
+        the identical object, so its state advances rather than
+        restarting), and another thread draws from its own -- a
+        single shared generator would reintroduce the interleaving
+        the per-file stream exists to avoid, and a fresh generator
+        per call would silently restore the per-file construction
+        cost this removes.
+        """
+        first = _unseeded_rng()
+        self.assertIs(first, _unseeded_rng())
+        other: list[object] = []
+        thread = threading.Thread(target=lambda: other.append(_unseeded_rng()))
+        thread.start()
+        thread.join(timeout=10)
+        self.assertEqual(len(other), 1)
+        self.assertIsNot(first, other[0])
 
     def test_threaded_worker_matches_serial_bytes_for_every_job(self) -> None:
         """Concurrent threads running ``_generate_one`` land serial bytes.
