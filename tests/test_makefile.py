@@ -771,6 +771,66 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("UV_PYTHON=3.15.2 PYTHONHASHSEED=0 uv build --python 3.15.2", text)
         self.assertIn("GOEXPERIMENT= GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build", text)
 
+    @unittest.skipIf(os.name == "nt", "make dry-run output is POSIX-shaped")
+    def test_dist_ignores_ambient_git_and_tar_env(self) -> None:
+        """An ambient GIT_DIR/TAR_OPTIONS cannot stamp another tree's epoch.
+
+        `make dist` derives SOURCE_DATE_EPOCH at parse time with
+        `git log -1`; an exported GIT_DIR naming a foreign repository
+        (a hook or CI step leaving one set) made that derivation read
+        the foreign HEAD, and exported TAR_OPTIONS options reshaped
+        the normalized sdist tar. The derivation and the tar pipeline
+        must strip the ambient names (env -u, unexport) so the
+        artifact is a function of this tree alone. The needle is
+        built without a literal quote so this docstring stays plain.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        if _which("git") is None:
+            self.skipTest("git is required")
+        root = _ROOT
+        head_epoch = subprocess.run(
+            ["git", "log", "-1", "--format=%ct"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(head_epoch.returncode, 0, "git log in this checkout")
+        text = _makefile_text()
+        self.assertIn("unexport GIT_DIR", text)
+        self.assertIn("env -u TAR_OPTIONS tar --create", text)
+        self.assertIn("env -u GZIP gzip -n -9", text)
+        env = dict(os.environ)
+        env["TAR_OPTIONS"] = "--format=ustar --mtime=@123"
+        with tempfile.TemporaryDirectory() as scratch:
+            other = Path(scratch) / "other"
+            other.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=other, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=other, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=other, check=True)
+            (other / "f.txt").write_text("x" + chr(10), encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=other, check=True)
+            stamp_env = dict(env)
+            stamp_env["GIT_AUTHOR_DATE"] = "2020-01-01T00:00:00Z"
+            stamp_env["GIT_COMMITTER_DATE"] = "2020-01-01T00:00:00Z"
+            subprocess.run(["git", "commit", "-qm", "x"], cwd=other, env=stamp_env, check=True)
+            env["GIT_DIR"] = str(other / ".git")
+            env.pop("GIT_CEILING_DIRECTORIES", None)
+            dry = subprocess.run(
+                [make, "--no-print-directory", "-n", "dist"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+            out = dry.stdout + dry.stderr
+            needle = "SOURCE_DATE_EPOCH=" + chr(34) + head_epoch.stdout.strip() + chr(34)
+            self.assertIn(needle, out, out)
+
     def test_dist_verify_second_build_runs_elsewhere(self) -> None:
         """The comparison build comes from a different absolute path.
 

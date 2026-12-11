@@ -162,6 +162,33 @@ FUZZ_SECONDS ?= 60
 export LC_ALL := C
 export TZ := UTC
 export PYTHONHASHSEED := 0
+# Scrub the ambient git environment every recipe inherits. An exported
+# GIT_DIR (a hook or CI step leaving one set) otherwise names another
+# repository: the parse-time epoch derivation below (`git log -1`)
+# reads that tree's HEAD commit time, `git archive` in `dist` snapshots
+# it, and the guard diffs against it -- while `make dist` still claims
+# "same commit, same sums" for this tree. GNU make imports environment
+# variables as make variables, so `unexport` drops them from every
+# recipe child's environment; the values are captured first and
+# re-supplied only through GIT_DIR_ARG / a named GIT_INDEX_FILE prefix,
+# the reviewed spellings below. GIT_CEILING_DIRECTORIES decides where
+# git stops discovering .git, so an ambient ceiling would likewise
+# hide this tree's own repository from the epoch derivation.
+# GIT_WORK_TREE names the tree to diff/archive, so it is scrubbed the
+# same way; GIT_INDEX_FILE would point the guard's fresh-index read at
+# a foreign index. TAR_OPTIONS is the tar counterpart: GNU tar reads
+# options from it, so an exported `--format=ustar --mtime=...` would
+# silently reshape the normalized sdist `dist` packs. GZIP is the gzip
+# counterpart (honoured by older gzip; pinned empty so a future gzip
+# honouring it cannot change the compression level under the recipe's
+# explicit `gzip -n -9`).
+_AMBIENT_GIT_CEILING := $(GIT_CEILING_DIRECTORIES)
+unexport GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE TAR_OPTIONS GZIP
+# The ceiling dist-verify exports for its second build (see `dist-verify`:
+# it stops discovery at the snapshot parent) must survive the scrub
+# above -- it is a deliberate, named input, not ambient state. Restore
+# it as a make variable only; recipes that need it set it per-command.
+GIT_CEILING_DIRECTORIES := $(_AMBIENT_GIT_CEILING)
 # Pin umask for the `dist` recipe (see there): wheel zip permissions copy
 # umask-affected source modes, so `umask 002` yields 664 and `umask 022`
 # yields 644, and the bytes differ.
@@ -198,9 +225,28 @@ GIT_DIR_ARG =
 ifneq ($(DIST_GIT_DIR),)
 GIT_DIR_ARG := --git-dir=$(DIST_GIT_DIR) --work-tree=$(CURDIR)
 endif
-SOURCE_DATE_EPOCH ?= $(shell git $(GIT_DIR_ARG) log -1 --format=%ct 2>/dev/null || echo 0)
+# `unexport` above keeps the ambient git variables out of recipe
+# children, but GNU make's $(shell ...) runs with the environment, not
+# the export list, so the epoch derivation must strip them explicitly.
+# The strip is a shell `unset` prefix, not `env -u`: `env` is an
+# external binary a minimal PATH (the hygiene probes' git/grep/tail
+# set) does not carry, and a missing `env` emptied HYGIENE_FILES and
+# failed hygiene before its uv guard could name the real problem.
+# `unset` is a shell builtin every POSIX sh has, removes each name
+# for every spelling git honours (GIT_DIR, GIT_CEILING_DIRECTORIES,
+# ...), and GIT_DIR_ARG then re-supplies the reviewed
+# --git-dir/--work-tree pair when DIST_GIT_DIR names a repository.
+# The same prefix guards the HYGIENE_FILES derivation below, which
+# lists the tree being checked. The ceiling dist-verify exports for
+# its second build is restored after the unset, so discovery still
+# stops at the snapshot parent in that build and nowhere else.
+GIT_SHELL_PREFIX := unset GIT_DIR GIT_CEILING_DIRECTORIES GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE TAR_OPTIONS GZIP;
+ifneq ($(GIT_CEILING_DIRECTORIES),)
+GIT_SHELL_PREFIX += GIT_CEILING_DIRECTORIES=$(GIT_CEILING_DIRECTORIES) export GIT_CEILING_DIRECTORIES;
+endif
+SOURCE_DATE_EPOCH ?= $(shell $(GIT_SHELL_PREFIX) git $(GIT_DIR_ARG) log -1 --format=%ct 2>/dev/null || echo 0)
 ifeq ($(SOURCE_DATE_EPOCH),0)
-SOURCE_DATE_EPOCH := $(shell git $(GIT_DIR_ARG) log -1 --format=%ct 2>/dev/null || echo 0)
+SOURCE_DATE_EPOCH := $(shell $(GIT_SHELL_PREFIX) git $(GIT_DIR_ARG) log -1 --format=%ct 2>/dev/null || echo 0)
 endif
 
 # The PostgreSQL and MySQL integration modules skip themselves unless
@@ -247,7 +293,7 @@ types:  ## Run ty over resembl/, tests/, fuzzers/ and benchmarks/
 # reaches the commit and still needs the check, while an ignored scratch
 # file a contributor never commits no longer fails a gate that claims to
 # reproduce the commit gate.
-HYGIENE_FILES = $(shell git ls-files --cached --others --exclude-standard '*.py' '*.md' '*.yml' '*.yaml' '*.toml' '*.cfg' '*.txt' '*.asm' '*.json' '*.go' '*.typed' '*.in' '*.lock' '*.sh' '*.mod' '*.sum' '*.example' '*Dockerfile*' '*dockerignore*' '*.version' 'LICENSE' 'NOTICE' 'brand-source.json' Makefile .pre-commit-config.yaml .gitattributes .gitignore .python-version 2>/dev/null)
+HYGIENE_FILES = $(shell $(GIT_SHELL_PREFIX) git ls-files --cached --others --exclude-standard '*.py' '*.md' '*.yml' '*.yaml' '*.toml' '*.cfg' '*.txt' '*.asm' '*.json' '*.go' '*.typed' '*.in' '*.lock' '*.sh' '*.mod' '*.sum' '*.example' '*Dockerfile*' '*dockerignore*' '*.version' 'LICENSE' 'NOTICE' 'brand-source.json' Makefile .pre-commit-config.yaml .gitattributes .gitignore .python-version 2>/dev/null)
 
 # The pre-commit config runs trailing-whitespace and end-of-file-fixer over
 # every commit; no CI workflow runs them.  That leaves the commit gate and
@@ -902,7 +948,7 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 		snap=.; \
 	else \
 		snap=$$(mktemp -d .scratch/dist-snap-XXXXXX); \
-		umask 022; git $(GIT_DIR_ARG) archive HEAD -- $(DIST_PATHSPEC) | tar -xf - -C "$$snap"; \
+		umask 022; git $(GIT_DIR_ARG) archive HEAD -- $(DIST_PATHSPEC) | env -u TAR_OPTIONS tar -xf - -C "$$snap"; \
 	fi; \
 	trap 'if [ "$$snap" != "." ]; then rm -rf "$$snap"; fi' EXIT; \
 	abs_snap=$$(cd "$$snap" && pwd); \
@@ -912,13 +958,13 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 	cd "$(CURDIR)"; \
 	for sdist in "$$abs_snap"/dist/*.tar.gz; do \
 		unpack=$$(mktemp -d .scratch/sdist-XXXXXX); \
-		tar --extract --file "$$sdist" --directory "$$unpack"; \
+		env -u TAR_OPTIONS tar --extract --file "$$sdist" --directory "$$unpack"; \
 		root=$$(ls "$$unpack"); \
-		tar --create --sort=name \
+		env -u TAR_OPTIONS tar --create --sort=name \
 			--mtime="@$(SOURCE_DATE_EPOCH)" \
 			--owner=0 --group=0 --numeric-owner \
 			--mode='a+rX' \
-			--directory "$$unpack" --file - "$$root" | gzip -n -9 > "$$sdist.tmp"; \
+			--directory "$$unpack" --file - "$$root" | env -u GZIP gzip -n -9 > "$$sdist.tmp"; \
 		mv "$$sdist.tmp" "$$sdist"; \
 		rm -rf "$$unpack"; \
 	done; \
@@ -980,7 +1026,7 @@ dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set ag
 	second=$$(mktemp -d .scratch/dist-second-XXXXXX); \
 	trap 'rm -rf "$$second"' EXIT; \
 	second_git_dir=$$(git rev-parse --absolute-git-dir) || { echo "dist-verify needs a git checkout to name for its second build"; exit 1; }; \
-	git $(GIT_DIR_ARG) archive HEAD | tar -xf - -C "$$second"; \
+	git $(GIT_DIR_ARG) archive HEAD | env -u TAR_OPTIONS tar -xf - -C "$$second"; \
 	if [ -n "$(strip $(findstring n,$(filter-out --%,$(MAKEFLAGS))))" ]; then \
 		echo "make -n dist-verify: second build at $$second (dry run, not built)"; \
 	else \
