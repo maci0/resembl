@@ -4,6 +4,7 @@
 # CLI in-process through ``resembl.cli``'s session helpers, like
 # ``tests/test_cli.py``'s ``BaseCLITest.run_command``.
 
+import inspect
 import json
 import os
 import runpy
@@ -25,6 +26,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 #: The Typer app for the in-process CLI drives below; typer's CliRunner
 #: builds the Click command per drive and carries no per-run state.
 _CLI_COMMAND = cli.app
+
+#: Source of ``cli.import_cmd`` read once for the whole session: two
+#: tests pin substrings of it (pool wiring, flush-chunk boundary), and
+#: ``inspect.getsource`` re-reads/re-parses the module file per call.
+_IMPORT_CMD_SOURCE = inspect.getsource(cli.import_cmd)
 
 
 class _ReversedCompletionPool:
@@ -478,7 +484,6 @@ class TestParallelImportRejectedFilesKeepOrder(unittest.TestCase):
     """
 
     def test_parallel_import_rejected_files_match_sequential(self) -> None:
-        import inspect
         from collections.abc import Collection
         from concurrent.futures import Future
 
@@ -486,8 +491,6 @@ class TestParallelImportRejectedFilesKeepOrder(unittest.TestCase):
         from sqlmodel import Session as _Session
         from sqlmodel import create_engine as _create_engine
         from sqlmodel import text as _text
-
-        from resembl.cli import import_cmd
 
         # Sorted file order is the submission order: s00 good, s01
         # empty (prepare -> None), s02 good, s03 non-UTF-8 bytes
@@ -584,7 +587,7 @@ class TestParallelImportRejectedFilesKeepOrder(unittest.TestCase):
             # Pin that the pooled run really exchanges through the
             # production pool loop (submit / wait / consume), not
             # the in-process sequential prepare.
-            self.assertIn("ProcessPoolExecutor", inspect.getsource(import_cmd))
+            self.assertIn("ProcessPoolExecutor", _IMPORT_CMD_SOURCE)
 
             seq_db = os.path.join(tmp, "seq.db")
             run_import(seq_db, 0, parallel=False, src_dir=src)
@@ -652,8 +655,6 @@ class TestParallelImportAliasOrderAcrossFlush(unittest.TestCase):
         from sqlmodel import Session as _Session
         from sqlmodel import create_engine as _create_engine
         from sqlmodel import text as _text
-
-        from resembl.cli import import_cmd
 
         # ``import_chunk_size`` is a local of ``import_cmd`` (10_000),
         # so crossing one flush boundary needs that many prepared rows.
@@ -765,9 +766,7 @@ class TestParallelImportAliasOrderAcrossFlush(unittest.TestCase):
             # chunk in ``import_cmd`` moves, this import stops
             # straddling it and neither run exercises a cross-flush
             # alias merge.
-            import inspect
-
-            self.assertIn(f"import_chunk_size = {chunk_size:_}", inspect.getsource(import_cmd))
+            self.assertIn(f"import_chunk_size = {chunk_size:_}", _IMPORT_CMD_SOURCE)
 
             seq_db = os.path.join(tmp, "seq.db")
             run_import(seq_db, 0, parallel=False)

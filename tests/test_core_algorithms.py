@@ -2191,7 +2191,7 @@ class TestUpdateBatchMultipassLanes(unittest.TestCase):
 
     def test_update_batch_multipass_matches_scalar_update_bits(self):
         """Batched multipass digest equals scalar bits; tail moves every lane."""
-        from resembl.minhash import _BATCH_PASS, MinHash
+        from resembl.minhash import _BATCH_PASS, _MAX_HASH, _MERSENNE_PRIME, MinHash, sha1_hash32
 
         first_pass = [b"alpha"] * _BATCH_PASS
         tails: dict[int, list[bytes]] = {}
@@ -2207,12 +2207,21 @@ class TestUpdateBatchMultipassLanes(unittest.TestCase):
             # count tracks that without rescanning every lane per probe.
             unbeaten = num_perm
             candidate_index = 0
+            # Hoist the probe's permutations out of the search loop: a
+            # fresh ``MinHash`` per candidate paid construction, SHA1
+            # folding and ``digest()`` copies for ~100-200 probes whose
+            # seed-1 permutations never change.  ``update`` computes
+            # ``((a*hv+b) % prime) & max_hash`` lanes; computing that
+            # directly from the hoisted arrays yields the same probe
+            # digest without allocating a MinHash per candidate.
+            probe = MinHash(num_perm=num_perm, seed=1)
+            perm_a, perm_b = probe.permutations
             while unbeaten:
                 item = f"tail-marker-{candidate_index}".encode()
                 candidate_index += 1
-                probe = MinHash(num_perm=num_perm, seed=1)
-                probe.update(item)
-                for lane, value in enumerate(probe.digest().tolist()):
+                hv = sha1_hash32(item)
+                probe_digest = ((perm_a * hv + perm_b) % _MERSENNE_PRIME & _MAX_HASH).tolist()
+                for lane, value in enumerate(probe_digest):
                     if value < baseline[lane] and not beaten[lane]:
                         beaten[lane] = True
                         unbeaten -= 1
