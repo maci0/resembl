@@ -147,5 +147,109 @@ class TestParallelImportMatchesSequential(unittest.TestCase):
                     self.assertEqual(import_with(4, f"par{attempt}.db", parallel=True), sequential)
 
 
+class TestParallelImportBandEdges(unittest.TestCase):
+    """Banded output equals one-thread output at the pool's band edges.
+
+    The sibling test drives one shape (12 files, ``--jobs 4``).  Two
+    shapes the replay contract still owns are not covered there, and
+    the fake-pool tests in ``tests/test_cli_extended.py`` cover them
+    only against a stand-in executor:
+
+    - 21 files at ``--jobs 4`` cross the in-flight window
+      (``max(jobs * 4, 16)``): a refill that skipped a file, submitted
+      one twice, or let a late completion overtake an earlier slot
+      corrupts row order while the 12-file shape passes untouched.
+    - 3 files at ``--jobs 8`` is fewer items than bands: no band may
+      drop or duplicate a row when most workers get no job at all.
+
+    Both compare every stored row (names in insertion order, code and
+    MinHash bytes) against the one-thread ``--jobs 0`` import of the
+    same files, and refuse a parallel run whose stderr names the
+    sequential fallback -- else the comparison is the one-thread code
+    against itself and proves nothing about the bands.
+    """
+
+    def _rows(self, db_path: str) -> list[tuple[tuple[str, ...], str, bytes]]:
+        con = sqlite3.connect(db_path)
+        try:
+            rows = con.execute("SELECT names, code, minhash FROM snippet ORDER BY rowid").fetchall()
+        finally:
+            con.close()
+        return [(tuple(json.loads(names)), code, blob) for names, code, blob in rows]
+
+    def _import_with(
+        self, tmp: str, src: Path, jobs: int, db_name: str, *, parallel: bool = False
+    ) -> list[tuple[tuple[str, ...], str, bytes]]:
+        db_path = os.path.join(tmp, db_name)
+        env = {
+            **os.environ,
+            "PYTHONPATH": str(REPO_ROOT),
+            "DATABASE_URL": f"sqlite:///{db_path}",
+            "RESEMBL_CONFIG_DIR": os.path.join(tmp, "cfg"),
+            "RESEMBL_CACHE_DIR": os.path.join(tmp, "cache"),
+        }
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "resembl.cli",
+                "--format",
+                "json",
+                "import",
+                "--force",
+                "--jobs",
+                str(jobs),
+                str(src),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            cwd=tmp,
+            check=False,
+            timeout=180,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if parallel:
+            self.assertNotIn(
+                "falling back to in-process preparation",
+                result.stderr,
+                "parallel import fell back to sequential; pool verdict is void",
+            )
+            self.assertNotIn("Parallel import preparation failed", result.stderr)
+        file_count = len(list(src.glob("*.asm")))
+        self.assertEqual(json.loads(result.stdout)["num_imported"], file_count)
+        rows = self._rows(db_path)
+        self.assertEqual(len(rows), file_count)
+        return rows
+
+    def test_parallel_import_matches_sequential_at_band_edges(self) -> None:
+        import multiprocessing
+
+        try:
+            with multiprocessing.get_context("spawn").Lock():
+                pass
+        except OSError as exc:
+            self.skipTest(f"spawn semaphore unavailable on this runner: {exc!r}")
+        for file_count, jobs in ((21, 4), (3, 8)):
+            with (
+                self.subTest(file_count=file_count, jobs=jobs),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                src = Path(tmp) / "src"
+                src.mkdir()
+                for i in range(file_count):
+                    (src / f"s{i:02d}.asm").write_text(
+                        f"MOV EAX, {i}\nNOP\nRET\n", encoding="utf-8"
+                    )
+                sequential = self._import_with(tmp, src, 0, "seq.db")
+                self.assertEqual(
+                    [names for names, _code, _blob in sequential],
+                    [(f"s{i:02d}",) for i in range(file_count)],
+                )
+                parallel = self._import_with(tmp, src, jobs, "par.db", parallel=True)
+                self.assertEqual(parallel, sequential)
+
+
 if __name__ == "__main__":
     unittest.main()
