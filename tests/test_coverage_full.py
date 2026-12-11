@@ -466,6 +466,32 @@ class TestFindMatchesEmpty(BaseDBTest):
         mock.assert_called_once()
         self.assertIn("could not clear the index (locked)", str(ctx.exception))
 
+    def test_find_missing_index_no_build_raises_missing_not_build(self):
+        """``build_missing=False`` over no index raises IndexMissingError.
+
+        ``serve`` finds with ``build_missing=False`` so a request never
+        writes; a missing index must surface as the distinct
+        ``IndexMissingError`` its handler maps to 503 — silently
+        building (or returning zero matches) would hide a dead index
+        behind a green answer, and raising the plain
+        ``IndexBuildError`` would read as an internal failure instead
+        of the named restart/reindex refusal. Pin the exact subclass
+        and that no build was attempted.
+        """
+        from unittest.mock import patch
+
+        from resembl.core import IndexMissingError
+
+        with (
+            patch("resembl.core.fingerprints_need_reindex", return_value=False),
+            patch("resembl.core.lsh_cache_load", return_value=None),
+            patch("resembl.core.lsh_index_build") as build,
+        ):
+            with self.assertRaises(IndexMissingError) as ctx:
+                snippet_find_matches(self.session, "MOV EAX, 1", top_n=5, build_missing=False)
+        self.assertIn("index is missing", str(ctx.exception))
+        build.assert_not_called()
+
 
 class TestExportYara(BaseDBTest):
     """Tests for snippet_export_yara."""
@@ -509,17 +535,26 @@ class TestExportYara(BaseDBTest):
         self.assertRegex(rule_line, _YARA_RULE_NUMERIC_RE)
 
     def test_export_yara_empty_db(self):
-        """Exporting from empty DB should produce empty file."""
+        """Exporting from empty DB produces an empty file and no duration verdict.
+
+        With zero exported rules there is no work to average, so both
+        timing fields ship ``None`` deciding nothing (see
+        ``snippet_export_yara``): a measured-looking ``0.0`` average would
+        pass a field-only budget on work that never ran. Asserting the
+        whole result dict also pins the file on disk empty — the old
+        ``0.0`` expectation passed a no-work guard that regressed to a
+        division-guarded zero.
+        """
         with tempfile.NamedTemporaryFile(suffix=".yar", delete=False, mode="w") as f:
             out_path = f.name
         try:
             result = snippet_export_yara(self.session, out_path)
-            self.assertEqual(result["num_exported"], 0)
-            # Exactly float 0.0, not int 0/False: ``assertEqual(0, 0.0)``
-            # passes for all three, masking an int/float type slip in the
-            # JSON-serialized average.
-            self.assertIs(type(result["avg_time_per_snippet"]), float)
-            self.assertEqual(result["avg_time_per_snippet"], 0.0)
+            self.assertEqual(
+                result,
+                {"num_exported": 0, "time_elapsed": None, "avg_time_per_snippet": None},
+            )
+            with open(out_path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "")
         finally:
             os.unlink(out_path)
 
@@ -552,11 +587,16 @@ class TestAverageSimilarity(BaseDBTest):
     """Tests for db_calculate_average_similarity."""
 
     def test_avg_similarity_one_snippet(self):
-        """With one snippet, should return float 1.0 exactly."""
+        """One snippet has no pair to average: ``None``, never a perfect 1.0.
+
+        A single usable fingerprint forms zero pairs, so there is no
+        measured similarity; returning 1.0 read as a perfect match over
+        work that never ran. The neighbouring multi-snippet test pins
+        that a genuine pair still returns an exact float mean.
+        """
         snippet_add(self.session, "func", "NOP")
         result = db_calculate_average_similarity(self.session)
-        self.assertIs(type(result), float)
-        self.assertEqual(result, 1.0)
+        self.assertIsNone(result)
 
     def test_avg_similarity_many_snippets(self):
         """Mean pairwise Jaccard over all pairs, not merely a value in [0, 1].

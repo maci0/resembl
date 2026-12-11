@@ -641,6 +641,75 @@ class TestSnippetLex(unittest.TestCase):
         # having judged no lexing parity.
         self.assertEqual(judged, 3, f"judged {judged} lex samples, want 3 (sample truncated?)")
 
+    def test_lexed_helpers_match_the_string_forms(self):
+        """The no-relexing helpers must agree with their string twins.
+
+        ``code_tokenize_lexed``/``string_normalize_lexed`` are the import
+        hot path's entry points: they take an already-lexed stream, so a
+        divergence from ``code_tokenize``/``string_normalize`` (each of
+        which lexes the same code) would fingerprint and key rows
+        differently depending on which path stored them. Feed each
+        helper a one-shot iterator — not the materialized list — so a
+        helper that secretly required a re-iterable list would fail
+        here rather than only in a worker. A comment-only sample keeps
+        the empty-token branch honest: both outputs must be the empty
+        token list and the empty normalized string, not a crash.
+        """
+        from resembl.scoring import (
+            code_tokenize_lexed,
+            get_lexer,
+            string_normalize,
+            string_normalize_lexed,
+        )
+
+        judged = 0
+        for code in (*self._sample(), "; only a comment\n"):
+            judged += 1
+            with self.subTest(code=code):
+                stream = list(get_lexer().get_tokens(code))
+                self.assertEqual(code_tokenize_lexed(iter(stream)), code_tokenize(code))
+                self.assertEqual(
+                    code_tokenize_lexed(iter(stream), normalize=False),
+                    code_tokenize(code, normalize=False),
+                )
+                self.assertEqual(string_normalize_lexed(iter(stream)), string_normalize(code))
+        self.assertEqual(judged, 4, f"judged {judged} lexed samples, want 4")
+
+    def test_pre4_checksum_preserves_whitespace_the_current_one_collapses(self):
+        """``string_checksum_pre_4`` is the key 4.0.0 left on older rows.
+
+        Merge recognises a source row keyed by this checksum and
+        re-keys it (``db_merge``), so the pre-4.0.0 recipe must stay
+        byte-exact: whitespace included as written, unlike
+        ``string_checksum`` which collapses it. Pin both directions —
+        the two recipes disagree on double-spaced code, and the
+        pre-4.0.0 recipe disagrees with itself on spacing variants the
+        current recipe identifies. A helper that silently delegated to
+        ``string_checksum`` would re-key no legacy row and skip every
+        such row as corrupt instead.
+        """
+        from resembl.scoring import string_checksum_pre_4
+
+        double_spaced = "mov eax,  1"
+        single_spaced = "mov eax, 1"
+        self.assertNotEqual(
+            string_checksum_pre_4(double_spaced),
+            string_checksum_pre_4(single_spaced),
+            "pre-4.0.0 checksum must keep written whitespace distinct",
+        )
+        self.assertNotEqual(
+            string_checksum_pre_4(double_spaced),
+            string_checksum(double_spaced),
+            "pre-4.0.0 checksum must not collapse to the current recipe",
+        )
+        # The current recipe identifies both spellings (pinned beside
+        # the divergence so the contrast cannot drift together).
+        self.assertEqual(string_checksum(double_spaced), string_checksum(single_spaced))
+        # Deterministic and key-shaped: 64 lowercase hex, stable across calls.
+        pre4 = string_checksum_pre_4(double_spaced)
+        self.assertEqual(pre4, string_checksum_pre_4(double_spaced))
+        self.assertRegex(pre4, r"\A[0-9a-f]{64}\Z")
+
     def test_empty_code_has_no_lexed_form(self):
         """Blank and whitespace-only code has nothing to fingerprint."""
         judged = 0

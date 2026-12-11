@@ -352,6 +352,24 @@ class TestResembl(_SharedEngineDBTest):
         with self.assertRaises(ValueError):
             minhash_jaccard_batch(query, [minhash_pack(small)])
 
+    def test_minhash_jaccard_scalar_permutation_mismatch(self):
+        """Scalar jaccard rejects a perm-mismatched blob with the shared message.
+
+        The batch sibling above pins the batch lane; the scalar path
+        reaches the same ``require_same_num_perm`` guard only when both
+        blobs are packed and unequal (identical blobs take the memcmp
+        shortcut, unpacked blobs go through datasketch). A scalar path
+        that dropped the guard would slice the 64-perm blob at 128
+        lanes and silently score garbage instead of refusing.
+        """
+        from resembl.minhash import MinHash
+
+        small = MinHash(num_perm=64)
+        small.update(b"x")
+        query = minhash_pack(code_create_minhash("MOV EAX, 1"))
+        with self.assertRaisesRegex(ValueError, r"different permutation counts \(128 vs 64\)"):
+            minhash_jaccard(query, minhash_pack(small))
+
     def test_find_crowded_candidates_matches_bruteforce(self):
         """find ranks a crowded candidate set identically to brute-force scoring.
 
