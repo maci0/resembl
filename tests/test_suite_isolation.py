@@ -51,7 +51,28 @@ _FAILED_RE = re.compile(r"(?:^|\s)([0-9]+) failed(?:\s|,|$)")
 # as the subcommand while ``xgo``/``my-go`` stay unmatched (the
 # leading boundary is unchanged).
 _GO_DRIVING_RE = re.compile(
-    r"(?m)(?:^|[\s;&|(/])go[ \t]+(?:-C(?:[ \t]+[^\s;&|]+|=\S*)[ \t]*)?(?:test|build|vet|run)\b"
+    r"(?m)(?:^|[\s;&|(/\"'])(?:go[\"']?[ \t]+|[\"']go[\"'])[ \t]*"
+    r"(?:-C(?:[ \t]+[^\s;&|]+|=[^\s;&|]*|[^\s;&|]+)[ \t]*)?"
+    r"(?:test|build|vet|run|install|generate)\b"
+)
+# ``make`` with its directory/file flags (``make -C service
+# service-check``, ``make -f Makefile service-check``,
+# ``make --directory=service service-check``,
+# ``make --file=Makefile service-check``) drives the same service
+# targets as a bare ``make service-*``: the flag sits between
+# ``make`` and the target, so the bare spelling missed it and its
+# workflow carried no pin check while it ran at the ambient level.
+# ``install``/``generate`` above compile Go exactly as ``build``
+# does (verified go1.27.4: ``GOAMD64=v3 go install`` records
+# GOAMD64=v3), so both drive; ``doc``/``list``/``env`` do not
+# compile and stay uncounted. A quoted command word (``"go" test``,
+# ``'go' test``) is the same executable to the shell, so a quote
+# opens the boundary set exactly as ``/`` does.
+_MAKE_DRIVING_RE = re.compile(
+    r"(?m)(?:^|[\s;&|(/\"'])make[ \t]+"
+    r"(?:(?:-C|--directory)(?:[ \t]+[^\s;&|]+|=[^\s;&|]+|[^\s;&|]+)[ \t]+|"
+    r"(?:-f|--file)(?:[ \t]+[^\s;&|]+|=[^\s;&|]+)[ \t]+)+"
+    r"(?:service-[\w-]+|coverage)\b"
 )
 # Every ISA-level variable buildinfo names (GOAMD64/GOARM64/GOEXPERIMENT
 # plus the other arches' GO386/GOARM/GORISCV64/GOPPC64/GOMIPS/GOMIPS64/
@@ -90,7 +111,9 @@ _GO_ASSIGN_RE = re.compile(rf"(?m)^(\s*)[\"']?({_ISA_VARS})[\"']?[ \t]*:[ \t]*(.
 # exactly as the inline scan judges ``$``-expanded values: only a
 # provably shipped literal is clean (see ``_yaml_flow_isa_value``);
 # anything expanded or composed is refused by sentinel, never skipped.
-_GO_FLOW_ASSIGN_RE = re.compile(rf"(?<![A-Za-z0-9_\"'])[\"']?({_ISA_VARS})[\"']?[ \t]*:[ \t]*([^\s,}}\]]+)")
+_GO_FLOW_ASSIGN_RE = re.compile(
+    rf"(?<![A-Za-z0-9_\"'])[\"']?({_ISA_VARS})[\"']?[ \t]*:[ \t]*([^\s,}}\]]+)"
+)
 
 
 def _yaml_flow_isa_value(raw: str) -> str:
@@ -129,7 +152,9 @@ def _is_go_driving(text: str) -> bool:
     """Whether *text* drives a Go build/test/analysis step.
 
     ``github/codeql-action/`` counts beside setup-go, ``make service-*``
-    / ``make coverage`` and a literal ``go test|build|vet|run``: the
+    / ``make coverage`` (bare or behind ``-C``/``-f``/
+    ``--directory``/``--file`` flags, ``_MAKE_DRIVING_RE``) and a
+    literal ``go test|build|vet|run|install|generate``: the
     CodeQL Go leg compiles service/ with its extractor (codeql.yml
     names ``'go'`` in its matrix), so a runner exporting a wider level
     there extracts wider code than ships exactly as a ``go test`` step
@@ -142,6 +167,7 @@ def _is_go_driving(text: str) -> bool:
         or "make service-" in text
         or "make coverage" in text
         or _GO_DRIVING_RE.search(text)
+        or _MAKE_DRIVING_RE.search(text)
     )
 
 
@@ -641,6 +667,73 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
         self.assertFalse(_is_go_driving("run: xgo test ./..."), "xgo is not the go tool")
         self.assertFalse(_is_go_driving("run: my-go test ./..."), "my-go is not the go tool")
 
+    def test_install_and_generate_and_quoted_go_count_as_go_driving(self):
+        """``go install``/``go generate``/quoted ``go`` drive Go.
+
+        ``install`` compiles packages and dependencies exactly as
+        ``build`` does (verified go1.27.4: ``GOAMD64=v3 go install``
+        records GOAMD64=v3) and ``generate`` compiles and runs the
+        generator program, so both ran at the ambient ISA level
+        under no pin when only ``test|build|vet|run`` counted. A
+        quoted command word (``"go" test``, ``'go' test``) is the
+        same executable to the shell, so the quote opens the
+        boundary and closes the word. Non-compiling subcommands
+        (``doc``/``list``/``env``) still do not drive, and
+        ``xgo``/``my-go`` inside quotes still are not the go tool.
+        Planted fault: dropping ``install|generate`` or the quote
+        boundary makes the driving cases below read not-driving
+        and this test fails.
+        """
+        for text in (
+            "run: go install ./...",
+            "run: go generate ./...",
+            "run: go -C service install ./...",
+            "run: GOAMD64=v3 go install ./...",
+            'run: "go" test ./...',
+            "run: 'go' test ./...",
+            'run: "go install" ./...',
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(_is_go_driving(text), text)
+        for text in (
+            "run: go doc fmt",
+            "run: go list ./...",
+            "run: go env -w GOAMD64=v3",
+            'run: "xgo" test ./...',
+            "run: 'my-go' test ./...",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_is_go_driving(text), text)
+
+    def test_make_directory_and_file_flags_count_as_go_driving(self):
+        """``make -C/-f/--directory/--file service-*`` drives Go.
+
+        The directory/file flag sits between ``make`` and the
+        target (``make -C service service-check``, ``make -f
+        Makefile service-check``, ``make --directory=service
+        service-check``, ``make --file=Makefile
+        service-test-one``, glued ``make -C. service-check``), so a
+        bare ``make service-`` substring missed it and its workflow
+        carried no ISA-pin check while it ran at the ambient level.
+        A non-service target behind the same flags (``make -C .
+        test``) still does not drive this gate: it names no Go
+        service work. Planted fault: dropping ``_MAKE_DRIVING_RE``
+        makes every flagged case below read not-driving and this
+        test fails.
+        """
+        for text in (
+            "run: make -C service service-check",
+            "run: make -f Makefile service-check",
+            "run: make --directory=service service-check",
+            "run: make --file=Makefile service-test-one",
+            "run: make -C. service-check",
+            "run: make -C service -f Makefile service-bench BENCH=X",
+            "run: make -Cservice service-check",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(_is_go_driving(text), text)
+        self.assertFalse(_is_go_driving("run: make -C . test"), "make test names no Go work")
+
     def test_codeql_go_leg_counts_as_go_driving(self):
         from pathlib import Path
 
@@ -671,7 +764,9 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
         }
         for text, expected in shipped.items():
             with self.subTest(text=text):
-                got = [(v, _yaml_flow_isa_value(raw)) for v, raw in _GO_FLOW_ASSIGN_RE.findall(text)]
+                got = [
+                    (v, _yaml_flow_isa_value(raw)) for v, raw in _GO_FLOW_ASSIGN_RE.findall(text)
+                ]
                 self.assertEqual(got, expected, text)
                 for var, value in got:
                     self.assertTrue(_isa_level_is_shipped(var, value), f"{var}={value!r}")
