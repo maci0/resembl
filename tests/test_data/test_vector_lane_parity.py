@@ -27,6 +27,7 @@ checksum that could hide differing lanes.
 
 import hashlib
 import json
+import math
 import os
 import struct
 import threading
@@ -229,8 +230,23 @@ def _corpus_sha256(files: list[str]) -> str:
 
 
 def _float_bits(values: list[float]) -> list[bytes]:
-    """Raw big-endian float64 bits per lane, sign of zero included."""
-    return [struct.pack(">d", value) for value in values]
+    """Raw big-endian float64 bits per lane, sign of zero included.
+
+    A non-finite lane raises ``ValueError`` instead of comparing by
+    bits: ``struct.pack(">d", nan)`` is canonical, so two NaN lanes
+    (production and scalar alike) would compare bit-equal and pass
+    parity over a garbage lane, and an infinite lane would pack
+    cleanly too.  Every lane here is an equality count over a
+    positive permutation count, so a finite value in ``[0.0, 1.0]``
+    is the only correct outcome; anything else is a defect, not a
+    parity match.
+    """
+    bits: list[bytes] = []
+    for value in values:
+        if not math.isfinite(value):
+            raise ValueError(f"non-finite Jaccard lane: {value!r}")
+        bits.append(struct.pack(">d", value))
+    return bits
 
 
 def _assert_corpus_pinned(case: unittest.TestCase, files: list[str]) -> None:
@@ -356,9 +372,12 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         for i, first in enumerate(objects):
             for j, second in enumerate(objects):
                 with self.subTest(pair=(i, j)):
+                    # Through ``_float_bits`` (not a bare ``struct.pack``)
+                    # so a NaN lane on both sides cannot pass on equal
+                    # canonical NaN bits.
                     self.assertEqual(
-                        struct.pack(">d", first.jaccard(second)),
-                        struct.pack(">d", scalar_matrix[i][j]),
+                        _float_bits([first.jaccard(second)]),
+                        _float_bits([scalar_matrix[i][j]]),
                     )
 
     def test_update_batch_matches_scalar_update_on_corpus_tokens(self):
@@ -677,10 +696,28 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 len(blobs),
                 "picked corpus blobs are not distinct; band-key check would be vacuous",
             )
+        # The (bands, rows) split each shape is meant to pin, with its
+        # unused tail (num_perm - bands * rows lanes the banding
+        # ignores).  Asserted exactly below: the reference slicing is
+        # derived from whatever ``banding_params`` returns, so it agrees
+        # with ``band_buckets`` for *any* split -- including a tail-free
+        # ``(32, 4)`` at 128 permutations, where the tail lanes this
+        # test exists to cover would silently stop being exercised.
+        expected_banding = {(128, 0.5): (25, 5), (97, 0.5): (19, 5), (128, 0.8): (9, 13)}
         for num_perm, threshold in shapes:
             with self.subTest(num_perm=num_perm, threshold=threshold):
                 blobs = blobs_by_num_perm[num_perm]
                 bands, rows = banding_params(threshold, num_perm)
+                self.assertEqual(
+                    (bands, rows),
+                    expected_banding[(num_perm, threshold)],
+                    "banding split drifted from the shape this check pins",
+                )
+                self.assertLess(
+                    bands * rows,
+                    num_perm,
+                    "banding now uses every lane; the ignored-tail lanes are untested",
+                )
                 lanes = [
                     struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm]) for blob in blobs
                 ]
@@ -801,10 +838,11 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         lane, or a threshold cut applied before scoring fails here
         even though the normalized path above stays bit-exact.  Bits,
         not ``==``: a signed-zero or last-bit lane difference is a
-        contract break.  Chunk sizes 1, 3 (a short final batch over
-        the odd-sized pick) and the shipped default sweep the
-        chunking; every candidate must be scored exactly once, in
-        order, at threshold 0.0.
+        contract break.  Chunk sizes 1, 3 and 5 (5 leaves a short
+        final batch over the 12-file pick: 5 + 5 + 2; 3 divides 12
+        exactly and would leave none) and the shipped default sweep
+        the chunking; every candidate must be scored exactly once,
+        in order, at threshold 0.0.
 
         ``code_create_minhash_batch`` (the batch the raw path folds)
         is pinned digest-for-digest against scalar fingerprints in
@@ -912,7 +950,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             # pylint: disable-next=protected-access
             original: int = core_module._FIND_RAW_CANDIDATE_CHUNK
             try:
-                for chunk_size in (1, 3, original):
+                for chunk_size in (1, 3, 5, original):
                     with self.subTest(chunk_size=chunk_size):
                         # pylint: disable-next=protected-access
                         core_module._FIND_RAW_CANDIDATE_CHUNK = chunk_size
