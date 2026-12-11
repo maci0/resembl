@@ -8,6 +8,7 @@ This script measures the performance of two key operations:
 
 import json
 import os
+import platform
 import random
 import subprocess
 import sys
@@ -51,6 +52,22 @@ def interpreter_mode_args() -> list[str]:
     return args
 
 
+def _numpy_simd_extensions() -> str:
+    """Name numpy runtime SIMD extensions this figure ran on.
+
+    Vector work here is numpy's (the batch Jaccard lanes); the wheel
+    dispatches at runtime, so the enabled-extension list names the
+    lanes timed. Import failure names itself rather than reading as
+    "no vectorization". Mirrors ``tests/test_bench.py``.
+    """
+    try:
+        from numpy._core._multiarray_umath import __cpu_features__
+    except Exception:  # pylint: disable=broad-except
+        return "unavailable (numpy import failed)"
+    enabled = sorted(k for k, v in __cpu_features__.items() if v)
+    return ",".join(enabled) if enabled else "none"
+
+
 def benchmark_mode_line() -> str:
     """Name the interpreter mode the timed subprocesses run in.
 
@@ -64,7 +81,12 @@ def benchmark_mode_line() -> str:
     A pinned ``RESEMBL_NOW`` is named too: the subprocess's own
     ``time_elapsed`` figures then read 0.0 (only the outer wall time
     here stays real), so they must not be compared with an unpinned
-    run's.
+    run's. The arch and numpy's runtime-dispatched SIMD extensions
+    ride along for the same reason (section 3 of the vector review):
+    numpy batch lanes timed on AVX-512 must not read as a figure for
+    the shipped level, and no ``-march`` flag in this tree pins one
+    (the numpy wheel dispatches at runtime; the shipped level is the
+    wheel's floor, not the host's ceiling).
     """
     flags = sys.flags
     parts = [
@@ -72,6 +94,12 @@ def benchmark_mode_line() -> str:
         f"optimize={flags.optimize}",
         f"dev_mode={flags.dev_mode}",
         f"debug={flags.debug}",
+        f"arch {platform.machine()}",
+        f"numpy SIMD runtime {_numpy_simd_extensions()}",
+        (
+            "shipped ISA level undeclared (no -march/target flag in tree; "
+            "numpy wheel dispatch is runtime)"
+        ),
     ]
     gil_enabled = getattr(sys, "_is_gil_enabled", None)
     if callable(gil_enabled):

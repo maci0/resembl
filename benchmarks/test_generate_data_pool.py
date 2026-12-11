@@ -15,13 +15,17 @@ that proves the banded path submitted every job exactly once (a silent
 serial fallback compares serial with serial) without depending on a
 machine that can spawn processes / POSIX semaphores.  Odd sizes (fewer
 files than workers, a short final batch) are covered, and destinations
-are pre-filled with noise so an unwritten row shows.
+are pre-filled with noise so an unwritten row shows.  The threaded
+form is exercised too: a ``ThreadPoolExecutor`` runs the same worker
+concurrently (no counting stand-in), forcing real interleaving of the
+module-RNG path the per-file stream exists to avoid.
 """
 
 import os
 import tempfile
+import threading
 import unittest
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from unittest.mock import patch
 
 from benchmarks.benchmark import require_find_work, require_imported_count
@@ -63,6 +67,22 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             {"lsh_candidates": 1, "matches": [{"score": 99.4}]}, "run", self_match=False
         )
         require_find_work({"lsh_candidates": 1, "matches": [{"score": 100.0}]}, "find")
+
+
+def _counted_generate_one(one_arg, submitted, errors, lock) -> None:
+    """Run one ``_generate_one`` job, recording it and any failure.
+
+    Module-level (with explicit shared state) so threaded submissions
+    carry no loop-closure drift; failures are collected under *lock*
+    and asserted empty by the caller, never swallowed.
+    """
+    with lock:
+        submitted.append(one_arg)
+    try:
+        _generate_one(one_arg)
+    except BaseException as exc:  # pylint: disable=broad-except
+        with lock:
+            errors.append(exc)
 
 
 class _CountingExecutor:
@@ -212,6 +232,59 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
             normalized("generated_func_0001", 1, -1),
             normalized("generated_func_0000", 0, 0),
         )
+
+    def test_threaded_worker_matches_serial_bytes_for_every_job(self) -> None:
+        """Concurrent threads running ``_generate_one`` land serial bytes.
+
+        The worker's per-file RNG stream is what keeps thread
+        interleaving off the module RNG (``random.Random`` draws are
+        not atomic).  A real ``ThreadPoolExecutor`` forces that
+        interleaving across many small jobs on a narrow pool.  Count
+        submissions via a wrapper and require every job exactly once,
+        with every file byte-identical to the serial corpus.
+        Destinations are pre-filled with noise bytes, so an unwritten
+        file (a dropped job) shows as mismatch instead of a
+        missing-file error that a short count could mask.
+        """
+        for num_files, workers in ((7, 4), (13, 8)):
+            with self.subTest(num_files=num_files, workers=workers):
+                with tempfile.TemporaryDirectory() as work:
+                    serial_dir = os.path.join(work, "serial")
+                    threaded_dir = os.path.join(work, "threaded")
+                    generate_files(data_dir=serial_dir, num_files=num_files, jobs=1, seed=11)
+                    expected = _read_all(serial_dir)
+                    self.assertEqual(len(expected), num_files)
+
+                    os.makedirs(threaded_dir)
+                    for name in expected:
+                        with open(os.path.join(threaded_dir, name), "wb") as handle:
+                            handle.write(b"; noise\n")
+
+                    args = [
+                        (f"generated_func_{i:04d}", i, num_files, threaded_dir, 11)
+                        for i in range(num_files)
+                    ]
+                    # No barrier: jobs exceed workers, so a workers-sized
+                    # barrier would strand the second wave. Many small
+                    # jobs through a narrow pool interleave draws anyway.
+                    submitted: list[tuple] = []
+                    lock = threading.Lock()
+                    errors: list[BaseException] = []
+
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        futures = [
+                            pool.submit(_counted_generate_one, a, submitted, errors, lock)
+                            for a in args
+                        ]
+                        for future in futures:
+                            future.result(timeout=60)
+                    self.assertEqual(errors, [])
+                    # Every job exactly once (sorted: submission order
+                    # under threads is schedule-dependent, multiplicity
+                    # is not).
+                    self.assertEqual(sorted(submitted), sorted(args))
+                    self.assertEqual(len(submitted), num_files)
+                    self.assertEqual(_read_all(threaded_dir), expected)
 
 
 if __name__ == "__main__":

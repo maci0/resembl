@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -57,5 +58,76 @@ func TestPinnedBatchForwardsFindParameters(t *testing.T) {
 		if v, ok := body["normalize"]; !ok || v != false {
 			t.Errorf("call %d normalize=%v, want false", i, body["normalize"])
 		}
+	}
+}
+
+// TestPinnedBatchResultsFollowQueryOrder pins the fan-out order contract:
+// FindBatch runs queries in input order and must return every entry
+// exactly once, byte for byte. The backend answers each query with a
+// distinct result keyed by the query text, so a reordered, duplicated
+// or dropped entry cannot hide behind identical payloads (the params
+// test above returns the same result for every query). Expected bytes
+// are built independently of FindBatch; the single-query Find path is
+// the scalar reference for one fan-out entry.
+func TestPinnedBatchResultsFollowQueryOrder(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	queries := []string{"ret", "nop", "xor eax, eax"}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		query, _ := body["query"].(string)
+		quoted, _ := json.Marshal(query)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	rawQueries, err := json.Marshal(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := make([]json.RawMessage, 0, len(queries))
+	for _, q := range queries {
+		quoted, mErr := json.Marshal(q)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entry, mErr := json.Marshal(map[string]json.RawMessage{"echo": quoted, "query": quoted})
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		entries = append(entries, entry)
+	}
+	want, err := json.Marshal(map[string]any{"results": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("batch results out of order or duplicated: got %s want %s", got, want)
+	}
+	single, err := engine.Find(context.Background(), json.RawMessage(`{"query":"nop"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch struct {
+		Results []map[string]json.RawMessage `json:"results"`
+	}
+	if err := json.Unmarshal(got, &batch); err != nil || len(batch.Results) != len(queries) {
+		t.Fatalf("batch shape: %s (%v)", got, err)
+	}
+	if string(batch.Results[1]["echo"]) != `"nop"` || string(single) != `{"echo":"nop"}` {
+		t.Fatalf("batch entry 1 echo=%s single=%s, want both nop", batch.Results[1]["echo"], single)
 	}
 }
