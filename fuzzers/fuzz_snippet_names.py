@@ -160,6 +160,12 @@ def _check_snippet_names(stored: str) -> list[str]:
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_control() -> None:
     """Assert fixed well-formed rows read back, every run.
@@ -177,17 +183,22 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    control = Snippet(checksum="fuzz-checksum", code="ret", names='["ret"]', minhash=b"", tags="[]")
-    try:
-        decoded = control.name_list
-    except ValueError as exc:
-        raise AssertionError("control name list was refused") from exc
-    assert decoded == ["ret"], "control name list drifted"
-    stored = json.dumps(["ret"])
-    assert _check_snippet_names(stored) == ["ret"], "control name_list refused a well-formed row"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        control = Snippet(
+            checksum="fuzz-checksum", code="ret", names='["ret"]', minhash=b"", tags="[]"
+        )
+        try:
+            decoded = control.name_list
+        except ValueError as exc:
+            raise AssertionError("control name list was refused") from exc
+        assert decoded == ["ret"], "control name list drifted"
+        stored = json.dumps(["ret"])
+        assert _check_snippet_names(stored) == [
+            "ret"
+        ], "control name_list refused a well-formed row"
 
 
 def test_one_input(data):

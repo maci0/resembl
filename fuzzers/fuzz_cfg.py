@@ -35,6 +35,7 @@ from the committed corpus shapes, plus raw unicode and junk bytes.
 import math
 import os
 import sys
+import threading
 
 import atheris
 
@@ -121,6 +122,12 @@ def _check_graph(graph: dict) -> None:
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_control() -> None:
     """Assert fixed texts extract and score as documented, every run.
@@ -136,31 +143,34 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    assert cfg_extract("") == {
-        "num_blocks": 0,
-        "num_edges": 0,
-        "block_sizes": [],
-        "adj": {},
-    }, "control empty extraction drifted"
-    assert cfg_extract("ret")["num_blocks"] == 1, "control single-block extraction drifted"
-    graph = cfg_extract("foo:\n mov eax, 1\n jmp foo\nret")
-    assert graph["num_blocks"] == 2 and graph["num_edges"] == 1, f"control graph drifted: {graph!r}"
-    other = cfg_extract("mov eax, 1\nret")
-    assert cfg_similarity(graph, other) < 1.0, "control similarity collapsed to self-score"
-    graph = cfg_extract("foo:\nmov eax, 1\njmp bar\nbar:\nret")
-    other = cfg_extract("ret")
-    assert graph["num_blocks"] == 2 and graph["adj"] == {
-        0: [1],
-        1: [],
-    }, f"control two-block extraction drifted: {graph!r}"
-    similarity = cfg_similarity(graph, other)
-    assert (
-        math.isfinite(similarity) and 0.0 < similarity < 1.0
-    ), f"control similarity drifted: {similarity!r}"
-    assert cfg_similarity(other, graph) == similarity, "control similarity is not symmetric"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        assert cfg_extract("") == {
+            "num_blocks": 0,
+            "num_edges": 0,
+            "block_sizes": [],
+            "adj": {},
+        }, "control empty extraction drifted"
+        assert cfg_extract("ret")["num_blocks"] == 1, "control single-block extraction drifted"
+        graph = cfg_extract("foo:\n mov eax, 1\n jmp foo\nret")
+        assert (
+            graph["num_blocks"] == 2 and graph["num_edges"] == 1
+        ), f"control graph drifted: {graph!r}"
+        other = cfg_extract("mov eax, 1\nret")
+        assert cfg_similarity(graph, other) < 1.0, "control similarity collapsed to self-score"
+        graph = cfg_extract("foo:\nmov eax, 1\njmp bar\nbar:\nret")
+        other = cfg_extract("ret")
+        assert graph["num_blocks"] == 2 and graph["adj"] == {
+            0: [1],
+            1: [],
+        }, f"control two-block extraction drifted: {graph!r}"
+        similarity = cfg_similarity(graph, other)
+        assert (
+            math.isfinite(similarity) and 0.0 < similarity < 1.0
+        ), f"control similarity drifted: {similarity!r}"
+        assert cfg_similarity(other, graph) == similarity, "control similarity is not symmetric"
 
 
 def test_one_input(data):

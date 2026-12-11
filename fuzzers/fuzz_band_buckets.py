@@ -45,6 +45,7 @@ import os
 import re
 import struct
 import sys
+import threading
 
 import atheris
 
@@ -78,6 +79,12 @@ _CONTROL_NUM_PERM = minhash_num_perm(_CONTROL)
 #: Pid of the process that has proved the fixed control (a forked child
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
+
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
 
 #: Bytewise ``^ 0xFF`` table: ``bytes.translate`` inverts a tail in C
 #: instead of a Python generator over every payload byte per input.
@@ -212,20 +219,21 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    keys = band_buckets(_CONTROL, 128, 4, 5)
-    assert len(keys) == 4 and all(
-        len(key) == 40 for key in keys
-    ), f"control banding drifted: {keys!r}"
-    # The control must also pin exact lanes: a base/step fault keeps
-    # this shape check green on every run, including runs whose
-    # fuzzed split is refused before the per-call exact check.
-    control_lanes = struct.unpack(">128I", _CONTROL[8 : 8 + 4 * 128])
-    assert keys == [
-        struct.pack(">5I", *control_lanes[i * 5 : (i + 1) * 5]).hex() for i in range(4)
-    ], f"control band keys disagree with scalar lane slicing: {keys!r}"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        keys = band_buckets(_CONTROL, 128, 4, 5)
+        assert len(keys) == 4 and all(
+            len(key) == 40 for key in keys
+        ), f"control banding drifted: {keys!r}"
+        # The control must also pin exact lanes: a base/step fault keeps
+        # this shape check green on every run, including runs whose
+        # fuzzed split is refused before the per-call exact check.
+        control_lanes = struct.unpack(">128I", _CONTROL[8 : 8 + 4 * 128])
+        assert keys == [
+            struct.pack(">5I", *control_lanes[i * 5 : (i + 1) * 5]).hex() for i in range(4)
+        ], f"control band keys disagree with scalar lane slicing: {keys!r}"
 
 
 def test_one_input(data):

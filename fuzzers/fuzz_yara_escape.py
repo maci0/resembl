@@ -43,6 +43,7 @@ import json
 import os
 import re
 import sys
+import threading
 
 import atheris
 
@@ -244,6 +245,12 @@ def _check_filename(name: str) -> None:
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_control() -> None:
     """Assert fixed escape and filename outputs, every run.
@@ -255,12 +262,13 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    assert _yara_string_escape('a"b\\c\nd') == 'a\\"b\\\\c\\nd', "control YARA escape drifted"
-    assert _export_safe_filename("../evil") == "__evil", "control filename sanitization drifted"
-    assert _export_safe_filename("ret") == "ret", "control safe filename was rewritten"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        assert _yara_string_escape('a"b\\c\nd') == 'a\\"b\\\\c\\nd', "control YARA escape drifted"
+        assert _export_safe_filename("../evil") == "__evil", "control filename sanitization drifted"
+        assert _export_safe_filename("ret") == "ret", "control safe filename was rewritten"
 
 
 def test_one_input(data):

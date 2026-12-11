@@ -75,6 +75,19 @@ _CONTROL_NUM_PERM = minhash_num_perm(_CONTROL)
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
+#: Serializes the ``mock.patch.object`` scalar-fallback guard in
+#: ``test_one_input``: the patch swaps a module global every
+#: threaded caller resolves through, so two concurrent inputs
+#: would each displace the other's counting wrapper and read the
+#: other's (or the original's) count as their own.
+_PATCH_LOCK = threading.Lock()
+
 #: Bytewise ``^ 0xFF`` table: ``bytes.translate`` inverts the payload
 #: in C instead of a Python generator over every byte per input.
 _INVERT_TABLE = bytes(range(255, -1, -1))
@@ -161,12 +174,15 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    num_perm = _CONTROL_NUM_PERM
-    assert len(_CONTROL) == 8 + 4 * num_perm, "control blob header disagrees with its length"
-    assert minhash_pack(minhash_unpack(_CONTROL)) == _CONTROL, "control blob does not round-trip"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        num_perm = _CONTROL_NUM_PERM
+        assert len(_CONTROL) == 8 + 4 * num_perm, "control blob header disagrees with its length"
+        assert (
+            minhash_pack(minhash_unpack(_CONTROL)) == _CONTROL
+        ), "control blob does not round-trip"
 
 
 def test_one_input(data):
@@ -276,6 +292,12 @@ def test_one_input(data):
     # fuzzer's globals: assigning ``globals()["minhash_jaccard"]`` here
     # never intercepted a scoring-internal call, so the guard passed
     # vacuously even when the batch took the scalar path for every lane.
+    with _PATCH_LOCK:
+        _check_scalar_fallback(candidate, candidates)
+
+
+def _check_scalar_fallback(candidate: bytes, candidates: list[bytes]) -> None:
+    """Assert the packed batch runs no scalar fallback; caller holds ``_PATCH_LOCK``."""
     scalar_calls = 0
     count_lock = threading.Lock()
     original_scalar = _scoring_module.minhash_jaccard

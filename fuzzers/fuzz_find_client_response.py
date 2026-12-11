@@ -311,7 +311,7 @@ def _build_document(fdp: atheris.FuzzedDataProvider) -> bytes:
 #: each other's bytes and each other's patched path.
 _CONFIG_PATH: str | None = None
 _CONFIG_PID = -1
-_FILE_LOCK = threading.Lock()
+_FILE_LOCK = threading.RLock()
 
 
 def _config_path() -> str:
@@ -322,12 +322,19 @@ def _config_path() -> str:
     directory: workers never share a file.
     """
     global _CONFIG_PATH, _CONFIG_PID  # pylint: disable=global-statement
-    pid = os.getpid()
-    if _CONFIG_PATH is None or pid != _CONFIG_PID:
-        tmpdir = tempfile.mkdtemp(prefix=f"resembl-fuzz-{pid}-")
-        _CONFIG_PATH = os.path.join(tmpdir, "config.toml")
-        _CONFIG_PID = pid
-    return _CONFIG_PATH
+    # ``_FILE_LOCK`` serializes the check-then-act: racing threads would
+    # each mint a directory, leak one, and return torn
+    # ``(_CONFIG_PATH, _CONFIG_PID)`` pairs.  Callers already hold
+    # ``_FILE_LOCK`` here (``_test_bytes``/``_test_config_file``), so a
+    # plain lock would self-deadlock; ``RLock`` re-enters on the same
+    # thread and the pid re-check still mints a fresh path after fork.
+    with _FILE_LOCK:
+        pid = os.getpid()
+        if _CONFIG_PATH is None or pid != _CONFIG_PID:
+            tmpdir = tempfile.mkdtemp(prefix=f"resembl-fuzz-{pid}-")
+            _CONFIG_PATH = os.path.join(tmpdir, "config.toml")
+            _CONFIG_PID = pid
+        return _CONFIG_PATH
 
 
 def _test_config_file(fdp: atheris.FuzzedDataProvider) -> None:

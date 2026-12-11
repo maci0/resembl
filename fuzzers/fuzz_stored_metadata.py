@@ -43,6 +43,7 @@ traffic.
 import json
 import os
 import sys
+import threading
 
 import atheris
 
@@ -148,6 +149,12 @@ def _check_list(raw: str) -> list[str] | None:
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
 
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
+
 
 def _check_control() -> None:
     """Assert fixed well-formed values pair, every run.
@@ -162,28 +169,29 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    assert _string_list_or_none('["ret"]') == ["ret"], "control names column was refused"
-    assert _check_list('["ret"]') == ["ret"], "control list was refused"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        assert _string_list_or_none('["ret"]') == ["ret"], "control names column was refused"
+        assert _check_list('["ret"]') == ["ret"], "control list was refused"
 
-    class _Row:
-        def __init__(self, names_value: str, tags_value: str) -> None:
-            self.names = names_value
-            self.tags = tags_value
-            self.checksum = "fuzz-checksum"
+        class _Row:
+            def __init__(self, names_value: str, tags_value: str) -> None:
+                self.names = names_value
+                self.tags = tags_value
+                self.checksum = "fuzz-checksum"
 
-    class _ClassRow:
-        names = '["ret"]'
-        tags = '["416"]'
-        checksum = "fuzz-checksum"
+        class _ClassRow:
+            names = '["ret"]'
+            tags = '["416"]'
+            checksum = "fuzz-checksum"
 
-    assert _source_lists_or_none(_Row('["ret"]', '["tag"]')) == (
-        ["ret"],
-        ["tag"],
-    ), "control paired read was refused"
-    assert _source_lists_or_none(_ClassRow()) == (["ret"], ["416"]), "control pair was refused"
+        assert _source_lists_or_none(_Row('["ret"]', '["tag"]')) == (
+            ["ret"],
+            ["tag"],
+        ), "control paired read was refused"
+        assert _source_lists_or_none(_ClassRow()) == (["ret"], ["416"]), "control pair was refused"
 
 
 def test_one_input(data):

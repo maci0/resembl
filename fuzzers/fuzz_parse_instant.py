@@ -36,6 +36,7 @@ shape, not from captured traffic.
 
 import os
 import sys
+import threading
 from datetime import UTC
 
 import atheris
@@ -43,6 +44,12 @@ import atheris
 #: Pid of the process that has proved the fixed control (a forked child
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
+
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
 
 
 with atheris.instrument_imports():
@@ -107,19 +114,20 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
 
-    parsed = parse_instant("2024-06-01T10:00:00+05:30")
-    assert parsed is not None, "control instant was refused"
-    normalized = timestamp_normalize("2024-06-01T10:00:00+05:30")
-    assert normalized == "2024-06-01T04:30:00+00:00", "control normalization drifted"
-    assert parse_instant("2024-06-01T10:00:00Z") is not None, "control instant was refused"
-    assert (
-        normalized == "2024-06-01T04:30:00+00:00"
-    ), "control instant normalized to a different moment"
-    assert parse_instant("2024-06-01") is None, "control non-instant was accepted"
+        parsed = parse_instant("2024-06-01T10:00:00+05:30")
+        assert parsed is not None, "control instant was refused"
+        normalized = timestamp_normalize("2024-06-01T10:00:00+05:30")
+        assert normalized == "2024-06-01T04:30:00+00:00", "control normalization drifted"
+        assert parse_instant("2024-06-01T10:00:00Z") is not None, "control instant was refused"
+        assert (
+            normalized == "2024-06-01T04:30:00+00:00"
+        ), "control instant normalized to a different moment"
+        assert parse_instant("2024-06-01") is None, "control non-instant was accepted"
 
 
 def test_one_input(data):

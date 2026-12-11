@@ -21,6 +21,7 @@ itself is a bug the fuzzer can see.
 import hashlib
 import os
 import sys
+import threading
 
 import atheris
 
@@ -31,6 +32,12 @@ with atheris.instrument_imports():
 #: Pid of the process that has proved the fixed control (a forked child
 #: has a new pid and re-proves it).
 _CONTROL_PID = -1
+
+#: Serializes the once-per-process control check-then-act: racing
+#: threads would both pass the pid check and run the control body
+#: concurrently (duplicate work, and two writers over shared scratch
+#: state where the body touches any).
+_CONTROL_LOCK = threading.Lock()
 
 
 def _check_control() -> None:
@@ -44,16 +51,19 @@ def _check_control() -> None:
     # The fixed control cannot change between inputs: prove it once per
     # process (a forked child has a new pid and re-proves it), not per input.
     global _CONTROL_PID  # pylint: disable=global-statement
-    if os.getpid() == _CONTROL_PID:
-        return
-    _CONTROL_PID = os.getpid()
-    assert (
-        string_checksum("ret")
-        == hashlib.sha256(
-            string_normalize("ret").encode("utf-8", errors="surrogatepass")
-        ).hexdigest()
-    ), "control checksum drifted"
-    assert string_checksum("") == hashlib.sha256(b"").hexdigest(), "control empty checksum drifted"
+    with _CONTROL_LOCK:
+        if os.getpid() == _CONTROL_PID:
+            return
+        _CONTROL_PID = os.getpid()
+        assert (
+            string_checksum("ret")
+            == hashlib.sha256(
+                string_normalize("ret").encode("utf-8", errors="surrogatepass")
+            ).hexdigest()
+        ), "control checksum drifted"
+        assert (
+            string_checksum("") == hashlib.sha256(b"").hexdigest()
+        ), "control empty checksum drifted"
 
 
 def test_one_input(data):
