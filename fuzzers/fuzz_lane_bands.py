@@ -57,7 +57,16 @@ lane as raw float64 bits and byte for byte:
   the fake ``wait`` finishes the newest pending future first), so
   a silent sequential fallback submits nothing and fails, and
   fewer files than bands / a short final window still run every
-  job once.  Shapes stay small: the alias-order case there uses
+  job once;
+* a pooled form whose pool fails mid-run (reindex) or up front
+  (import) falls back to sequential and still lands byte-identical
+  rows: the reindex lane fails the first ``future.result()`` after
+  one band was submitted (so the redo must roll back, reset and
+  re-apply, not keep a partial count), and the import lane fails
+  the pool constructor (so the redo runs with no submitted job at
+  all, and the stored rows compare byte-for-byte with the
+  one-thread import).
+  Shapes stay small: the alias-order case there uses
   identical content under two names in one small window, never
   the 10,000-row flush-straddling corpus the unit tests own.
 
@@ -382,6 +391,30 @@ class _InlineCountingExecutor(concurrent.futures.ProcessPoolExecutor):
         return None
 
     # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
+
+class _FailFirstResultExecutor(_InlineCountingExecutor):
+    """Counting executor whose first ``result()`` raises, mid-run.
+
+    Submits run inline exactly like :class:`_InlineCountingExecutor`,
+    but the first future's ``result()`` raises ``RuntimeError``
+    instead of answering, so a pooled reindex fails after its first
+    submission -- the sequential redo must still heal every noise
+    row and report the full count.
+    """
+
+    def submit(self, fn, *args, **kwargs):
+        fut = super().submit(fn, *args, **kwargs)
+        if len(self.submitted) == 1:
+
+            class _FailingFuture(concurrent.futures.Future):
+                """Future whose ``result()`` raises the planted pool failure."""
+
+                def result(self, timeout=None):  # type: ignore[override]
+                    raise RuntimeError("planted pool failure")
+
+            fut = _FailingFuture()
+        return fut
 
 
 def _check_banded_reindex(codes: list[str], batch_size: int, jobs: int) -> None:
@@ -798,6 +831,165 @@ def _check_pooled_import(codes: list[str], jobs: int) -> None:
         ), f"jobs={jobs} files={len(bodies) + 1}: pooled rows differ from sequential"
 
 
+def _check_banded_reindex_pool_failure(codes: list[str]) -> None:
+    """Assert a mid-run pool failure still heals every row byte-for-byte.
+
+    Drives ``db_reindex`` past its parallel threshold (rows >
+    batch_size, jobs=2) through a pool whose first ``result()``
+    raises after the first band was submitted.  The fallback must
+    roll back, reset, and redo every batch sequentially: the
+    result reports every row reindexed, the pool saw at least one
+    submission (so the failure really came from the pooled lane,
+    not a threshold that never engaged it), and every noise-filled
+    destination ends byte-identical to the sequential
+    recomputation -- a redo that kept the partial count, skipped
+    the rollback, or stopped after the failed band leaves noise (or
+    a short count) behind and fails here.
+    """
+    batch_size, jobs = 2, 2
+    assert len(codes) > batch_size, "fixture never crosses the parallel threshold"
+    assert len(set(codes)) == len(codes), "distinctness: codes collapsed; check vacuous"
+    engine = _reset_engine()
+    with Session(engine) as session:
+        noise = b"noise-not-a-fingerprint"
+        expected: dict[str, bytes] = {}
+        for index, code in enumerate(codes):
+            item = snippet_prepare(f"poolfail_{index}", code, 3)
+            assert item is not None
+            checksum, name, stored_code, _mh = item
+            expected[checksum] = _mh
+            session.add(
+                Snippet(
+                    checksum=checksum,
+                    names=json.dumps([name]),
+                    code=stored_code,
+                    minhash=noise,
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        session.commit()
+        failing = _FailFirstResultExecutor()
+        with patch(
+            "concurrent.futures.ProcessPoolExecutor",
+            lambda *a, _c=failing, **k: _c,
+        ):
+            result = db_reindex(session, batch_size=batch_size, jobs=jobs)
+        assert failing.submitted, "pool failure never engaged; fallback check would be vacuous"
+        assert result.get("error") is None, f"pool-failure reindex failed: {result}"
+        assert result["num_reindexed"] == len(
+            codes
+        ), "sequential redo dropped a row (partial count kept or rollback skipped)"
+        session.expire_all()
+        stored = dict(session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+        assert stored == expected, (
+            "pool-failure redo bytes differ from sequential (noise left = "
+            "a batch the redo skipped or never rolled back)"
+        )
+        assert noise not in stored.values(), "noise survived: a row was never rewritten"
+
+
+def _check_pooled_import_pool_failure(codes: list[str]) -> None:
+    """Assert a pool that cannot start still imports byte-identical rows.
+
+    Drives the real ``import_cmd`` loop at ``jobs=2`` with a pool
+    constructor that raises before any submission.  The fallback
+    must redo every file sequentially in-process: the failed
+    constructor was reached (so the redo really came from the
+    pooled lane failing, not a shape that never pooled), the run
+    exits 0, and the stored rows are byte-identical as ``(names,
+    code, minhash)`` in row order to the one-thread import at
+    ``jobs=0`` -- a redo that dropped the pending prepares, kept a
+    stale counter, or stopped after the failed construction leaves
+    rows missing or reordered and fails here.  The first two codes
+    share one body under two names (alias merge order), and an
+    empty body covers the ``None`` prepare (reject) lane on both
+    sides, as in :func:`_check_pooled_import`.
+    """
+    import tempfile
+    from contextvars import Context
+    from pathlib import Path
+
+    from typer.testing import CliRunner
+
+    from resembl import cli as _cli
+    from resembl import database as _database
+
+    constructions: list[tuple[object, ...]] = []
+
+    def _broken_pool(*args: object, **kwargs: object) -> object:
+        """Record the construction, then fail it like an unspawnable pool."""
+        constructions.append((args, kwargs))
+        raise RuntimeError("planted pool failure")
+
+    def _snapshot(db_path: str) -> list[tuple[tuple[str, ...], str, bytes]]:
+        """Return stored ``(names, code, minhash)`` rows in row order."""
+        engine = create_engine(f"sqlite:///{db_path}")
+        try:
+            with Session(engine) as session:
+                from sqlalchemy import text as _text
+                from sqlalchemy.orm import Session as _OrmSession
+
+                rows = _OrmSession.execute(
+                    session,
+                    _text("SELECT names, code, minhash FROM snippet ORDER BY rowid"),
+                ).all()
+        finally:
+            engine.dispose()
+        return [(tuple(json.loads(r[0])), r[1], bytes(r[2])) for r in rows]
+
+    def _run_import(  # pylint: disable=protected-access
+        db_path: str, src: Path, jobs_arg: int, *, broken: bool
+    ) -> None:
+        """Run one real ``import`` against *db_path* at *jobs_arg*."""
+        patches = [
+            patch.object(_database, "_engine", None),
+            patch.object(_cli, "state", _cli.State()),
+            patch.object(_cli, "_active_session", None),
+        ]
+        if broken:
+            patches.append(patch.object(_cli, "ProcessPoolExecutor", _broken_pool))
+        for patcher in patches:
+            patcher.start()
+        try:
+            result = Context().run(
+                CliRunner().invoke,
+                _cli.app,
+                ["--format", "json", "import", "--force", "--jobs", str(jobs_arg), str(src)],
+                env={"DATABASE_URL": f"sqlite:///{db_path}"},
+                catch_exceptions=False,
+            )
+        finally:
+            _cli._close_active_session()
+            if _database._engine is not None:
+                _database._engine.dispose()
+            for patcher in reversed(patches):
+                patcher.stop()
+        assert result.exit_code == 0, f"import jobs={jobs_arg} failed: {result.stderr}"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "src"
+        src.mkdir()
+        bodies = [codes[0], codes[0] + "\n; twin\n"] if codes else []
+        bodies += list(codes[1:])
+        names = [f"s{i:02d}.asm" for i in range(len(bodies))]
+        for name, body in zip(names, bodies, strict=True):
+            (src / name).write_text(body, encoding="utf-8")
+        (src / "s99.asm").write_text("", encoding="utf-8")
+
+        seq_db = os.path.join(tmp, "seq.db")
+        _run_import(seq_db, src, 0, broken=False)
+        expected = _snapshot(seq_db)
+
+        constructions.clear()
+        par_db = os.path.join(tmp, "par.db")
+        _run_import(par_db, src, 2, broken=True)
+        assert constructions, "broken pool was never constructed; fallback check would be vacuous"
+        assert (
+            _snapshot(par_db) == expected
+        ), "pool-failure import rows differ from sequential (redo dropped/duplicated a file)"
+
+
 def _check_reindex_threshold_boundary() -> None:
     """Assert rows == batch_size never engages the pool, rows heal anyway.
 
@@ -913,6 +1105,8 @@ def _check_controls() -> None:
         _check_banded_reindex(_distinct_codes(3), batch_size=2, jobs=8)
         _check_banded_reindex_at_cap(_distinct_codes(12))
         _check_reindex_threshold_boundary()
+        _check_banded_reindex_pool_failure(_distinct_codes(7))
+        _check_pooled_import_pool_failure(_distinct_codes(7))
         _check_pooled_import(_distinct_codes(23), jobs=4)
         _check_pooled_import(_distinct_codes(19), jobs=2)
         _check_pooled_import(_distinct_codes(3), jobs=8)
@@ -955,6 +1149,8 @@ def _test_one_input_locked(data) -> None:
     # padding by index keeps the byte compare non-vacuous.
     cap_codes = [*codes, *(f"extra_cap_{i} eax" for i in range(max(0, 12 - len(codes))))][:12]
     _check_banded_reindex_at_cap(cap_codes)
+    _check_banded_reindex_pool_failure(codes)
+    _check_pooled_import_pool_failure(codes)
     _check_pooled_import(codes, jobs=2)
     # Short final window: 18 files + the empty reject = 19 jobs over a
     # ``max(jobs * 4, 16)`` = 16-slot window leaves a 3-file tail at
