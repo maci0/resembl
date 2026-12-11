@@ -103,12 +103,37 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
         with urllib.request.urlopen(request, timeout=20) as response:
             result = json.load(response)
         assert result["artifact_sha256"] == pin and result["index_sha256"] == index
-        if shutil.which("go") is None:
+        go = shutil.which("go")
+        if go is None:
             print(
                 "note: the Go half of this test was skipped (no go on PATH);"
                 " the Python half above passed."
             )
             pytest.skip("Python half passed; the Go half needs a go toolchain")
+        # An older toolchain fails the same way `make service-test-one` once
+        # did (run 47747571538): `go test` refuses go.mod's `go 1.27`, so a
+        # present-but-old go turns this into a failure on an otherwise
+        # correct setup instead of naming what is missing.  Skip with the
+        # found version, as the Makefile's GO_CHECK does.
+        version = subprocess.run(
+            [go, "version"], capture_output=True, text=True, check=False, timeout=30
+        )
+        found = version.stdout.strip()
+        parts = found.split()
+        token = next((part for part in parts if part.startswith("go1.")), "")
+        minor = token[2:].split(".")
+        too_old = (
+            len(minor) >= 2
+            and minor[0].isdigit()
+            and minor[1].isdigit()
+            and (int(minor[0]), int(minor[1])) < (1, 27)
+        )
+        if too_old:
+            print(
+                f"note: the Go half of this test was skipped (found {found!r},"
+                " need go >= 1.27; see service/go.mod); the Python half passed."
+            )
+            pytest.skip(f"Python half passed; the Go half needs Go 1.27+ (found {token})")
         env = os.environ.copy()
         env.update(
             RESEMBL_TEST_ENGINE_URL=url,

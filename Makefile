@@ -62,6 +62,26 @@ UV_CHECK = if ! command -v uv >/dev/null 2>&1; then \
 		exit 1; \
 	fi
 
+# The Go targets check for go's presence only.  An older toolchain (the OS
+# package manager's 1.22, say) passes that check, and the failure surfaces
+# later as go's own refusal of go.mod's `go 1.27` -- or, with
+# GOTOOLCHAIN=local, as a tool error far from the cause.  Name the version
+# up front, in the same sentence the missing-go message uses.  An
+# unparseable `go version` (a test double, a wrapped toolchain) passes
+# through: the real command errors then, closer to what it was doing.
+GO_CHECK = if ! command -v go >/dev/null 2>&1; then \
+		echo "make $(or $(MAKECMDGOALS),service-check) needs Go 1.27+ (go on PATH; see service/go.mod)."; \
+		echo "Install Go from https://go.dev/dl/ and re-run 'make service-check'."; \
+		exit 1; \
+	fi; \
+	_game_ver=$$(go version 2>/dev/null | sed -n 's/.*go\([0-9]*\)\.\([0-9]*\).*/\1.\2/p'); \
+	case "$$_game_ver" in \
+	0.*|1.[0-9]|1.1[0-9]|1.2[0-6]) \
+		echo "make $(or $(MAKECMDGOALS),service-check) needs Go 1.27+ (found go $$_game_ver; see service/go.mod)."; \
+		echo "Install Go from https://go.dev/dl/ and re-run 'make service-check'."; \
+		exit 1 ;; \
+	esac
+
 .DEFAULT_GOAL := help
 
 .PHONY: help sync install format lint types hygiene test test-one bench benchmarks coverage db-test service-check service-test-one service-fuzz fuzz check dist dist-verify sbom backup backup-drill backup-restore-drill
@@ -265,6 +285,7 @@ backup:  ## Take a verified backup into BACKUP_DIR (cron entry point, docs/resto
 		echo "  make backup BACKUP_DIR=/mnt/backups/resembl"; \
 		exit 1; \
 	fi
+	@$(UV_CHECK)
 	$(UV_RUN) python -m resembl backup "$(BACKUP_DIR)" --keep "$(BACKUP_KEEP)" --force
 
 # Every assembly-*.db in BACKUP_DIR, one path per line, newest first by the
@@ -284,6 +305,7 @@ backup-drill:  ## Prove the newest backup restores (docs/restore.md)
 		echo "make backup-drill needs BACKUP_DIR=<off-host-dir> (docs/restore.md)."; \
 		exit 1; \
 	fi
+	@$(UV_CHECK)
 	@$(UV_RUN) python -c "import sys, os; sys.exit(0 if __import__('pathlib').Path(sys.argv[1]).is_dir() else 1)" "$(BACKUP_DIR)" || (echo "backup-drill: BACKUP_DIR is not a directory: $(BACKUP_DIR)"; exit 1); \
 	set -e; \
 	found=0; \
@@ -320,6 +342,7 @@ backup-restore-drill:  ## Prove the full restore path on a throwaway database (d
 		echo "make backup-restore-drill needs BACKUP_DIR=<off-host-dir> (docs/restore.md)."; \
 		exit 1; \
 	fi
+	@$(UV_CHECK)
 	@set -e; \
 	if [ ! -d "$(BACKUP_DIR)" ]; then echo "backup-restore-drill: BACKUP_DIR is not a directory: $(BACKUP_DIR)"; exit 1; fi; \
 	mkdir -p .scratch; \
@@ -349,11 +372,12 @@ backup-restore-drill:  ## Prove the full restore path on a throwaway database (d
 # The Docker build honors SOURCE_DATE_EPOCH (see service/Dockerfile), so the
 # commit-time epoch is passed through for a reproducible image.
 service-check:  ## Run gofmt, go vet, go test -race and both binary builds in service/ (needs Go 1.27+)
-	@if ! command -v go >/dev/null 2>&1 || ! command -v gofmt >/dev/null 2>&1; then \
-		echo "make service-check needs Go 1.27+ (go and gofmt on PATH; see service/go.mod)."; \
+	@if ! command -v gofmt >/dev/null 2>&1; then \
+		echo "make service-check needs Go 1.27+ (gofmt on PATH; see service/go.mod)."; \
 		echo "Install Go from https://go.dev/dl/ and re-run 'make service-check'."; \
 		exit 1; \
 	fi
+	@$(GO_CHECK)
 	@unformatted=$$(gofmt -l service); \
 	if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi
 	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go vet ./...
@@ -397,11 +421,7 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 		echo "'make service-check' for the full race-detector gate."; \
 		exit 1; \
 	fi
-	@if ! command -v go >/dev/null 2>&1; then \
-		echo "make service-test-one needs Go 1.27+ (see service/go.mod)."; \
-		echo "Install Go from https://go.dev/dl/ and re-run 'make service-check'."; \
-		exit 1; \
-	fi
+	@$(GO_CHECK)
 	@out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -count=1 -run '$(TEST)' -v $(PKG) $(GO_TEST_ARGS) 2>&1) || { echo "$$out"; exit 1; }; \
 	echo "$$out"; \
 	case "$$out" in *"no tests to run"*) echo "service-test-one: TEST='$(TEST)' matched no test in PKG='$(PKG)' (nothing ran)"; exit 1 ;; esac
@@ -413,10 +433,7 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 # nothing, so the recipe says so and fails, as service-test-one does for a
 # TEST that matched nothing: a typo must not read as a fuzzing pass.
 service-fuzz:  ## Fuzz the Go service targets for FUZZ_SECONDS, or one via FUZZER=<name>
-	@if ! command -v go >/dev/null 2>&1; then \
-		echo "make service-fuzz needs Go 1.27+ (see service/go.mod)."; \
-		exit 1; \
-	fi
+	@$(GO_CHECK)
 	@for t in $(if $(FUZZER),$(FUZZER),FuzzHandle FuzzServeHTTP); do \
 		case $$t in FuzzHandle) d=service/internal/lambdaproxy ;; *) d=service ;; esac; \
 		echo "== fuzz $$t in $$d for $(FUZZ_SECONDS)s"; \
@@ -438,6 +455,7 @@ fuzz:  ## Fuzz every entry point for FUZZ_SECONDS, or one via FUZZER=<name> (ins
 		echo "make fuzz found no fuzzers to run (fuzzers/fuzz_*.py is empty"; \
 		echo "and FUZZER is unset), so it would pass having fuzzed nothing."; exit 1; \
 	fi
+	@$(UV_CHECK)
 	UV_PROJECT_ENVIRONMENT=.venv-fuzz $(UV_SYNC) --python 3.15.2 --locked --extra fuzz
 	@for f in $(if $(FUZZER),$(FUZZER),$(FUZZERS)); do \
 		echo "== fuzzers/$$f for $(FUZZ_SECONDS)s"; \
@@ -461,6 +479,9 @@ check: sync  ## Run every check CI runs, plus the commit-gate file checks
 	@if ! command -v go >/dev/null 2>&1; then \
 		echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
 		echo "(no go on PATH); the Python half passed. CI's service job runs the Go side."; \
+	elif ! go version 2>/dev/null | grep -Eq 'go1\.(27|[3-9][0-9]|[0-9]{3})'; then \
+		echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
+		echo "(go on PATH is older than 1.27; see service/go.mod); the Python half passed."; \
 	fi
 	@echo "note: the microbenchmarks in tests/test_bench.py are disabled in this run"; \
 	echo "(--benchmark-disable in pyproject.toml addopts); 'make bench' runs them."

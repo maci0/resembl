@@ -32,6 +32,14 @@ project follows [Semantic Versioning](https://semver.org/).
   scored one bounded chunk at a time, not in a single pass over every
   candidate fingerprint. `docs/user_stories.md` is re-dated to this review.
 
+- `make backup`, `make backup-drill`, `make backup-restore-drill` and
+  `make fuzz` now name a missing `uv` (version and install link) instead of
+  failing with `uv: not found` or retrying the sync three times, and the Go
+  targets (`service-check`, `service-test-one`, `service-fuzz`) name an
+  older-than-1.27 `go` up front instead of letting it fail later inside
+  `go vet`/`go test` on go.mod. The attestation test likewise skips with the
+  found version on an old toolchain. Build only.
+
 - Four gate steps that could pass having checked nothing now fail instead.
   `make fuzz` refuses an empty fuzzer list (no `fuzzers/fuzz_*.py`, no
   `FUZZER`) rather than exiting 0 over an unrun loop; `make service-fuzz`

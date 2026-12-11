@@ -129,6 +129,144 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("needs Go 1.27+", result.stdout + result.stderr)
         self.assertIn("https://go.dev/dl/", result.stdout + result.stderr)
 
+    @unittest.skipIf(os.name == "nt", "the fake go is a POSIX shell script")
+    def test_service_targets_name_old_go(self) -> None:
+        """A present-but-old Go is named up front, not refused later by go.mod.
+
+        The OS package manager's Go passes a presence check and then fails
+        inside `go vet`/`go test` on go.mod's `go 1.27`, far from the cause.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            (bin_dir / "go").write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "version" ]; then echo "go version go1.22.0 linux/amd64"; exit 0; fi\n'
+                'echo "fake old go must not run: $*" >&2; exit 1\n',
+                encoding="utf-8",
+            )
+            (bin_dir / "gofmt").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            for tool in ("go", "gofmt"):
+                (bin_dir / tool).chmod(0o755)
+            env = dict(os.environ)
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+            for target, extra in (
+                (["service-check"], []),
+                (["service-test-one", "TEST=TestFoo"], []),
+                (["service-fuzz", "FUZZ_SECONDS=1"], []),
+            ):
+                with self.subTest(target=target[0]):
+                    result = subprocess.run(
+                        [make, *target, *extra],
+                        cwd=root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    out = result.stdout + result.stderr
+                    self.assertNotEqual(result.returncode, 0, out)
+                    self.assertIn("needs Go 1.27+", out)
+                    self.assertIn("found go 1.22", out)
+                    self.assertIn("https://go.dev/dl/", out)
+                    self.assertNotIn("fake old go must not run", out)
+
+    def test_backup_names_missing_uv(self) -> None:
+        """Without uv on PATH, backup names uv instead of `uv: not found`."""
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ)
+            env["PATH"] = directory
+            result = subprocess.run(
+                [
+                    make,
+                    "backup",
+                    f"SHELL={_which('sh')}",
+                    f"BACKUP_DIR={directory}",
+                ],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("needs uv 0.12.13", result.stdout + result.stderr)
+        self.assertNotIn("not found", result.stdout + result.stderr)
+
+    def test_fuzz_names_missing_uv(self) -> None:
+        """Without uv on PATH, fuzz names uv instead of retrying a missing binary."""
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ)
+            env["PATH"] = directory
+            result = subprocess.run(
+                [make, "fuzz", f"SHELL={_which('sh')}", "FUZZ_SECONDS=1"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("needs uv 0.12.13", result.stdout + result.stderr)
+        self.assertNotIn("command not found", result.stdout + result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "the fake go is a POSIX shell script")
+    def test_attestation_skips_on_old_go(self) -> None:
+        """The attestation test skips on an old Go instead of failing in `go test`.
+
+        Drives the real test with a fake 1.22 toolchain first on PATH: the
+        Python half passes, the Go half names the version it needs.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            (bin_dir / "go").write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "version" ]; then echo "go version go1.22.0 linux/amd64"; exit 0; fi\n'
+                'echo "fake old go must not run: $*" >&2; exit 1\n',
+                encoding="utf-8",
+            )
+            (bin_dir / "go").chmod(0o755)
+            env = dict(os.environ)
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    (
+                        "tests/test_runtime_attestation.py::"
+                        "test_real_warm_engine_with_runtime_manifest"
+                    ),
+                    "-q",
+                    "-rs",
+                ],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=300,
+            )
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertIn("Go 1.27+", out)
+        self.assertIn("1 skipped", out)
+
     def test_install_names_missing_uv(self) -> None:
         """Without uv on PATH, install names uv and its install docs."""
         make = _which("make")
