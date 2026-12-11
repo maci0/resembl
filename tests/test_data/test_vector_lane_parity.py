@@ -44,10 +44,25 @@ def _read(name: str) -> str:
         return handle.read()
 
 
+def _largest_by_tokens(files: list[str]) -> str:
+    """Corpus file with the most tokens, the multi-pass fold's subject.
+
+    Token count -- not byte or character size -- is the quantity the
+    multi-pass guards assert on (``len(tokens) > _BATCH_PASS`` and the
+    expanded-shingle count past one pass).  Sizing by bytes picks a
+    file padded with a long comment (many bytes, one token) over the
+    file that actually spans passes, and sizing by characters diverges
+    from bytes on any multibyte UTF-8 file; both silently re-point the
+    guards at a single-pass file.  Ties keep the first name in sorted
+    order (``max`` semantics), matching the former size pick.
+    """
+    return max(files, key=lambda name: len(code_tokenize(_read(name))))
+
+
 #: Corpus pin: sha256 over ``name + bytes`` for every ``.asm`` file, sorted
 #: (the same construction as ``tests/test_bench.py``'s corpus fingerprint).
 #: Every pick below is positional (stride, first/middle/last, largest by
-#: bytes), so adding, removing or rewriting one early file silently
+#: token count), so adding, removing or rewriting one file silently
 #: re-picks every sample and moves the bench slices with it.  Pinning the
 #: digest makes that a loud failure naming the corpus change instead of a
 #: verdict over different files under the same name; update it in the same
@@ -207,7 +222,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         The first/middle/last files tokenize to only a few dozen
         tokens, inside one ``_BATCH_PASS`` pass, so a per-pass fault
         (e.g. resetting the digest between passes) would be invisible
-        here.  The largest corpus file by character count is folded
+        here.  The largest corpus file by token count is folded
         as well, and its token count must exceed one pass, so the
         multi-pass accumulation on a real token stream is pinned
         here too (the synthetic multi-pass counts live in
@@ -226,7 +241,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         files = _corpus_files()
         self.assertGreater(len(files), 0, "test corpus is missing")
         _assert_corpus_pinned(self, files)
-        largest = max(files, key=lambda name: os.path.getsize(os.path.join(_TEST_DATA, name)))
+        largest = _largest_by_tokens(files)
         for name in (files[0], files[len(files) // 2], files[-1], largest):
             with self.subTest(file=name):
                 tokens = code_tokenize(_read(name))
@@ -287,7 +302,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         files = _corpus_files()
         self.assertGreater(len(files), 0, "test corpus is missing")
         _assert_corpus_pinned(self, files)
-        largest = max(files, key=lambda name: os.path.getsize(os.path.join(_TEST_DATA, name)))
+        largest = _largest_by_tokens(files)
         picks = list(dict.fromkeys((files[0], files[len(files) // 2], files[-1], largest)))
 
         def folded(inputs: list[bytes]) -> list[int]:
@@ -384,7 +399,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         files = _corpus_files()
         self.assertGreater(len(files), 0, "test corpus is missing")
         _assert_corpus_pinned(self, files)
-        largest = max(files, key=lambda name: os.path.getsize(os.path.join(_TEST_DATA, name)))
+        largest = _largest_by_tokens(files)
         picked = list(dict.fromkeys((files[0], files[len(files) // 2], files[-1], largest)))
         codes = [_read(name) for name in picked] + [""]
         shapes = (
