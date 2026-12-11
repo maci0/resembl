@@ -39,6 +39,7 @@ import tempfile
 import threading
 import unittest
 from fractions import Fraction
+from struct import Struct
 from unittest.mock import patch
 
 from resembl import core as core_module
@@ -240,10 +241,13 @@ def _corpus_files() -> list[str]:
     """
     global _CORPUS_FILES
     with _CORPUS_LOCK:
+        # Join paths against the snapshot already read under this lock
+        # for the listing, not a fresh ``_TEST_DATA`` read per entry.
+        base = _TEST_DATA
         names = sorted(
             name
-            for name in os.listdir(_TEST_DATA)
-            if name.endswith(".asm") and os.path.isfile(os.path.join(_TEST_DATA, name))
+            for name in os.listdir(base)
+            if name.endswith(".asm") and os.path.isfile(os.path.join(base, name))
         )
         if names != _CORPUS_FILES:
             _CORPUS_FILES = names
@@ -1162,11 +1166,14 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 if float32_guard:
                     # Counts re-derived from the lanes themselves, so
                     # the guard reads the same integers the scalar
-                    # division divided, never a re-scored ratio.
-                    lanes = [
-                        struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm])
-                        for blob in candidates
-                    ]
+                    # division divided, never a re-scored ratio.  The
+                    # precompiled lane format is fixed for this shape:
+                    # rebuilt per blob it re-parses the same
+                    # ``>97I`` string, and slicing each blob first
+                    # copied the lane bytes the unpack can read in
+                    # place (bounds checked by ``unpack_from``).
+                    lane_struct = Struct(f">{num_perm}I")
+                    lanes = [lane_struct.unpack_from(blob, 8) for blob in candidates]
                     query_lanes = lanes[0]
                     counts = [
                         sum(1 for a, b in zip(query_lanes, lane, strict=True) if a == b)
@@ -1307,8 +1314,13 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             "no full-match lane at 97; unity lane untested",
         )
         interior = next(count for count in flat if 0 < count < perm)
+        # The divisor is fixed for this width: hoisted once, the
+        # float32 guard and the per-lane exact-mean bits divide by
+        # the same object verbatim instead of a fresh
+        # ``np.float32(perm)`` / ``Fraction`` denominator per lane.
+        perm32 = np.float32(perm)
         self.assertNotEqual(
-            _float_bits([float(np.float32(interior) / np.float32(perm))]),
+            _float_bits([float(np.float32(interior) / perm32)]),
             _float_bits([float(Fraction(interior, perm))]),
             "float32 quotient already matches scalar bits at 97; "
             "this width would not catch a float32 lane form",
@@ -1986,15 +1998,19 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     num_perm,
                     "banding now uses every lane; the ignored-tail lanes are untested",
                 )
-                # Format strings hoisted out of the per-blob/per-band
-                # loops: ``(num_perm, rows)`` fix them for this shape.
-                lanes = [
-                    struct.unpack(f">{num_perm}I", blob[8 : 8 + 4 * num_perm]) for blob in blobs
-                ]
-                band_format = f">{rows}I"
+                # Lane/band formats precompiled once for this shape
+                # (``(num_perm, rows)`` fix them): rebuilding the
+                # format string and re-parsing it per blob (and
+                # slicing each blob before unpacking) repeated
+                # invariant work the precompiled ``Struct`` reads in
+                # place, with ``unpack_from`` bounds-checking the
+                # lane bytes instead of the slice.
+                lane_struct = Struct(f">{num_perm}I")
+                lanes = [lane_struct.unpack_from(blob, 8) for blob in blobs]
+                band_struct = Struct(f">{rows}I")
                 expected = [
                     [
-                        struct.pack(band_format, *band).hex()
+                        band_struct.pack(*band).hex()
                         for band in (lane[i * rows : (i + 1) * rows] for i in range(bands))
                     ]
                     for lane in lanes
@@ -2048,7 +2064,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             len(blobs),
             "picked corpus blobs are not distinct; average-similarity check would be vacuous",
         )
-        lanes = [struct.unpack(f">{num_perm}I", blob[8:]) for blob in blobs]
+        lanes = [Struct(f">{num_perm}I").unpack_from(blob, 8) for blob in blobs]
         # One pairwise pass yields both the integer lane counts (the
         # exact-mean numerator) and the per-pair values (the naive-mean
         # input and the interior/zero non-vacuity picks): ``count / num_perm``
@@ -2505,9 +2521,13 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                         fresh.update(item)
                     batched.update_batch(iter(values))
                 full_digest = fresh.digest().tolist()
+                # The all-max sentinel list is fixed per width: built
+                # once here, it serves the two sentinel asserts below
+                # verbatim instead of re-derived per assert.
+                sentinel_lanes = [2**32 - 1] * num_perm
                 self.assertNotEqual(
                     full_digest,
-                    [2**32 - 1] * num_perm,
+                    sentinel_lanes,
                     f"num_perm={num_perm}: no corpus token moved any lane; check would be vacuous",
                 )
                 self.assertEqual(
@@ -2539,7 +2559,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 pristine = minhash_new(num_perm)
                 self.assertEqual(
                     pristine.digest().tolist(),
-                    [2**32 - 1] * num_perm,
+                    sentinel_lanes,
                     f"num_perm={num_perm}: template was mutated through a clone (shared lanes)",
                 )
                 fresh_clone = minhash_new(num_perm)
@@ -2555,7 +2575,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 after_write = minhash_new(num_perm)
                 self.assertEqual(
                     after_write.digest().tolist(),
-                    [2**32 - 1] * num_perm,
+                    sentinel_lanes,
                     f"num_perm={num_perm}: in-place write through a clone moved the template",
                 )
 
