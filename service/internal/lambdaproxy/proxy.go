@@ -571,12 +571,15 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// Exact match first: Header.Set stores "Set-Cookie" canonically,
 		// so the common key needs no fold; EqualFold still catches a
 		// handler that wrote the map key directly in another case.
-		// Clone the values into the response: out.Cookies must never
-		// alias w.header's slices, which a caller mutating a returned
-		// cookie slice would otherwise corrupt for a concurrent
-		// reader of the same response.
+		// Append copies the values, so out.Cookies never aliases
+		// w.header's slices, which a caller mutating a returned cookie
+		// slice would otherwise corrupt for a concurrent reader of the
+		// same response.
 		if key == "Set-Cookie" || strings.EqualFold(key, "Set-Cookie") {
-			out.Cookies = append(out.Cookies, append([]string(nil), values...)...)
+			// append copies the values into out.Cookies' own backing;
+			// the throwaway clone it used to append from copied every
+			// value a second time for nothing.
+			out.Cookies = append(out.Cookies, values...)
 			continue
 		}
 		// Most headers carry one value; Join allocates a fresh
