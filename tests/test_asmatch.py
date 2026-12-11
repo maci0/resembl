@@ -1211,9 +1211,15 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
         with tempfile.TemporaryDirectory() as temp_dir:
             result = snippet_export(self.session, temp_dir)
             self.assertEqual(result["num_exported"], 1)
-            # The file should be inside temp_dir, not outside
+            # The file should be inside temp_dir, not outside. An
+            # empty listing would loop over nothing and pass, so
+            # pin the export's one file first: ``num_exported``
+            # alone passes if the file landed outside the listing
+            # (or nowhere) while the traversal check below never ran.
+            exported = os.listdir(temp_dir)
+            self.assertTrue(exported, "export wrote no file inside temp_dir to check")
             real_temp_dir = os.path.realpath(temp_dir)
-            for fname in os.listdir(temp_dir):
+            for fname in exported:
                 full_path = os.path.realpath(os.path.join(temp_dir, fname))
                 self.assertTrue(full_path.startswith(real_temp_dir))
 

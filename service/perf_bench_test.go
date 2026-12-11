@@ -416,6 +416,21 @@ func BenchmarkMetricsRecord(b *testing.B) {
 	if _, n, _ := s.metrics.snapshot([2]string{"/v1/find", "2xx"}); n != int64(b.N) {
 		b.Fatalf("metrics recorded %d samples in %d iterations (timing a path that skips the record)", n, b.N)
 	}
+	// A refused sample (pinned clock, or a non-finite/negative
+	// reading) enters latency_unknown only, never the histogram
+	// count above. This bench records one finite sample per
+	// iteration on a live-clock service (benchSvc clears
+	// RESEMBL_NOW), so no iteration may land there: a sample
+	// refused instead of bucketed would time the refusal branch
+	// under the record name while the count check still passed
+	// on the earlier iterations. Snapshot the counter under mu,
+	// the same lock record writes it under.
+	s.metrics.mu.Lock()
+	unknown := s.metrics.latencyUnknown
+	s.metrics.mu.Unlock()
+	if unknown != 0 {
+		b.Fatalf("metrics refused %d samples as unknown in %d iterations (timing the refusal branch, not the record)", unknown, b.N)
+	}
 }
 
 // BenchmarkFindPinnedSingle measures one pinned dispatch against a stub
