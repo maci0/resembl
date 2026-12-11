@@ -265,6 +265,119 @@ def test_minhash_new_template_lanes_match_fresh_draw() -> None:
         ), f"num_perm={num_perm}: in-place write through a clone moved the template"
 
 
+def test_pack_refuses_out_of_uint32_lanes_and_numpy_scalars_score() -> None:
+    """Pack refuses a lane ``astype`` would wrap; numpy lanes score.
+
+    A mutated ``hashvalues`` array or a hand-built ``__setstate__``
+    state carrying ``2**32`` (or ``-1``, or a fractional lane) packed
+    silently to ``0`` (or ``2**32 - 1``, or the truncated int), so two
+    distinct fingerprints stored identical bytes while ``digest``
+    kept the wide values.  Pack must refuse every such lane and
+    accept the boundary lanes unchanged.  ``seed=True`` built the
+    seed-1 fingerprint (bool reads as 1 in ``RandomState``); a
+    fractional/out-of-range seed failed lazily on first fold.  numpy
+    scalar lanes from the vector batch must score exactly like
+    their Python twins (a numpy bool refused like a Python bool),
+    and CFG counts/sizes accept numpy integers the same way.
+    """
+    import numpy as np
+
+    from resembl.minhash import MinHash
+    from resembl.scoring import cfg_similarity, minhash_pack, minhash_unpack, score_hybrid
+
+    # Boundary lanes pack and round-trip exactly.
+    good = MinHash(num_perm=4, seed=1)
+    good.hashvalues = np.array([0, 1, 2, 2**32 - 1], dtype=np.uint64)
+    packed = minhash_pack(good)
+    assert minhash_unpack(packed).digest().tolist() == [
+        0,
+        1,
+        2,
+        2**32 - 1,
+    ], "uint32 boundary lanes must round-trip through pack exactly"
+    # Out-of-range / fractional lanes refuse instead of wrapping.
+    for label, lanes in (
+        ("2**32", np.array([2**32, 0, 0, 0], dtype=np.uint64)),
+        ("-1", np.array([-1, 0, 0, 0], dtype=np.int64)),
+        ("fraction", np.array([1.9, 0, 0, 0], dtype=np.float64)),
+    ):
+        mutated = MinHash(num_perm=4, seed=1)
+        mutated.hashvalues = lanes
+        try:
+            minhash_pack(mutated)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"pack accepted {label} lane by wrapping it")
+    # ``__setstate__`` refuses the same wide lane and a num_perm
+    # that does not describe the restored lanes.
+    state = dict(good.__getstate__())
+    state["hashvalues"] = np.array([2**32, 0, 0, 0], dtype=np.uint64)
+    restored = MinHash.__new__(MinHash)
+    try:
+        restored.__setstate__(state)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("__setstate__ accepted a 2**32 lane pack would wrap")
+    state = dict(good.__getstate__())
+    state["hashvalues"] = np.array([1, 2], dtype=np.uint64)
+    restored = MinHash.__new__(MinHash)
+    try:
+        restored.__setstate__(state)  # type: ignore[arg-type]
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("__setstate__ accepted num_perm/lane-count mismatch")
+    # Seeds: bool/fractional/out-of-range refused at construction.
+    for bad_seed in (True, 1.5, -1, 2**32):
+        try:
+            MinHash(num_perm=4, seed=bad_seed)  # ty: ignore[invalid-argument-type]
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"MinHash accepted seed {bad_seed!r}")
+    seeded = MinHash(num_perm=4, seed=np.int64(7))  # ty: ignore[invalid-argument-type]
+    seeded.update(b"lanes")
+    twin = MinHash(num_perm=4, seed=7)
+    twin.update(b"lanes")
+    assert (
+        seeded.digest().tolist() == twin.digest().tolist()
+    ), "np.int64 seed must draw the same lanes as the Python int seed"
+    # numpy scalar lanes score exactly like their Python twins.
+    assert (
+        score_hybrid(np.float64(0.5), 50.0) == score_hybrid(0.5, 50.0) == 50.0
+    ), "np.float64 jaccard lane must score like the Python float"
+    assert score_hybrid(np.float32(0.5), 50.0) == 50.0, (  # ty: ignore[invalid-argument-type]
+        "np.float32 lane must score like 0.5"
+    )
+    assert score_hybrid(np.int64(1), 100) == 100.0, (  # ty: ignore[invalid-argument-type]
+        "np.int64 lane must snap to the perfect score"
+    )
+    for bad in (np.bool_(True),):
+        try:
+            score_hybrid(bad, 50.0)  # ty: ignore[invalid-argument-type]
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("score_hybrid accepted a numpy bool")
+    numpy_cfg = {
+        "num_blocks": np.int64(3),
+        "num_edges": np.int64(2),
+        "block_sizes": [1, np.int64(2), 1],
+    }
+    python_cfg = {"num_blocks": 3, "num_edges": 2, "block_sizes": [1, 2, 1]}
+    assert cfg_similarity(numpy_cfg, python_cfg) == 1.0, "numpy CFG counts must score like ints"
+    try:
+        cfg_similarity(
+            {"num_blocks": np.bool_(True), "num_edges": 0, "block_sizes": [1]}, python_cfg
+        )
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("cfg_similarity accepted a numpy bool count")
+
+
 def test_raw_find_jaccards_chunk_independent_and_bit_exact() -> None:
     """Raw-token find lanes are chunk-independent and bit-exact vs scalar.
 
@@ -2922,6 +3035,7 @@ def test_request_seconds_decides_nothing_under_pinned_or_poisoned_clock() -> Non
 
 _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
+    test_pack_refuses_out_of_uint32_lanes_and_numpy_scalars_score,
     test_normalized_find_jaccards_chunk_independent_and_bit_exact,
     test_banded_reindex_matches_one_thread_bytes_every_job_once,
     test_banded_reindex_at_cap_applies_bands_in_submission_order,

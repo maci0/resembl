@@ -836,6 +836,38 @@ def score_hybrid(jaccard: float, levenshtein: float, jaccard_weight: float = 0.4
     Raises:
         ValueError: If any input is non-finite or outside its domain.
     """
+
+    # numpy scalars (``np.float64`` jaccard lanes, ``np.int64``
+    # counts) are numbers the vector lanes here produce; accept
+    # them by converting to Python ``float``/``int`` before the
+    # domain checks, so a lane value never fails as a wrong type
+    # while the identical Python float scores.  A numpy bool is
+    # still refused like a Python bool.
+    def _as_python_number(value: object) -> int | float | None:
+        """Return *value* as a Python int/float, or None if not a number."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return value
+        # Duck-typed numpy scalar check without importing numpy at
+        # module scope (scoring stays import-light): a ``type`` from
+        # the numpy package with an ``item`` method yielding a
+        # Python scalar.
+        module = type(value).__module__
+        if module == "numpy" or module.startswith("numpy."):
+            item = getattr(value, "item", None)
+            if not callable(item):
+                return None
+            try:
+                converted = item()
+            except TypeError, ValueError:
+                return None
+            if isinstance(converted, bool) or not isinstance(converted, (int, float)):
+                return None
+            return converted
+        return None
+
+    converted_inputs: dict[str, int | float] = {}
     for label, value in (
         ("jaccard", jaccard),
         ("levenshtein", levenshtein),
@@ -845,8 +877,18 @@ def score_hybrid(jaccard: float, levenshtein: float, jaccard_weight: float = 0.4
         # non-numeric types with ValueError (not TypeError from
         # math.isfinite), matching cfg_similarity and the server
         # float validator.
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        number = _as_python_number(value)
+        if number is None:
             raise ValueError(f"{label} must be a number, got {value!r}")
+        converted_inputs[label] = number
+    jaccard = converted_inputs["jaccard"]  # type: ignore[assignment]
+    levenshtein = converted_inputs["levenshtein"]  # type: ignore[assignment]
+    jaccard_weight = converted_inputs["jaccard_weight"]  # type: ignore[assignment]
+    for label, value in (
+        ("jaccard", jaccard),
+        ("levenshtein", levenshtein),
+        ("jaccard_weight", jaccard_weight),
+    ):
         try:
             finite = math.isfinite(value)
         except OverflowError:
@@ -1059,18 +1101,52 @@ def cfg_similarity(cfg1: dict, cfg2: dict) -> float:
     3. **Block-size histogram cosine similarity** - how similar the
        distribution of instructions per block is.
     """
-    b1, b2 = cfg1["num_blocks"], cfg2["num_blocks"]
-    e1, e2 = cfg1["num_edges"], cfg2["num_edges"]
+
+    def _cfg_int(value: object) -> int | None:
+        """Return *value* as a Python int, or None if not an integer.
+
+        numpy integer scalars (``np.int64`` counts from a vector
+        lane) are integers here too; a numpy bool, a float, or any
+        other type is not.  Duck-typed via the type's module so
+        scoring stays import-light (see ``score_hybrid``).
+        """
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        module = type(value).__module__
+        if module == "numpy" or module.startswith("numpy."):
+            item = getattr(value, "item", None)
+            if not callable(item):
+                return None
+            try:
+                converted = item()
+            except TypeError, ValueError:
+                return None
+            if isinstance(converted, bool) or not isinstance(converted, int):
+                return None
+            return converted
+        return None
+
+    b1_raw, b2_raw = cfg1["num_blocks"], cfg2["num_blocks"]
+    e1_raw, e2_raw = cfg1["num_edges"], cfg2["num_edges"]
+    converted_counts: list[int] = []
     for label, count in (
-        ("num_blocks", b1),
-        ("num_blocks", b2),
-        ("num_edges", e1),
-        ("num_edges", e2),
+        ("num_blocks", b1_raw),
+        ("num_blocks", b2_raw),
+        ("num_edges", e1_raw),
+        ("num_edges", e2_raw),
     ):
-        if not isinstance(count, int) or isinstance(count, bool):
+        number = _cfg_int(count)
+        if number is None:
             raise ValueError(f"{label} must be a non-negative integer, got {count!r}")
-        if count < 0:
+        if number < 0:
             raise ValueError(f"{label} must be non-negative, got {count!r}")
+        converted_counts.append(number)
+    b1 = converted_counts[0]
+    b2 = converted_counts[1]
+    e1 = converted_counts[2]
+    e2 = converted_counts[3]
 
     if b1 == 0 and b2 == 0:
         return 1.0  # Both empty
@@ -1096,18 +1172,20 @@ def cfg_similarity(cfg1: dict, cfg2: dict) -> float:
     # second walk over both lists are gone, with the same histograms.
     hist1 = {}
     for size in sizes1:
-        if not isinstance(size, int) or isinstance(size, bool):
+        number = _cfg_int(size)
+        if number is None:
             raise ValueError(f"block sizes must be non-negative integers, got {size!r}")
-        if size < 0:
+        if number < 0:
             raise ValueError(f"block sizes must be non-negative, got {size!r}")
-        hist1[size] = hist1.get(size, 0) + 1
+        hist1[number] = hist1.get(number, 0) + 1
     hist2 = {}
     for size in sizes2:
-        if not isinstance(size, int) or isinstance(size, bool):
+        number = _cfg_int(size)
+        if number is None:
             raise ValueError(f"block sizes must be non-negative integers, got {size!r}")
-        if size < 0:
+        if number < 0:
             raise ValueError(f"block sizes must be non-negative, got {size!r}")
-        hist2[size] = hist2.get(size, 0) + 1
+        hist2[number] = hist2.get(number, 0) + 1
 
     dot = sum(count * hist2[size] for size, count in hist1.items() if size in hist2)
     # Integer exact subtotal (counts are Python ints); float conversion
@@ -1225,7 +1303,13 @@ def minhash_pack(m: MinHash) -> bytes:
     :func:`minhash_num_perm` accepts (2..``MAX_NUM_PERM``): ``MinHash``
     itself accepts 1..2**32 for datasketch parity, but emitting a blob
     its own reader rejects as implausible would leave the producer and
-    consumer disagreeing about what is storable.
+    consumer disagreeing about what is storable.  Also raises for a
+    hash value outside uint32 range: the constructor rejects those,
+    but a mutated ``hashvalues`` array or a hand-built
+    ``__setstate__`` state can still carry one, and ``astype``
+    would silently truncate it (``2**32`` packs as ``0``, ``-1`` as
+    ``2**32 - 1``), making two distinct fingerprints compare equal
+    once stored.
     """
     digest = m.digest()
     num_perm = len(digest)
@@ -1233,7 +1317,20 @@ def minhash_pack(m: MinHash) -> bytes:
         raise ValueError(f"Corrupt MinHash payload: implausible permutation count {num_perm}.")
     # ``astype(">u4").tobytes()`` emits the whole uint32 array in one C pass;
     # the equivalent ``struct.pack`` with 129 separate arguments measured ~8x
-    # slower.  Hash values are masked to 32 bits by construction.
+    # slower.  Validate the uint32 range before that cast: ``astype``
+    # alone wraps (``2**32`` -> ``0``, ``-1`` -> ``2**32 - 1``) and
+    # truncates fractions.  Unsigned lanes at or below the max pack
+    # exactly; a signed or float array mutated in place is refused
+    # unless every lane is already a whole uint32 value.
+    if digest.dtype.kind == "f":
+        raise ValueError("Corrupt MinHash payload: hash value outside uint32 range.")
+    if digest.size:
+        high = int(digest.max(initial=0))
+        low = int(digest.min(initial=0))
+        if high > 0xFFFFFFFF or low < 0:
+            raise ValueError("Corrupt MinHash payload: hash value outside uint32 range.")
+        if digest.dtype.kind == "f" or not float(high).is_integer():
+            raise ValueError("Corrupt MinHash payload: hash value outside uint32 range.")
     return MINHASH_MAGIC + struct.pack(">I", num_perm) + digest.astype(">u4").tobytes()
 
 

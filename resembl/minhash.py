@@ -107,6 +107,17 @@ class MinHash:
             )
         if num_perm < 1:
             raise ValueError("Cannot have fewer than 1 permutation function")
+        # ``seed`` feeds ``RandomState`` lazily on first fold, long
+        # after construction: a bool reads as 1 (``seed=True`` builds
+        # the seed-1 fingerprint), a float/str fails there with a
+        # numpy cast error naming neither this parameter nor its
+        # range, and an out-of-range int fails there too.  Refuse
+        # them here, where the bad value is still the caller's.
+        if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+            raise ValueError(f"seed must be an integer, got {seed!r}")
+        seed = int(seed)
+        if not 0 <= seed <= 0xFFFFFFFF:
+            raise ValueError(f"seed must be between 0 and {0xFFFFFFFF}, got {seed!r}")
         self.seed = seed
         self.num_perm = num_perm
         if hashvalues is not None:
@@ -180,6 +191,40 @@ class MinHash:
         clean = {
             key: value for key, value in state.items() if key not in ("_lock", "_permutations_lock")
         }
+        # A restored ``hashvalues`` array must satisfy the same uint32
+        # range the constructor enforces: ``minhash_pack`` would
+        # otherwise truncate an out-of-range lane (``2**32`` stores as
+        # ``0``) and two distinct fingerprints would compare equal
+        # once stored, while ``digest``/``jaccard`` kept the wide
+        # value — the producer and the stored form disagreeing.
+        restored_values = clean.get("hashvalues")
+        if restored_values is not None:
+            tolist = getattr(restored_values, "tolist", None)
+            try:
+                values_list = tolist() if callable(tolist) else None
+            except TypeError, ValueError:
+                values_list = None
+            if values_list is not None and any(
+                not _is_uint32_hashvalue(value) for value in values_list
+            ):
+                raise ValueError(
+                    f"hashvalues must be integers in [0, {int(_MAX_HASH)}], got {values_list!r}"
+                )
+            # ``num_perm`` must describe the restored lanes: a state
+            # claiming the default 128 over two lanes (or the reverse)
+            # draws that many permutation rows for a shorter digest,
+            # and ``minhash_pack`` stamps the lane count, not the
+            # claimed one.  Keep the restored pair consistent.
+            restored_perm = clean.get("num_perm")
+            if (
+                isinstance(restored_perm, (int, np.integer))
+                and not isinstance(restored_perm, bool)
+                and values_list is not None
+                and int(restored_perm) != len(values_list)  # type: ignore[arg-type]
+            ):
+                raise ValueError(
+                    f"num_perm {restored_perm!r} does not match {len(values_list)} hashvalues"
+                )
         lock = getattr(self, "_lock", None)
         if lock is None:
             self.__dict__.update(clean)
