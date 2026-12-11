@@ -155,18 +155,22 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
         def _restore_snapshot_and_interval() -> None:
             for thread in self._racers:
                 thread.join(timeout=60)
-            # Restore before asserting: an assertion here raised before
-            # the restore lines, leaving the narrowed switch interval
-            # and the private snapshot live for every later test -- the
-            # exact cross-test corruption this cleanup exists to prevent.
-            # The verdict still names the hung racer; it just cannot
-            # skip the restore on its way out.
             hung = [thread.name for thread in self._racers if thread.is_alive()]
-            scoring._type_flags = saved_flags
-            sys.setswitchinterval(previous_interval)
+            # Restore only once no racer is live: a hung racer that is
+            # restored under publishes into the restored snapshot when
+            # it eventually runs (``_token_type_flags`` rebinds the
+            # global from whatever it reads under the lock), corrupting
+            # the next test's cache.  Daemon racers (see
+            # ``test_cap_holds_when_threads_publish_together``) cannot
+            # wedge process exit on this path, and the interval stays
+            # narrowed only while such a racer could still read it.
+            # The verdict still names the hung racer.
+            if not hung:
+                scoring._type_flags = saved_flags
+                sys.setswitchinterval(previous_interval)
             self.assertFalse(
                 hung,
-                f"racer thread(s) outlived their test: {hung}; snapshot restored anyway",
+                f"racer thread(s) outlived their test: {hung}",
             )
 
         saved_flags = scoring._type_flags
@@ -213,11 +217,21 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
         barrier = threading.Barrier(self._THREADS)
 
         def publish(index: int) -> None:
-            barrier.wait()
+            # Bounded wait: an unbounded barrier wait deadlocks the
+            # whole wave if one start fails part-way (the started
+            # racers wait forever for a peer that never arrives),
+            # leaving live racers for the cleanup to restore under.
+            try:
+                barrier.wait(timeout=60)
+            except threading.BrokenBarrierError:
+                return
             scoring._token_type_flags(getattr(Token.Name, f"Racer{index}"))
 
+        # Daemon: a racer that outlives its join timeout must not block
+        # process exit; the setUp cleanup names it and leaves the
+        # snapshot unrestored rather than publishing under it.
         threads = [
-            threading.Thread(target=publish, args=(i,), name=f"type-flags-{i}")
+            threading.Thread(target=publish, args=(i,), name=f"type-flags-{i}", daemon=True)
             for i in range(self._THREADS)
         ]
         # Registered before start so the setUp cleanup joins every racer
