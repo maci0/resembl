@@ -60,6 +60,46 @@ class TestBenchmarkModeLine(unittest.TestCase):
                         benchmark_mode_line(),
                     )
 
+    def test_string_shaped_cpu_dicts_name_unavailable_not_garbled_level(self) -> None:
+        """A str baseline/features iterates characters, never a level.
+
+        ``"X86_V2"`` as ``__cpu_baseline__`` joined to
+        ``X+8+6+_+V+2`` -- a garbled ISA name a saved figure would
+        be credited to -- and a str ``__cpu_features__`` with an
+        empty dispatch read baseline-only with no crash. Only a
+        list/tuple of strings over a dict names a level; every
+        other shape is the unavailable fallback.
+        """
+        cases = (
+            ("X86_V2", [], {}),
+            (["X86_V2"], [], "AVX2"),
+            (["X86_V2"], "X86_V3", {"X86_V3": True}),
+            (b"X86_V2", [], {}),
+        )
+        for baseline, dispatch, features in cases:
+            with self.subTest(baseline=baseline, dispatch=dispatch, features=features):
+                fake_umath = types.ModuleType("numpy._core._multiarray_umath")
+                fake_umath.__cpu_baseline__ = baseline  # ty: ignore[missing-attribute]
+                fake_umath.__cpu_dispatch__ = dispatch  # ty: ignore[missing-attribute]
+                fake_umath.__cpu_features__ = features  # ty: ignore[missing-attribute]
+                fake_core = types.ModuleType("numpy._core")
+                # pylint: disable=protected-access  # fake mirrors numpy's private path
+                fake_core._multiarray_umath = fake_umath  # ty: ignore[missing-attribute]
+                fake_numpy = types.ModuleType("numpy")
+                fake_numpy._core = fake_core  # ty: ignore[missing-attribute]
+                # pylint: enable=protected-access
+                modules = {
+                    "numpy": fake_numpy,
+                    "numpy._core": fake_core,
+                    "numpy._core._multiarray_umath": fake_umath,
+                }
+                with patch.dict(sys.modules, modules):
+                    self.assertEqual(_numpy_simd_extensions(), "unavailable (numpy import failed)")
+                    self.assertIn(
+                        "numpy SIMD runtime unavailable (numpy import failed)",
+                        benchmark_mode_line(),
+                    )
+
     def test_dispatched_targets_named_not_host_features(self) -> None:
         """Baseline + dispatched targets ride; raw host features do not.
 

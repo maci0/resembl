@@ -958,6 +958,62 @@ class TestWorkerCount(unittest.TestCase):
         self.assertEqual(adaptive_worker_count(0, 8), 1)
 
 
+class TestExactMeanOracle(unittest.TestCase):
+    """The vectorized mean oracle equals a scalar rational oracle.
+
+    ``_exact_mean_jaccard`` now counts lanes with numpy
+    (``frombuffer(...).reshape(n, num_perm)`` over joined payloads),
+    mirroring the production ``db_calculate_average_similarity``.
+    A reshape that transposed rows, or a payload slice that read
+    from the wrong offset, would still produce a plausible mean
+    while agreeing with the production code by sharing the same
+    vectorized read. Pin the oracle itself against an independent
+    interpreted-lane Fraction reference on non-dyadic perms with
+    asymmetric lanes, so a shared-mode reshape fault shows.
+    """
+
+    def test_exact_mean_matches_scalar_rational_oracle(self) -> None:
+        """Vectorized counts equal per-lane int counts, bit for bit."""
+        import struct as _struct
+        from fractions import Fraction
+
+        from resembl.minhash import MinHash
+        from resembl.scoring import minhash_pack
+
+        for num_perm in (97, 100, 101, 128):
+            with self.subTest(num_perm=num_perm):
+                # Asymmetric lane patterns at edge values: a transposed
+                # or offset reshape permutes counts across pairs.
+                rows: list[list[int]] = [
+                    [1] * num_perm,
+                    [1] * (num_perm - 1) + [2],
+                    [0] * num_perm,
+                    list(range(num_perm)),
+                ]
+                blobs = []
+                for row in rows:
+                    mh = MinHash(num_perm=num_perm)
+                    mh.hashvalues[:] = row
+                    blobs.append(minhash_pack(mh))
+                lanes = [_struct.unpack(f">{num_perm}I", b[8:]) for b in blobs]
+                n = len(blobs)
+                total = sum(
+                    sum(1 for a, b in zip(lanes[i], lanes[j], strict=True) if a == b)
+                    for i in range(n)
+                    for j in range(i + 1, n)
+                )
+                want = float(Fraction(total, num_perm * (n * (n - 1) // 2)))
+                got = _exact_mean_jaccard(blobs)
+                self.assertEqual(got, want)
+                # Packed-float equality (sign of zero included): exact
+                # contract, not a tolerance comparison.
+                self.assertEqual(
+                    _struct.pack(">d", got),
+                    _struct.pack(">d", want),
+                    f"oracle bits differ at num_perm={num_perm}",
+                )
+
+
 class TestSnippetAddBatch(BaseScalingTest):
     """Bulk import semantics."""
 

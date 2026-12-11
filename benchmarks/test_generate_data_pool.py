@@ -356,6 +356,41 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                     # Byte-for-byte equality with the one-worker output.
                     self.assertEqual(_read_all(pooled_dir), expected_bytes)
 
+    def test_pooled_worker_count_is_clamped_to_file_count(self) -> None:
+        """``jobs`` above the file count spawns no idle workers.
+
+        ``jobs = min(jobs, max(1, num_files))`` caps the pool at the
+        work available: 3 files at ``jobs=8`` must open a 3-worker
+        pool, not 8. The counting executor records the worker count
+        the production code passes, so a dropped clamp (oversized
+        pool, spawn cost paid for no work) or an over-clamp to 1
+        (pool never fans out, yet bytes still match serial and the
+        every-job-once check alone would pass) fails here.
+        """
+        worker_counts: list[object] = []
+
+        class _WorkerCountingExecutor(_CountingExecutor):
+            def __init__(self, max_workers=None, **kwargs):
+                _ = kwargs  # pool keyword args (e.g. mp_context) are not counted here
+                super().__init__()
+                worker_counts.append(max_workers)
+
+        for num_files, jobs, want_workers in ((3, 8, 3), (5, 2, 2), (4, 4, 4)):
+            with self.subTest(num_files=num_files, jobs=jobs):
+                worker_counts.clear()
+                with tempfile.TemporaryDirectory() as work:
+                    with patch(
+                        "concurrent.futures.ProcessPoolExecutor",
+                        _WorkerCountingExecutor,
+                    ):
+                        generate_files(
+                            data_dir=os.path.join(work, "pooled"),
+                            num_files=num_files,
+                            jobs=jobs,
+                            seed=5,
+                        )
+                self.assertEqual(worker_counts, [want_workers])
+
     def test_pooled_worker_is_the_serial_worker(self) -> None:
         """The pooled job is ``_generate_one`` itself, not a reimplementation.
 

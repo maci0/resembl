@@ -97,6 +97,20 @@ def _numpy_simd_extensions() -> str:
         # before any figure prints: the mode line is the shipped-level
         # naming every figure rides on, so losing it loses the level.
         return "unavailable (numpy import failed)"
+    # A string shape iterates characters instead of raising
+    # (``"X86_V2"`` -> ``X+8+6+_+V+2``); a str ``__cpu_features__``
+    # with an empty dispatch reads baseline-only with no crash. Only
+    # a list/tuple of strings over a dict names a level; every other
+    # shape is the same unavailable fallback, never a garbled name a
+    # figure could be credited to.
+    if (
+        not isinstance(__cpu_baseline__, (list, tuple))
+        or not isinstance(__cpu_dispatch__, (list, tuple))
+        or not all(isinstance(name, str) for name in __cpu_baseline__)
+        or not all(isinstance(name, str) for name in __cpu_dispatch__)
+        or not isinstance(__cpu_features__, dict)
+    ):
+        return "unavailable (numpy import failed)"
     disabled = os.environ.get("NPY_DISABLE_CPU_FEATURES", "").split()
     if disabled:
         text = f"{text} (disabled: {' '.join(disabled)})"
