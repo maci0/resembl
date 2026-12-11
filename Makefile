@@ -99,8 +99,16 @@ FUZZ_SECONDS ?= 60
 # affects sort order and message formatting, and the timezone affects
 # formatted dates embedded in output (reproducible-builds.org).  The dist
 # target re-pins them explicitly for the uv build invocation as well.
+# PYTHONHASHSEED=0 pins hash randomization for every recipe the Makefile
+# runs: dict/set iteration order in build-time Python (the setuptools
+# staging behind `dist`, the SBOM normalization) follows the seed, so an
+# unset seed makes two builds of one commit differ whenever a build step
+# walks a hash-ordered collection unsorted.  The seed is only read at
+# interpreter startup, so exporting it here covers the `uv run`/`uv build`
+# children `dist` spawns.
 export LC_ALL := C
 export TZ := UTC
+export PYTHONHASHSEED := 0
 # Pin umask for the `dist` recipe (see there): wheel zip permissions copy
 # umask-affected source modes, so `umask 002` yields 664 and `umask 022`
 # yields 644, and the bytes differ.
@@ -508,7 +516,7 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 	rm -rf dist
 	rm -rf build/lib build/bdist.* resembl.egg-info
 	umask 022; \
-	SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" LC_ALL=C TZ=UTC uv build --out-dir dist
+	SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" LC_ALL=C TZ=UTC PYTHONHASHSEED=0 uv build --out-dir dist
 	@set -e; mkdir -p .scratch; for sdist in dist/*.tar.gz; do \
 		unpack=$$(mktemp -d .scratch/sdist-XXXXXX); \
 		tar --extract --file "$$sdist" --directory "$$unpack"; \

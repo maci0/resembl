@@ -317,6 +317,20 @@ class MakefileShellTests(unittest.TestCase):
         self.assertNotIn("python3 -c", text, "Makefile dist uses bare python3")
         self.assertIn("$(UV_RUN) python", text, "Makefile dist not using uv python")
 
+    def test_dist_pins_hash_randomization(self) -> None:
+        """Every recipe inherits PYTHONHASHSEED=0, and `dist` re-pins it.
+
+        Dict/set iteration order in build-time Python follows the hash seed,
+        so an unset seed lets two builds of one commit differ whenever a
+        build step walks a hash-ordered collection unsorted. The seed is
+        read only at interpreter startup, so the Makefile export covers the
+        `uv run`/`uv build` children; `dist` names it again on its uv-build
+        line, as it does LC_ALL/TZ, because that line is the artifact build.
+        """
+        text = _makefile_text()
+        self.assertIn("export PYTHONHASHSEED := 0", text)
+        self.assertIn("PYTHONHASHSEED=0 uv build --out-dir dist", text)
+
     def test_backup_names_missing_backup_dir(self) -> None:
         """Without BACKUP_DIR, backup fails loud instead of backing up nowhere."""
         make = _which("make")

@@ -73,7 +73,7 @@ runs:
         UV_PYTHON_REQUESTED: ${{ inputs.python-version }}
       run: |
         set -euo pipefail
-        curl --proto '=https' --retry 3 -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" -o /tmp/uv-install.sh
+        curl --proto '=https' --proto-redir '=https' --retry 3 -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" -o /tmp/uv-install.sh
         if command -v sha256sum >/dev/null 2>&1; then
           echo "${UV_INSTALLER_SHA256}  /tmp/uv-install.sh" | sha256sum -c -
         else

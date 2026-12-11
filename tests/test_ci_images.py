@@ -238,6 +238,24 @@ class CiImagePinTests(unittest.TestCase):
         # image's modules are resolved by a toolchain no pin names.
         self.assertIn("GOFLAGS=-mod=readonly GOTOOLCHAIN=local go mod download", text)
 
+    def test_dockerfile_mtime_normalization_needs_no_gnu_date(self) -> None:
+        """The build stage's mtime pin runs on busybox, not GNU coreutils.
+
+        The stage is `golang:…-alpine`, whose `date` is busybox's: it rejects
+        GNU's `-d @EPOCH` form, so a `touch -t $(date -u -d @…)` line fails
+        the image build outright (and reads as a broken Go build, far from
+        the cause). `touch -d @EPOCH` parses the epoch in both GNU and
+        busybox `touch`, so the normalization runs in either variant.
+        """
+        text = _cached_text(_ROOT / "service" / "Dockerfile")
+        self.assertIn('touch -d "@${SOURCE_DATE_EPOCH}"', text, "Dockerfile mtime normalization")
+        # Executable lines only: the comment above the RUN names the old
+        # form to explain why it went.
+        executable = "\n".join(
+            line for line in text.splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertNotIn("date -u -d", executable, "Dockerfile uses GNU-only `date -d`")
+
     def test_db_service_wiring_agrees_between_workflows(self) -> None:
         """tests.yml and coverage.yml declare the same PostgreSQL/MySQL services.
 
@@ -373,6 +391,10 @@ class CiImagePinTests(unittest.TestCase):
         """
         text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")
         self.assertIn("--proto '=https'", text, "uv installer curl protocol")
+        # `--proto` governs only the initial request; `-L` follows redirects,
+        # whose scheme `--proto-redir` alone controls. Without it a redirect
+        # to plain HTTP downgrades the fetch the checksum is meant to guard.
+        self.assertIn("--proto-redir '=https'", text, "uv installer curl redirect protocol")
         self.assertIn("--retry", text, "uv installer curl retry")
 
     def test_uv_installer_hash_is_the_published_one_for_its_version(self) -> None:

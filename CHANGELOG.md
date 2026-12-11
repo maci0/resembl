@@ -24,6 +24,16 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The service image build no longer depends on GNU `date`: its mtime
+  normalization now uses `touch -d "@$SOURCE_DATE_EPOCH"`, which busybox
+  (the `golang:…-alpine` build stage) and GNU `touch` both accept, where
+  `touch -t $(date -u -d @…)` needed a GNU `date` the alpine stage does
+  not ship. The `uv` installer fetch in CI now also restricts redirect
+  schemes to HTTPS (`--proto-redir`), not only the initial request. And
+  the Makefile pins `PYTHONHASHSEED=0`, so hash randomization cannot
+  reorder a build-time collection between two builds of one commit.
+  Build only.
+
 - The MIPS register examples in `docs/tutorial.md` and `docs/api_reference.md`
   and the candidate-scoring description in `docs/flowcharts.md` now match the
   tokenizer and the chunked find path they describe. A bare `$t0` lexes as a
