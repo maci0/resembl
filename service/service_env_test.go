@@ -132,6 +132,14 @@ func TestPinnedBatchQueryCountBoundary(t *testing.T) {
 		}
 		return raw
 	}
+	// Pin the literal 1000, not just the symbol: a test sized by
+	// maxBatchQueries passes if the constant drifts to 999/1001
+	// while Python MAX_BATCH_QUERIES and service.go's 1000-entry
+	// boundary stay at 1000 (a 1000-query batch the boundary admits
+	// would then be refused here, or vice versa).
+	if maxBatchQueries != 1000 {
+		t.Fatalf("maxBatchQueries = %d, want literal 1000 (mirrors Python MAX_BATCH_QUERIES and service.go)", maxBatchQueries)
+	}
 	got, err := engine.FindBatch(context.Background(), batchOf(maxBatchQueries))
 	if err != nil {
 		t.Fatalf("%d queries rejected: %v", maxBatchQueries, err)

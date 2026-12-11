@@ -298,12 +298,18 @@ class TestCache(unittest.TestCase):
         (both ends of the range snap), so a perfect match reads exactly
         the documented 100 at every weight sampled here.
         """
+        import struct
+
         from resembl.scoring import score_hybrid
+
+        def _bits(value: float) -> bytes:
+            return struct.pack(">d", value)
 
         for weight in (0.0, 0.4, 1.0, 0.00011, 0.0007, 0.0016):
             with self.subTest(weight=weight):
-                self.assertEqual(score_hybrid(1.0, 100.0, weight), 100.0)
-        self.assertEqual(score_hybrid(0.0, 0.0, 0.4), 0.0)
+                # Bits, not ``==``: a -0.0 or 1-ulp-off result must fail.
+                self.assertEqual(_bits(score_hybrid(1.0, 100.0, weight)), _bits(100.0))
+        self.assertEqual(_bits(score_hybrid(0.0, 0.0, 0.4)), _bits(0.0))
 
 
 if __name__ == "__main__":

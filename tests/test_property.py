@@ -661,7 +661,7 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         # blobs match 4/4, 1/4, 1/4, 0/4, and 3/4 lanes.  Scalar and
         # batch agreeing on a wrong shared denominator would pass a
         # parity-only check.
-        self.assertEqual(expected, [1.0, 0.25, 0.25, 0.0, 0.75])
+        self.assertEqual(_float_bits(expected), _float_bits([1.0, 0.25, 0.25, 0.0, 0.75]))
         # Raw float64 bits, not ``==``: the 0.0 lane above must not
         # hide a ``-0.0`` batch lane (``0.0 == -0.0``).
         expected_bits = _float_bits(expected)
@@ -726,7 +726,9 @@ class TestPropertyJaccardBatch(unittest.TestCase):
                     _packed([0] + [999] * (perm - 1)),  # first lane only: 1/perm
                 ]
                 expected = [minhash_jaccard(query, b) for b in blobs]
-                self.assertEqual(expected, [1.0, 0.0, 1.0 / perm])
+                # Bit-compare, not ``==``: ``0.0 == -0.0`` and a 1-ulp-off
+                # ``1.0/perm`` must not pass as the exact expected lane.
+                self.assertEqual(_float_bits(expected), _float_bits([1.0, 0.0, 1.0 / perm]))
                 for chunk_size in (2, 50_000):
                     batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
                     self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
@@ -770,7 +772,7 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         # Independent values, not just scalar parity (see the extreme-
         # hashvalues guard): both lanes, exactly one lane, the other
         # lane, then neither.
-        self.assertEqual(expected, [1.0, 0.5, 0.5, 0.0])
+        self.assertEqual(_float_bits(expected), _float_bits([1.0, 0.5, 0.5, 0.0]))
         for chunk_size in (3, 50_000):
             batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
             self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
@@ -798,7 +800,8 @@ class TestPropertyJaccardBatch(unittest.TestCase):
             _packed([10, 99, 99, 99]),  # one match in a short final batch
         ]
         expected = [minhash_jaccard(query, b) for b in blobs]
-        self.assertEqual(expected[0], 0.0)
+        # Bits, not ``==``: -0.0 would pass an equality assert (0.0 == -0.0).
+        self.assertEqual(_float_bits([expected[0]]), _float_bits([0.0]))
         # ``expected`` never changes across chunk sizes; pack its bits
         # once instead of once per chunk comparison.
         expected_bits = _float_bits(expected)
@@ -843,7 +846,7 @@ class TestPropertyJaccardBatch(unittest.TestCase):
         batch = minhash_jaccard_batch(query, blobs)  # default chunk_size
         self.assertEqual(len(batch), len(blobs))
         expected = [minhash_jaccard(query, blobs[i]) for i in (0, 40_000, 50_000)]
-        self.assertEqual(expected, [0.0, 1.0, 0.25])
+        self.assertEqual(_float_bits(expected), _float_bits([0.0, 1.0, 0.25]))
         self.assertEqual(
             _float_bits([batch[i] for i in (0, 40_000, 50_000)]), _float_bits(expected)
         )
