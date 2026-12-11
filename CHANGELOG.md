@@ -16,6 +16,12 @@ project follows [Semantic Versioning](https://semver.org/).
   the next `db_create`/`serve` startup (SQLite rebuilds the table);
   a database holding such a row refuses that migration until the index
   is rebuilt.
+- Documentation now matches the tokenizer and backup code: the tutorial
+  states that `$f1` normalizes to `REG` through the RISC-V `f` names
+  and that bare `fp` lexes as `FP`, the API reference names the
+  `num_perm` default for the LSH cache helpers, and the restore guide
+  and the pre-delete backup docstring describe backups as
+  point-in-time copies rather than point-in-time recovery.
 - `make hygiene` without uv on PATH now names uv (with its install
   docs) instead of relabelling the shell's `uv: not found` as a
   workflow YAML parse failure, and `make help` drops its ANSI colour

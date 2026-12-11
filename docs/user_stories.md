@@ -1,4 +1,4 @@
-# User Stories & Personas
+# User stories and personas
 
 This document outlines the features of the `resembl` CLI from a user's perspective.
 

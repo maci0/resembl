@@ -3019,8 +3019,9 @@ def db_backup_for_delete(
 
     Returns the verified result; raises ValueError/OSError when the backup
     cannot be written or verified, so callers must not proceed with the
-    deletion. The default directory lives beside the working directory,
-    not inside the live database file, and is a single restore point.
+    deletion. The default directory is `.resembl-pre-delete-backups`
+    beside the working directory. Backups are point-in-time copies:
+    restore the newest one taken before the deletion.
     """
     result = db_backup(session, backup_dir, keep=keep)
     if result.get("verified") is not True or result.get("manifest_written") is not True:

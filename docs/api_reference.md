@@ -337,7 +337,7 @@ structure: band buckets live in the `lsh_bucket` table with parameters in
 `lsh_meta`. `ResemblLSH`, `band_buckets`, and `lsh_index_clear` / `lsh_meta_get`
 live in `resembl.lsh`; the index lifecycle helpers (`lsh_index_build`,
 `lsh_cache_save`, `lsh_cache_load`) live in `resembl.cache`. `lsh_cache_save`
-only stamps the metadata row and removes any legacy pickle cache file;
+only stamps the metadata row (`num_perm` defaults to `NUM_PERMUTATIONS`, 128) and removes any legacy pickle cache file;
 `lsh_cache_load` returns the database-backed index when its metadata
 matches the requested parameters and `None` otherwise; legacy pickle cache
 files are deliberately never loaded (unpickling is arbitrary code execution).

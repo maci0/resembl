@@ -108,13 +108,13 @@ resembl normalizes registers from multiple architectures:
 
 - **x86/x64:** `eax`, `rbx`, `r15d` → `REG`
 - **ARM/ARM64:** `r0`, `x19`, `w0`, `sp`/`lr`, `s1`, `d0` → `REG`
-- **MIPS:** in an instruction, `$t0`, `$ra`, `$f1` → `$`, `REG`: the `$` stays a literal token, and the name becomes `REG` only where RISC-V shares it (`mov $a0, $t9` gives `MOV $ REG $ T9`). A bare `$t0` on its own lexes as a single `REG` token, with no `$`.
+- **MIPS:** in an instruction, `$t0`, `$ra`, and `$f1` split into `$` plus a name that becomes `REG` (`mov $t0, $ra` gives `MOV $ REG $ REG`). The `$` stays a literal token, and a name that RISC-V does not share keeps its spelling (`mov $a0, $t9` gives `MOV $ REG $ T9`). A bare `$t0` on its own lexes as a single `REG` token, with no `$`.
 - **RISC-V:** `a0`, `s1`, `t3`, `fa7` → `REG`
 
 This means two builds for one architecture that differ only in register
 allocation score as similar. It does not make an ARM and an x86 build of the
 same function similar: their mnemonics and operands differ (ARM `#`
-immediates are dropped, and `fp` is not a register token on the ARM path).
+immediates are dropped, and bare `fp` lexes as `FP`, not `REG`).
 Register normalization alone does not bridge that difference: `add eax, ebx`
 and `add r0, r1` tokenize identically, yet `compare` scores them 72.7, not
 near 100, because the hybrid score also compares the raw strings.

@@ -138,8 +138,8 @@ Retention is by count, not by age: a long-running corruption can flood
 the window with post-corruption copies and age out the pre-corruption
 one, so keep `keep` comfortably above the number of backups a bad day
 can generate, and do not run `backup` again until you have identified
-which copy predates the corruption. Backups are point-in-time, not
-point-in-time-recovery: restore the newest
+which copy predates the corruption. Backups are point-in-time copies,
+not point-in-time recovery: restore the newest
 backup *before* the corruption began, verify it, and re-apply good writes.
 Keep `keep` high enough (default 7) that the pre-corruption copy survives.
 
