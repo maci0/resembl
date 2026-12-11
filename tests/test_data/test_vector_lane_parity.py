@@ -35,6 +35,7 @@ import json
 import math
 import os
 import struct
+import tempfile
 import threading
 import unittest
 from fractions import Fraction
@@ -162,6 +163,9 @@ def _stat_key(name: str) -> tuple[int, int]:
     before a read/build, re-take it afterwards, and store (or answer)
     only when it still matches, so a rewrite landing mid-read cannot
     pair one version's stamp with another version's text/fingerprint.
+    A stamp match is necessary, not sufficient (an in-place rewrite
+    can restore the stamp, and coarse timestamps can fail to move):
+    ``_read``/``_corpus_blob`` confirm the bytes before answering.
     The stamp never keys the corpus pin digest (``_corpus_sha256``
     always hashes the bytes on disk fresh) or a token count
     (``_token_count`` re-tokenizes on every call).
@@ -179,18 +183,50 @@ def _read(name: str) -> str:
     the old stamp with the new file's text, and a later restore under
     the old stamp would answer from the wrong version forever.  An
     unchanged file pays one ``os.stat`` instead of a re-read.
+
+    A stamp match is necessary but not sufficient: an in-place
+    rewrite (same size, mtime restored or unmoved at coarse
+    resolution) landing between the stat and the read leaves the
+    re-taken stamp equal while the bytes are the successor's -- or
+    a torn prefix of them, read mid-rewrite.  The old code returned
+    that text, and on a stamp match cached it, pairing one version's
+    stamp with another's bytes until the stamp next moved.  So the
+    bytes actually on disk confirm every answer: a cache hit is
+    returned only when a fresh read still equals it (and the stamp
+    is unchanged); a miss stores and returns only text a second
+    read still equals, under an unchanged stamp.  A mismatch drops
+    any stale entry and retries from a fresh stamp, bounded so a
+    file rewritten continuously fails loudly instead of spinning.
+    An unchanged file never retries; its confirm read is the cost
+    of a hit (this file's pin discipline already re-reads every
+    corpus byte per call, and ``_TEXTS`` saves re-tokenization, not
+    the read).
     """
-    stamp = _stat_key(name)
-    with _CORPUS_LOCK:
-        cached = _TEXTS.get(name)
-        if cached is not None and cached[0] == stamp:
-            return cached[1]
-    with open(os.path.join(_TEST_DATA, name), encoding="utf-8") as handle:
-        text = handle.read()
-    if _stat_key(name) == stamp:
+    for _attempt in range(3):
+        stamp = _stat_key(name)
         with _CORPUS_LOCK:
-            _TEXTS[name] = (stamp, text)
-    return text
+            cached = _TEXTS.get(name)
+            candidate = cached[1] if cached is not None and cached[0] == stamp else None
+        with open(os.path.join(_TEST_DATA, name), encoding="utf-8") as handle:
+            live = handle.read()
+        if candidate is not None and live == candidate and _stat_key(name) == stamp:
+            return candidate
+        if candidate is not None:
+            with _CORPUS_LOCK:
+                current = _TEXTS.get(name)
+                if current is not None and current[0] == stamp and current[1] != live:
+                    del _TEXTS[name]
+            continue
+        if _stat_key(name) != stamp:
+            continue
+        with open(os.path.join(_TEST_DATA, name), encoding="utf-8") as handle:
+            confirmed = handle.read()
+        if confirmed != live or _stat_key(name) != stamp:
+            continue
+        with _CORPUS_LOCK:
+            _TEXTS[name] = (stamp, live)
+        return live
+    raise RuntimeError(f"corpus file kept changing while read: {name!r}")
 
 
 def _corpus_blob(
@@ -205,22 +241,39 @@ def _corpus_blob(
     the build, mirroring ``_token_count``.  Distinct parameter tuples
     are distinct entries, so the 97/100-permutation and raw-token
     shapes never answer from the default 128-permutation blob.
+
+    Like ``_read``, a cached blob is answered only when the bytes
+    behind it still fingerprint to it (a forged stamp must not serve
+    a predecessor's fingerprint over a successor's bytes), and a
+    freshly built blob is returned (and cached) only under a stamp
+    stable across the build; otherwise the build retries from a
+    fresh stamp instead of answering under a mismatched stamp.
     """
-    stamp = _stat_key(name)
-    key = (name, stamp, normalize, ngram_size, num_perm)
-    with _CORPUS_LOCK:
-        cached = _BLOBS.get(key)
-        if cached is not None:
-            return cached
-    blob = minhash_pack(
-        code_create_minhash(
-            _read(name), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
-        )
-    )
-    if _stat_key(name) == stamp:
+    for _attempt in range(3):
+        stamp = _stat_key(name)
+        key = (name, stamp, normalize, ngram_size, num_perm)
         with _CORPUS_LOCK:
-            _BLOBS[key] = blob
-    return blob
+            cached = _BLOBS.get(key)
+        if cached is not None:
+            live_blob = _blob_for_text(
+                _read(name), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
+            )
+            if live_blob == cached and _stat_key(name) == stamp:
+                return cached
+            with _CORPUS_LOCK:
+                if _BLOBS.get(key) == cached:
+                    del _BLOBS[key]
+            continue
+        blob = minhash_pack(
+            code_create_minhash(
+                _read(name), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
+            )
+        )
+        if _stat_key(name) == stamp:
+            with _CORPUS_LOCK:
+                _BLOBS[key] = blob
+            return blob
+    raise RuntimeError(f"corpus file kept changing while read: {name!r}")
 
 
 def _corpus_blobs(
@@ -434,6 +487,66 @@ def _assert_corpus_pinned(case: unittest.TestCase, files: list[str]) -> None:
         "import did not run -- move them into the pinned listing (pin update "
         "in the same commit) or out of this directory",
     )
+
+
+class TestCorpusCacheUnderRewrite(unittest.TestCase):
+    """A forged-stamp rewrite never answers from its predecessor."""
+
+    def test_forged_stamp_rewrite_is_not_served_from_cache(self):
+        """Same-size rewrite with mtime restored misses both caches.
+
+        Primes ``_TEXTS``/``_BLOBS`` under version A, rewrites the
+        file to same-size B restoring A's stamp (the interleaving
+        that paired A's stamp with B's bytes), and requires the
+        next read/blob to be B's, then a restore to A under the
+        same stamp to be A's again -- through the real helpers,
+        against a scratch corpus dir, with the module caches and
+        ``_TEST_DATA`` restored afterwards.
+        """
+        global _TEST_DATA
+        text_a = "A" * 100 + "\n"
+        text_b = "B" * 100 + "\n"
+        with tempfile.TemporaryDirectory() as scratch:
+            path = os.path.join(scratch, "1000XXXX.asm")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text_a)
+            stamp = os.stat(path)
+            saved_data = _TEST_DATA
+            with _CORPUS_LOCK:
+                saved_texts = dict(_TEXTS)
+                saved_blobs = dict(_BLOBS)
+            _TEST_DATA = scratch
+            try:
+                with _CORPUS_LOCK:
+                    _TEXTS.clear()
+                    _BLOBS.clear()
+                self.assertEqual(_read("1000XXXX.asm"), text_a)
+                self.assertEqual(_corpus_blob("1000XXXX.asm"), _blob_for_text(text_a))
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(text_b)
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                self.assertEqual(
+                    _read("1000XXXX.asm"),
+                    text_b,
+                    "forged-stamp successor answered with predecessor text",
+                )
+                self.assertEqual(
+                    _corpus_blob("1000XXXX.asm"),
+                    _blob_for_text(text_b),
+                    "forged-stamp successor answered with predecessor fingerprint",
+                )
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(text_a)
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                self.assertEqual(_read("1000XXXX.asm"), text_a)
+                self.assertEqual(_corpus_blob("1000XXXX.asm"), _blob_for_text(text_a))
+            finally:
+                with _CORPUS_LOCK:
+                    _TEXTS.clear()
+                    _TEXTS.update(saved_texts)
+                    _BLOBS.clear()
+                    _BLOBS.update(saved_blobs)
+                _TEST_DATA = saved_data
 
 
 class TestVectorLaneParityOnCorpus(unittest.TestCase):
