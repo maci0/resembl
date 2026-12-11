@@ -2282,7 +2282,18 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
 
             # pylint: disable=arguments-differ,super-init-not-called,unused-argument
             def __init__(self, *args: object, **kwargs: object) -> None:
+                # Recorded from the *production* construction only:
+                # the factory below forwards ``db_reindex``'s
+                # ``max_workers``/``mp_context`` into this stand-in, so
+                # the asserts grading it observe the width/context the
+                # caller actually requested.  Constructing the pool
+                # here with ``max_workers=jobs`` and handing it back
+                # through a discarding lambda would record the test's
+                # own argument instead -- a wrong-width production
+                # construction would then pass the width assert over
+                # the named banded shape while never having run it.
                 self.requested_workers: object = kwargs.get("max_workers")
+                self.requested_context: object = kwargs.get("mp_context")
                 self.pending: list[
                     tuple[_ReverseCompletionFuture, Callable[..., object], tuple[object, ...]]
                 ] = []
@@ -2376,11 +2387,25 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 expected_blobs,
                 "sequential worker already diverges; at-cap check would be vacuous",
             )
-            pool = _ReverseCompletionPool(max_workers=jobs)
+            # No prebuilt pool: the factory forwards production's own
+            # construction kwargs (``max_workers=jobs``,
+            # ``mp_context=spawn``) into the stand-in on the call
+            # ``db_reindex`` actually makes, exactly as the inline
+            # sibling's factory does, so ``requested_workers`` below
+            # grades that call instead of this test's.
+            pool_holders: list[_ReverseCompletionPool] = []
+
+            def _reverse_factory(
+                *_args: object, **factory_kwargs: object
+            ) -> _ReverseCompletionPool:
+                stand_in = _ReverseCompletionPool(*_args, **factory_kwargs)
+                pool_holders.append(stand_in)
+                return stand_in
+
             progress_seen: list[int] = []
             with patch(
                 "concurrent.futures.ProcessPoolExecutor",
-                lambda *_args, **_kwargs: pool,
+                _reverse_factory,
             ):
                 result = db_reindex(
                     session,
@@ -2390,11 +2415,22 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 )
             self.assertIsNone(result.get("error"), f"at-cap reindex failed: {result}")
             self.assertEqual(
+                len(pool_holders),
+                1,
+                f"at-cap banded reindex built {len(pool_holders)} pools, want exactly 1",
+            )
+            pool = pool_holders[0]
+            self.assertEqual(
                 pool.requested_workers,
                 jobs,
                 f"at-cap reindex requested max_workers="
                 f"{pool.requested_workers!r}, want {jobs}; the named banded "
                 "shape never ran",
+            )
+            self.assertIsNotNone(
+                pool.requested_context,
+                "at-cap banded reindex pool carried no mp_context; the "
+                "spawn-context construction was not exercised",
             )
             self.assertEqual(
                 result["num_reindexed"], num_rows, "every row must be reindexed exactly once"
