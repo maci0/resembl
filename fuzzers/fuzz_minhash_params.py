@@ -420,7 +420,12 @@ def test_one_input(data):
         batch_texts, normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
     )
     assert len(batch) == len(batch_texts)
-    for batch_text, batch_minhash in zip(batch_texts, batch, strict=True):
+    # Lane 0 is the same text/params as ``digest`` above, already proven
+    # deterministic, so compare against it directly instead of re-folding
+    # the same text scalar-wise again; the other lanes still get a fresh
+    # scalar oracle per distinct text.
+    assert (batch[0].digest() == digest).all(), "batch minhash disagrees with the scalar one"
+    for batch_text, batch_minhash in zip(batch_texts[1:], batch[1:], strict=True):
         expected = code_create_minhash(
             batch_text, normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
         ).digest()
