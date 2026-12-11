@@ -39,6 +39,31 @@ class _SelectCounts(dict):
         with self._lock:
             return super().get(key, default)  # type: ignore[arg-type]
 
+    # Snapshot reads: keys/items/values/iteration/len must take the
+    # same lock, or a reader iterating while the listener increments
+    # races the dict resize (RuntimeError on a free-threaded build,
+    # torn verdict under the GIL).  Return list snapshots taken under
+    # the lock so callers iterate owned copies.
+    def keys(self):  # type: ignore[override]
+        with self._lock:
+            return list(super().keys())
+
+    def items(self):  # type: ignore[override]
+        with self._lock:
+            return list(super().items())
+
+    def values(self):  # type: ignore[override]
+        with self._lock:
+            return list(super().values())
+
+    def __iter__(self):  # type: ignore[override]
+        with self._lock:
+            return iter(list(super().__iter__()))
+
+    def __len__(self) -> int:
+        with self._lock:
+            return super().__len__()
+
 
 @contextlib.contextmanager
 def counting_selects(engine) -> Generator[dict[str, int]]:

@@ -1221,6 +1221,13 @@ class TestCountingSelectsFreeze(unittest.TestCase):
         )
         SQLModel.metadata.create_all(engine)
         stop = threading.Event()
+        # Worker failures must fail the test, not die silently in a
+        # daemon thread: without capture, a worker that raises on its
+        # first SELECT leaves the other worker to satisfy the
+        # count>0 verdict and the dead thread passes the is_alive
+        # check below.  Collect and re-raise in the finally.
+        worker_errors: list[BaseException] = []
+        worker_errors_lock = threading.Lock()
 
         def _work() -> None:
             # A connection-level ``SELECT 1`` (the file's DROP TABLE
@@ -1230,13 +1237,17 @@ class TestCountingSelectsFreeze(unittest.TestCase):
             # select raises in the worker, which pytest would surface
             # as an unhandled thread exception rather than a failure
             # at the verdict.
-            with engine.connect() as worker:
-                # Throttle the spin: an unbounded SELECT loop burns a
-                # core per worker and floods the listener lock for the
-                # full 0.1s post-freeze window; the verdict only needs
-                # the listener firing, not millions of executions.
-                while not stop.wait(0.001):
-                    worker.execute(text("SELECT 1")).all()
+            try:
+                with engine.connect() as worker:
+                    # Throttle the spin: an unbounded SELECT loop burns a
+                    # core per worker and floods the listener lock for the
+                    # full 0.1s post-freeze window; the verdict only needs
+                    # the listener firing, not millions of executions.
+                    while not stop.wait(0.001):
+                        worker.execute(text("SELECT 1")).all()
+            except BaseException as exc:  # re-raised in finally below
+                with worker_errors_lock:
+                    worker_errors.append(exc)
 
         workers = [threading.Thread(target=_work, daemon=True) for _ in range(2)]
         try:
@@ -1264,6 +1275,8 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                 any(worker.is_alive() for worker in workers), "worker thread outlived its test"
             )
             engine.dispose()
+            if worker_errors:
+                raise worker_errors[0]
 
 
 if __name__ == "__main__":
