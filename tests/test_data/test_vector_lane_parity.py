@@ -925,7 +925,7 @@ class TestCorpusHelpersUnderConcurrency(unittest.TestCase):
         the lock (the listing ran outside it), it swaps ``_TEST_DATA``
         to v2, lets thread B complete, and only then releases A -- so
         a stale A overwrites B's canonical listing deterministically.
-        If the probe times out (A holds the lock across its listing),
+        If the probe finds the lock held (A holds it across its listing),
         A is released first, then the swap and B run, leaving v2's
         listing canonical.  Either way the final canonical listing
         must match the current ``_TEST_DATA``.  Events and one lock
@@ -978,8 +978,19 @@ class TestCorpusHelpersUnderConcurrency(unittest.TestCase):
                     # reads ``_TEST_DATA`` after the swap, failing the
                     # ``a.asm`` expectation spuriously).
                     self.assertTrue(entered.wait(timeout=10), "thread A never entered listdir")
+                    # Non-blocking probe: ``entered`` fired inside the
+                    # listing, so at this point A either holds
+                    # ``_CORPUS_LOCK`` across that listing (the fix --
+                    # held until ``release`` below) or never took it
+                    # (the bug -- free immediately).  The lock state
+                    # cannot change while A is stalled and only this
+                    # thread releases it, so the probe's answer is
+                    # already final: a timed wait here would only spend
+                    # its whole timeout on the correct path (1s of this
+                    # suite) without distinguishing anything a
+                    # non-blocking attempt does not.
                     # pylint: disable-next=consider-using-with
-                    probed = _CORPUS_LOCK.acquire(timeout=1)  # timed probe must not block
+                    probed = _CORPUS_LOCK.acquire(blocking=False)
                     if probed:
                         try:
                             _TEST_DATA = dir_v2
