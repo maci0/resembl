@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the ``ResemblConfig.update`` configuration-value coercion.
 
 ``ResemblConfig.update`` is the one place a hand-edited ``config.toml`` is

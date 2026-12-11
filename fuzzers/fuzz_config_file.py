@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the ``config.toml`` file reader.
 
 ``_read_config_file`` is the one reader behind every config access

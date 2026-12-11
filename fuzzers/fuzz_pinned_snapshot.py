@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the pinned index snapshot digest.
 
 ``index_digest`` is the identity proof behind ``POST /find-pinned``: it

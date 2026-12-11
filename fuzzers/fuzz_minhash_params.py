@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the MinHash construction parameters.
 
 ``code_create_minhash`` / ``minhash_from_tokens`` take ``ngram_size`` and

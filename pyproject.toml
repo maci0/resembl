@@ -346,6 +346,14 @@ select = [
     # is visible instead of silently joining the untyped tail.
     "ANN205",
     "ANN206",
+    # flake8-slots (SLOT000/SLOT001): a class that defines __slots__ but
+    # never assigns through it, or defines both, pays the dict memory for
+    # nothing; the tree already passes both.
+    # flake8-builtins A003 (class-attribute shadowing a builtin): the tree
+    # already passes it; A001/A002 cover argument names, A003 closes the
+    # class-attribute half of the same check.
+    "SLOT",
+    "A003",
 ]
 
 [tool.ruff.lint.flake8-bugbear]

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the ISO 8601 instant parser and timestamp normalizer.
 
 ``parse_instant`` gates every ``created_at`` value: timestamps are

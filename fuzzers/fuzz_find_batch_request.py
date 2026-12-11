@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the ``/find-batch`` request shape and ``/find`` query field.
 
 ``POST /find-batch`` takes a ``queries`` listing the handler validates

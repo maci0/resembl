@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the HTTP request surface of the find server.
 
 The Python find server (:class:`resembl.server._FindHandler`) is the

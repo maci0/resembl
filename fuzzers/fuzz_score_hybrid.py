@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the hybrid score combiner.
 
 ``score_hybrid`` folds a Jaccard similarity (0-1) and a Levenshtein

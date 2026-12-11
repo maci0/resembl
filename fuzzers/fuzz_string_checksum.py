@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the string_checksum function.
 
 ``string_checksum`` is the identity every stored snippet is keyed

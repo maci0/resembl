@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the thin client's response and config readers.
 
 ``resembl.find_client`` is the stdlib-only client every ``resembl-find``

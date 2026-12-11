@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the YARA export escaping and rule-name sanitizers.
 
 ``_yara_string_escape`` and ``_export_safe_filename`` sit on the path from a

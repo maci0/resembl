@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the on-disk JSON manifest readers in ``resembl.core``.
 
 Three readers parse JSON files a hostile or hand-edited directory can

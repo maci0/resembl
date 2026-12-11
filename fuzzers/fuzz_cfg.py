@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the CFG extraction and similarity entry points.
 
 ``cfg_extract`` parses assembly text that reaches it from a stored

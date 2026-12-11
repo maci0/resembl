@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the ``/score`` and ``/band-keys`` computed endpoints.
 
 ``POST /score`` and ``POST /band-keys`` are unauthenticated, read no

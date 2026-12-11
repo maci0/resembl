@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the code_tokenize function.
 
 ``code_tokenize`` is the lexer-facing entry point every fingerprint

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the runtime manifest reader.
 
 ``verify_runtime`` is the one reader behind ``/find-pinned``'s

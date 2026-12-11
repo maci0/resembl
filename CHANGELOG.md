@@ -24,6 +24,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The lint gate is stricter and leaner: ruff now enforces flake8-slots
+  (`SLOT`) and class-attribute builtin shadowing (`A003`), the 25 stale
+  `# pylint: disable=import-error` suppressions in the fuzz targets are
+  gone (pylint's `useless-suppression` check flagged each one), and
+  `make service-check` runs the full `go vet` analyzer set explicitly
+  instead of the default subset. Build only.
 - Empty primary keys are now rejected by the database on every backend:
   a collection with no name, a snippet with an empty checksum, and an
   `app_meta` row with an empty key cannot be written, matching the

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the packed MinHash blob readers (the stored-fingerprint format).
 
 Every fingerprint this project persists is a self-describing byte blob

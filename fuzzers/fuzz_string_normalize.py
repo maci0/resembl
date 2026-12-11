@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the string_normalize function.
 
 ``string_normalize`` is the canonical form every checksum is taken

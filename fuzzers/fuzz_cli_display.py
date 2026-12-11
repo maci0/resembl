@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the CLI output sanitizers.
 
 ``resembl.cli._csv_safe`` / ``_csv_safe_tree`` and ``_display`` /

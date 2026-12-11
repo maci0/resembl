@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the LSH fingerprint band-slicing over stored blobs.
 
 The packed fingerprint (``RMLH`` magic + uint32 count + uint32 values) is

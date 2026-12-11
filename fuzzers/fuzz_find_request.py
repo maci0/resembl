@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the HTTP request body and find-parameter validation.
 
 ``POST /find`` and ``POST /find-batch`` take their whole input from the

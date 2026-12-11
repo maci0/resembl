@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the code_create_minhash function.
 
 ``code_create_minhash`` is the fingerprint entry point, so beyond

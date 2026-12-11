@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the ``/find-pinned`` request gate and ``/find-batch`` shape.
 
 ``POST /find-pinned`` is the one unauthenticated endpoint whose body

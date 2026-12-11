@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the stored snippet metadata readers.
 
 Every snippet row a ``merge`` copies from another database carries

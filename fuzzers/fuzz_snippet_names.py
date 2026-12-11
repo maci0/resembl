@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# pylint: disable=import-error
 """A fuzzer for the stored snippet-name readers.
 
 The ``names`` column of a snippet row is a JSON-encoded string list that
