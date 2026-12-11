@@ -364,13 +364,26 @@ func TestAdvanceHintLateAdvanceAfterPeerWrapDoesNotRePoison(t *testing.T) {
 	if got := c.hint.Load(); got != 0 {
 		t.Fatalf("hint after peer wrap = %d, want 0", got)
 	}
-	// A's release now advances to its pre-wrap target (slot-02 ==
-	// MaxUint64-1). Plain cur>=target CAS-es 0 back to MaxUint64-1.
+	// A's pending advance now lands at its pre-wrap target
+	// (MaxUint64: the claim-time advance past slot-02). Plain
+	// cur>=target CAS-es 0 back to MaxUint64; serial comparison
+	// reads MaxUint64 as behind the post-wrap hint 0 and no-ops.
+	// Drive advanceHint directly: the release closure no longer
+	// advances (see TestCustodyReleaseDoesNotAdvanceHint), so
+	// routing this through release() alone would pass even with a
+	// plain comparison -- the hint would stay 0 because nothing
+	// CAS-es at all, and a serial-compare regression would ship
+	// green. The release below still pins that A's own release
+	// leaves the post-wrap hint untouched.
+	c.advanceHint(math.MaxUint64)
+	if got := c.hint.Load(); got != 0 {
+		t.Fatalf("late advance re-poisoned hint to %d across the wrap, want 0", got)
+	}
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
 	if got := c.hint.Load(); got != 0 {
-		t.Fatalf("late release re-poisoned hint to %d across the wrap, want 0", got)
+		t.Fatalf("release re-poisoned hint to %d across the wrap, want 0", got)
 	}
 	// The next claim starts post-wrap at 0 and advances normally.
 	release, err = c.Claim()
