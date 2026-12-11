@@ -32,9 +32,20 @@ def process_stop(process: subprocess.Popen) -> None:
     """Ask *process*, started with :func:`serve_stop_flags`, to shut down.
 
     The signal is the one the platform's service managers send, so the child
-    runs its own shutdown path instead of being killed under it.
+    runs its own shutdown path instead of being killed under it.  A process
+    that already exited is left alone: callers stop the same child from both
+    a ``finally`` block and an ``addCleanup``, and signalling the dead pid
+    (or its dead process group, via CTRL_BREAK) can only raise.
     """
-    if os.name == "nt":
-        process.send_signal(signal.CTRL_BREAK_EVENT)  # type: ignore[attr-defined]
-    else:
-        process.terminate()
+    if process.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            process.send_signal(signal.CTRL_BREAK_EVENT)  # type: ignore[attr-defined]
+        else:
+            process.terminate()
+    except OSError:
+        # ProcessLookupError is an OSError subclass: the child exited
+        # between the poll above and the signal, so the stop request is
+        # moot, not a cleanup failure.
+        pass
