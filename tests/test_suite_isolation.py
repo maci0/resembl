@@ -85,6 +85,45 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             for needle in ("  GOAMD64: v1\n", "  GOARM64: v8.0\n", '  GOEXPERIMENT: ""\n'):
                 with self.subTest(workflow=workflow.name, needle=needle.strip()):
                     self.assertIn(needle, text)
+            # Presence alone lets a second, wider assignment anywhere
+            # in the same workflow (a job-level env overriding the
+            # workflow pin) pass while its Go steps run the wider
+            # level. Every GOAMD64/GOARM64/GOEXPERIMENT assignment in
+            # a Go-driving workflow must name the shipped level.
+            import re
+
+            shipped = {"GOAMD64": "v1", "GOARM64": "v8.0", "GOEXPERIMENT": '""'}
+            for _indent, var, value in re.findall(r"(?m)^(\s*)(GOAMD64|GOARM64|GOEXPERIMENT):[ \t]*(.+?)[ \t]*$", text):
+                with self.subTest(workflow=workflow.name, assignment=f"{var}={value.strip()}"):
+                    self.assertEqual(
+                        value.strip(),
+                        shipped[var],
+                        f"{workflow.name}: {var}={value.strip()!r} widens the shipped level",
+                    )
+            # Every job that installs Go must itself or its workflow
+            # carry all three pins before its go/make-service steps:
+            # a second job without env inherits only the workflow
+            # `env:` block, which text presence above cannot prove
+            # covers it (an env block scoped wrongly, or a job added
+            # under a `jobs:` sibling, reopens the ambient env for
+            # that job alone). Split on top-level job keys and
+            # require, per Go-installing job, either the workflow pin
+            # text at top level or all three pins inside the job.
+            workflow_env = text.split("jobs:", 1)[0]
+            has_workflow_pin = all(
+                needle.strip() in workflow_env
+                for needle in ("GOAMD64: v1", "GOARM64: v8.0", 'GOEXPERIMENT: ""')
+            )
+            jobs_text = text.split(chr(10)+"jobs:",1)[1] if chr(10)+"jobs:" in text else ""
+            job_chunks = re.split(r"(?m)^  (?=[\w-]+:\s*$)", jobs_text)
+            for chunk in job_chunks:
+                if "actions/setup-go@" not in chunk:
+                    continue
+                with self.subTest(workflow=workflow.name, job_pin="per-job shipped level"):
+                    if has_workflow_pin:
+                        continue
+                    for needle in ("GOAMD64: v1", "GOARM64: v8.0", 'GOEXPERIMENT: ""'):
+                        self.assertIn(needle, chunk)
             with self.subTest(workflow=workflow.name, needle="go-driving run"):
                 self.assertTrue(
                     "pytest" in text or "make coverage" in text or "make service-check" in text,

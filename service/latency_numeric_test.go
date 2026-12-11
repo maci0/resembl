@@ -193,3 +193,75 @@ func TestEveryLatencyBucketLaneCumulativeCounts(t *testing.T) {
 			sum, math.Float64bits(sum), n, wantSum, math.Float64bits(wantSum))
 	}
 }
+
+// TestLatencyBucketJustBelowEachBound pins the lane just below every
+// histogram bound: the exact-bound test above proves a bound sample
+// lands in its own bucket, but an off-by-one search (one lane early,
+// `idx-1`) would also pass the exact-bound samples while pulling
+// each just-below sample one bucket down. For each bound, the float
+// immediately below it (math.Nextafter toward zero) must land in
+// this bound's bucket together with the bound itself, and the float
+// immediately above in the next: all three compared lane-by-lane as
+// rendered cumulative counts, with the running sum bit-equal to the
+// scalar accumulation in the same order.
+func TestLatencyBucketJustBelowEachBound(t *testing.T) {
+	bounds := latencyBuckets
+	labels := []string{"0.001", "0.005", "0.01", "0.05", "0.1", "0.5", "1", "5", "30"}
+	if len(bounds) != len(labels) {
+		t.Fatalf("fixture drift: %d bounds vs %d labels", len(bounds), len(labels))
+	}
+	prevLabel := func(i int) string {
+		if i == 0 {
+			return "0.001" // first bucket: just-below still lands here
+		}
+		return labels[i-1]
+	}
+	for i, bound := range bounds {
+		below := math.Nextafter(bound, 0)
+		above := math.Nextafter(bound, math.Inf(1))
+		if !(below < bound && bound < above) {
+			t.Fatalf("bound %v: Nextafter lanes %v/%v not strict neighbours", bound, below, above)
+		}
+		m := &serviceMetrics{
+			requests: make(map[[2]string]int64),
+			buckets:  make(map[[3]interface{}]int64),
+			sums:     make(map[[2]string]float64),
+			counts:   make(map[[2]string]int64),
+		}
+		// Order matters for the sum bits: below, bound, above.
+		m.record("/v1/find", 200, below)
+		m.record("/v1/find", 200, bound)
+		m.record("/v1/find", 200, above)
+		wantSum := below + bound + above
+		out := m.render()
+		// below+bound are in this bound's bucket (inclusive le);
+		// above is in the next bucket (+Inf for the top bound).
+		wantSelf := `resembl_service_request_duration_seconds_bucket{path="/v1/find",status_class="2xx",le="` + labels[i] + `"} 2`
+		if !strings.Contains(out, wantSelf) {
+			t.Fatalf("bound %v (le=%s): below+bound must cumulate to 2 here:\n%s", bound, labels[i], out)
+		}
+		// The just-below lane is still above the previous bound
+		// (bounds are not adjacent floats), so the previous bucket
+		// holds none of the three samples. For i==0 there is no
+		// previous bucket.
+		if i > 0 {
+			wantPrev := `resembl_service_request_duration_seconds_bucket{path="/v1/find",status_class="2xx",le="` + prevLabel(i) + `"} 0`
+			if !strings.Contains(out, wantPrev) {
+				t.Fatalf("bound %v: just-below lane leaked into prev bucket le=%s:\n%s", bound, prevLabel(i), out)
+			}
+		}
+		nextLabel := "+Inf"
+		if i+1 < len(labels) {
+			nextLabel = labels[i+1]
+		}
+		wantNext := `resembl_service_request_duration_seconds_bucket{path="/v1/find",status_class="2xx",le="` + nextLabel + `"} 3`
+		if !strings.Contains(out, wantNext) {
+			t.Fatalf("bound %v: just-above lane must cumulate to 3 by le=%s:\n%s", bound, nextLabel, out)
+		}
+		sum, n, _ := m.snapshot([2]string{"/v1/find", "2xx"})
+		if n != 3 || math.Float64bits(sum) != math.Float64bits(wantSum) {
+			t.Fatalf("bound %v: sum bits/count = %v (%x)/%d, want bit-equal %v (%x)/3",
+				bound, sum, math.Float64bits(sum), n, wantSum, math.Float64bits(wantSum))
+		}
+	}
+}

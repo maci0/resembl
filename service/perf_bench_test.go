@@ -105,6 +105,58 @@ func benchLevel() string {
 	return level + "=" + got + " (shipped " + level + "=" + ship + "); " + buildinfo.String()
 }
 
+// TestBenchLevelNamesTheShippedLevel pins the instruction-set
+// naming rule: a benchmark figure must name the level it was built
+// for beside the shipped level, or a widened build reads as the
+// shipped one's. benchLevel is the only naming path; these pins
+// fail if it stops naming either the shipped level
+// (GOAMD64=v1 / GOARM64=v8.0) or if a benchmark body keeps a figure
+// unnamed by dropping its benchSvcLog / benchMode call.
+func TestBenchLevelNamesTheShippedLevel(t *testing.T) {
+	got := benchLevel()
+	if got == "" {
+		t.Fatal("benchLevel() empty: benchmark figures would be unnamed")
+	}
+	switch runtime.GOARCH {
+	case "amd64":
+		if !strings.Contains(got, "GOAMD64=") || !strings.Contains(got, "(shipped GOAMD64=v1)") {
+			t.Fatalf("benchLevel must name GOAMD64 beside shipped v1: %q", got)
+		}
+	case "arm64":
+		if !strings.Contains(got, "GOARM64=") || !strings.Contains(got, "(shipped GOARM64=v8.0)") {
+			t.Fatalf("benchLevel must name GOARM64 beside shipped v8.0: %q", got)
+		}
+	default:
+		if !strings.Contains(got, runtime.GOARCH) {
+			t.Fatalf("benchLevel must name its arch %q: %q", runtime.GOARCH, got)
+		}
+	}
+	raw, err := os.ReadFile("perf_bench_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	if !strings.Contains(src, "func Benchmark") {
+		t.Fatal("no Benchmark found; level-naming coverage is vacuous")
+	}
+	bodies := strings.Split(src, "\nfunc Benchmark")
+	if len(bodies) < 2 {
+		t.Fatal("no Benchmark bodies parsed")
+	}
+	for _, body := range bodies[1:] {
+		end := strings.Index(body, "(")
+		name := body
+		if end >= 0 {
+			name = body[:end]
+		}
+		if !strings.Contains(body, "benchLevel()") &&
+			!strings.Contains(body, "benchSvcLog(") &&
+			!strings.Contains(body, "benchMode(") {
+			t.Errorf("Benchmark%s never names its ISA level (no benchLevel/benchSvcLog/benchMode)", name)
+		}
+	}
+}
+
 func benchSvcLog(b *testing.B) (*Service, *benchEngine) {
 	b.Helper()
 	b.Log("bench level: " + benchLevel())
