@@ -46,7 +46,11 @@ def verify_runtime(manifest_path: str, expected: str) -> None:
     if not isinstance(document, dict) or not document or len(document) > MAX_FILES:
         raise ValueError("invalid runtime manifest")
     required = {str(Path(sys.executable).resolve())}
-    for module in sys.modules.values():
+    # Snapshot under concurrent import: handler threads import lazily
+    # (pygments, numpy) while another verifies, and iterating the live
+    # dict raises RuntimeError, escaping the ValueError-only contract
+    # above as a spurious 503.
+    for module in list(sys.modules.values()):
         filename = getattr(module, "__file__", None)
         if not isinstance(filename, str):
             continue
