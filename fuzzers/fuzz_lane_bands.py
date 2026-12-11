@@ -37,7 +37,10 @@ lane as raw float64 bits and byte for byte:
   writes byte-identical fingerprints to the one-thread
   recomputation over destinations pre-filled with noise (an
   unwritten row keeps its noise, a band one row late writes the
-  wrong fingerprint;
+  wrong fingerprint; at exactly ``rows == batch_size`` the pool
+  must not engage at all (its entry threshold is ``rows >
+  batch_size``, asserted in the fixed control — a flipped ``>=``
+  engages the pool there and submits a batch);
 * the import pool (``resembl.cli.import_cmd`` with ``jobs > 1``)
   banded over files submits every file exactly once, consumes
   results in submission order even when workers finish newest
@@ -572,6 +575,53 @@ def _check_pooled_import(codes: list[str], jobs: int) -> None:
         ), f"jobs={jobs} files={len(bodies) + 1}: pooled rows differ from sequential"
 
 
+def _check_reindex_threshold_boundary() -> None:
+    """Assert rows == batch_size never engages the pool, rows heal anyway.
+
+    ``db_reindex`` parallelises only when ``rows > batch_size``; the
+    banded shapes above all sit past that threshold, so a flipped
+    ``>=`` would engage the pool on a single batch and pass every
+    byte compare.  At the boundary the counting executor must see
+    zero submissions while every noise-filled destination is still
+    healed byte-for-byte by the sequential path.
+    """
+    codes = _distinct_codes(5)
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        noise = b"noise-not-a-fingerprint"
+        expected: dict[str, bytes] = {}
+        for index, code in enumerate(codes):
+            item = snippet_prepare(f"thresh_{index}", code, 3)
+            assert item is not None
+            checksum, name, stored_code, _mh = item
+            session.add(
+                Snippet(
+                    checksum=checksum,
+                    names=json.dumps([name]),
+                    code=stored_code,
+                    minhash=noise,
+                    tags="[]",
+                    collection=None,
+                )
+            )
+            expected[checksum] = minhash_pack(code_create_minhash(code))
+        session.commit()
+        counting = _InlineCountingExecutor()
+        with patch(
+            "concurrent.futures.ProcessPoolExecutor",
+            lambda *a, _c=counting, **k: _c,
+        ):
+            result = db_reindex(session, batch_size=5, jobs=2)
+        assert (
+            not counting.submitted
+        ), "rows == batch_size engaged the pool; entry threshold flipped to >="
+        assert result["num_reindexed"] == len(codes), "boundary reindex dropped a row"
+        session.expire_all()
+        stored = dict(session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+        assert stored == expected, "boundary sequential reindex left noise behind"
+
+
 #: Pid of the process that has proved the fixed controls (a forked
 #: child has a new pid and re-proves them).
 _CONTROL_PID = -1
@@ -616,6 +666,7 @@ def _check_controls() -> None:
         )
         _check_banded_reindex(_distinct_codes(11), batch_size=5, jobs=2)
         _check_banded_reindex(_distinct_codes(3), batch_size=2, jobs=8)
+        _check_reindex_threshold_boundary()
         _check_pooled_import(_distinct_codes(23), jobs=4)
         _check_pooled_import(_distinct_codes(3), jobs=8)
         _CONTROL_PID = os.getpid()

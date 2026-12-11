@@ -51,7 +51,17 @@ of a crash:
   documented exact-mean property — including skipping a stale-width
   row instead of comparing across widths.  No fuzzer reached this
   form before; the unit tests cover it, this harness must not pass
-  having never run it.
+  having never run it.  The public lane also covers the sampled
+  branch (more rows than ``sample_size``): the sample count is
+  asserted, never which rows the seeded draw kept, so no
+  reproducibility claim rests on a version-specific permutation;
+* the worker-band sizing (``available_cpu_count`` capped by
+  ``adaptive_worker_count``) never hands a pinned process more
+  bands than the CPUs it may run on and never below one, including
+  the indeterminable-count fall-through to the affinity mask.
+  ``available_cpu_count`` reads ``os.process_cpu_count`` first, so
+  the control patches this module's own ``os`` namespace (the
+  global ``os`` the production function resolves), never a copy.
 """
 
 import os
@@ -218,6 +228,8 @@ def _check_control() -> None:
         _check_odd_width_lanes_fixed()
         _check_tied_lanes_fixed()
         _check_pairwise_average()
+        _check_pairwise_sampled()
+        _check_worker_band_sizing()
         _CONTROL_PID = os.getpid()
 
 
@@ -550,6 +562,130 @@ def _check_pairwise_average() -> None:
     assert struct.pack(">d", got) == struct.pack(
         ">d", expected
     ), f"pairwise average {got!r} is not the exact rational mean {expected!r}"
+
+
+def _check_pairwise_sampled() -> None:
+    """Assert the sampled pairwise lane stays exact at the sample cap.
+
+    ``db_calculate_average_similarity`` samples when rows exceed
+    ``sample_size``; the all-rows control above never samples.
+    Rows are read back from the database and the returned sample
+    count asserted, but which rows the seeded draw kept is not
+    pinned (a version-specific permutation) — only that sampling
+    engaged (count == sample_size, mean differs from the all-rows
+    mean on this fixture) and the value is the exact rational mean
+    of *some* ``sample_size``-row subset: recomputed Fraction
+    means over every subset must contain the returned bits, so a
+    per-pair float lane, a wrong sample count, or a cross-width
+    compare fails without pinning the draw.
+    """
+    import itertools
+    import json as _json
+    from fractions import Fraction
+
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from resembl.diagnostics import _similarity_estimate
+    from resembl.models import Snippet
+
+    def packed(lanes: list[int]) -> bytes:
+        """Return a packed blob carrying *lanes*."""
+        return (
+            MINHASH_MAGIC + struct.pack(">I", len(lanes)) + struct.pack(f">{len(lanes)}I", *lanes)
+        )
+
+    rows = [
+        [0] * 100,
+        [1] * 100,
+        [0] * 50 + [1] * 50,
+        [0] * 25 + [1] * 75,
+        [1] * 25 + [0] * 75,
+        [2] * 100,
+        [0] * 10 + [2] * 90,
+        [3] * 100,
+        [0] * 33 + [3] * 67,
+        [1] * 17 + [2] * 83,
+    ]
+    sample_size = 6
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        for index, lanes in enumerate(rows):
+            session.add(
+                Snippet(
+                    checksum=f"{index:064d}",
+                    names=_json.dumps([f"row_{index}"]),
+                    code=f"MOV EAX, {index}",
+                    minhash=packed(lanes),
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        session.commit()
+        result, sampled = _similarity_estimate(session, sample_size=sample_size)
+        all_result, all_sampled = _similarity_estimate(session, sample_size=1000)
+    assert sampled == sample_size, f"sampled count {sampled} != cap {sample_size}"
+    assert all_sampled == len(rows), "all-rows fixture shrank; sampled compare would be vacuous"
+    assert result is not None and all_result is not None
+    assert struct.pack(">d", result) != struct.pack(
+        ">d", all_result
+    ), "sampled lane returned the all-rows mean; sampling never engaged"
+    perm = len(rows[0])
+    subset_means = set()
+    for subset in itertools.combinations(rows, sample_size):
+        total = sum(
+            sum(1 for a, b in zip(left, right, strict=True) if a == b)
+            for i, left in enumerate(subset)
+            for right in subset[i + 1 :]
+        )
+        pairs = sample_size * (sample_size - 1) // 2
+        subset_means.add(struct.pack(">d", float(Fraction(total, perm * pairs))))
+    assert struct.pack(">d", result) in subset_means, (
+        "sampled pairwise mean is not the exact rational mean of any "
+        f"{sample_size}-row subset: {result!r}"
+    )
+
+
+def _check_worker_band_sizing() -> None:
+    """Assert band sizing respects affinity and never drops below one.
+
+    ``available_cpu_count`` caps every ``ProcessPoolExecutor`` band
+    (import, reindex): a pinned process handed more bands than
+    cores oversubscribes, and a zero would hand back a broken pool.
+    Patch this module's ``os`` — the same module object
+    ``resembl.core`` resolves — so the fall-through chain is
+    exercised without pinning to the host.  ``adaptive_worker_count``
+    is asserted at its thresholds (one worker per ~100 items).
+    """
+    from unittest.mock import patch as _uc_patch
+
+    from resembl.core import adaptive_worker_count, available_cpu_count
+
+    with _uc_patch("os.process_cpu_count", return_value=0, create=True):
+        assert available_cpu_count() == 1, "zero process count must floor at one band"
+    with (
+        _uc_patch("os.process_cpu_count", None, create=True),
+        _uc_patch("os.sched_getaffinity", return_value={0, 1, 2}, create=True),
+        _uc_patch("os.cpu_count", return_value=64),
+    ):
+        assert available_cpu_count() == 3, "affinity mask must cap bands below machine width"
+    with (
+        _uc_patch("os.process_cpu_count", return_value=None, create=True),
+        _uc_patch("os.sched_getaffinity", return_value={0, 1, 2, 3}, create=True),
+        _uc_patch("os.cpu_count", return_value=64),
+    ):
+        assert available_cpu_count() == 4, "indeterminable count must fall through to affinity"
+    with (
+        _uc_patch("os.process_cpu_count", None, create=True),
+        _uc_patch("os.sched_getaffinity", side_effect=OSError("no affinity"), create=True),
+        _uc_patch("os.cpu_count", return_value=9),
+    ):
+        assert available_cpu_count() == 9, "failed affinity must fall through to cpu_count"
+    assert adaptive_worker_count(10_000, 3) == 3, "band count not capped by available CPUs"
+    assert adaptive_worker_count(10_000, 0) == 1, "zero-CPU caller must still get one band"
+    assert adaptive_worker_count(0, 8) == 1, "empty job must still get one band"
+    assert adaptive_worker_count(99, 8) == 1, "sub-threshold job must stay single-process"
+    assert adaptive_worker_count(100, 8) == 2, "threshold crossing must add a band"
 
 
 def _check_scalar_fallback(candidate: bytes, candidates: list[bytes]) -> None:
