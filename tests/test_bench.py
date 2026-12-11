@@ -334,15 +334,30 @@ def _check_enabled(benchmark, expected_rounds: int | None = None) -> None:
     # ``.stats``/``.data`` chain has no rounds behind it either way.
     inner = getattr(stats, "stats", None) if stats is not None else None
     data = getattr(inner, "data", None)
-    # Only a real sample sequence counts rounds: a reshaped payload
-    # that is truthy but not a sequence of timed samples must read
-    # as zero rounds (refused by name below), never as its len() —
-    # a five-character string passed the _MIN_ROUNDS floor with no
-    # round timed, and a bare int raised TypeError from len() as a
-    # harness crash instead of the named refusal. pytest-benchmark
-    # records samples as a list; str/bytes are sequences of the
-    # wrong unit (characters), so they count as none.
-    rounds = 0 if isinstance(data, (str, bytes)) or not isinstance(data, list) else len(data)
+    # Only real timed samples count rounds: a reshaped payload that is
+    # truthy but not a sequence of timed samples must read as zero
+    # rounds (refused by name below), never as its len() — a
+    # five-character string passed the _MIN_ROUNDS floor with no round
+    # timed, and a bare int raised TypeError from len() as a harness
+    # crash instead of the named refusal. pytest-benchmark records
+    # samples as a list of durations; str/bytes are sequences of the
+    # wrong unit (characters), so they count as none. A round is one
+    # finite, strictly positive numeric duration: a payload of the
+    # right length but the wrong unit (five strings, five zeros, five
+    # NaNs, five bools) timed nothing and passed the floor on length
+    # alone before this count. Int samples are bounded without
+    # converting (``math.isfinite`` on a huge int raises
+    # OverflowError): no timer returns a duration past 2**63.
+    rounds = (
+        sum(
+            1
+            for sample in data
+            if (isinstance(sample, int) and not isinstance(sample, bool) and 0 < sample < 2**63)
+            or (isinstance(sample, float) and math.isfinite(sample) and sample > 0)
+        )
+        if isinstance(data, list)
+        else 0
+    )
     benchmark.extra_info["rounds_timed"] = str(rounds)
     assert rounds >= 1, (
         "benchmark enabled but no rounds recorded: the timed call did not run; "
@@ -722,10 +737,16 @@ def test_bench_find_matches(benchmark, db_session):
 
 
 class _FakeStats:
-    """Stand-in for ``benchmark.stats.stats`` carrying ``rounds`` samples."""
+    """Stand-in for ``benchmark.stats.stats`` carrying ``rounds`` samples.
+
+    Samples are positive durations (``round + 1``): a zero sample
+    counts as no round under the finite-positive count in
+    :func:`_check_enabled`, so ``list(range(...))`` would carry one
+    fewer timed round than named.
+    """
 
     def __init__(self, rounds):
-        self.data = list(range(rounds))
+        self.data = [round_ + 1 for round_ in range(rounds)]
 
 
 class _FakeStatsWrap:
@@ -996,6 +1017,35 @@ def _check_harness_pins() -> None:
     with pytest.raises(AssertionError, match="no rounds recorded"):
         _check_enabled(_bad4)
     assert _bad4.extra_info["rounds_timed"] == "0"
+    # A reshaped payload of the right length but the wrong unit times
+    # nothing: five strings, five zeros, five NaNs and five bools each
+    # passed the floor on len() alone before the finite-positive
+    # count, and a huge int must refuse by that count rather than
+    # raise OverflowError from a finiteness conversion. One real
+    # sample among zeros counts one round, below the floor by name.
+    for _payload in (
+        ["0.1"] * _MIN_ROUNDS,
+        [0.0] * _MIN_ROUNDS,
+        [float("nan")] * _MIN_ROUNDS,
+        [True] * _MIN_ROUNDS,
+        [10**5000] * _MIN_ROUNDS,
+    ):
+        _bad5 = _FakeBenchmark(_MIN_ROUNDS)
+        _bad5.stats.stats.data = _payload  # ty: ignore[invalid-assignment]: reshaped-stats probe
+        with pytest.raises(AssertionError, match="no rounds recorded"):
+            _check_enabled(_bad5)
+        assert _bad5.extra_info["rounds_timed"] == "0"
+    _bad6 = _FakeBenchmark(_MIN_ROUNDS)
+    _bad6.stats.stats.data = [  # ty: ignore[invalid-assignment]: reshaped-stats probe
+        0.1,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ]
+    with pytest.raises(AssertionError, match="want at least"):
+        _check_enabled(_bad6)
+    assert _bad6.extra_info["rounds_timed"] == "1"
     # Direct GC writes go through _gc_set_enabled, not gc.enable()/
     # disable() bare: the process GC switch is the same shared state
     # _gc_paused guards, and a bare write re-enabled GC inside an
