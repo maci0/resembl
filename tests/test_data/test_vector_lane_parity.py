@@ -52,31 +52,30 @@ from resembl.scoring import _shingle_weight_tokens, code_create_minhash_batch, m
 _TEST_DATA = os.path.dirname(__file__)
 
 #: Corpus contents are treated as fixed for a run, so the directory scan
-#: and the pin digest are kept -- but keyed on a stat snapshot, not kept
-#: blindly: ``_read`` re-reads disk on every call, so a cache keyed only
-#: by name would pair a fresh corpus with the old pin and token counts
-#: and pass a verdict over changed files under the pinned name.  Every
-#: lookup re-stats its file and recomputes when ``(size, mtime_ns)``
-#: moved; an unchanged corpus pays one ``os.stat`` per file instead of
-#: a re-read.
+#: is kept -- but the pin digest and token counts are never cached.  A
+#: cache keyed on ``(size, mtime_ns)`` still answers from a predecessor
+#: corpus after a same-size rewrite whose mtime was restored (or never
+#: moved at coarse timestamp resolution): the stamp matches, so the
+#: old digest passes the pin over changed bytes and the verdict names
+#: the pinned corpus while timing a different one.  Hashing the pinned
+#: corpus (689 files, ~3 MB) and rebuilding a token count from the
+#: bytes just read costs little beside the fingerprinting these tests
+#: already do, and decides over the bytes actually read.
 _CORPUS_FILES: list[str] | None = None
-_CORPUS_SHA256_OF: tuple[tuple[tuple[str, int, int], ...], str] | None = None
 
-#: Token counts keyed by file name, computed once per file version.  The
-#: multi-pass picks and the token assertions below re-read the same
-#: corpus files; a fresh ``code_tokenize`` per call re-lexes all 689
-#: files for work whose answer cannot change unless the file does.
-_TOKEN_COUNTS: dict[str, tuple[tuple[int, int], int]] = {}
+#: ASCII-only fold for extension matching, mirroring the import path
+#: (``resembl.cli``): ``casefold`` maps the long s (U+017F) to ``s``,
+#: so ``FOO.A<long-s>M`` would pass as a snippet extension under
+#: ``casefold`` but is not one the import loads.
+_ASCII_LOWER_TABLE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
-# Serializes the three caches above.  This module runs single-threaded
-# under pytest/unittest today, but the helpers are plain functions a
-# caller could run from threads (or a future parallel runner could):
-# without the lock two threads can interleave the stat/read/store
-# sequences below and pair one file version's stamp with another
-# version's count or digest, and a caller mutating the returned
-# canonical list corrupts every other caller's listing.  The lock is
-# held only around cache check/store and the copy-out, never around
-# file I/O or tokenization.
+# Serializes the listing cache above.  This module runs single-threaded
+# under pytest/unittest today, but ``_corpus_files`` is a plain function
+# a caller could run from threads (or a future parallel runner could):
+# without the lock two threads could interleave the listing replace and
+# copy-out, and a caller mutating the returned canonical list corrupts
+# every other caller's listing.  The lock is held only around the
+# replace and the copy-out, never around file I/O or tokenization.
 _CORPUS_LOCK = threading.Lock()
 
 # Serializes the save/set/restore of ``core._FIND_RAW_CANDIDATE_CHUNK``
@@ -93,12 +92,6 @@ _CORPUS_LOCK = threading.Lock()
 # still reads whatever chunk the holder published, but never a torn
 # save/restore pairing.
 _CHUNK_LOCK = threading.Lock()
-
-
-def _stat_key(name: str) -> tuple[int, int]:
-    """``(size, mtime_ns)`` stamp validating one corpus file's cache entry."""
-    stat = os.stat(os.path.join(_TEST_DATA, name))
-    return (stat.st_size, stat.st_mtime_ns)
 
 
 def _corpus_files() -> list[str]:
@@ -129,28 +122,17 @@ def _read(name: str) -> str:
 
 
 def _token_count(name: str) -> int:
-    """Exact token count for one corpus file, computed once per version.
+    """Exact token count for one corpus file, from the bytes just read.
 
-    The cache entry carries the file's stat stamp; a rewritten file is
-    re-tokenized instead of answered from the count of its predecessor.
-    The stamp is re-taken after the read and the entry is stored only
-    when it still matches: a rewrite landing between the first stat
-    and the read would otherwise pair the old stamp with the new
-    file's count, and a later restore of the old bytes under the old
-    stamp would answer from the wrong version's count forever.  A
-    rewrite during the read leaves the stamps differing, so nothing
-    is cached and the next call re-reads.
+    Never cached: a ``(size, mtime_ns)``-keyed count answers from a
+    predecessor version after a same-size rewrite with a restored
+    mtime, so the argmax fallback below could size its pick by a
+    file that no longer exists under that name.  This scan runs only
+    when the pinned argmax is absent from the listing (the pin assert
+    has already failed loudly by then), so re-tokenizing per call
+    costs nothing on the pinned path.
     """
-    stamp = _stat_key(name)
-    with _CORPUS_LOCK:
-        cached = _TOKEN_COUNTS.get(name)
-        if cached is not None and cached[0] == stamp:
-            return cached[1]
-    count = len(code_tokenize(_read(name)))
-    if _stat_key(name) == stamp:
-        with _CORPUS_LOCK:
-            _TOKEN_COUNTS[name] = (stamp, count)
-    return count
+    return len(code_tokenize(_read(name)))
 
 
 def _largest_by_tokens(files: list[str]) -> str:
@@ -205,44 +187,46 @@ _LARGEST_BY_TOKENS = "1001BB4C.asm"
 def _corpus_sha256(files: list[str]) -> str:
     """Digest of ``name + bytes`` over *files*, in the given (sorted) order.
 
-    The canonical listing's digest is kept against a stat snapshot of
-    every file: an unchanged corpus is hashed once, but a file rewritten
-    (or a name swapped for a same-size one with a new mtime) mid-run is
-    re-hashed, so the pin below judges the bytes actually read -- never
-    a digest of a predecessor corpus.  A different *files* argument is
-    not the canonical listing and always digests fresh, byte for byte
-    as before.
+    Always hashed fresh from the bytes on disk: a cached digest keyed
+    on ``(name, size, mtime_ns)`` stamps passes the pin below over
+    changed bytes after a same-size rewrite with a restored (or
+    coarse-resolution-unmoved) mtime, because the stamp still matches
+    the predecessor corpus it labels.  The pin therefore judges the
+    bytes actually read on every call, never a digest of a predecessor.
     """
-    global _CORPUS_SHA256_OF
-    # ``_corpus_files`` returns a copy, so canonicality is equality with
-    # the live listing, not identity: re-reading the directory here
-    # also promotes a just-changed listing to canonical instead of
-    # judging the caller's copy against the previous one.  A copy
-    # equal to the live listing hashes the same bytes either way.
-    canonical = files == _corpus_files()
-    snapshot: tuple[tuple[str, int, int], ...] | None = None
-    if canonical:
-        snapshot = tuple((name, *_stat_key(name)) for name in files)
-        with _CORPUS_LOCK:
-            if _CORPUS_SHA256_OF is not None and _CORPUS_SHA256_OF[0] == snapshot:
-                return _CORPUS_SHA256_OF[1]
     digest = hashlib.sha256()
     for name in files:
         digest.update(name.encode("utf-8"))
         with open(os.path.join(_TEST_DATA, name), "rb") as handle:
             digest.update(handle.read())
-    result = digest.hexdigest()
-    if canonical and snapshot is not None:
-        # Store only when no file moved during the hash: a snapshot
-        # taken before a mid-hash rewrite would otherwise label the
-        # mixed-bytes digest with the pre-rewrite stamps, and a later
-        # restore under those stamps would answer from it forever.
-        # The digest returned here is still this call's bytes either
-        # way, so the pin verdict stays loud-failing.
-        if tuple((name, *_stat_key(name)) for name in files) == snapshot:
-            with _CORPUS_LOCK:
-                _CORPUS_SHA256_OF = (snapshot, result)
-    return result
+    return digest.hexdigest()
+
+
+def _unpinned_importable_files(files: list[str]) -> list[str]:
+    """Importable snippet files the pinned top-level listing misses.
+
+    The import path (``resembl import tests/test_data``, the README
+    example the corpus ships for, and the database the bench find
+    fixture builds from this directory) walks recursively and folds
+    extensions ASCII-case-insensitively over ``.asm``/``.txt``.  A
+    nested ``sub/x.asm``, an upper-case ``X.ASM`` or any ``x.txt``
+    therefore loads as corpus work while the literal top-level
+    ``.asm`` listing -- and with it the pin digest and every bench
+    slice -- never sees it: the verdict passes over a pinned corpus
+    the import did not run.  Refusing those names (rather than
+    folding them into the pin, which would re-pick every positional
+    sample) keeps the pinned corpus and the imported corpus the same
+    set by construction.
+    """
+    pinned = set(files)
+    unpinned: list[str] = []
+    for root, _dirs, names in os.walk(_TEST_DATA):
+        for name in names:
+            if name.translate(_ASCII_LOWER_TABLE).endswith((".asm", ".txt")):
+                relative = os.path.relpath(os.path.join(root, name), _TEST_DATA)
+                if relative not in pinned:
+                    unpinned.append(relative)
+    return sorted(unpinned)
 
 
 def _float_bits(values: list[float]) -> list[bytes]:
@@ -288,6 +272,16 @@ def _assert_corpus_pinned(case: unittest.TestCase, files: list[str]) -> None:
         "corpus digest changed (names+contents, sorted): positional picks and "
         "bench slices now cover different files -- update the corpus pin in "
         "the same commit as the corpus change",
+    )
+    case.assertEqual(
+        _unpinned_importable_files(files),
+        [],
+        "importable snippet file(s) sit outside the pinned top-level .asm "
+        "listing (nested, .txt, or ASCII-case-folded .ASM/.TXT): "
+        "`resembl import tests/test_data` loads them while the pin and bench "
+        "slices never see them, so the verdict would pass over a corpus the "
+        "import did not run -- move them into the pinned listing (pin update "
+        "in the same commit) or out of this directory",
     )
 
 
