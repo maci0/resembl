@@ -1452,18 +1452,19 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
     def test_safe_filename_reserved_prefix_byte_verdict(self):
         """Pin the reserved-prefix byte verdict exactly.
 
-        ``con.<padding>`` truncates to 200 bytes, then the reserved-name
-        prefix adds one more byte -- 201 total, over the stem budget
-        ``snippet_export`` relies on for the ``.asm`` suffix and checksum
-        disambiguator. The expected length is pinned exactly so a
-        budget fix (reserve the prefix byte before truncating) or a
-        regression is visible here, not masked by a ``<=`` check.
+        ``con.<padding>`` truncates to 200 bytes; the reserved-name
+        prefix must reserve its byte before truncating, so the stem
+        stays at 200 total, inside the budget ``snippet_export``
+        relies on for the ``.asm`` suffix and checksum disambiguator.
+        The expected length is pinned exactly so a regression to the
+        old prefix-after-truncate 201-byte stem is visible here, not
+        masked by a ``<=`` check.
         """
         from resembl.core import _EXPORT_STEM_MAX_BYTES, _export_safe_filename
 
         stem = _export_safe_filename("con." + "a" * 300)
         self.assertTrue(stem.startswith("_con."))
-        self.assertEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES + 1)
+        self.assertEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
 
     def test_safe_filename_truncation_keeps_distinct_names_distinct(self):
         """Two long names sharing a prefix must not overwrite each other."""

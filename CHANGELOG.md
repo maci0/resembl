@@ -33,6 +33,11 @@ project follows [Semantic Versioning](https://semver.org/).
   fingerprint stamp setters likewise refuse a non-integer value with
   `TypeError` instead of persisting a stamp the readers parse as unset
   (which forced a reindex on every find).
+- The reserved-prefix export stem test now pins the 200-byte budget
+  the production fix enforces (`con.<padding>` truncates with the
+  prefix byte reserved), so `make test` is green on a clean clone
+  instead of failing `200 != 201` after the fix landed without its
+  test update.
 - `make check` / `make test` skip notes no longer claim coverage a
   green run did not get: the DuckDB note said its suite was skipped
   when the suite fails loud on a missing dev extra, and the Go-half
