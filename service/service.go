@@ -990,7 +990,7 @@ func normalizeOffset(candidate string) (string, bool) {
 	}
 	offset := candidate[offsetStart+1:]
 	digits := ""
-	if strings.Contains(offset, ":") {
+	if strings.IndexByte(offset, ':') >= 0 {
 		parts := strings.Split(offset, ":")
 		if len(parts) < 2 || len(parts) > 3 {
 			return candidate, false
@@ -1674,7 +1674,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "request timed out", reqID)
 			return
 		}
-		if errors.Is(err, http.ErrBodyReadAfterClose) || strings.Contains(err.Error(), "request body too large") {
+		var maxBytesErr *http.MaxBytesError
+		if errors.Is(err, http.ErrBodyReadAfterClose) || errors.As(err, &maxBytesErr) {
 			writeError(w, http.StatusRequestEntityTooLarge, "request too large", reqID)
 			return
 		}

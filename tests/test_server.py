@@ -10,6 +10,7 @@ import json
 import json.scanner
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,11 @@ import resembl.models  # noqa: F401  (registers tables)
 from resembl.config import ResemblConfig
 from resembl.core import snippet_add_batch, snippet_find_matches, snippet_prepare
 from tests import process_stop, require_value, serve_stop_flags
+
+#: Compiled once: assertRegex compiles a raw string per call; hoist the
+#: two id shapes this file asserts (32-hex scheme id, 12-hex minted id).
+_SCHEME_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_MINTED_ID_RE = re.compile(r"\A[0-9a-f]{12}\Z")
 
 #: Distinct ``call f<i>`` lines in the band-keys memory test.
 _DISTINCT_CALLS = 20_000
@@ -3329,7 +3335,7 @@ class TestScoreEndpoints(_ServeTestCase):
                 "normalize": True,
             },
         )
-        self.assertRegex(served["id"], r"^[0-9a-f]{32}$")
+        self.assertRegex(served["id"], _SCHEME_ID_RE)
         scored = _post_json(port, "/score", {"source": "ret", "candidates": ["ret"]})
         self.assertEqual(scored["scheme"], served)
         raw = _post_json(port, "/score", {"source": "ret", "candidates": [], "normalize": False})
@@ -3778,7 +3784,7 @@ class TestStatelessServe(unittest.TestCase):
         self.assertEqual(json.loads(body)["scores"], [100.0])
         status, _, body = self._request(port, "GET", "/scheme", f"bearer {self._TOKEN}")
         self.assertEqual(status, 200, body)
-        self.assertRegex(json.loads(body)["scheme"]["id"], r"^[0-9a-f]{32}$")
+        self.assertRegex(json.loads(body)["scheme"]["id"], _SCHEME_ID_RE)
         status, _, body = self._request(port, "GET", "/health", None)
         self.assertEqual((status, json.loads(body)["mode"]), (200, "stateless"))
 
@@ -4230,7 +4236,7 @@ class TestServerObservability(_ServeTestCase):
             self.assertIsNotNone(got, bad)
             assert got is not None
             self.assertNotEqual(got, bad)
-            self.assertRegex(got, r"\A[0-9a-f]{12}\Z", got)
+            self.assertRegex(got, _MINTED_ID_RE, got)
             self.assertNotIn("\n", got)
 
     def test_metrics_include_find_pinned_and_runtime_generation_labels(self):
