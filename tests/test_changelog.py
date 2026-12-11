@@ -531,17 +531,30 @@ class TestChangelog(unittest.TestCase):
             "--force",
         ):
             self.assertIn(phrase, body, f"[5.0.0] is missing the note naming {phrase!r}")
-        for bullet, _category in parse_bullets(body):
-            if (
-                "403" in bullet
-                or ("RESEMBL_RUNTIME_MANIFEST" in bullet and "now fail fast" in bullet)
-                or "now honor `--force` as a real confirmation bypass" in bullet
-            ):
-                self.assertIn(
-                    "**Breaking:**",
-                    bullet,
-                    f"behavior-change bullet is not marked breaking: {bullet[:80]!r}",
-                )
+        audited = [
+            bullet
+            for bullet, _category in parse_bullets(body)
+            if "403" in bullet
+            or ("RESEMBL_RUNTIME_MANIFEST" in bullet and "now fail fast" in bullet)
+            or "now honor `--force` as a real confirmation bypass" in bullet
+        ]
+        # Fewer results than cases: the loop below is the only proof
+        # each of the three audited breaks carries the marker, so a
+        # wording drift that left none of them matching (or a parser
+        # yielding no bullets) would pass this test having checked
+        # nothing. Refuse a short result: exactly one bullet per
+        # audited break must reach the marker check.
+        self.assertEqual(
+            len(audited),
+            3,
+            f"[5.0.0] audited break bullets read {len(audited)}, want 3 (one per audited break)",
+        )
+        for bullet in audited:
+            self.assertIn(
+                "**Breaking:**",
+                bullet,
+                f"behavior-change bullet is not marked breaking: {bullet[:80]!r}",
+            )
 
 
 if __name__ == "__main__":

@@ -62,9 +62,12 @@ func NewFileCustody(directory string, capacity int) (*FileCustody, error) {
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("custody directory must be private and pre-created")
 	}
-	// Hold the directory open once (errors ignored here on purpose):
-	// a 0300 directory must still surface its open failure at Claim
-	// via the per-call fallback in syncDirFile, not at construction.
+	// Hold the directory open once (the open error is deliberately
+	// not fatal here): a 0300 directory must still surface its open
+	// failure at Claim via the per-call fallback in syncDirFile, not
+	// at construction, so the failure decides nothing until a claim
+	// actually syncs -- and then the fallback's own error (never a
+	// silent success) is the verdict.
 	// Windows sync is best effort and an open directory handle there
 	// can block TempDir cleanup, so it keeps the per-call open.
 	var dirFile *os.File
@@ -142,7 +145,14 @@ func syncDirFile(file *os.File, dir string) error {
 		// failure surfacing, not silent success. One fstat restores
 		// the verdict for the private 0700 directory custody
 		// requires (owner access only) at a fraction of open+close.
-		if info, err := file.Stat(); err == nil && info.Mode().Perm()&0o400 == 0 {
+		// A failed fstat decides nothing: it must not fall through
+		// to a Sync verdict that reads as permission intact, so
+		// surface the fstat error itself.
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if info.Mode().Perm()&0o400 == 0 {
 			return os.ErrPermission
 		}
 		return file.Sync()

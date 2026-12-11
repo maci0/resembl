@@ -174,7 +174,16 @@ func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage
 			return
 		}
 		bufp := engineDrainBufPool.Get().(*[]byte)
-		_, _ = io.CopyBuffer(io.Discard, io.LimitReader(resp.Body, 1<<20), *bufp)
+		// Best-effort reuse drain only: the reply verdict above
+		// (success bytes or the surfaced error) already decided
+		// this request, so a drain error decides nothing further
+		// -- it only means the pooled connection is closed instead
+		// of reused. The transport already drops the connection
+		// on a read error, and the next request dials fresh (the
+		// caller's verdict is unchanged either way).
+		if _, derr := io.CopyBuffer(io.Discard, io.LimitReader(resp.Body, 1<<20), *bufp); derr != nil {
+			_ = derr // connection not reusable; next request dials fresh
+		}
 		engineDrainBufPool.Put(bufp)
 	}()
 	if resp.StatusCode != http.StatusOK {
