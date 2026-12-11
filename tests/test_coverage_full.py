@@ -43,14 +43,14 @@ from resembl.minhash import MinHash
 from tests import require_value
 from tests.test_collections_merge import BaseDBTest
 
-# Tag edge cases — covers lines 300-302, 307, 328
+# Tag edge cases
 
 
 class TestTagEdgeCases(BaseDBTest):
     """Tests for tag add/remove edge cases (empty tags, quiet mode)."""
 
     def test_tag_add_empty_string(self):
-        """Adding an empty tag should return None (line 300-302)."""
+        """Adding an empty tag should return None."""
         snippet = require_value(snippet_add(self.session, "func", "NOP"))
         result = snippet_tag_add(self.session, snippet.checksum, "")
         self.assertIsNone(result)
@@ -69,33 +69,33 @@ class TestTagEdgeCases(BaseDBTest):
         self.assertIsNone(result)
 
     def test_tag_add_nonexistent_not_quiet(self):
-        """Adding a tag with quiet=False to nonexistent snippet should log (line 307)."""
+        """Adding a tag with quiet=False to nonexistent snippet should log."""
         with self.assertLogs("resembl.core", level="ERROR"):
             result = snippet_tag_add(self.session, "bad_checksum", "tag", quiet=False)
         self.assertIsNone(result)
 
     def test_tag_remove_nonexistent_not_quiet(self):
-        """Removing a tag from nonexistent snippet with quiet=False should log (line 328)."""
+        """Removing a tag from nonexistent snippet with quiet=False should log."""
         with self.assertLogs("resembl.core", level="ERROR"):
             result = snippet_tag_remove(self.session, "bad_checksum", "tag", quiet=False)
         self.assertIsNone(result)
 
 
-# Batch MinHash edge cases — covers lines 420-425
+# Batch MinHash edge cases
 
 
 class TestBatchMinhashEdgeCases(BaseDBTest):
     """Tests for code_create_minhash_batch with short/empty snippets."""
 
     def test_batch_minhash_empty_code(self):
-        """Empty code must yield a MinHash identical to the single path (line 420-421)."""
+        """Empty code must yield a MinHash identical to the single path."""
         results = code_create_minhash_batch([""], normalize=True, ngram_size=3)
         self.assertEqual(len(results), 1)
         self.assertIsInstance(results[0], MinHash)
         self.assertEqual(results[0].jaccard(code_create_minhash("")), 1.0)
 
     def test_batch_minhash_short_tokens(self):
-        """Code shorter than ngram_size must match the single path (line 422-425)."""
+        """Code shorter than ngram_size must match the single path."""
         results = code_create_minhash_batch(["NOP"], normalize=True, ngram_size=3)
         self.assertEqual(len(results), 1)
         self.assertIsInstance(results[0], MinHash)
@@ -235,14 +235,14 @@ class TestBatchMinhashEdgeCases(BaseDBTest):
                 )
 
 
-# snippet_find_matches with empty DB — covers line 496
+# snippet_find_matches with empty DB
 
 
 class TestFindMatchesEmpty(BaseDBTest):
     """snippet_find_matches edge cases."""
 
     def test_find_matches_empty_db(self):
-        """Finding matches in an empty DB should return 0 candidates (line 496)."""
+        """Finding matches in an empty DB should return 0 candidates."""
         num, matches = snippet_find_matches(self.session, "MOV EAX, 1", top_n=5, threshold=0.5)
         self.assertEqual(num, 0)
         self.assertEqual(len(matches), 0)
@@ -357,7 +357,7 @@ class TestExportYara(BaseDBTest):
             os.unlink(out_path)
 
 
-# Average similarity — covers line 660
+# Average similarity
 
 
 class TestAverageSimilarity(BaseDBTest):
@@ -525,7 +525,7 @@ class TestAverageSimilarity(BaseDBTest):
         self.assertEqual(_struct.pack(">d", got), _struct.pack(">d", expected))
 
 
-# snippet_export — covers lines 735, 740-744
+# snippet_export
 
 
 def _exported_asm_files(export_dir: str) -> list[str]:
@@ -537,7 +537,7 @@ class TestSnippetExport(BaseDBTest):
     """Tests for snippet_export to directory."""
 
     def test_export_basic(self):
-        """Exporting snippets should write .asm files (line 735-747)."""
+        """Exporting snippets should write .asm files."""
         snippet_add(self.session, "func_a", "NOP\nRET")
         with tempfile.TemporaryDirectory() as tmpdir:
             result = snippet_export(self.session, tmpdir)
@@ -601,20 +601,20 @@ class TestSnippetExport(BaseDBTest):
             self.assertEqual(os.listdir(sibling), [])
 
 
-# Collection error paths — covers lines 800, 835, 841, 858
+# Collection error paths
 
 
 class TestCollectionErrorPaths(BaseDBTest):
     """Tests for collection functions error handling in non-quiet mode."""
 
     def test_collection_delete_nonexistent_not_quiet(self):
-        """Deleting a nonexistent collection with quiet=False should log (line 800)."""
+        """Deleting a nonexistent collection with quiet=False should log."""
         with self.assertLogs("resembl.core", level="ERROR"):
             result = collection_delete(self.session, "nope", quiet=False)
         self.assertFalse(result)
 
     def test_collection_add_snippet_nonexistent_collection_not_quiet(self):
-        """Adding to a nonexistent collection with quiet=False should log (line 835)."""
+        """Adding to a nonexistent collection with quiet=False should log."""
         snippet = snippet_add(self.session, "func", "NOP")
         with self.assertLogs("resembl.core", level="ERROR"):
             result = collection_add_snippet(
@@ -623,14 +623,14 @@ class TestCollectionErrorPaths(BaseDBTest):
         self.assertIsNone(result)
 
     def test_collection_add_snippet_nonexistent_snippet_not_quiet(self):
-        """Adding a nonexistent snippet with quiet=False should log (line 841)."""
+        """Adding a nonexistent snippet with quiet=False should log."""
         collection_create(self.session, "col")
         with self.assertLogs("resembl.core", level="ERROR"):
             result = collection_add_snippet(self.session, "col", "bad_checksum", quiet=False)
         self.assertIsNone(result)
 
     def test_collection_remove_snippet_nonexistent_not_quiet(self):
-        """Removing a nonexistent snippet with quiet=False should log (line 858)."""
+        """Removing a nonexistent snippet with quiet=False should log."""
         with self.assertLogs("resembl.core", level="ERROR"):
             result = collection_remove_snippet(self.session, "bad_checksum", quiet=False)
         self.assertIsNone(result)
@@ -690,7 +690,7 @@ class TestNameOperations(BaseDBTest):
         self.assertIsNone(result)
 
 
-# Merge edge cases — covers lines 911-913, 964-965
+# Merge edge cases
 
 
 class TestMergeEdgeCases(BaseDBTest):
@@ -730,7 +730,7 @@ class TestMergeEdgeCases(BaseDBTest):
             os.unlink(source_path)
 
     def test_merge_invalid_source(self):
-        """Merging an invalid path (directory) should trigger error handling (lines 911-913)."""
+        """Merging an invalid path (directory) should trigger error handling."""
         with tempfile.TemporaryDirectory() as tmpdir:
             # A directory can't be a SQLite DB — triggers the exception path.
             # Exact stable message (masked path, no driver text); a bare
@@ -761,14 +761,14 @@ class TestCacheBuildCorruptFingerprints(BaseDBTest):
         self.assertNotIn(bad.checksum, keys)
 
 
-# Database module — covers line 49
+# Database module
 
 
 class TestDatabaseModule(unittest.TestCase):
     """Tests for database.py functions."""
 
     def test_db_create_runs(self):
-        """db_create should create all tables in the configured engine (line 49)."""
+        """db_create should create all tables in the configured engine."""
         from unittest.mock import patch
 
         from sqlalchemy import inspect
