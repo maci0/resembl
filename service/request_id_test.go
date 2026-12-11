@@ -5,14 +5,37 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
+// forwardedRequestID captures the header the httptest handler runs on
+// its own goroutine; the test goroutine reads it after ServeHTTP returns.
+// The mutex makes that cross-goroutine handoff a synchronization edge
+// (the HTTP round trip alone is not one the race detector recognizes),
+// and is sound even if a test ever drives requests concurrently.
+type forwardedRequestID struct {
+	mu    sync.Mutex
+	value string
+}
+
+func (f *forwardedRequestID) set(v string) {
+	f.mu.Lock()
+	f.value = v
+	f.mu.Unlock()
+}
+
+func (f *forwardedRequestID) get() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.value
+}
+
 func TestRequestIDForwardedToEngine(t *testing.T) {
-	var forwarded string
+	var forwarded forwardedRequestID
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		forwarded = r.Header.Get("X-Request-Id")
+		forwarded.set(r.Header.Get("X-Request-Id"))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"matches":[]}`))
 	}))
@@ -36,16 +59,16 @@ func TestRequestIDForwardedToEngine(t *testing.T) {
 	}
 	// The id the client got back is the id the engine received: one
 	// correlation id end to end, not one minted per hop.
-	if got := w.Header().Get("X-Request-Id"); got == "" || got != forwarded {
-		t.Fatalf("response X-Request-Id %q != engine saw %q", got, forwarded)
+	if got := w.Header().Get("X-Request-Id"); got == "" || got != forwarded.get() {
+		t.Fatalf("response X-Request-Id %q != engine saw %q", got, forwarded.get())
 	}
 }
 
-func requestIDService(t *testing.T, forwarded *string) *Service {
+func requestIDService(t *testing.T, forwarded *forwardedRequestID) *Service {
 	t.Helper()
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if forwarded != nil {
-			*forwarded = r.Header.Get("X-Request-Id")
+			forwarded.set(r.Header.Get("X-Request-Id"))
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"matches":[]}`))
@@ -66,7 +89,7 @@ func requestIDService(t *testing.T, forwarded *string) *Service {
 }
 
 func TestSuppliedRequestIDIsAdopted(t *testing.T) {
-	var forwarded string
+	var forwarded forwardedRequestID
 	s := requestIDService(t, &forwarded)
 	req := httptest.NewRequest("POST", "/v1/find", strings.NewReader(`{"query":"ret"}`))
 	req.Header.Set("X-Request-Id", "upstream-42")
@@ -78,8 +101,8 @@ func TestSuppliedRequestIDIsAdopted(t *testing.T) {
 	if got := w.Header().Get("X-Request-Id"); got != "upstream-42" {
 		t.Fatalf("response X-Request-Id %q, want upstream-42", got)
 	}
-	if forwarded != "upstream-42" {
-		t.Fatalf("engine saw X-Request-Id %q, want upstream-42", forwarded)
+	if forwarded.get() != "upstream-42" {
+		t.Fatalf("engine saw X-Request-Id %q, want upstream-42", forwarded.get())
 	}
 }
 

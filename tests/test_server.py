@@ -2160,14 +2160,19 @@ class TestServerMode(_ServeTestCase):
         workers = 8
         payloads: list[dict] = []
         errors: list[BaseException] = []
+        results_lock = threading.Lock()
 
         def run() -> None:
             # A session per thread, as ``_handle_find`` gives each request.
             with Session(self._session.get_bind()) as session:
                 try:
-                    payloads.append(_find_one(session, {"top_n": 5}, query))
+                    payload = _find_one(session, {"top_n": 5}, query)
                 except BaseException as exc:  # pragma: no cover - surfaced below
-                    errors.append(exc)
+                    with results_lock:
+                        errors.append(exc)
+                else:
+                    with results_lock:
+                        payloads.append(payload)
 
         threads = [threading.Thread(target=run) for _ in range(workers)]
         with patch.object(server_mod, "snippet_find_matches", counting_find):
@@ -2539,6 +2544,7 @@ class TestServerMode(_ServeTestCase):
 
         barrier = threading.Barrier(8)
         errors: list[Exception] = []
+        errors_lock = threading.Lock()
 
         def worker() -> None:
             try:
@@ -2546,7 +2552,8 @@ class TestServerMode(_ServeTestCase):
                 with Session(engine) as session:
                     lsh_mod._ensure_tables_once(session)
             except Exception as exc:
-                errors.append(exc)
+                with errors_lock:
+                    errors.append(exc)
 
         threads = [threading.Thread(target=worker) for _ in range(8)]
         for thread in threads:
@@ -2607,11 +2614,13 @@ class TestServerMode(_ServeTestCase):
         self.addCleanup(_MINHASH_TEMPLATES.pop, num_perm, None)
 
         constructions: list[int] = []
+        results_lock = threading.Lock()
         probe = ReachedLock(scoring_mod._MINHASH_TEMPLATES_LOCK, threads=8)
 
         class CountingMinHash(minhash_mod.MinHash):
             def __init__(self, *args, **kwargs):
-                constructions.append(1)
+                with results_lock:
+                    constructions.append(1)
                 # Construct only once every caller has missed the cache and
                 # reached the lock, so all eight race for the one template.
                 if not probe.all_reached.wait(timeout=30):
@@ -2627,9 +2636,11 @@ class TestServerMode(_ServeTestCase):
                 barrier.wait(timeout=10)
                 m = minhash_new(num_perm)
                 m.update(b"push ebx; ret")
-                fingerprints.append(m.hashvalues.copy())
+                with results_lock:
+                    fingerprints.append(m.hashvalues.copy())
             except Exception as exc:
-                errors.append(exc)
+                with results_lock:
+                    errors.append(exc)
 
         with (
             mock_patch.object(minhash_mod, "MinHash", CountingMinHash),
@@ -4145,17 +4156,22 @@ class TestServerConcurrency(_ServeTestCase):
         from resembl.models import Snippet
 
         errors: list[BaseException] = []
+        errors_lock = threading.Lock()
 
         def build(threshold: float) -> None:
             try:
                 with Session(self._engine) as session:
                     result = lsh_index_build(session, threshold, 128)
                     if result is None:
-                        errors.append(
-                            AssertionError(f"index build at threshold {threshold} returned None")
-                        )
+                        with errors_lock:
+                            errors.append(
+                                AssertionError(
+                                    f"index build at threshold {threshold} returned None"
+                                )
+                            )
             except BaseException as exc:  # surfaced on the main thread below
-                errors.append(exc)
+                with errors_lock:
+                    errors.append(exc)
 
         threads = [
             threading.Thread(target=build, args=(threshold,)) for threshold in (0.5, 0.6, 0.7)
