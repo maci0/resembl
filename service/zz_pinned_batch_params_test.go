@@ -1210,6 +1210,139 @@ func TestPinnedBatchShortBandsMatchScalarFindBytes(t *testing.T) {
 	}
 }
 
+// TestPinnedBatchRepeatedQueriesRunEveryJobOnce pins the banded
+// fan-out when the same query text repeats within one batch. Every
+// other byte pin uses distinct queries and counts dispatches per
+// distinct query, so a fan-out that deduplicated identical rows
+// (dispatching one job and replaying its entry for the repeats), or
+// dispatched a repeat twice while dropping another, could hide
+// behind identical bytes while running jobs the wrong number of
+// times. Here repeats straddle that trap: the same query appears
+// three times across two waves (first wave plus short tail), plus a
+// second repeated pair, and the backend must count each occurrence
+// exactly once. Bytes must equal the scalar Find envelope built per
+// occurrence, in query order.
+func TestPinnedBatchRepeatedQueriesRunEveryJobOnce(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	var mu sync.Mutex
+	var calls int
+	perQuery := make(map[string]int)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			mu.Lock()
+			t.Errorf("decode: %v", err)
+			mu.Unlock()
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		calls++
+		perQuery[body.Query]++
+		mu.Unlock()
+		quoted, _ := json.Marshal(body.Query)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	counts := func() (int, map[string]int) {
+		mu.Lock()
+		defer mu.Unlock()
+		snapshot := make(map[string]int, len(perQuery))
+		for k, v := range perQuery {
+			snapshot[k] = v
+		}
+		return calls, snapshot
+	}
+	resetCounts := func() {
+		mu.Lock()
+		calls = 0
+		perQuery = make(map[string]int)
+		mu.Unlock()
+	}
+	scalarEntry := func(q string) json.RawMessage {
+		quoted, mErr := json.Marshal(q)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		single, mErr := engine.Find(context.Background(), json.RawMessage(`{"query":`+string(quoted)+`}`))
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		var result map[string]json.RawMessage
+		if mErr := json.Unmarshal(single, &result); mErr != nil {
+			t.Fatalf("scalar Find result for %q: %v", q, mErr)
+		}
+		if string(result["echo"]) != string(quoted) {
+			t.Fatalf("scalar reference for %q returned %s (fixture does not echo)", q, single)
+		}
+		result["query"] = quoted
+		entry, mErr := json.Marshal(result)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		return entry
+	}
+	queries := make([]string, 0, maxBatchFanOut+2)
+	queries = append(queries, "dup", "pair")
+	for i := 2; i < maxBatchFanOut; i++ {
+		queries = append(queries, fmt.Sprintf("fill-%02d", i))
+	}
+	queries = append(queries, "pair", "dup")
+	for i := 0; i < maxBatchFanOut-len(queries)+2; i++ {
+		queries = append(queries, fmt.Sprintf("tail-%02d", i))
+	}
+	queries = append(queries, "dup")
+	wantCounts := map[string]int{"dup": 3, "pair": 2}
+	for _, q := range queries {
+		if _, ok := wantCounts[q]; !ok {
+			wantCounts[q] = 1
+		}
+	}
+	if len(queries) <= maxBatchFanOut {
+		t.Fatalf("fixture: %d queries must span two waves (fan-out %d)", len(queries), maxBatchFanOut)
+	}
+	entries := make([]json.RawMessage, 0, len(queries))
+	for _, q := range queries {
+		entries = append(entries, scalarEntry(q))
+	}
+	resetCounts()
+	want, mErr := json.Marshal(map[string]any{"results": entries})
+	if mErr != nil {
+		t.Fatal(mErr)
+	}
+	rawQueries, mErr := json.Marshal(queries)
+	if mErr != nil {
+		t.Fatal(mErr)
+	}
+	got, mErr := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	if mErr != nil {
+		t.Fatalf("repeated-query batch: %v", mErr)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("repeated-query batch bytes differ from scalar Find bytes:\n got %s\nwant %s", got, want)
+	}
+	total, gotCounts := counts()
+	if total != len(queries) {
+		t.Fatalf("repeated-query batch dispatched %d jobs total, want %d (every occurrence exactly once): %v", total, len(queries), gotCounts)
+	}
+	if len(gotCounts) != len(wantCounts) {
+		t.Fatalf("distinct queries dispatched %d, want %d: %v", len(gotCounts), len(wantCounts), gotCounts)
+	}
+	for q, wantN := range wantCounts {
+		if gotCounts[q] != wantN {
+			t.Fatalf("query %q dispatched %d times, want %d (every occurrence exactly once): %v", q, gotCounts[q], wantN, gotCounts)
+		}
+	}
+}
+
 // TestPinnedBatchEdgeSizesDispatchNoJobs pins the two banded-batch
 // sizes that must never fan out: an empty queries list and a list over
 // maxBatchQueries. The empty batch bytes must equal the scalar
