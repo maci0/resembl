@@ -1647,12 +1647,23 @@ class MakefileShellTests(unittest.TestCase):
         GOAMD64=v3 gated wider code than ships. The dry runs name the pin
         on the go command line; service-bench keeps refusing, because a
         pinned bench would report a figure its refusal policy exists to
-        keep out of records.
+        keep out of records. ``service-check`` runs five go invocations
+        (vet, the race gate, the per-GOOS cross-vet loop, and both
+        artifact builds): asserting the pin appears somewhere in its
+        dry run lets the pin drop from any one invocation -- the
+        cross-vet loop or an artifact build -- while the others still
+        name it, so a build for an older CPU faults wide code the gate
+        called shipped. Each invocation line must carry the pin, under
+        an ambient wider level in the env.
         """
         make = _which("make")
         if make is None:
             self.skipTest("make is required")
         pin = "GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT="
+        # A wider ambient level: a pin that only appears when the shell
+        # already names the shipped level passes the presence check
+        # without pinning anything.
+        env = {**os.environ, "GOAMD64": "v3", "GOEXPERIMENT": "simd"}
         for args in (
             ["service-check"],
             ["service-test-one", "TEST=TestBoundaryAndLocalAdapter"],
@@ -1665,9 +1676,41 @@ class MakefileShellTests(unittest.TestCase):
                     capture_output=True,
                     text=True,
                     check=False,
+                    env=env,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(pin, result.stdout)
+                self.assertNotIn("GOAMD64=v3", result.stdout)
+        # service-check's five invocations each carry the pin (see the
+        # docstring): comment lines naming a go command are not
+        # invocations, and the dry-run text must not name the wider
+        # ambient level on any of them.
+        check = subprocess.run(
+            [make, "-n", "service-check"],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(check.returncode, 0, check.stderr)
+        invocations = [
+            line.strip()
+            for line in check.stdout.splitlines()
+            if not line.strip().startswith("#")
+            and re.search(r"\bgo (?:vet|test|build)\b", line)
+            and ("GOFLAGS=" in line or "CGO_ENABLED=" in line or "GOOS=" in line)
+        ]
+        self.assertEqual(
+            len(invocations),
+            5,
+            f"service-check dry run names {len(invocations)} go invocations, "
+            f"want 5 (vet, race gate, cross-vet loop, both artifact builds): "
+            f"{invocations!r}",
+        )
+        for line in invocations:
+            with self.subTest(invocation=line[:80]):
+                self.assertIn(pin, line)
         bench = subprocess.run(
             [make, "-n", "service-bench", "BENCH=BenchmarkServeFind"],
             cwd=_ROOT,
