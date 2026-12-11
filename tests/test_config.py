@@ -456,7 +456,10 @@ class TestConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             with patch.dict(os.environ, {"RESEMBL_CONFIG_DIR": temp_dir}):
                 self.assertEqual(config_dir_get(), temp_dir)
-                self.assertTrue(config_path_get().startswith(temp_dir))
+                # Exact path, not a prefix: a config.toml renamed to any
+                # other file under the dir would pass the prefix check
+                # while config read/write silently used the wrong file.
+                self.assertEqual(config_path_get(), os.path.join(temp_dir, "config.toml"))
 
     def test_config_dir_respects_xdg(self):
         """$XDG_CONFIG_HOME/resembl is used when no RESEMBL_CONFIG_DIR is set."""

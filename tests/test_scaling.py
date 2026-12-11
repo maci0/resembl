@@ -1660,6 +1660,18 @@ class TestIncrementalIndexSync(BaseScalingTest):
             # The collision got a checksum-suffixed name.
             self.assertTrue(any("dup-" in f for f in files))
             self.assertTrue(any(f.startswith("snippet_") for f in files))
+            # Pin which code landed in which file: filename shapes alone
+            # pass if the two colliding snippets' contents are swapped
+            # (or both written from the first duplicate).
+            contents = {f: open(os.path.join(tmp, f), encoding="utf-8").read() for f in files}
+            self.assertEqual(
+                sorted(contents.values()),
+                ["PUSH EBP\nPOP EBP", "PUSH EBX\nPOP EBX", "XOR EAX, EAX"],
+            )
+            dup_contents = sorted(c for f, c in contents.items() if f.startswith("dup"))
+            self.assertEqual(dup_contents, ["PUSH EBP\nPOP EBP", "PUSH EBX\nPOP EBX"])
+            snippet_contents = [c for f, c in contents.items() if f.startswith("snippet_")]
+            self.assertEqual(snippet_contents, ["XOR EAX, EAX"])
 
     def test_add_after_build_is_findable(self):
         self._add_batch(50, "pre")

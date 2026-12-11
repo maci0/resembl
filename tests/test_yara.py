@@ -10,6 +10,42 @@ from tests.test_cli import BaseCLITest
 
 
 class TestYaraExport(BaseCLITest):
+    def test_export_yara_rule_names_are_valid_identifiers(self):
+        """Digit-led and non-ASCII names still yield valid rule names.
+
+        A YARA identifier must not start with a digit: ``3dcode`` needs the
+        ``r_`` prefix, and a non-ASCII letter collapses to ``_`` (which
+        needs no prefix). The existing export test only adds letter-led
+        names, so dropping the prefix guard passed while emitting
+        uncompilable rules. (An empty name never reaches the rule builder:
+        ``_snippet_primary_name`` substitutes a checksum placeholder.)
+        """
+
+        with Session(self.engine) as session:
+            # Distinct code per snippet: identical code merges names onto
+            # the seeded ``test_snippet`` row, whose primary name wins.
+            snippet_add(session, "3dcode", "PUSH EBP\nMOV EBP, ESP")
+            snippet_add(session, "héllo", "MOV ECX, 3")
+            snippet_add(session, "_ok", "MOV EDX, 4")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_file = os.path.join(tmpdir, "rules.yara")
+            result = self.run_command(f"export-yara --force {out_file}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with open(out_file, encoding="utf-8") as f:
+                content = f.read()
+        # Digit-led names are prefixed; "héllo" collapses to "h_llo"
+        # (letter-led, no prefix); "_ok" keeps its underscore.
+        self.assertIn("rule resembl_r_3dcode_", content)
+        self.assertNotIn("rule resembl_3dcode_", content)
+        self.assertIn("rule resembl_h_llo_", content)
+        self.assertIn("rule resembl__ok_", content)
+        # Every emitted rule name is a valid identifier (letter or
+        # underscore first) -- pinned by shape, not by the cases above.
+        import re
+
+        for rule_name in re.findall(r"^rule (\S+) \{", content, re.MULTILINE):
+            self.assertRegex(rule_name, r"^[A-Za-z_][A-Za-z0-9_]*$")
+
     def test_export_yara(self):
         with Session(self.engine) as session:
             snippet_add(session, "test_func", "MOV EAX, 1\nRET")

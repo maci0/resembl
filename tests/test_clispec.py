@@ -158,6 +158,33 @@ class TestSchema(unittest.TestCase):
         names = [command["name"] for command in json.loads(result.stdout)["commands"]]
         self.assertIn("collection list", names)
         self.assertNotIn("find", names)
+        # Exact set: membership alone passes if the filter leaks a
+        # neighbouring group or drops all but the asserted member.
+        self.assertEqual(
+            names,
+            [
+                "collection create",
+                "collection delete",
+                "collection list",
+                "collection show",
+                "collection add",
+                "collection remove",
+            ],
+        )
+        # A leaf path selects exactly that command, not its prefix group.
+        leaf = CliRunner().invoke(
+            cli.app, ["schema", "name", "add"], env={}, catch_exceptions=False
+        )
+        self.assertEqual(leaf.exit_code, 0, leaf.stderr)
+        self.assertEqual(
+            [command["name"] for command in json.loads(leaf.stdout)["commands"]],
+            ["name add"],
+        )
+        # A partial word is not a command path: it selects nothing and
+        # the CLI refuses it as usage, not an empty schema document.
+        partial = CliRunner().invoke(cli.app, ["schema", "collect"], env={}, catch_exceptions=False)
+        self.assertEqual(partial.exit_code, 2, partial.stderr)
+        self.assertIn("no command matches 'collect'", partial.stdout + partial.stderr)
 
     def test_find_client_schema_needs_no_server(self) -> None:
         env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}

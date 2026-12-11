@@ -88,9 +88,13 @@ class TestTheme(unittest.TestCase):
     def test_palettes_share_the_same_roles(self):
         """LIGHT and TERMINAL carry the same role keys, all renderable."""
         self.assertEqual(set(LIGHT), set(TERMINAL))
-        for name, hex_value in {**LIGHT, **TERMINAL}.items():
-            Color.parse(hex_value)
-            self.assertTrue(hex_value.startswith("#"), f"{name}={hex_value!r}")
+        # Check each palette separately: ``{**LIGHT, **TERMINAL}`` keeps
+        # only the TERMINAL value for a shared role, so a LIGHT value
+        # mutated to a non-hex string passed while claiming renderable.
+        for palette_name, palette in (("LIGHT", LIGHT), ("TERMINAL", TERMINAL)):
+            for name, hex_value in palette.items():
+                Color.parse(hex_value)
+                self.assertTrue(hex_value.startswith("#"), f"{palette_name}.{name}={hex_value!r}")
 
     def test_rich_styles_map_stock_names_onto_terminal_palette(self):
         """RICH_STYLES resolves every stock name to a TERMINAL hex."""
