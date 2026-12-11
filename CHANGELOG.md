@@ -27,8 +27,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 - `make service-bench BENCH=<name>` times one Go service benchmark in the
   shipped mode only, refusing `-race`/`-cover`/unoptimized `-gcflags`
-  spellings, `-tags`, a widened instruction-set level or experiment, and a
-  `BENCH` matching nothing, before any figure prints. `make
+  spellings, `-asmflags`, `-compiler`, `-pgo`, external-link `-ldflags`,
+  `-tags`, a widened instruction-set level or experiment, and a
+  `BENCH` matching nothing, before any figure prints. (An `-asmflags`
+  or non-allow-list `-gcflags -d` spelling previously printed its
+  `ns/op` figure before the post-run refusal; it now refuses first,
+  like `-race` already did. No shipped build passes these flags.) `make
   service-test-one` likewise refuses a `Benchmark*` name and timing flags
   in `GO_TEST_ARGS`, so a comparable-looking `ns/op` can no longer come
   from a race, coverage or unoptimized build through the edit-loop step.

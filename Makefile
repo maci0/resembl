@@ -570,10 +570,24 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 # spelling buildinfo would not call shipped: -race/-asan/-msan (any
 # GO_TEST_ARGS form, valued or not), -cover (valued or =false — the go tool
 # never records -cover=false, so a recorded one is enabled; fail closed as
-# buildinfo does), -gcflags carrying -N/-l/-B/-spectre or -d checkptr/
-# disablenil (the same fail-closed rule as buildinfo.optimizationDisabled,
-# applied to the flag text because a refused run produces no binary to
-# read build settings from), -tags, a -buildmode other than exe, and a
+# buildinfo does), -gcflags carrying any spelling optimizationDisabled
+# fails closed on (-N/-l/-B/-spectre, -wb, -smallframes, -clobberdead*,
+# and every -d subflag except the diagnostic-only allow-list (astdump
+# and -c=<n>; buildinfo's checkptr=0/gcstart-with-value clean spellings
+# are refused too — the same fail-closed shape as -cover=false, since
+# -gcstart-with-value is not an accepted -d name here and no shipped
+# build passes either) — applied to the flag text because a
+# refused run produces no binary to read build settings from; the
+# allow-list spellings -d=astdump and -c=<n> stay allowed, as buildinfo
+# calls them clean), -asmflags (any spelling, valued or not), -compiler
+# (any spelling — shipped builds pass none and record gc; fail closed as
+# with -cover=false), -pgo (any spelling — a profile-guided build lays
+# out hot code differently; -pgo=off records nothing in buildinfo, but
+# refusing it too is the same fail-closed shape, and no shipped build
+# passes it), -ldflags naming an external link (-linkmode other than
+# internal, -extld/-extldflags — the shipped -s -w and -X spellings and
+# -linkmode=internal stay allowed, as externalLink calls them clean),
+# -tags, a -buildmode other than exe, and a
 # GOAMD64/GOARM64 above the shipped
 # v1/v8.0 or any GOEXPERIMENT. A second bench spelling in GO_TEST_ARGS
 # (go-test or -test.* form) is likewise refused: go test takes the last
@@ -598,8 +612,8 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 	*) echo "make service-bench: BENCH='$(BENCH)' names no benchmark (want Benchmark*); refusing to time a test or nothing."; exit 1 ;; \
 	esac
 	@case " $(GO_TEST_ARGS) " in \
-	*" -bench "*|*" -bench="*|*" -test.bench"*|*" -benchtime"*|*" -test.benchtime"*|*" -benchmem"*|*" -test.benchmem"*|*" -race"*|*" -test.race"*|*" -asan"*|*" -test.asan"*|*" -msan"*|*" -test.msan"*|*" -cover"*|*" -test.cover"*|*" -tags "*|*" -tags="*|*" -test.tags"*|*" -buildmode="*|*" -buildmode "*|*" -cpuprofile"*|*" -test.cpuprofile"*|*" -memprofile"*|*" -test.memprofile"*|*" -mutexprofile"*|*" -test.mutexprofile"*|*" -blockprofile"*|*" -test.blockprofile"*|*" -trace"*|*" -test.trace"*|*" -coverprofile"*|*" -test.coverprofile"*|*" --bench"*|*" --race"*|*" --asan"*|*" --msan"*|*" --cover"*|*" --tags"*|*" --cpuprofile"*|*" --memprofile"*|*" --mutexprofile"*|*" --blockprofile"*|*" --trace"*|*" --buildmode"*) \
-		echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries -bench/-race/-asan/-msan/-cover/-tags/-cpuprofile/-memprofile/-mutexprofile/-blockprofile/-trace/-coverprofile/-buildmode (or a -test.* spelling); only the shipped mode is timed here."; \
+	*" -bench "*|*" -bench="*|*" -test.bench"*|*" -benchtime"*|*" -test.benchtime"*|*" -benchmem"*|*" -test.benchmem"*|*" -race"*|*" -test.race"*|*" -asan"*|*" -test.asan"*|*" -msan"*|*" -test.msan"*|*" -cover"*|*" -test.cover"*|*" -tags "*|*" -tags="*|*" -test.tags"*|*" -buildmode="*|*" -buildmode "*|*" -cpuprofile"*|*" -test.cpuprofile"*|*" -memprofile"*|*" -test.memprofile"*|*" -mutexprofile"*|*" -test.mutexprofile"*|*" -blockprofile"*|*" -test.blockprofile"*|*" -trace"*|*" -test.trace"*|*" -coverprofile"*|*" -test.coverprofile"*|*" --bench"*|*" --race"*|*" --asan"*|*" --msan"*|*" --cover"*|*" --tags"*|*" --cpuprofile"*|*" --memprofile"*|*" --mutexprofile"*|*" --blockprofile"*|*" --trace"*|*" --buildmode"*|*" -asmflags"*|*" -test.asmflags"*|*" --asmflags"*|*" -compiler"*|*" -test.compiler"*|*" --compiler"*|*" -pgo"*|*" -test.pgo"*|*" --pgo"*) \
+		echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries -bench/-race/-asan/-msan/-cover/-tags/-cpuprofile/-memprofile/-mutexprofile/-blockprofile/-trace/-coverprofile/-buildmode/-asmflags/-compiler/-pgo (or a -test.* spelling); only the shipped mode is timed here."; \
 		echo "Drop the flag (see 'make service-check' for the race gate); a figure from any other mode is not comparable."; exit 1 ;; \
 	esac
 	@case "$(BENCHTIME)" in \
@@ -610,8 +624,25 @@ service-bench:  ## Run one Go benchmark in shipped mode (make service-bench BENC
 	@case " $(GO_TEST_ARGS) " in \
 	*"gcflags"*) \
 		case " $(GO_TEST_ARGS) " in \
-		*"-N"*|*" -l"*|*"=-l"*|*" -B"*|*"=-B"*|*"=-N"*|*"spectre"*|*"checkptr"*|*"disablenil"*) \
-			echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries an unoptimized -gcflags spelling; only the shipped mode is timed here."; \
+		*"-N"*|*" -l"*|*"=-l"*|*" -B"*|*"=-B"*|*"=-N"*|*"spectre"*|*"checkptr"*|*"disablenil"*|*"=-d"*|*" -d"*|*"=-wb"*|*" -wb"*|*"smallframes"*|*"clobberdead"*) \
+			case " $(GO_TEST_ARGS) " in \
+			*"-d=astdump"*|*"-d=astdump="*|*"-c="*) \
+				case " $(GO_TEST_ARGS) " in \
+				*"-d="*"-d="*|*"=-wb"*|*" -wb"*|*"smallframes"*|*"clobberdead"*|*"spectre"*|*"disablenil"*|*"checkptr"*|*"=-N"*|*"=-l"*|*"=-B"*) \
+					echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries an unoptimized -gcflags spelling; only the shipped mode is timed here."; \
+					exit 1 ;; \
+				esac ;; \
+			*) \
+				echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries an unoptimized -gcflags spelling; only the shipped mode is timed here."; \
+				exit 1 ;; \
+			esac ;; \
+		esac ;; \
+	esac
+	@case " $(GO_TEST_ARGS) " in \
+	*"ldflags"*) \
+		case " $(GO_TEST_ARGS) " in \
+		*"linkmode=external"*|*"-extld"*) \
+			echo "make service-bench: GO_TEST_ARGS='$(GO_TEST_ARGS)' carries -ldflags naming an external link; only the shipped mode is timed here."; \
 			exit 1 ;; \
 		esac ;; \
 	esac
