@@ -56,9 +56,10 @@ UV_RUN := uv run --frozen --extra dev
 # env-gated suites (PostgreSQL/MySQL and DuckDB integration, the Go half of the
 # runtime attestation, the microbenchmarks, the Python 3.15 leg) skip
 # themselves inside pytest, so without these lines a green `make test` on a
-# machine missing the fixtures reads as covering them. `check`, `test` and
-# `coverage` all wrap the same lines in a `trap ... EXIT` so they print even
-# when the run fails (`set -e` exits before a `; status=$$?` tail can run).
+# machine missing the fixtures reads as covering them. `check`, `test`,
+# `test-one`, `bench`, `db-test` and `coverage` all wrap the same lines in a
+# `trap ... EXIT` so they print even when the run fails (`set -e` exits before
+# a `; status=$$?` tail can run).
 # One definition keeps them in sync. `$$status`/`$$_py` are the recipe
 # shell's, written `$$` throughout. No single quote appears in the body: it
 # is expanded inside the single-quoted trap string, where one would end the
@@ -364,7 +365,11 @@ test:  ## Run the test suite (pass args through: make test PYTEST_ARGS="-k cache
 # A benchmark test named here runs benchmark-disabled by default (the
 # pyproject addopt), so nothing is timed: the recipe says so and fails
 # unless PYTEST_ARGS carries --benchmark-enable, instead of reporting a
-# passing run that measured nothing.  The gate names the benchmark file
+# passing run that measured nothing.  The SKIP_NOTES trap names the
+# env-gated suites (PostgreSQL/MySQL, the Go attestation half, DuckDB)
+# this named selection did not run, so a green one-test run on a machine
+# missing the fixtures does not read as covering them.  The gate names
+# the benchmark file
 # (`test_bench.py`) and its nodeids (`::test_bench_...` under it) only:
 # a bare `test_bench_` substring also refused ordinary tests whose names
 # merely start that way (tests/test_scaling.py::...::test_bench_run_...),
@@ -389,6 +394,7 @@ test-one:  ## Run one test file or one test (make test-one TEST=tests/test_cli.p
 			echo "Re-run with PYTEST_ARGS='--benchmark-enable', or use 'make bench'."; exit 1 ;; \
 		esac ;; \
 	esac
+	@trap 'status=$$?; $(SKIP_NOTES); exit $$status' EXIT; \
 	$(UV_RUN) pytest -q $(TEST) $(PYTEST_ARGS)
 
 # The microbenchmarks in tests/test_bench.py run disabled by default
@@ -401,7 +407,15 @@ test-one:  ## Run one test file or one test (make test-one TEST=tests/test_cli.p
 # still passes green under the bench name -- the same vacuous-pass
 # shape test-one refuses for a benchmark named without --benchmark-enable.
 # Refuse it here instead: this target exists to time, and a disabled
-# run through it is not a measurement however it is spelled.
+# run through it is not a measurement however it is spelled.  The
+# SKIP_NOTES trap names the env-gated suites this bench-only run did
+# not run (PostgreSQL/MySQL, the Go attestation half, DuckDB), so a
+# green bench run on a machine missing the fixtures does not read as
+# covering them.  Its benchmark-disabled line also prints
+# here though this run timed: every target sharing the notes prints
+# the same lines, and trimming per target would need the notes to
+# know the target; the line names the plain gate's addopt, not this
+# run, and the bench output above it names the timed rounds.
 bench:  ## Run the microbenchmarks in tests/test_bench.py
 	@$(UV_CHECK)
 	@case " $(PYTEST_ARGS) " in \
@@ -409,6 +423,7 @@ bench:  ## Run the microbenchmarks in tests/test_bench.py
 		echo "make bench: PYTEST_ARGS='$(PYTEST_ARGS)' carries --benchmark-disable, which overrides this target's --benchmark-enable (last flag wins) and times nothing."; \
 		echo "Drop it to time the benchmarks, or use 'make test-one TEST=tests/test_bench.py' for the untimed correctness run."; exit 1 ;; \
 	esac
+	@trap 'status=$$?; $(SKIP_NOTES); exit $$status' EXIT; \
 	$(UV_RUN) pytest -q tests/test_bench.py --benchmark-enable $(PYTEST_ARGS)
 
 # The standalone timing scripts in benchmarks/ (README "Benchmarking"):
@@ -445,6 +460,10 @@ coverage:  ## Run the suite under coverage (terminal report plus build/coverage.
 	@trap 'status=$$?; $(SKIP_NOTES); exit $$status' EXIT; \
 	$(UV_RUN) pytest --cov=resembl --cov-report=term-missing --cov-report=xml:build/coverage.xml --junitxml=build/junit-coverage.xml
 
+# The SKIP_NOTES trap names the suites this two-file run did not run
+# (DuckDB, the Go attestation half, the microbenchmarks), so a green
+# `db-test` does not read as covering them; the trap fires only here,
+# after the URL guard, so the guard's refusal stays the first word.
 db-test:  ## Run only the PostgreSQL and MySQL integration tests (needs both URLs set)
 	@if [ -z "$${RESEMBL_TEST_PG_URL:-}" ] || [ -z "$${RESEMBL_TEST_MYSQL_URL:-}" ]; then \
 		echo "make db-test needs RESEMBL_TEST_PG_URL and RESEMBL_TEST_MYSQL_URL,"; \
@@ -454,6 +473,7 @@ db-test:  ## Run only the PostgreSQL and MySQL integration tests (needs both URL
 		exit 1; \
 	fi
 	@$(UV_CHECK)
+	@trap 'status=$$?; $(SKIP_NOTES); exit $$status' EXIT; \
 	$(UV_RUN) pytest -q $(DB_TESTS) $(PYTEST_ARGS)
 
 # Scheduled operator backup (docs/restore.md).  BACKUP_DIR must name a

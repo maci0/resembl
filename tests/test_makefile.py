@@ -378,6 +378,96 @@ class MakefileShellTests(unittest.TestCase):
             self.assertIn("trap 'status=$$?; $(SKIP_NOTES); exit $$status' EXIT", _makefile_text())
 
     @unittest.skipIf(os.name == "nt", "the fake uv is a POSIX shell script")
+    def test_named_targets_name_database_skip(self) -> None:
+        """`make test-one`/`make bench` name the skip `make test` names.
+
+        A one-test or bench-only run on a machine missing the database
+        fixtures read as covering those suites: the named targets ran
+        the same pytest without the SKIP_NOTES trap `test`/`check`/
+        `coverage` carry, so the only signal was pytest's own `s`.
+        A fake `uv` that does nothing lets the real recipes run: the
+        notes must print with the URLs unset and must not print when
+        both are set, on each of `test-one` and `bench`.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            (bin_dir / "uv").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (bin_dir / "uv").chmod(0o755)
+            for argv in (
+                ["test-one", "TEST=tests/test_cli.py"],
+                ["bench"],
+            ):
+                for urls_set in (False, True):
+                    with self.subTest(target=argv[0], urls_set=urls_set):
+                        env = dict(os.environ)
+                        env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+                        env.pop("RESEMBL_TEST_PG_URL", None)
+                        env.pop("RESEMBL_TEST_MYSQL_URL", None)
+                        if urls_set:
+                            env["RESEMBL_TEST_PG_URL"] = "postgresql+pg8000://u:p@localhost:5432/db"
+                            env["RESEMBL_TEST_MYSQL_URL"] = "mysql+pymysql://u:p@localhost:3306/db"
+                        result = subprocess.run(
+                            [make, *argv, f"SHELL={_which('sh')}"],
+                            cwd=root,
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            timeout=120,
+                        )
+                        out = result.stdout + result.stderr
+                        self.assertEqual(result.returncode, 0, out)
+                        if urls_set:
+                            self.assertNotIn("PostgreSQL integration tests were skipped", out, out)
+                            self.assertNotIn("MySQL integration tests were skipped", out, out)
+                        else:
+                            self.assertIn("PostgreSQL integration tests were skipped", out, out)
+                            self.assertIn("MySQL integration tests were skipped", out, out)
+
+    @unittest.skipIf(os.name == "nt", "the fake uv is a POSIX shell script")
+    def test_db_test_names_the_suites_it_does_not_run(self) -> None:
+        """`make db-test` names the suites it did not run.
+
+        `db-test` runs only the two database files, so the DuckDB
+        suite, the Go attestation half and the microbenchmarks never
+        ran in it; without the trap a green `db-test` read as
+        covering them.  A fake `uv` that does nothing (importing
+        `duckdb_engine` succeeds, so the DuckDB note stays silent and
+        cannot distinguish) lets the real recipe run with both URLs
+        set (the guard refuses an unset one before pytest): the
+        microbenchmarks note, which prints unconditionally in the
+        shared notes, must appear, proving the trap fired.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            (bin_dir / "uv").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (bin_dir / "uv").chmod(0o755)
+            env = dict(os.environ)
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+            env["RESEMBL_TEST_PG_URL"] = "postgresql+pg8000://u:p@localhost:5432/db"
+            env["RESEMBL_TEST_MYSQL_URL"] = "mysql+pymysql://u:p@localhost:3306/db"
+            result = subprocess.run(
+                [make, "db-test", f"SHELL={_which('sh')}"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+            out = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 0, out)
+            self.assertIn("microbenchmarks in tests/test_bench.py are disabled", out, out)
+
+    @unittest.skipIf(os.name == "nt", "the fake uv is a POSIX shell script")
     def test_check_names_duckdb_skip(self) -> None:
         """`make check` names the DuckDB suite when its extra is not installed.
 
