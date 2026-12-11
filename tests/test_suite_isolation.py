@@ -34,15 +34,54 @@ _FAILED_RE = re.compile(r"(?:^|\s)([0-9]+) failed(?:\s|,|$)")
 # naming ``go test`` also matches, which only forces the pin check
 # on that workflow -- failing closed, never open.
 _GO_DRIVING_RE = re.compile(r"(?m)(?:^|[\s;&|(])go[ \t]+(?:test|build|vet|run)\b")
-# Inline ``GOAMD64=v3 go test`` / ``GOEXPERIMENT=simd go build`` drive
-# the same commands with the same ISA/experiment widening, but without
-# the ``KEY: value`` mapping the pin check below reads they decided
-# nothing: the workflow was checked, no mapping pin was found in the
-# step, and the non-shipped level passed. Matching the shell
-# assignment pins the value exactly where the command is driven.
-_GO_INLINE_ASSIGN_RE = re.compile(r"\b(GOAMD64|GOARM64|GOEXPERIMENT)=([^\s;&|`$\"']+)")
-_GO_ASSIGN_RE = re.compile(r"(?m)^(\s*)(GOAMD64|GOARM64|GOEXPERIMENT):[ \t]*(.+?)[ \t]*$")
+# Every ISA-level variable buildinfo names (GOAMD64/GOARM64/GOEXPERIMENT
+# plus the other arches' GO386/GOARM/GORISCV64/GOPPC64/GOMIPS/GOMIPS64/
+# GOWASM), longest first so GOARM64 wins over GOARM (and GOAMD64 over a
+# shorter prefix). ``_GO_ASSIGN_RE`` covers the YAML ``VAR: value``
+# spelling; ``_GO_INLINE_ASSIGN_RE`` covers the shell spelling prefixing
+# a ``run:`` command (``GOAMD64=v3 go test``, ``export GO386=softfloat``,
+# ``GOEXPERIMENT=simd go build``), which the YAML scan alone missed: a
+# workflow pinned in its env block but widened inline on the go command
+# itself passed while its Go steps ran the wider level -- the workflow
+# was checked, no mapping pin was found in the step, and the
+# non-shipped level passed. Matching the shell assignment pins the
+# value exactly where the command is driven. The inline value stops at
+# shell separators, quotes, backticks and ``)`` (``GOAMD64=v1)`` in prose,
+# `` `GOAMD64=v1` `` in a comment), and may be bare-empty
+# (``GOEXPERIMENT=`` records no experiment); a trailing comma is a
+# sentence punctuation in a comment, not part of a level, so it is
+# stripped before judging.
+_ISA_VARS = "GOAMD64|GOARM64|GORISCV64|GOPPC64|GOMIPS64|GOEXPERIMENT|GO386|GOMIPS|GOWASM|GOARM"
+_GO_ASSIGN_RE = re.compile(rf"(?m)^(\s*)({_ISA_VARS}):[ \t]*(.+?)[ \t]*$")
+_GO_INLINE_ASSIGN_RE = re.compile(rf"(?<![A-Za-z0-9_])({_ISA_VARS})=([^\s;&|`$\"') ]*)")
 _JOB_SPLIT_RE = re.compile(r"(?m)^  (?=[\w-]+:\s*$)")
+
+# The shipped level of every ISA variable, quote-normalized: a YAML
+# ``""`` (the quoted empty a workflow env block writes for GOEXPERIMENT)
+# and an inline bare empty (``GOEXPERIMENT=``) both normalize to "".
+# GOWASM ships with no recorded value at all, so "" is its only clean
+# level. GOARM's padded ``07`` is the shipped 7 spelled long (buildinfo
+# reads it numerically, via atoiLevel), so both spellings are clean.
+_SHIPPED_ISA = {
+    "GOAMD64": "v1",
+    "GOARM64": "v8.0",
+    "GO386": "sse2",
+    "GOARM": "7",
+    "GORISCV64": "rva20u64",
+    "GOPPC64": "power8",
+    "GOMIPS": "hardfloat",
+    "GOMIPS64": "hardfloat",
+    "GOWASM": "",
+    "GOEXPERIMENT": "",
+}
+
+
+def _unquote(value: str) -> str:
+    """Strip one matching pair of surrounding quotes, if present."""
+    value = value.strip().rstrip(",")
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
 
 
 def _held_open(path: str) -> bool:
@@ -125,16 +164,34 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             # Presence alone lets a second, wider assignment anywhere
             # in the same workflow (a job-level env overriding the
             # workflow pin) pass while its Go steps run the wider
-            # level. Every GOAMD64/GOARM64/GOEXPERIMENT assignment in
-            # a Go-driving workflow must name the shipped level.
-            shipped = {"GOAMD64": "v1", "GOARM64": "v8.0", "GOEXPERIMENT": '""'}
+            # level. Every ISA assignment in a Go-driving workflow
+            # must name the shipped level, in either spelling: the
+            # YAML ``VAR: value`` env form covering every arch's level
+            # variable buildinfo judges (GO386/GOARM/GORISCV64/GOPPC64/
+            # GOMIPS/GOMIPS64/GOWASM included, not only amd64/arm64),
+            # and the inline shell ``VAR=value`` form prefixing a
+            # ``run:`` go/make command, which overrides the env pin
+            # for that one step while the env block still reads clean.
+            # GOARM's padded 07 is the shipped 7 (see _SHIPPED_ISA).
             for _indent, var, value in _GO_ASSIGN_RE.findall(text):
-                stripped_value = value.strip()
+                stripped_value = _unquote(value)
                 with self.subTest(workflow=workflow.name, assignment=f"{var}={stripped_value}"):
+                    if var == "GOARM" and stripped_value == "07":
+                        continue
                     self.assertEqual(
                         stripped_value,
-                        shipped[var],
+                        _SHIPPED_ISA[var],
                         f"{workflow.name}: {var}={stripped_value!r} widens the shipped level",
+                    )
+            for var, value in _GO_INLINE_ASSIGN_RE.findall(text):
+                stripped_value = _unquote(value)
+                with self.subTest(workflow=workflow.name, assignment=f"{var}={stripped_value}"):
+                    if var == "GOARM" and stripped_value == "07":
+                        continue
+                    self.assertEqual(
+                        stripped_value,
+                        _SHIPPED_ISA[var],
+                        f"{workflow.name}: inline {var}={value!r} widens the shipped level",
                     )
             # Every job that drives Go must itself or its workflow
             # carry all three pins before its go/make-service steps:
@@ -188,9 +245,11 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             for key, raw_value in _GO_INLINE_ASSIGN_RE.findall(text):
                 # A trailing comma is YAML comment punctuation
                 # (``GOAMD64=v1, GOARM64=v8.0`` in prose), not part of
-                # the level; strip it before judging the value.
-                value = raw_value.rstrip(",")
-                shipped = {"GOAMD64": "v1", "GOARM64": "v8.0", "GOEXPERIMENT": ""}[key]
+                # the level; strip it before judging the value. Quote
+                # normalization as in the assignment loops above, so
+                # ``GOEXPERIMENT=""`` reads as the shipped empty.
+                value = _unquote(raw_value)
+                shipped = _SHIPPED_ISA[key]
                 with self.subTest(workflow=workflow.name, inline=f"{key}={value}"):
                     self.assertEqual(
                         value,
