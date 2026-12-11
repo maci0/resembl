@@ -113,6 +113,25 @@ var latencyBucketLabels = func() []string {
 	return labels
 }()
 
+// statusLabels pre-spells every HTTP status in 100..599 (the only
+// range ServeHTTP records) so record does not allocate a strconv.Itoa
+// string on every request; render already orders by that decimal
+// spelling, and the table spells each entry exactly as Itoa would.
+var statusLabels = func() []string {
+	labels := make([]string, 600)
+	for i := 100; i < 600; i++ {
+		labels[i] = strconv.Itoa(i)
+	}
+	return labels
+}()
+
+func statusLabelOf(status int) string {
+	if status >= 0 && status < len(statusLabels) && statusLabels[status] != "" {
+		return statusLabels[status]
+	}
+	return strconv.Itoa(status)
+}
+
 // statusClassOf folds a status into its class label ("2xx", "4xx",
 // "5xx"): the bounded set of outcome classes a latency percentile
 // must be read within. Pooling them lets a timeout-heavy error share
@@ -168,7 +187,7 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	defer m.mu.Unlock()
 	class := statusClassOf(status)
 	key := [2]string{label, class}
-	m.requests[[2]string{label, strconv.Itoa(status)}]++
+	m.requests[[2]string{label, statusLabelOf(status)}]++
 	// Guard the running sum against non-finite and negative samples:
 	// elapsed is a time.Time difference, so a backwards wall-clock step
 	// between started and capture makes it negative, and a NaN/+Inf
@@ -783,7 +802,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ct := r.Header.Get("Content-Type"); ct != "" {
-		media := strings.TrimSpace(strings.SplitN(ct, ";", 2)[0])
+		mediaEnd := len(ct)
+		if sep := strings.IndexByte(ct, ';'); sep >= 0 {
+			mediaEnd = sep
+		}
+		media := strings.TrimSpace(ct[:mediaEnd])
 		// ASCII-only fold: EqualFold is the Unicode simple fold, so a
 		// non-ASCII spelling that folds into ASCII (long s U+017F -> s,
 		// Kelvin sign U+212A -> k) would pass as "application/json" here

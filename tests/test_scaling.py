@@ -20,6 +20,7 @@ import json
 import os
 import pickle
 import random
+import re
 import struct
 import tempfile
 import threading
@@ -69,6 +70,8 @@ from tests import require_value
 from tests.lock_probe import ReachedLock, wait_with_budget
 
 ENGINE = create_engine("sqlite:///:memory:")
+
+_N_RUNS_RE = re.compile(r"(?m)^\s+n_runs = (\d+)\s*$")
 
 
 def _unpickle_canary() -> None:
@@ -2668,8 +2671,6 @@ class TestBenchmarkWorkload(BaseScalingTest):
     """
 
     def test_bench_run_suffix_changes_only_the_cache_key(self):
-        import re
-
         from resembl.core import code_tokenize
         from resembl.server import _query_cache_key
 
@@ -2684,7 +2685,7 @@ class TestBenchmarkWorkload(BaseScalingTest):
             encoding="utf-8",
         ) as handle:
             benchmark_source = handle.read()
-        runs_match = re.search(r"(?m)^\s+n_runs = (\d+)\s*$", benchmark_source)
+        runs_match = _N_RUNS_RE.search(benchmark_source)
         self.assertIsNotNone(runs_match, "benchmark_scale.py names no n_runs for its timed loop")
         assert runs_match is not None  # narrow for the type checker
         n_runs = int(runs_match.group(1))

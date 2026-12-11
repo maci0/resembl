@@ -30,6 +30,7 @@ TEST_DATA_DIR = os.path.join(os.path.dirname(__file__), "test_data")
 
 _REGISTER_RE = re.compile(r"\$?[a-z][a-z0-9]*")
 _BACKTICK_RE = re.compile(r"`([^`]+)`")
+_SUPPORTS_RE = re.compile(r"Supports .*?\.(?:\s|$)", re.DOTALL)
 
 
 # Weighted Shingling
@@ -697,7 +698,7 @@ class TestDocumentedRegistersNormalize(unittest.TestCase):
             text = source.read()
         start = text.index("### `code_tokenize(")
         entry = text[start : text.index("\n### ", start + 1)]
-        sentence = re.search(r"Supports .*?\.(?:\s|$)", entry, re.DOTALL)
+        sentence = _SUPPORTS_RE.search(entry)
         assert sentence is not None
         supported = sentence.group()
         register_re = _REGISTER_RE
