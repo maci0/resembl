@@ -21,6 +21,8 @@ _BENCH_MODE_RE = re.compile(r"^resembl bench: python \S+; (\S+) ", re.MULTILINE)
 _CONSTRAINTS_HASH_RE = re.compile(r"--hash=sha256:[0-9a-f]{64}")
 _BENCH_SERVE_FIND_RE = re.compile(r"BenchmarkServeFind-\d+\s+\d+\s+\d+\s+ns/op")
 _PASSED_SUMMARY_RE = re.compile(r"^6 passed in [0-9.]+s$")
+_DIST_PATHSPEC_RE = re.compile(r"(?m)^DIST_PATHSPEC := (.+)$")
+_DIST_ARCHIVE_RE = re.compile(r"git archive HEAD -- \$\(DIST_PATHSPEC\)")
 
 
 @cache
@@ -590,14 +592,14 @@ class MakefileShellTests(unittest.TestCase):
         refusal is about the tree, not a silent substitution.
         """
         text = _makefile_text()
-        match = re.search(r"(?m)^DIST_PATHSPEC := (.+)$", text)
+        match = _DIST_PATHSPEC_RE.search(text)
         if match is None:
             self.fail("Makefile names no DIST_PATHSPEC")
         pathspec = match.group(1)
         for guarded in ("Makefile", ".python-version"):
             with self.subTest(guarded=guarded):
                 self.assertIn(guarded, pathspec.split())
-        archive = re.search(r"git archive HEAD -- \$\(DIST_PATHSPEC\)", text)
+        archive = _DIST_ARCHIVE_RE.search(text)
         self.assertIsNotNone(archive)
 
     def test_dist_build_ignores_ambient_uv_and_go_env(self) -> None:

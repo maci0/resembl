@@ -1231,7 +1231,11 @@ class TestCountingSelectsFreeze(unittest.TestCase):
             # as an unhandled thread exception rather than a failure
             # at the verdict.
             with engine.connect() as worker:
-                while not stop.is_set():
+                # Throttle the spin: an unbounded SELECT loop burns a
+                # core per worker and floods the listener lock for the
+                # full 0.1s post-freeze window; the verdict only needs
+                # the listener firing, not millions of executions.
+                while not stop.wait(0.001):
                     worker.execute(text("SELECT 1")).all()
 
         workers = [threading.Thread(target=_work, daemon=True) for _ in range(2)]

@@ -71,7 +71,7 @@ def counting_selects(engine) -> Generator[dict[str, int]]:
     def _count_selects(  # pylint: disable=unused-argument
         conn, cursor, statement, parameters, context, executemany
     ):
-        if statement.lstrip().upper().startswith("SELECT"):
+        if statement.lstrip()[:6].upper() == "SELECT":
             with counts_lock:
                 if not closed:
                     dict.__setitem__(counts, "select", dict.__getitem__(counts, "select") + 1)
