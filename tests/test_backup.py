@@ -867,6 +867,7 @@ class TestDbVerifyBackup(FileDBTest):
         for bad in (float("nan"), float("inf"), float("-inf"), -1.0, True, 10**400, "7"):
             with self.subTest(max_age_days=bad):
                 with mock.patch.dict(os.environ, {"RESEMBL_NOW": "2024-06-01T12:00:00+00:00"}):
+                    # ty: ignore[invalid-argument-type]: non-numeric probe ("7" above)
                     invalid = db_verify_backup(self.session, old_path, max_age_days=bad)
                 self.assertFalse(invalid["ok"], invalid)
                 self.assertIn("invalid max_age_days", " ".join(invalid["issues"]))

@@ -1936,6 +1936,90 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("needs git", out)
         self.assertNotIn("git: not found", out)
 
+    @unittest.skipIf(os.name == "nt", "the empty-PATH probes are POSIX shell runs")
+    def test_hygiene_names_missing_uv(self) -> None:
+        """Without uv on PATH, hygiene names uv instead of a YAML parse failure.
+
+        The whitespace/nul checks need only git/grep/tail, but the YAML
+        parse runs through `uv run`; without uv the shell's
+        `uv: not found` was relabelled "a workflow/config YAML file
+        does not parse", sending a contributor to debug sound YAML.
+        Git stays on PATH here so the git guard passes and the uv
+        guard is the one that fires.
+        """
+        make = _which("make")
+        git = _which("git")
+        if make is None or git is None:
+            self.skipTest("make and git are required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            for tool in ("git", "grep", "tail"):
+                source = _which(tool)
+                if source is not None:
+                    link = bin_dir / tool
+                    try:
+                        link.symlink_to(source)
+                    except OSError:
+                        self.skipTest(f"cannot link {tool} for the hygiene probe")
+            env = dict(os.environ)
+            env["PATH"] = str(bin_dir)
+            result = subprocess.run(
+                [make, "hygiene", f"SHELL={_which('sh')}"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, out)
+        self.assertIn("needs uv 0.12.13", out)
+        self.assertNotIn("does not parse", out)
+        self.assertNotIn("uv: not found", out)
+
+    def test_help_respects_no_color_and_aligns(self) -> None:
+        """`make help` drops ANSI under NO_COLOR/dumb TERM and aligns long names.
+
+        The help target is the discoverability surface a new contributor
+        reads first, often piped or captured where raw escapes render as
+        noise; the `%-12s` column also jammed the longest target
+        (`backup-restore-drill`) against its description with no gap.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        for extra_env in ({"NO_COLOR": "1"}, {"TERM": "dumb"}):
+            with self.subTest(env=sorted(extra_env)):
+                env = dict(os.environ)
+                env.update(extra_env)
+                result = subprocess.run(
+                    [make, "help"],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=60,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("\x1b[", result.stdout)
+                self.assertIn("backup-restore-drill", result.stdout)
+                for line in result.stdout.splitlines():
+                    if "backup-restore-drill" in line:
+                        self.assertIn("Prove the full restore path", line)
+                        # a gap separates the longest name from its text
+                        self.assertRegex(line, r"backup-restore-drill\s+Prove")
+        # the default (colour) path still names every target the docs list
+        result = subprocess.run(
+            [make, "help"], cwd=root, capture_output=True, text=True, check=False, timeout=60
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for target in ("help", "install", "test-one", "check", "dist-verify", "sbom"):
+            self.assertIn(target, result.stdout)
+
     def test_benchmarks_names_missing_script(self) -> None:
         """A SCRIPT naming no benchmarks/*.py fails by name, not Errno 2.
 

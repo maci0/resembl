@@ -201,7 +201,7 @@ DB_TESTS = tests/test_pg_integration.py tests/test_mysql_integration.py
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
-		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
+		| awk 'BEGIN {FS = ":.*?## "; color = ("NO_COLOR" in ENVIRON || ENVIRON["TERM"] == "dumb") ? "" : "\033[36m"; reset = (color == "") ? "" : "\033[0m"}; {printf "  %s%-21s%s %s\n", color, $$1, reset, $$2}'
 
 sync:  ## Sync .venv to uv.lock (fails on lock drift; retries a failed download)
 	@if ! command -v uv >/dev/null 2>&1; then \
@@ -250,6 +250,10 @@ HYGIENE_FILES = $(shell git ls-files --cached --others --exclude-standard '*.py'
 # the workflows it would validate are parsed by every CI run anyway.
 # The whitespace scan uses POSIX grep -E rather than ripgrep: `make check` is
 # the documented entry point on macOS, where ripgrep is not a system tool.
+# The YAML parse at the end runs through $(UV_RUN), so uv is named here too
+# (after the git guard, whose message a git-less PATH must still get first):
+# without it a missing uv read as "a workflow/config YAML file does not
+# parse" above the shell's own `uv: not found`.
 hygiene:  ## Check the file hygiene the pre-commit hooks enforce (trailing whitespace, final newline, YAML parses)
 	@if ! command -v git >/dev/null 2>&1; then \
 		echo "make hygiene needs git on PATH: the file list comes from"; \
@@ -258,6 +262,11 @@ hygiene:  ## Check the file hygiene the pre-commit hooks enforce (trailing white
 	if [ -z "$(HYGIENE_FILES)" ]; then \
 		echo "make hygiene needs git: 'git ls-files' returned nothing, so there is"; \
 		echo "nothing to check and the target would pass vacuously."; exit 1; \
+	fi; \
+	if ! command -v uv >/dev/null 2>&1; then \
+		echo "make hygiene needs uv 0.12.13 or newer (see pyproject.toml [tool.uv] required-version)."; \
+		echo "Install uv from https://docs.astral.sh/uv/getting-started/installation/ and re-run 'make install'."; \
+		exit 1; \
 	fi; \
 	whitespace=$$(grep -nE '[[:space:]]+$$' $(HYGIENE_FILES) || true); \
 	if [ -n "$$whitespace" ]; then \

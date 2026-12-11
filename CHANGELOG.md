@@ -8,6 +8,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `make hygiene` without uv on PATH now names uv (with its install
+  docs) instead of relabelling the shell's `uv: not found` as a
+  workflow YAML parse failure, and `make help` drops its ANSI colour
+  under `NO_COLOR` or a dumb terminal and aligns descriptions past
+  the longest target name instead of jamming against it. The
+  `make types` gate is green again: the deliberately non-numeric
+  `max_age_days` probe in `tests/test_backup.py` now carries the
+  scoped `ty: ignore` the other non-numeric probes use.
 - `make dist-verify` now completes its second build: the archived
   snapshot it rebuilds under `.scratch/` carries no `.git` of its own,
   so the snapshot build borrowed the parent repository and every
