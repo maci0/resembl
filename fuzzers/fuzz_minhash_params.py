@@ -25,6 +25,13 @@ of a crash:
   lane-for-lane with repeated scalar ``MinHash.update`` (the batch
   entry point above folds through ``update_batch`` on both sides, so
   it cannot catch a lane fault in that fold);
+* the template-cloned lanes of ``minhash_new`` (the production
+  construction behind ``minhash_from_tokens``) equal a freshly drawn
+  ``MinHash`` lane-for-lane — digests, both permutation arrays, and
+  the pristine template sentinel — on fuzzed items, both scalar and
+  batch folds.  Every comparison above reaches ``minhash_new`` on
+  both sides, so a shared, truncated or wrong-seed template copy
+  would pass them while corrupting every stored fingerprint;
 * a short input (fewer tokens than ``ngram_size``) is fingerprinted
   from its joined tokens, so it is never the empty digest — the
   degenerate-fingerprint shape the config bounds exist to refuse;
@@ -52,10 +59,12 @@ with atheris.instrument_imports():
     from resembl.minhash import MinHash
     from resembl.scoring import (
         MAX_NUM_PERM,
+        MINHASH_SEED,
         code_create_minhash,
         code_create_minhash_batch,
         code_tokenize,
         minhash_from_tokens,
+        minhash_new,
     )
 
 #: Values a caller can actually pass after its own coercion: the
@@ -126,6 +135,66 @@ _CONTROL_PID = -1
 #: state where the body touches any).
 _CONTROL_LOCK = threading.Lock()
 
+#: Permutation widths the fixed template-lane control folds at:
+#: the packed floor, an odd non-dyadic width, the default, the cap.
+_TEMPLATE_CONTROL_PERMS: tuple[int, ...] = (2, 97, 128, 4096)
+
+
+def _check_template_lanes(items: list[bytes], num_perm: int) -> None:
+    """Assert template clones equal a fresh ``MinHash`` lane-for-lane.
+
+    ``minhash_new`` clones a cached template instead of drawing the
+    permutation tables; every production fingerprint reaches it, and
+    every comparison in this harness reaches it on both sides, so a
+    shared/truncated/wrong-seed copy (or a clone folding through
+    ``update_batch``) passes them while corrupting stored
+    fingerprints.  Compare digests and both permutation arrays as
+    integers against a fresh ``MinHash(seed=MINHASH_SEED)``, the
+    pristine all-max sentinel, and non-aliasing: an in-place write
+    through one clone must not move the template or a later clone.
+    The permutation tables must differ across lanes, or the compare
+    passes over collapsed tables.
+    """
+    template_clone = minhash_new(num_perm)
+    fresh = MinHash(num_perm=num_perm, seed=MINHASH_SEED)
+    batched = minhash_new(num_perm)
+    for item in items:
+        template_clone.update(item)
+        fresh.update(item)
+    batched.update_batch(items)
+    assert (
+        template_clone.digest().tolist() == fresh.digest().tolist()
+    ), f"num_perm={num_perm}: minhash_new scalar fold diverged from fresh MinHash"
+    assert (
+        batched.digest().tolist() == fresh.digest().tolist()
+    ), f"num_perm={num_perm}: minhash_new batch fold diverged from fresh MinHash"
+    assert (
+        template_clone.permutations[0].tolist() != template_clone.permutations[1].tolist()
+    ), f"num_perm={num_perm}: permutation lanes collapsed; check would be vacuous"
+    assert (
+        template_clone.permutations[0].tolist() == fresh.permutations[0].tolist()
+    ), f"num_perm={num_perm}: permutation-a lanes diverged (template copy fault)"
+    assert (
+        template_clone.permutations[1].tolist() == fresh.permutations[1].tolist()
+    ), f"num_perm={num_perm}: permutation-b lanes diverged (template copy fault)"
+    # Pristine sentinel and non-aliasing, checked before any fold on
+    # ``pristine``: ``update`` rebinds ``hashvalues`` via the per-lane
+    # minimum, so identity after a fold would pass over a shared array.
+    pristine = minhash_new(num_perm)
+    assert (
+        pristine.digest().tolist() == [2**32 - 1] * num_perm
+    ), f"num_perm={num_perm}: template was mutated through a clone (shared lanes)"
+    fresh_clone = minhash_new(num_perm)
+    perm_a, perm_b = fresh_clone.permutations
+    pristine_a, pristine_b = pristine.permutations
+    assert (
+        perm_a is not pristine_a and perm_b is not pristine_b
+    ), f"num_perm={num_perm}: clones share a permutation array with the template"
+    fresh_clone.hashvalues[0] = 0
+    assert (
+        minhash_new(num_perm).digest().tolist() == [2**32 - 1] * num_perm
+    ), f"num_perm={num_perm}: in-place write through a clone moved the template"
+
 
 def _check_control() -> None:
     """Assert fixed buildable parameters construct, every run.
@@ -161,6 +230,11 @@ def _check_control() -> None:
         assert (
             minhash_from_tokens(tokens, 2, 16).digest() == digest
         ).all(), "control token-level digest disagrees"
+        # Fixed template-lane control at boundary widths, every run:
+        # a fuzzed corpus that never draws an accepted width must not
+        # pass with the template lanes unexamined.
+        for control_perm in _TEMPLATE_CONTROL_PERMS:
+            _check_template_lanes([b"", b"\xff" * 32, b"MOV EAX, 1", b"cpuid"], control_perm)
 
 
 def test_one_input(data):
@@ -288,6 +362,11 @@ def test_one_input(data):
     assert (
         lane_batch.digest() == lane_scalar.digest()
     ).all(), "update_batch lanes disagree with repeated scalar update"
+
+    # Template lanes on the same fuzzed items, at the fixed lane width:
+    # ``minhash_from_tokens`` above reaches ``minhash_new`` on both
+    # sides, so only a fresh-draw oracle sees a copy fault here.
+    _check_template_lanes(lane_items, _LANE_PERM)
 
     # Weighted expansion must keep the scalar bits too: re-derive the
     # documented pseudo-elements from the token shingles and fold them

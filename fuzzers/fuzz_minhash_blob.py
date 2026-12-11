@@ -38,6 +38,13 @@ of a crash:
   ``count_nonzero`` path) agrees bit-for-bit with the scalar packed
   path at that width — the two are used interchangeably and only the
   packed forms were compared here before;
+* small-domain tied lanes at an odd width (values 0..3, so interior
+  match counts are forced, not just the endpoints): uniform random
+  lanes almost never tie, so every count is 0 (or the full
+  self-match) and a float32/reassociated lane division passes there
+  while corrupting tied lanes — the check asserts a float32 form
+  differs on this fixture, so the bit compare cannot pass over a
+  cheaper lane form;
 * the diagnostics pairwise lane (``db_calculate_average_similarity``:
   NumPy equality counts over every pair, one integer total, one final
   division) is exactly the rational mean of the lane matches — the
@@ -201,6 +208,7 @@ def _check_control() -> None:
             minhash_pack(minhash_unpack(_CONTROL)) == _CONTROL
         ), "control blob does not round-trip"
         _check_odd_width_lanes_fixed()
+        _check_tied_lanes_fixed()
         _check_pairwise_average()
 
 
@@ -315,6 +323,11 @@ def test_one_input(data):
         _check_scalar_fallback(candidate, candidates)
     fuzz_lanes = tuple(fdp.ConsumeIntInRange(0, 2**32 - 1) for _ in range(97))
     _check_odd_width_lanes(fuzz_lanes)
+    # Small-domain tied lanes on fuzzed draws: 32-bit fuzz lanes almost
+    # never tie, so the interior counts this check needs are built
+    # from the fuzzed draws reduced mod 4, not drawn uniform.
+    tied_lanes = tuple(fdp.ConsumeIntInRange(0, 3) for _ in range(97))
+    _check_tied_lanes(tied_lanes, _tied_candidates(tied_lanes))
 
 
 def _check_odd_width_lanes_fixed() -> None:
@@ -381,6 +394,89 @@ def _check_odd_width_lanes(query_lanes: tuple[int, ...]) -> None:
         assert struct.pack(">d", query_obj.jaccard(minhash_unpack(candidate))) == struct.pack(
             ">d", expected_value
         ), "object MinHash.jaccard lanes disagree with scalar bits at odd width"
+
+
+def _check_tied_lanes_fixed() -> None:
+    """Run the tied-lane check over fixed small-domain lanes (control).
+
+    Fixed lanes keep the check deterministic and guaranteed to run
+    once per process: a fuzzed corpus of 32-bit lanes almost never
+    ties, so the tied form alone could pass over endpoints.
+    """
+    query_lanes = tuple((i * 7 + i // 3) % 4 for i in range(97))
+    _check_tied_lanes(query_lanes, _tied_candidates(query_lanes))
+
+
+def _tied_candidates(query_lanes: tuple[int, ...]) -> list[tuple[int, ...]]:
+    """Return small-domain candidates tying the query in known fractions.
+
+    Rotating every lane by a constant ties only at shift 0, so
+    interior counts come from lane-wise shifts: half the lanes
+    shifted (49 ties), a third shifted, and a rotating shift by
+    index, plus the self-match and no-tie endpoints.
+    """
+    width = len(query_lanes)
+    return [
+        query_lanes,
+        tuple((value + 1) % 4 for value in query_lanes),
+        tuple(
+            value if index % 2 == 0 else (value + 1) % 4 for index, value in enumerate(query_lanes)
+        ),
+        tuple(value if index % 3 else (value + 1) % 4 for index, value in enumerate(query_lanes)),
+        tuple((value + index) % 4 for index, value in enumerate(query_lanes)),
+        tuple((value + index // 2) % 4 for index, value in enumerate(query_lanes)),
+        tuple(
+            value if index < width // 2 else (value + 2) % 4
+            for index, value in enumerate(query_lanes)
+        ),
+    ]
+
+
+def _check_tied_lanes(query_lanes: tuple[int, ...], candidates: list[tuple[int, ...]]) -> None:
+    """Assert batch lanes keep scalar bits where lanes tie in bulk.
+
+    Oracle is scalar ``minhash_jaccard``, compared lane-by-lane as
+    raw float64 bits, never through a reducing checksum.  Non-
+    vacuity: interior lanes present, several distinct counts, each
+    scalar lane exactly ``count / perm``, and a float32 lane form
+    asserted to differ on at least one lane (else the bit compare
+    could not catch a cheaper lane form).
+    """
+    import numpy as np
+
+    width = len(query_lanes)
+
+    def packed(lanes: tuple[int, ...]) -> bytes:
+        """Return a packed blob carrying *lanes* at the odd width."""
+        return MINHASH_MAGIC + struct.pack(">I", width) + struct.pack(f">{width}I", *lanes)
+
+    query = packed(query_lanes)
+    blobs = [packed(candidate) for candidate in candidates]
+    expected = [minhash_jaccard(query, blob) for blob in blobs]
+    expected_bits = [struct.pack(">d", value) for value in expected]
+    interior = [value for value in expected if 0.0 < value < 1.0]
+    assert len(interior) >= 5, f"tied lanes gave few interior counts: {expected}"
+    assert len(set(interior)) > 1, f"interior lanes collapsed to one count: {expected}"
+    assert (
+        0.0 in expected and 1.0 in expected
+    ), f"endpoint lanes missing; check would be vacuous: {expected}"
+    counts = [
+        sum(1 for a, b in zip(query_lanes, candidate, strict=True) if a == b)
+        for candidate in candidates
+    ]
+    for count, value in zip(counts, expected, strict=True):
+        assert (
+            value == count / width
+        ), f"lane {value!r}: scalar reference is not the exact rational count/perm"
+    float32_lanes = [float(np.float32(count) / np.float32(width)) for count in counts]
+    assert [
+        struct.pack(">d", value) for value in float32_lanes
+    ] != expected_bits, "float32 lanes already match scalar bits; bit check would be vacuous"
+    batch = minhash_jaccard_batch(query, blobs, chunk_size=3)
+    assert len(batch) == len(blobs), "tied-lane batch length disagrees"
+    assert [
+        struct.pack(">d", value) for value in batch
+    ] == expected_bits, "batch jaccard lanes diverged from scalar bits (tied/short-final chunk)"
 
 
 def _check_pairwise_average() -> None:
