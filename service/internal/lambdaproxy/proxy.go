@@ -619,6 +619,11 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// captured in this loop instead of a second Header.Get map
 	// lookup (which canonicalizes) after it. Exact key first, like
 	// Set-Cookie below: the canonical spelling is what Set stores.
+	// The scan runs only for HEAD, whose sole reader is the
+	// Content-Length fill below: a non-HEAD response never reads
+	// hasContentLength, so folding every key on every response
+	// paid a case-insensitive compare per header for a verdict
+	// nobody consumed.
 	hasContentLength := false
 	for key, values := range w.header {
 		// Exact match first: Header.Set stores "Set-Cookie" canonically,
@@ -628,7 +633,7 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// w.header's slices, which a caller mutating a returned cookie
 		// slice would otherwise corrupt for a concurrent reader of the
 		// same response.
-		if key == "Content-Length" || strings.EqualFold(key, "Content-Length") {
+		if isHead && (key == "Content-Length" || strings.EqualFold(key, "Content-Length")) {
 			hasContentLength = true
 		}
 		if key == "Set-Cookie" || strings.EqualFold(key, "Set-Cookie") {
