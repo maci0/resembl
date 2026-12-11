@@ -230,7 +230,14 @@ def _build_response(fdp: atheris.FuzzedDataProvider) -> tuple[Any, int]:
             }
         ).encode()
         cuts = sorted(fdp.ConsumeIntInRange(0, len(payload)) for _ in range(3))
-        chunks = [payload[: cuts[0]], payload[cuts[0] : cuts[1]], payload[cuts[1] :]]
+        # Every cut is a chunk boundary: slicing at cuts[1] to the end
+        # would drop the third boundary, so cuts[2] never split a read.
+        chunks = [
+            payload[: cuts[0]],
+            payload[cuts[0] : cuts[1]],
+            payload[cuts[1] : cuts[2]],
+            payload[cuts[2] :],
+        ]
         return _ChunkedResponse(chunks), 16 * 1024 * 1024
     if mode == 3:
         # Exactly at the limit, and one over it.

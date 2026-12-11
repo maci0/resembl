@@ -223,17 +223,18 @@ def test_one_input(data):
     assert (
         2 <= request.num_permutations <= MAX_NUM_PERM
     ), f"num_permutations out of range: {request.num_permutations}"
-    # NaN must be checked before the range asserts: ``0.0 <= nan <= 1.0``
-    # is False, so a range assert first would report an accepted NaN as a
-    # range failure, not name it.  ``math.isnan`` on an int beyond float
-    # range raises OverflowError, so gate on float first — the fields are
-    # floats by construction (``_as_float``), but the harness must not be
-    # the thing that raises.
+    # Non-finite must be checked before the range asserts: ``0.0 <= nan
+    # <= 1.0`` is False, so a range assert first would report an accepted
+    # NaN as a range failure, not name it; ``+inf``/``-inf`` would pass a
+    # NaN-only gate the same way.  ``math.isfinite`` on an int beyond
+    # float range raises OverflowError, so gate on float first — the
+    # fields are floats by construction (``_as_float``), but the harness
+    # must not be the thing that raises.
     for name in ("jaccard_weight", "effective_threshold", "threshold"):
         value = getattr(request, name)
         assert (
-            value is None or not isinstance(value, float) or not math.isnan(value)
-        ), f"{name} was accepted as NaN"
+            value is None or not isinstance(value, float) or math.isfinite(value)
+        ), f"{name} was accepted as non-finite: {value!r}"
     assert (
         0.0 <= request.jaccard_weight <= 1.0
     ), f"jaccard_weight out of range: {request.jaccard_weight}"
