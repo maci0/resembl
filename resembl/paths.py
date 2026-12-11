@@ -101,11 +101,6 @@ def ascii_fold_lower(text: str) -> str:
     return text.translate(_ASCII_LOWER_TABLE)
 
 
-def is_ascii(text: str) -> bool:
-    """Whether *text* is entirely ASCII, for protocol-token gates."""
-    return text.isascii()
-
-
 def db_url_get() -> str:
     """Return the database URL configured in the environment.
 

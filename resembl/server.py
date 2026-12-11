@@ -2440,7 +2440,9 @@ class _FindHandler(BaseHTTPRequestHandler):
         request is actually looked up by.  Quiet at the default level, as
         before; a request slower than :data:`_SLOW_REQUEST_SECONDS` is raised
         to WARNING, because a warm find that stopped being warm leaves no
-        other trace and a saturated pool only shows up as latency.
+        other trace and a saturated pool only shows up as latency.  *size*
+        is accepted to match the stdlib signature and intentionally unused:
+        no caller logs a response length.
         """
         # Adopt the caller's id here too: log_request runs after the
         # handler returns, at a point where a response may have been

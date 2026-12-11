@@ -2870,10 +2870,6 @@ def db_restore(session: Session, backup_path: str, dest_path: str | None = None)
                 "use the backend's own restore tooling"
             )
         dest_path = url[len("sqlite:///") :]
-        if dest_path.startswith("/"):
-            # sqlite:////abs/path strips to /abs/path already; sqlite:///rel
-            # strips to rel. Absolute path spelling is sqlite:////...
-            pass
     dest_abs = os.path.abspath(dest_path)
     backup_abs = os.path.abspath(backup_path)
     if os.path.realpath(dest_abs) == os.path.realpath(backup_abs):
