@@ -36,7 +36,7 @@ shape, not from captured traffic.
 import os
 import sys
 import threading
-from datetime import UTC
+from datetime import UTC, datetime
 
 import atheris
 
@@ -118,6 +118,44 @@ def _build_instant(fdp: atheris.FuzzedDataProvider) -> str:
     return fdp.ConsumeUnicodeNoSurrogates(fdp.ConsumeIntInRange(0, 32))
 
 
+def _documented_refusal(value: str) -> bool:
+    """Return whether ``parse_instant`` must refuse this value.
+
+    Mirrors the gate exactly: an ASCII-only extended shape
+    ``YYYY-MM-DD[Tt ]HH:MM:SS`` (the separator may be a lowercase
+    ``t`` or a space), the ``-00:00`` unknown-offset spellings, and
+    whatever ``datetime.fromisoformat`` still rejects after the
+    ``z``/``Z`` and lowercase-``t`` spellings are rewritten.  Anything
+    else must parse; a refusal outside this set fails the run instead
+    of passing as a verbatim keep, so a parser that refused one offset
+    spelling (``-0000``, ``+05``, a fractional offset) cannot pass
+    here on rejected draws alone.
+    """
+    text = value.strip()
+    if not text.isascii():
+        return True
+    if len(text) < 19 or text[4] != "-" or text[7] != "-" or text[10] not in ("T", "t", " "):
+        return True
+    if text[13] != ":" or text[16] != ":":
+        return True
+    if text.endswith(("z", "Z")):
+        text = text[:-1] + "+00:00"
+    if text[10] == "t":
+        text = text[:10] + "T" + text[11:]
+    if text.endswith(("-00:00", "-0000", "-00", "-00:00:00")):
+        return True
+    try:
+        moment = datetime.fromisoformat(text)
+        if moment.tzinfo is not None:
+            # The UTC conversion itself can overflow (a year-1 instant
+            # behind a positive offset), and the parser refuses those
+            # too: mirror the conversion, not just the parse.
+            moment.astimezone(UTC)
+    except ValueError, OverflowError:
+        return True
+    return False
+
+
 def _check_control() -> None:
     """Assert fixed instants parse, normalize and refuse as documented.
 
@@ -168,8 +206,14 @@ def test_one_input(data):
     ):
         if parsed is None:
             # A rejected value is returned verbatim, never rewritten.
+            # The refusal must also be documented: a well-formed
+            # instant turned away here would pass as a verbatim keep,
+            # and the fixed controls (one ``+05:30``, one ``Z``) would
+            # not see it.
+            assert _documented_refusal(raw), f"undocumented refusal: {raw!r}"
             assert normalized == raw, f"rejected value rewritten: {raw!r} -> {normalized!r}"
             continue
+        assert not _documented_refusal(raw), f"accepted a value that must be refused: {raw!r}"
         assert isinstance(normalized, str), f"normalized non-string: {normalized!r}"
         reparsed = parse_instant(normalized)
         assert reparsed is not None, f"normalized value does not reparse: {normalized!r}"

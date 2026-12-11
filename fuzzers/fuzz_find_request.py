@@ -40,6 +40,7 @@ import atheris
 
 with atheris.instrument_imports():
     from resembl.config import MAX_NGRAM_SIZE, ResemblConfig
+    from resembl.lsh import banding_params, lsh_meta_matches
     from resembl.scoring import MAX_NUM_PERM
     from resembl.server import (
         _MAX_BODY_BYTES,
@@ -158,6 +159,100 @@ def _reset_locks_after_fork() -> None:
 os.register_at_fork(after_in_child=_reset_locks_after_fork)
 
 
+def _as_int(value: Any) -> int | None:
+    """Return *value* as an exact integer, or ``None`` when it is not one.
+
+    Mirrors the server's whole-number coercion: a boolean, a fractional
+    or non-finite float, a non-decimal string and every other JSON type
+    refuse; an integral float and an ASCII decimal string coerce.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        digits = text[1:] if text[:1] == "-" else text
+        if digits and digits.isascii() and digits.isdecimal():
+            try:
+                return int(text)
+            except ValueError:
+                return None
+    return None
+
+
+def _as_float(value: Any) -> float | None:
+    """Return *value* as a float, or ``None`` when it is not a JSON number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return float(value)
+    except OverflowError:
+        return None
+
+
+def _documented_find_refusal(body: dict[str, Any]) -> bool:
+    """Return whether ``_parse_find_request`` must refuse this body.
+
+    The production guards refuse exactly: a non-boolean ``normalize``;
+    a non-whole ``top_n``/``ngram_size``/``num_permutations`` or a
+    non-number ``threshold``/``jaccard_weight``; ``top_n`` below 1 or
+    above the server cap; a threshold below 0 or above 1; a weight
+    outside ``[0, 1]``; a permutation count outside ``[2, MAX_NUM_PERM]``;
+    an n-gram size outside ``[1, MAX_NGRAM_SIZE]``; a threshold whose
+    banding has fewer than 2 bands; and any request naming a
+    threshold, n-gram size or permutation count other than the served
+    defaults ``ResemblConfig()`` carries.  An explicit ``null`` counts
+    as absent, exactly as the parser reads it.  Anything else must
+    parse; a refusal outside this set fails the run instead of being
+    skipped, so a parser that refused a well-formed edge value (an
+    integral float, a numeric string, ``top_n=1``) cannot pass here on
+    refusal alone.
+    """
+    params = ResemblConfig()
+    provided = {key: value for key, value in body.items() if value is not None}
+    if "normalize" in provided and not isinstance(provided["normalize"], bool):
+        return True
+    top_n = _as_int(provided.get("top_n", params.top_n))
+    if top_n is None:
+        return True
+    threshold_raw = provided.get("threshold", params.lsh_threshold)
+    threshold = _as_float(threshold_raw) if threshold_raw is not None else None
+    if threshold_raw is not None and threshold is None:
+        return True
+    ngram_size = _as_int(provided.get("ngram_size", params.ngram_size))
+    if ngram_size is None:
+        return True
+    num_permutations = _as_int(provided.get("num_permutations", params.num_permutations))
+    if num_permutations is None:
+        return True
+    jaccard_weight = _as_float(provided.get("jaccard_weight", params.jaccard_weight))
+    if jaccard_weight is None:
+        return True
+    if top_n < 1 or top_n > _MAX_TOP_N:
+        return True
+    effective_threshold = threshold if threshold is not None else params.lsh_threshold
+    if not 0.0 <= effective_threshold <= 1.0:
+        return True
+    if not 0.0 <= jaccard_weight <= 1.0:
+        return True
+    if not 2 <= num_permutations <= MAX_NUM_PERM:
+        return True
+    if ngram_size < 1 or ngram_size > MAX_NGRAM_SIZE:
+        return True
+    try:
+        bands, _rows = banding_params(effective_threshold, num_permutations)
+    except ValueError:
+        bands = 1
+    if bands < 2:
+        return True
+    return ngram_size != params.ngram_size or not lsh_meta_matches(
+        (params.lsh_threshold, params.num_permutations), effective_threshold, num_permutations
+    )
+
+
 def _check_controls() -> None:
     """Assert the documented happy paths answer, every run.
 
@@ -223,8 +318,11 @@ def test_one_input(data):
 
     try:
         request = _parse_find_request(parsed, ResemblConfig())
-    except BadRequestError:
+    except BadRequestError as exc:
+        if not _documented_find_refusal(parsed):
+            raise AssertionError(f"undocumented refusal for {parsed!r}") from exc
         return
+    assert not _documented_find_refusal(parsed), f"accepted a body that must be refused: {parsed!r}"
 
     # An accepted request must satisfy the bounds the handler advertised:
     # every one of them is used to size a query, a banding structure, or a
