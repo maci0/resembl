@@ -423,7 +423,13 @@ func TestNowHour24AndUTCRangeMatchPythonParseInstant(t *testing.T) {
 		"2024-02-28T24:00:00+00:00",
 		"9999-12-31T23:59:59+00:00",
 		"9999-12-31T00:00:00-23:59",
+		"9999-12-31T23:59:59+00:00:01",
+		"9999-12-31T23:59:59+000001",
+		"0001-01-01T00:00:01+00:00:01",
+		"0001-01-01T00:00:00-00:00:01",
 		"0001-01-01T00:00:00+00:00",
+		"0001-01-01T00:00:00+00:00:00.0000001",
+		"9999-12-31T23:59:59.9999999-00:00:00.0000001",
 		"0001-01-01T24:00:00+23:59",
 		"0001-01-02T24:00:00+23:59",
 	}
@@ -447,6 +453,21 @@ func TestNowHour24AndUTCRangeMatchPythonParseInstant(t *testing.T) {
 		"9999-12-31T24:00:00-23:59",
 		"9999-12-31T23:59:59-01:00",
 		"0001-01-01T00:00:00+01:00",
+		// normalizeOffset drops whole offset seconds before the
+		// parse; at a year bound one dropped second flips the UTC
+		// year Python's astimezone(UTC) refuses, in both the colon
+		// and compact spellings.
+		"9999-12-31T23:59:59-00:00:01",
+		"0001-01-01T00:00:00+00:00:01",
+		"0001-01-01T00:00:00+000001",
+		"9999-12-31T23:59:59-000001",
+		// A fractional offset second survives Python's microsecond
+		// truncation (00.0000001s truncates to a zero offset and
+		// accepts above; anything from 1us up underflows/overflows).
+		"0001-01-01T00:00:00+00:00:00.5",
+		"0001-01-01T00:00:00+00:00:00.000001",
+		"0001-01-01T00:00:00+00:00:01.5",
+		"9999-12-31T23:59:59.999999-00:00:00.000001",
 	}
 	for _, v := range invalid {
 		t.Setenv("RESEMBL_NOW", v)

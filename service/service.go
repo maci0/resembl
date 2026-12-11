@@ -1047,9 +1047,12 @@ func m_started_fixed() time.Time { return mStartedFixed }
 // hour-only (+00), colon-less (+0000, +000000) and offset-with-seconds
 // (+HH:MM:SS, +HHMMSS, with optional fractional offset) spellings,
 // which Go's RFC3339 layout does not, so they are normalized here
-// before parsing. The instant value is never used (validateNow only
-// gates RESEMBL_NOW), so dropping offset seconds after range-checking
-// them changes no observable behaviour. Out-of-range offsets
+// before parsing. Dropping offset seconds after range-checking them
+// changes no observable behaviour except at the UTC year bounds,
+// where one whole offset second flips the year (9999-12-31T23:59:59
+// at -00:00:01 is year 10000 in UTC): isISO8601Instant therefore
+// shifts the parsed instant by the dropped offset before its range
+// check. Out-of-range offsets
 // (hour > 23, minute > 59, second > 59) are rejected: Go's time.Parse
 // accepts +24:00 and +23:60, which the Python parse_instant this
 // mirrors rejects, so a pin would validate in one process and fail
@@ -1146,6 +1149,88 @@ func normalizeOffset(candidate string) (string, bool) {
 		digits += "00"
 	}
 	return candidate[:offsetStart] + string(sign) + digits[:2] + ":" + digits[2:4], true
+}
+
+// droppedOffsetSeconds returns the signed offset duration
+// normalizeOffset dropped from s's trailing offset, in nanoseconds,
+// or 0 for an offset carrying no seconds (hour-only, HH:MM, HHMM)
+// and for a naive candidate. Only the six-digit spellings carry
+// seconds: +HH:MM:SS and +HHMMSS, each with an optional fractional
+// part. Python truncates that fraction to microseconds
+// (00.0000001s reads as a zero offset, 00.0000019s as 1us) and
+// carries what remains into its UTC conversion, so the year-range
+// check must shift by the surviving microseconds, not the whole
+// seconds alone: at 0001-01-01T00:00:00 a +00:00:00.5 offset
+// underflows to year 0000 and Python refuses it. The caller has
+// already validated the offset (normalizeOffset's range gates), so
+// the digits read here are ASCII and in range; a malformed tail
+// reads as 0 and lets the parse below refuse the spelling as
+// before. The fraction digits past the sixth are dropped before
+// any arithmetic, so an arbitrarily long tail cannot overflow.
+func droppedOffsetSeconds(s string) time.Duration {
+	offsetStart := -1
+	for i := 11; i < len(s); i++ {
+		if s[i] == '+' || s[i] == '-' {
+			offsetStart = i
+			break
+		}
+	}
+	if offsetStart < 11 {
+		return 0
+	}
+	sign := int64(1)
+	if s[offsetStart] == '-' {
+		sign = -1
+	}
+	offset := s[offsetStart+1:]
+	frac := ""
+	if dot := fractionSep(offset); dot >= 0 {
+		frac = offset[dot+1:]
+		offset = offset[:dot]
+	}
+	var digits string
+	switch parts := strings.Split(offset, ":"); len(parts) {
+	case 3:
+		if len(parts[2]) != 2 {
+			return 0
+		}
+		digits = parts[2]
+	case 1:
+		if len(parts[0]) != 6 {
+			return 0
+		}
+		digits = parts[0][4:6]
+	default:
+		return 0
+	}
+	var second int64
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0
+		}
+		second = second*10 + int64(digits[i]-'0')
+	}
+	if !isFractionTail(frac) && len(frac) > 0 {
+		return 0
+	}
+	// Python keeps at most six fractional digits (microseconds) and
+	// truncates the rest; a seventh digit past 1us of kept fraction
+	// never moves the UTC year, so truncating here is exact for
+	// the range check this feeds.
+	if len(frac) > 6 {
+		frac = frac[:6]
+	}
+	var micros int64
+	for i := 0; i < len(frac); i++ {
+		if frac[i] < '0' || frac[i] > '9' {
+			return 0
+		}
+		micros = micros*10 + int64(frac[i]-'0')
+	}
+	for i := len(frac); i < 6; i++ {
+		micros *= 10
+	}
+	return time.Duration(sign * (second*int64(time.Second) + micros*int64(time.Microsecond)))
 }
 
 // fractionSep returns the index of the first fractional-second
@@ -1301,6 +1386,11 @@ func isISO8601Instant(s string) bool {
 	if !valid {
 		return false
 	}
+	// normalizeOffset dropped any offset seconds, so the parse
+	// below reads the offset short by that much: at a year bound
+	// that flips the UTC year Python's astimezone(UTC) refuses
+	// (9999-12-31T23:59:59-00:00:01, 0001-01-01T00:00:00+00:00:01).
+	offsetSeconds := droppedOffsetSeconds(source)
 	// -00:00 (in any spelling) is ISO 8601's "unknown local offset", not
 	// UTC: Go's RFC3339 parse maps it to UTC, so accepting it would
 	// fabricate a UTC instant the value never stated, while the Python
@@ -1346,7 +1436,7 @@ func isISO8601Instant(s string) bool {
 	// year 10000 — Python's fromisoformat raises the same overflow.
 	rfcCandidate = normalizeHour24(rfcCandidate)
 	if parsed, err := time.Parse(time.RFC3339Nano, rfcCandidate); err == nil {
-		return instantYearInRange(parsed)
+		return instantYearInRange(parsed.Add(-offsetSeconds))
 	}
 	// Naive (offset-less) candidates: RFC3339Nano without an offset
 	// fails ("missing time zone offset"), so try the naive layouts.
