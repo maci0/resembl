@@ -43,6 +43,16 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		"2024-06-01T12:00:00+000000.5",
 		"2024-06-01T12:00:00-000000.5",
 		"2024-06-01T12:00:00+235959.5",
+		// Comma fractional separator on the offset second, and on the
+		// time part: Python fromisoformat accepts ',' like '.', Go's
+		// parsers do not -- commaFractionIndex/fractionSep name both.
+		"2024-06-01T12:00:00+000000,5",
+		"2024-06-01T12:00:00+00:00:00,5",
+		"2024-06-01T12:00:00-000000,5",
+		"2024-06-01T12:00:00-00:00:00,5",
+		"2024-06-01T12:00:00,5+00:00",
+		"2024-06-01T12:00:00,5Z",
+		"2024-06-01T12:00:00,5",
 		// Shape forms Python's gate accepts: naive (read as UTC by
 		// callers), lowercase t/z, and space separator. All were
 		// verified valid in Go as well; pinning them stops a future
@@ -73,23 +83,12 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		// an out-of-range field instead of rejecting it.
 		"2024-02-30T12:00:00Z",
 		"2024-13-01T12:00:00Z",
-	}
-	// -000000: Python accepts, Go rejects -- asserted separately so
-	// the known divergence names itself instead of hiding in a list.
-	for _, v := range []string{"2024-06-01T12:00:00-000000"} {
-		t.Setenv("RESEMBL_NOW", v)
-		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err == nil {
-			t.Errorf("RESEMBL_NOW=%q accepted; Python accepts unknown offset in this spelling -- update the parity note", v)
-		}
-	}
-	// Fractional hour/minute offsets, a bare trailing dot, and junk
-	// after a fractional offset second: Python's parse_instant rejects
-	// all of these, while Go's normalizeOffset truncates at the dot and
-	// accepts. Asserted separately, like -000000 above, so the known
-	// divergence names itself instead of hiding in a list; when the Go
-	// validator is tightened to refuse them, this block fails and the
-	// spellings move to the invalid list above.
-	for _, v := range []string{
+		// Fractional hour/minute offsets, a bare trailing dot, and junk
+		// after a fractional offset second: Python's parse_instant
+		// rejects all of these (fromisoformat refuses the fractional
+		// tail on the HH and HHMM spellings, and any non-digit tail on
+		// HHMMSS/HH:MM:SS). Go's normalizeOffset once truncated at the
+		// dot and accepted them; rejecting them now.
 		"2024-06-01T12:00:00+00.5",
 		"2024-06-01T12:00:00+00.",
 		"2024-06-01T12:00:00+0000.5",
@@ -99,9 +98,8 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		"2024-06-01T12:00:00+00:00:00.5junk",
 		"2024-06-01T12:00:00+0000.5junk",
 		"2024-06-01T12:00:00+000000.5junk",
-		// The truncation is sign-blind: negative spellings diverge
-		// identically (Python rejects, Go accepts), and a tightening
-		// that only fixed the positive forms would leave these.
+		// The fraction-tail gate is sign-blind: negative spellings
+		// reject identically.
 		"2024-06-01T12:00:00-00.5",
 		"2024-06-01T12:00:00-00.",
 		"2024-06-01T12:00:00-0000.5",
@@ -111,21 +109,44 @@ func TestNewNowValidationAgreesWithPythonOffsets(t *testing.T) {
 		"2024-06-01T12:00:00-00:00:00.5junk",
 		"2024-06-01T12:00:00-000000.5junk",
 		"2024-06-01T12:00:00+00.5junk",
-		// Truncation at the FIRST dot swallows everything after it,
-		// so a second dot (or an empty fraction followed by one) in
-		// the fractional offset second is accepted too: a tightening
-		// that only required digits after the dot would still pass
-		// ".5.5" and "..5", leaving these divergent.
+		// A second dot (or an empty fraction followed by one) in the
+		// fractional offset second rejects too: the tail after the
+		// first separator must be digits only.
 		"2024-06-01T12:00:00+00:00:00.5.5",
 		"2024-06-01T12:00:00+000000.5.5",
 		"2024-06-01T12:00:00+00:00:00..5",
 		"2024-06-01T12:00:00+000000..5",
 		"2024-06-01T12:00:00-00:00:00.5.5",
 		"2024-06-01T12:00:00-000000.5.5",
-	} {
+		// Comma spellings of the same rejects: a fraction on HH/HHMM,
+		// a bare comma, junk after the fraction, a second separator.
+		"2024-06-01T12:00:00+00,5",
+		"2024-06-01T12:00:00+0000,5",
+		"2024-06-01T12:00:00+00:00,5",
+		"2024-06-01T12:00:00+000000,",
+		"2024-06-01T12:00:00+00:00:00,",
+		"2024-06-01T12:00:00+00:00:00,5junk",
+		"2024-06-01T12:00:00+000000,5junk",
+		"2024-06-01T12:00:00+00:00:00,5,5",
+		"2024-06-01T12:00:00+000000,5,5",
+		"2024-06-01T12:00:00+00:00:00,5.5",
+		"2024-06-01T12:00:00-00,5",
+		"2024-06-01T12:00:00-0000,5",
+		"2024-06-01T12:00:00-000000,",
+		"2024-06-01T12:00:00-00:00:00,5junk",
+		"2024-06-01T12:00:00-000000,5.5",
+		"2024-06-01T12:00:00+00,5junk",
+		// Time-part comma with a non-digit or empty tail.
+		"2024-06-01T12:00:00,+00:00",
+		"2024-06-01T12:00:00,5junk+00:00",
+		"2024-06-01T12:00:00,5.5+00:00",
+	}
+	// -000000: Python accepts, Go rejects -- asserted separately so
+	// the known divergence names itself instead of hiding in a list.
+	for _, v := range []string{"2024-06-01T12:00:00-000000"} {
 		t.Setenv("RESEMBL_NOW", v)
-		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err != nil {
-			t.Errorf("RESEMBL_NOW=%q rejected; Python rejects it too -- move it to the invalid list (known Go divergence fixed)", v)
+		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err == nil {
+			t.Errorf("RESEMBL_NOW=%q accepted; Python accepts unknown offset in this spelling -- update the parity note", v)
 		}
 	}
 	for _, v := range valid {
