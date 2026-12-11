@@ -766,3 +766,46 @@ func TestBenchLevelValueLetsLaterNonemptySettingNameTheLevel(t *testing.T) {
 		t.Fatalf("unrelated level: benchLevelValue = %q, want %q", got, want)
 	}
 }
+
+// TestBenchLevelValueSecondWaveKeepsRecordedLevel pins the second
+// wave of duplicate build settings: a level/experiment pair recorded
+// twice (a later full wave overwriting an earlier one) must name the
+// later wave on both keys, with the experiment kept beside it. The
+// duplicate pins above place the second value of each key alone
+// (level v4 after one experiment; experiment simd after one level);
+// a scan that stopped at the second occurrence of either key, or
+// kept the first wave's pair, passes those while misnaming a
+// rebuilt binary whose settings record two waves. Empty later
+// entries in the second wave erase nothing.
+func TestBenchLevelValueSecondWaveKeepsRecordedLevel(t *testing.T) {
+	// Two full waves: the later wave names level and experiment.
+	settings := []debug.BuildSetting{
+		{Key: "GOEXPERIMENT", Value: "arenas"},
+		{Key: "GOAMD64", Value: "v2"},
+		{Key: "GOEXPERIMENT", Value: "simd"},
+		{Key: "GOAMD64", Value: "v3"},
+	}
+	if got, want := benchLevelValue("GOAMD64", settings), "v3 GOEXPERIMENT=simd"; got != want {
+		t.Fatalf("second wave: benchLevelValue = %q, want %q (later wave must name the level)", got, want)
+	}
+	// Second wave with an empty experiment entry: the recorded
+	// experiment from the first wave still names beside the level.
+	settings = []debug.BuildSetting{
+		{Key: "GOEXPERIMENT", Value: "simd"},
+		{Key: "GOAMD64", Value: "v2"},
+		{Key: "GOEXPERIMENT", Value: ""},
+		{Key: "GOAMD64", Value: "v4"},
+	}
+	if got, want := benchLevelValue("GOAMD64", settings), "v4 GOEXPERIMENT=simd"; got != want {
+		t.Fatalf("second wave empty experiment: benchLevelValue = %q, want %q", got, want)
+	}
+	// Second wave level-only (no experiment re-recorded): the level
+	// advances and no stale experiment attaches.
+	settings = []debug.BuildSetting{
+		{Key: "GOAMD64", Value: "v2"},
+		{Key: "GOAMD64", Value: "v3"},
+	}
+	if got, want := benchLevelValue("GOAMD64", settings), "v3"; got != want {
+		t.Fatalf("level-only second wave: benchLevelValue = %q, want %q", got, want)
+	}
+}

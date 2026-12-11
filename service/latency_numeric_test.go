@@ -394,3 +394,66 @@ func TestLatencyBucketJustBelowEachBound(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordSaturatesNsExactlyAtThresholdLane pins the float64
+// seconds-to-nanoseconds threshold lane record() guards before its
+// cast: scaled >= float64(MaxInt64) saturates. float64(MaxInt64) is
+// 2^63 exactly (MaxInt64 rounds up), so a sample whose scaled value
+// rounds to 2^63 must saturate -- int64(2^63) is implementation-
+// defined (MinInt64 on amd64) and would seed sumsNs negative --
+// while the float immediately below must convert to its exact
+// truncated integer, never saturate. MaxFloat64 (pinned in
+// pinned_clock_test.go) sits far past the threshold and cannot see
+// a >= regressed to >, a threshold moved one float up, or a
+// saturation value short of MaxInt64: all three agree at
+// MaxFloat64. The oracle recomputes the conversion in the test
+// (truncation of the same float product), so a one-lane threshold
+// fault changes the recorded integer and fails here.
+func TestRecordSaturatesNsExactlyAtThresholdLane(t *testing.T) {
+	const thresholdSeconds = 9223372036.854776 // float64(2^63)/1e9, rounded
+	at := thresholdSeconds
+	below := math.Nextafter(at, 0)
+	if !(below < at) || at*1e9 < 9223372036854775807.0 || below*1e9 >= 9223372036854775807.0 {
+		t.Fatalf("fixture threshold lanes drifted: below=%v (%v ns) at=%v (%v ns)",
+			below, below*1e9, at, at*1e9)
+	}
+	key := [2]string{"/v1/find", "2xx"}
+	newMetrics := func() *serviceMetrics {
+		return &serviceMetrics{
+			requests: make(map[[2]string]int64),
+			buckets:  make(map[[3]interface{}]int64),
+			sums:     make(map[[2]string]float64),
+			sumsNs:   make(map[[2]string]int64),
+			counts:   make(map[[2]string]int64),
+		}
+	}
+	// At-threshold lane: scaled rounds to 2^63, so saturation must
+	// fire and the recorded total must be exactly MaxInt64.
+	mAt := newMetrics()
+	mAt.record("/v1/find", 200, at)
+	if got, ok := mAt.snapshotNs(key); !ok || got != math.MaxInt64 {
+		t.Fatalf("at-threshold sample ns = %d (recorded=%v), want saturated %d", got, ok, int64(math.MaxInt64))
+	}
+	// Just-below lane: no saturation; the exact truncated product.
+	mBelow := newMetrics()
+	mBelow.record("/v1/find", 200, below)
+	wantBelow := int64(below * 1e9)
+	if wantBelow >= math.MaxInt64 {
+		t.Fatalf("fixture: just-below product truncates to %d, not below MaxInt64", wantBelow)
+	}
+	if got, ok := mBelow.snapshotNs(key); !ok || got != wantBelow {
+		t.Fatalf("just-below sample ns = %d (recorded=%v), want exact truncated %d", got, ok, wantBelow)
+	}
+	// The float sum stays exact on both lanes (bit compare): the
+	// saturation lane is an integer-total verdict only, never a
+	// change to the float seconds the histogram sums.
+	for name, m := range map[string]*serviceMetrics{"at": mAt, "below": mBelow} {
+		sample := at
+		if name == "below" {
+			sample = below
+		}
+		if sum, n, recorded := m.snapshot(key); !recorded || n != 1 || math.Float64bits(sum) != math.Float64bits(sample) {
+			t.Fatalf("%s lane: float sum bits/count = %x/%d, want bit-equal to the sample %x", name, math.Float64bits(sum), n, math.Float64bits(sample))
+		}
+	}
+}

@@ -890,6 +890,103 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             session.close()
             engine.dispose()
 
+    def test_estimate_zero_lane_and_whole_corpus_at_sample_cap(self):
+        """Zero-similarity lanes and the count==sample_size boundary stay exact.
+
+        The tied-lane pins above keep every pair interior (>0 and
+        <num_perm equal lanes), so a lane form that dropped or
+        clamped the 0.0 endpoint (a zero pair read as its neighbours'
+        count, or a signed-zero flip) passes them while the shipped
+        ``stats`` mean drifts. Here pairs include 0-equal lanes
+        (disjoint lane values), a full-equal lane and interior lanes
+        at non-dyadic perm 97, compared as float64 bits against an
+        independent interpreted-lane Fraction oracle. The corpus
+        size equals the sample cap exactly: ``count > sample_size``
+        is false at equality, so the whole-corpus branch runs; a
+        ``>=`` fault would sample instead and could read a subset.
+        The sampled branch is pinned by the sampled test above, so
+        this boundary owns the other side of the comparison.
+        Non-vacuity: zero pairs exist, the mean is interior (0, 1)
+        and its bits differ from both endpoints.
+        """
+        import struct
+        from fractions import Fraction
+
+        from sqlmodel import Session, SQLModel, create_engine
+
+        from resembl.diagnostics import _similarity_estimate
+        from resembl.models import Snippet
+
+        def packed(values):
+            return (
+                b"RMLH"
+                + struct.pack(">I", len(values))
+                + b"".join(struct.pack(">I", lane) for lane in values)
+            )
+
+        num_perm = 97
+        # Rows: two identical (full-equal pair), one disjoint from
+        # both (zero pairs), one half-shared (interior pairs).
+        rows_lanes = [
+            [7] * num_perm,
+            [7] * num_perm,
+            [9] * num_perm,
+            [7] * 48 + [9] * 49,
+        ]
+        total = 0
+        zero_pair = False
+        full_pair = False
+        interior_pair = False
+        for i, left in enumerate(rows_lanes):
+            for right in rows_lanes[i + 1 :]:
+                equal = sum(1 for a, b in zip(left, right, strict=True) if a == b)
+                total += equal
+                zero_pair = zero_pair or equal == 0
+                full_pair = full_pair or equal == num_perm
+                interior_pair = interior_pair or 0 < equal < num_perm
+        pairs = len(rows_lanes) * (len(rows_lanes) - 1) // 2
+        expected = float(Fraction(total, num_perm * pairs))
+        self.assertTrue(zero_pair, "no zero pair; 0.0 lane untested")
+        self.assertTrue(full_pair, "no full pair; identical lane untested")
+        self.assertTrue(interior_pair, "no interior pair; mean bits check vacuous")
+        self.assertTrue(0.0 < expected < 1.0, "mean not interior; bits check vacuous")
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        session = Session(engine)
+        try:
+            for index, values in enumerate(rows_lanes):
+                session.add(
+                    Snippet(
+                        checksum=f"{index:064d}",
+                        names=json.dumps([f"zero_{index}"]),
+                        code=f"MOV EAX, {index}\nRET",
+                        minhash=packed(values),
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+            session.commit()
+            # count (4) == sample_size (4): whole-corpus branch.
+            got, compared = _similarity_estimate(session, len(rows_lanes))
+            self.assertEqual(compared, len(rows_lanes))
+            self.assertIsNotNone(got)
+            self.assertEqual(struct.pack(">d", require_value(got)), struct.pack(">d", expected))
+            # Signed-zero lane: a disjoint two-row corpus means
+            # exactly +0.0 bits, never -0.0.
+            session.delete(session.get(Snippet, f"{1:064d}"))
+            session.delete(session.get(Snippet, f"{3:064d}"))
+            session.commit()
+            zero_got, zero_compared = _similarity_estimate(session, 100)
+            self.assertEqual(zero_compared, 2)
+            self.assertIsNotNone(zero_got)
+            self.assertEqual(
+                struct.pack(">d", require_value(zero_got)),
+                struct.pack(">d", 0.0),
+            )
+        finally:
+            session.close()
+            engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()
