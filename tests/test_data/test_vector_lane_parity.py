@@ -7,7 +7,9 @@ scalar packed path (``minhash_jaccard``), ``MinHash.update_batch``
 must fold lanes identically to repeated scalar ``update``, LSH band
 keys (``band_buckets``) must slice the lanes exactly, and the
 pairwise average-similarity lanes must land on the exact rational
-mean.  The
+mean, and the ``--no-normalization`` (raw-token) find lanes must land
+on the same bits as scalar ``minhash_jaccard`` over raw-token
+fingerprints.  The
 synthetic tests pin those equalities on generated blobs; this file pins
 them on the real ``.asm`` corpus in this directory, so a lane-order or
 reduction change that only surfaces on real token streams (rare
@@ -31,11 +33,19 @@ import threading
 import unittest
 from fractions import Fraction
 
-from resembl.core import _reindex_prepare, code_create_minhash, code_tokenize
+from resembl import core as core_module
+from resembl.core import (
+    _find_candidate_raw_jaccards,
+    _reindex_prepare,
+    code_create_minhash,
+    code_tokenize,
+    snippet_add_batch,
+    snippet_prepare,
+)
 from resembl.lsh import band_buckets, banding_params
 from resembl.minhash import _BATCH_PASS, MinHash
 from resembl.models import Snippet, minhash_jaccard, minhash_jaccard_batch, minhash_pack
-from resembl.scoring import _shingle_weight_tokens, minhash_from_tokens
+from resembl.scoring import _shingle_weight_tokens, code_create_minhash_batch, minhash_from_tokens
 
 _TEST_DATA = os.path.dirname(__file__)
 
@@ -721,6 +731,154 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             session.commit()
             result = db_calculate_average_similarity(session, sample_size=1000)
         self.assertEqual(struct.pack(">d", result), struct.pack(">d", expected))
+
+    def test_raw_find_jaccards_match_scalar_bits_on_corpus(self):
+        """Raw-token find lanes equal scalar bits on corpus fingerprints.
+
+        ``_find_candidate_raw_jaccards`` re-fingerprints each candidate
+        from its raw tokens (``normalize=False``, so registers and
+        immediates are never folded), scores the batch through the
+        vectorized lanes, and keeps only lanes reaching the threshold.
+        The reference below re-derives every lane independently --
+        scalar ``code_create_minhash(..., normalize=False)`` packed,
+        then scalar ``minhash_jaccard`` -- so a lane keyed on the
+        normalized fingerprint, a dropped/duplicated/reordered chunk
+        lane, or a threshold cut applied before scoring fails here
+        even though the normalized path above stays bit-exact.  Bits,
+        not ``==``: a signed-zero or last-bit lane difference is a
+        contract break.  Chunk sizes 1, 3 (a short final batch over
+        the odd-sized pick) and the shipped default sweep the
+        chunking; every candidate must be scored exactly once, in
+        order, at threshold 0.0.
+
+        ``code_create_minhash_batch`` (the batch the raw path folds)
+        is pinned digest-for-digest against scalar fingerprints in
+        the same shapes, so a lane fault in the batch fold fails
+        here rather than hiding behind a forgiving Jaccard.
+
+        Non-vacuity: raw fingerprints must be distinct and differ
+        from their normalized twins -- a raw path that secretly
+        normalized would pass a self-comparison while scoring a
+        different query -- and the expected lanes must include an
+        interior value, the exact-text 1.0, and a zero, so a
+        collapsed corpus cannot pass on endpoints alone.  A
+        threshold of 1.0 must then keep exactly the exact-text lane.
+        """
+        from sqlmodel import Session, SQLModel, create_engine
+
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        picked = files[::61]
+        texts = [_read(name) for name in picked]
+        # Raw scalar fingerprints (the independent reference) and their
+        # normalized twins (the anti-vacuity oracle): the raw fold must
+        # not be the normalized fold in disguise.
+        raw_objects = [
+            code_create_minhash(text, normalize=False, ngram_size=3, num_perm=128) for text in texts
+        ]
+        raw_blobs = [minhash_pack(obj) for obj in raw_objects]
+        normalized_blobs = [
+            minhash_pack(code_create_minhash(text, normalize=True, ngram_size=3, num_perm=128))
+            for text in texts
+        ]
+        self.assertEqual(
+            len(set(raw_blobs)),
+            len(raw_blobs),
+            "picked corpus raw blobs are not distinct; raw parity would be vacuous",
+        )
+        self.assertTrue(
+            all(
+                raw != normalized
+                for raw, normalized in zip(raw_blobs, normalized_blobs, strict=True)
+            ),
+            "a picked raw fingerprint equals its normalized twin; "
+            "the raw lane would be vacuous over a secretly normalized path",
+        )
+        # The batch fold the raw path uses, lane-for-lane against scalar.
+        batched = code_create_minhash_batch(texts, normalize=False, ngram_size=3, num_perm=128)
+        self.assertEqual(
+            [obj.digest().tolist() for obj in batched],
+            [obj.digest().tolist() for obj in raw_objects],
+            "raw batch digests diverge from scalar raw fingerprints",
+        )
+        # Query is the first picked file's own text: its lane is 1.0.
+        query = texts[0]
+        expected = [minhash_jaccard(raw_blobs[0], blob) for blob in raw_blobs]
+        self.assertEqual(expected[0], 1.0, "exact-text lane missing; raw parity would be vacuous")
+        self.assertTrue(
+            any(0.0 < value < 1.0 for value in expected),
+            "no interior raw lane; raw parity would be vacuous",
+        )
+        self.assertTrue(
+            any(value == 0.0 for value in expected),
+            "no zero raw lane; the zero lane of raw parity is untested",
+        )
+        expected_bits = _float_bits(expected)
+
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            prepared: list[tuple[str, str, str, bytes]] = []
+            for index, text in enumerate(texts):
+                item = snippet_prepare(f"raw_{index}", text, 3)
+                self.assertIsNotNone(
+                    item, f"picked file {index} prepared to nothing; lanes would shorten"
+                )
+                if item is not None:
+                    prepared.append(item)
+            snippet_add_batch(session, prepared)
+            session.commit()
+            # ``snippet_prepare`` returns the checksum first, so the
+            # candidate keys in pick order are known without a second
+            # query -- and the stored ``code`` the raw path re-reads is
+            # the (normalized) stored text that path sees in production.
+            ordered_keys = [item[0] for item in prepared]
+            self.assertEqual(
+                len(set(ordered_keys)),
+                len(ordered_keys),
+                "prepared checksums are not distinct; candidate keys would collide",
+            )
+            # The raw path re-fingerprints the *stored* code, which is
+            # the normalized text ``snippet_prepare`` kept -- not the
+            # on-disk text the scalar reference above fingerprinted.
+            # Corpus files are pure ASCII assembly with no NFC/BOM
+            # difference to normalize away, so stored text must equal
+            # the picked text; assert it per row instead of assuming
+            # it, then the expected lanes stay in pick order verbatim.
+            from sqlmodel import select
+
+            stored_code_by_key = {
+                row.checksum: row.code for row in session.exec(select(Snippet)).all()
+            }
+            for key, text in zip(ordered_keys, texts, strict=True):
+                self.assertEqual(stored_code_by_key[key], text)
+            expected_ordered_bits = expected_bits
+            # pylint: disable-next=protected-access
+            original: int = core_module._FIND_RAW_CANDIDATE_CHUNK
+            try:
+                for chunk_size in (1, 3, original):
+                    with self.subTest(chunk_size=chunk_size):
+                        # pylint: disable-next=protected-access
+                        core_module._FIND_RAW_CANDIDATE_CHUNK = chunk_size
+                        keys, jaccards = _find_candidate_raw_jaccards(
+                            session, ordered_keys, query, 0.0, 3, 128
+                        )
+                        self.assertEqual(
+                            keys,
+                            ordered_keys,
+                            "every candidate exactly once, in order",
+                        )
+                        self.assertEqual(_float_bits(jaccards), expected_ordered_bits)
+                core_module._FIND_RAW_CANDIDATE_CHUNK = 3  # pylint: disable=protected-access
+                keys, jaccards = _find_candidate_raw_jaccards(
+                    session, ordered_keys, query, 1.0, 3, 128
+                )
+                self.assertEqual(_float_bits(jaccards), _float_bits([1.0]))
+                self.assertEqual(keys, [ordered_keys[0]])
+            finally:
+                # pylint: disable-next=protected-access
+                core_module._FIND_RAW_CANDIDATE_CHUNK = original
 
 
 if __name__ == "__main__":
