@@ -41,15 +41,10 @@ if TYPE_CHECKING:
 
 from pygments.token import Comment, Name, Number, Punctuation, Text
 
+from .paths import _ASCII_LOWER_TABLE, _ASCII_UPPER_TABLE
+
 #: Number of permutation functions for MinHash (higher = more accurate, slower).
 NUM_PERMUTATIONS = 128
-
-#: ASCII-only upper table for NASM mnemonics (``str.upper`` maps U+017F->S, U+0131->I).
-_ASCII_UPPER_TABLE = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-
-#: ASCII-only lower table, for the same reason: ``casefold`` maps
-#: U+212A -> k and U+017F -> s, into the register set.
-_ASCII_LOWER_TABLE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 #: Seed of the MinHash permutation stream (``numpy.random.RandomState``).
 #: Every stored fingerprint and band key depends on it, so changing it makes

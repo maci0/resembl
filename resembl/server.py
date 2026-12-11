@@ -43,8 +43,7 @@ from sqlalchemy.engine import Engine
 from sqlmodel import Session, col
 
 from .cache import lsh_index_build
-from .clock import clock_pinned as _clock_pinned_here
-from .clock import monotonic_now
+from .clock import clock_pinned, monotonic_now
 from .config import ResemblConfig
 from .core import (
     IndexBuildError,
@@ -1352,7 +1351,7 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
         which cannot represent ``Infinity``, and to Prometheus text,
         where a negative uptime would read as a counter reset.
         """
-        if _clock_pinned_here():
+        if clock_pinned():
             return None
         elapsed = monotonic_now() - self._started
         try:
@@ -1389,7 +1388,7 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
         except OverflowError, TypeError, ValueError:
             _finite = False
         usable = _finite and cast("float", seconds) >= 0
-        if usable and _clock_pinned_here():
+        if usable and clock_pinned():
             # A pinned clock makes every reading 0.0 by construction, not a
             # measured instant success: bucketing it would let a latency
             # percentile read 0 as the fastest verdict.  Count it unknown
@@ -1560,7 +1559,7 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
             "# TYPE resembl_server_request_latency_unknown_total counter",
             f"resembl_server_request_latency_unknown_total {latency_unknown}",
         ]
-        if _clock_pinned_here():
+        if clock_pinned():
             # Durations read 0.0 by construction under RESEMBL_NOW; without
             # this line a scraper reads the histogram/uptime as measurements.
             lines += [
@@ -1595,7 +1594,7 @@ def _health_latency(started: float) -> float | None:
     omitting the field instead carries no figure.  A usable reading is
     never negative or ``inf``.
     """
-    if _clock_pinned_here():
+    if clock_pinned():
         return None
     elapsed = monotonic_now() - started
     try:
@@ -2187,7 +2186,7 @@ class _FindHandler(BaseHTTPRequestHandler):
                 "status": "ok",
                 "mode": "stateless",
             }
-            if _clock_pinned_here():
+            if clock_pinned():
                 # Pinned clock: every duration reads 0.0 and decides
                 # nothing; name it beside the (omitted) figure (see
                 # benchmark.py).  Shipping ``uptime_seconds: 0.0`` would
@@ -2215,7 +2214,7 @@ class _FindHandler(BaseHTTPRequestHandler):
                 "database": "unavailable",
                 "error": type(exc).__name__,
             }
-            if _clock_pinned_here():
+            if clock_pinned():
                 # Pinned: omit the duration figure (see stateless branch).
                 degraded["clock"] = "pinned (durations read 0.0)"
             elif (uptime := _METRICS.uptime_seconds()) is not None:
@@ -2227,7 +2226,7 @@ class _FindHandler(BaseHTTPRequestHandler):
             "mode": "database",
             "database": "ok",
         }
-        if not _clock_pinned_here() and (uptime := _METRICS.uptime_seconds()) is not None:
+        if not clock_pinned() and (uptime := _METRICS.uptime_seconds()) is not None:
             health_payload["uptime_seconds"] = round(uptime, 3)
         # Omit rather than 0.0 when no usable reading exists (backwards/
         # non-finite clock, or pinned): 0.0 would read as an instant
@@ -2235,7 +2234,7 @@ class _FindHandler(BaseHTTPRequestHandler):
         _latency_ms = _health_latency(started)
         if _latency_ms is not None:
             health_payload["latency_ms"] = _latency_ms
-        if _clock_pinned_here():
+        if clock_pinned():
             health_payload["clock"] = "pinned (durations read 0.0)"
         self._respond(200, health_payload)
 

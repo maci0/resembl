@@ -81,6 +81,23 @@ def parse_instant(value: str) -> datetime | None:
         return None
 
 
+def _pinned_instant() -> datetime | None:
+    """Return the parsed ``CLOCK_ENV_VAR`` pin, or ``None`` when unset/blank.
+
+    An unparseable pin raises ``ValueError`` rather than falling back
+    silently: a typo must not pin every duration to 0.0 (or skip a retry
+    wait) on read paths that never stamp a row, where it would otherwise
+    go unnoticed.
+    """
+    override = os.environ.get(CLOCK_ENV_VAR)
+    if override is None or not override.strip():
+        return None
+    parsed = parse_instant(override)
+    if parsed is None:
+        raise ValueError(f"{CLOCK_ENV_VAR}={override!r} is not an ISO 8601 instant")
+    return parsed
+
+
 def timestamp_now() -> str:
     """Return the current instant as a canonical UTC ISO 8601 string.
 
@@ -91,13 +108,9 @@ def timestamp_now() -> str:
     the host's local zone, so the same pin means the same instant on every
     machine.
     """
-    override = os.environ.get(CLOCK_ENV_VAR)
-    if override is None or not override.strip():
+    moment = _pinned_instant()
+    if moment is None:
         return datetime.now(UTC).isoformat()
-    parsed = parse_instant(override)
-    if parsed is None:
-        raise ValueError(f"{CLOCK_ENV_VAR}={override!r} is not an ISO 8601 instant")
-    moment = parsed
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=UTC)
     return moment.astimezone(UTC).isoformat()
@@ -115,13 +128,7 @@ def monotonic_now() -> float:
     only take differences, so a constant clock is indistinguishable from a
     frozen one and needs no offset bookkeeping.
     """
-    override = os.environ.get(CLOCK_ENV_VAR)
-    if override is not None and override.strip():
-        # Fail fast like timestamp_now(): an unparseable pin must not
-        # silently pin every duration to 0.0 on read paths that never
-        # stamp a row, where the typo would otherwise go unnoticed.
-        if parse_instant(override) is None:
-            raise ValueError(f"{CLOCK_ENV_VAR}={override!r} is not an ISO 8601 instant")
+    if _pinned_instant() is not None:
         return 0.0
     return time.monotonic()
 
@@ -136,12 +143,7 @@ def clock_pinned() -> bool:
     under a pin decide nothing and must be labelled as pinned wherever
     they are printed beside a verdict.
     """
-    override = os.environ.get(CLOCK_ENV_VAR)
-    if override is None or not override.strip():
-        return False
-    if parse_instant(override) is None:
-        raise ValueError(f"{CLOCK_ENV_VAR}={override!r} is not an ISO 8601 instant")
-    return True
+    return _pinned_instant() is not None
 
 
 def _retry_sleep(delay: float) -> None:
@@ -153,13 +155,7 @@ def _retry_sleep(delay: float) -> None:
     wait under a pin keeps the retry count (the only observable) identical
     and the run instant, matching :func:`monotonic_now`.
     """
-    override = os.environ.get(CLOCK_ENV_VAR)
-    if override is not None and override.strip():
-        # Fail fast like timestamp_now()/monotonic_now(): an unparseable pin
-        # must not silently skip the wait on read/retry paths where no row
-        # is stamped, where the typo would otherwise go unnoticed.
-        if parse_instant(override) is None:
-            raise ValueError(f"{CLOCK_ENV_VAR}={override!r} is not an ISO 8601 instant")
+    if _pinned_instant() is not None:
         return
     time.sleep(delay)
 
