@@ -24,7 +24,10 @@ of a crash:
   vector lanes themselves: ``MinHash.update_batch`` must agree
   lane-for-lane with repeated scalar ``MinHash.update`` (the batch
   entry point above folds through ``update_batch`` on both sides, so
-  it cannot catch a lane fault in that fold);
+  it cannot catch a lane fault in that fold), including bands folded
+  concurrently into one shared instance (``MinHash`` documents shared
+  use): every band must compose exactly once to the sequential digest,
+  or a lost read-modify-write lane ships silently;
 * the template-cloned lanes of ``minhash_new`` (the production
   construction behind ``minhash_from_tokens``) equal a freshly drawn
   ``MinHash`` lane-for-lane — digests, both permutation arrays, and
@@ -372,6 +375,99 @@ def _check_template_lanes(
     ), f"num_perm={num_perm}: in-place write through a clone moved the template"
 
 
+def _check_concurrent_update_batch_bands(bands: list[list[bytes]]) -> None:
+    """Assert concurrent ``update_batch`` bands compose to sequential bits.
+
+    ``MinHash`` documents one instance shared across threads: hashing
+    runs outside the instance lock and each pass fold is taken under
+    it, so bands folded at once must compose to exactly the
+    one-thread digest, lane-for-lane as integers — a lost
+    read-modify-write fold (stale ``hashvalues`` snapshot) drops a
+    band's lanes while every single-thread compare passes.  The
+    oracle is the same bands folded sequentially through
+    ``update_batch``; every non-empty band alone must move the digest
+    off the empty sentinel, each band must run exactly once (counted
+    under a lock, worker exceptions re-raised on the main thread), and
+    the fixture must carry a multipass band plus a single-item band,
+    or the composition being proved is vacuous.
+    """
+    width = _LANE_PERM
+    assert bands, "concurrent-bands fixture is empty; check would be vacuous"
+    empty_digest = MinHash(num_perm=width, seed=MINHASH_SEED).digest()
+    judged = 0
+    for band in bands:
+        if not band:
+            continue
+        judged += 1
+        probe = MinHash(num_perm=width, seed=MINHASH_SEED)
+        probe.update_batch(band)
+        assert (
+            probe.digest() != empty_digest
+        ).all(), "a non-empty band leaves the empty sentinel; a skipped fold would hide"
+    from resembl.minhash import _BATCH_PASS
+
+    assert judged == 3, f"judged {judged} non-empty bands, want 3; composition would be vacuous"
+    assert any(
+        len(band) > _BATCH_PASS for band in bands
+    ), "no multipass band; pass-level composition unexamined"
+    assert any(len(band) == 1 for band in bands), "no single-item band; short-band lane unexamined"
+    sequential = MinHash(num_perm=width, seed=MINHASH_SEED)
+    for band in bands:
+        sequential.update_batch(band)
+    expected = sequential.digest()
+    # Several trials: a lost fold needs the bands to overlap in time,
+    # and one barrier release under the GIL can still serialize them.
+    for trial in range(4):
+        shared = MinHash(num_perm=width, seed=MINHASH_SEED)
+        barrier = threading.Barrier(len(bands))
+        failures: list[BaseException] = []
+        failures_lock = threading.Lock()
+        ran_box: dict[str, int] = {"count": 0}
+
+        def _fold_worker(
+            items: list[bytes],
+            _shared: MinHash,
+            _barrier: threading.Barrier,
+            _failures: list[BaseException],
+            _lock: threading.Lock,
+            _ran: dict[str, int],
+        ) -> None:
+            """Fold one band on the shared instance, exactly once."""
+            try:
+                # Bounded wait: a worker that dies before the barrier
+                # must fail the trial, not hang the survivors.
+                _barrier.wait(timeout=30)
+                _shared.update_batch(items)
+                with _lock:
+                    _ran["count"] += 1
+            except BaseException as exc:  # pylint: disable=broad-exception-caught
+                with _lock:
+                    _failures.append(exc)
+
+        threads = [
+            threading.Thread(
+                target=_fold_worker,
+                args=(band, shared, barrier, failures, failures_lock, ran_box),
+            )
+            for band in bands
+        ]
+        for thread in threads:
+            thread.start()
+        # Join every worker before asserting, so a stuck worker cannot
+        # leave peers folding the shared instance after this trial moved on.
+        for thread in threads:
+            thread.join(timeout=60)
+        for thread in threads:
+            assert not thread.is_alive(), "concurrent fold worker did not finish"
+        # ``join`` does not propagate a worker exception, so re-raise.
+        if failures:
+            raise failures[0]
+        assert ran_box["count"] == len(bands), f"trial {trial}: every band must fold exactly once"
+        assert (
+            shared.digest() == expected
+        ).all(), "concurrent update_batch bands diverged from sequential bits"
+
+
 def _check_multipass_control() -> None:
     """Assert the multipass batch lanes equal scalar bits, every run.
 
@@ -480,6 +576,20 @@ def _check_control() -> None:
         # check reaches a second pass only on an accepted draw, so
         # prove the pass boundary here, once per process.
         _check_multipass_control()
+        # Fixed concurrent-bands control: the per-input lane below
+        # folds on one thread, so a shared-instance fold race would
+        # pass every draw while corrupting production fingerprints
+        # folded from handler threads.  Prove it once per process.
+        from resembl.minhash import _BATCH_PASS
+
+        _check_concurrent_update_batch_bands(
+            [
+                [f"conc-{i}".encode() for i in range(_BATCH_PASS + 17)],
+                [f"conc-b-{i}".encode() for i in range(257)],
+                [b"conc-single"],
+                [],
+            ]
+        )
         _CONTROL_PID = os.getpid()
 
 
@@ -621,6 +731,19 @@ def test_one_input(data):
     # already folded over every item above, so hand its digest over
     # instead of re-folding the same items scalar-wise here.
     _check_template_lanes(lane_items, _LANE_PERM, lane_scalar.digest().tolist())
+
+    # Concurrent bands on one shared instance over the fuzzed items:
+    # split at fuzz-drawn offsets into a multipass band, a short band
+    # and a single-item band (plus an empty one), then prove the
+    # composed digest equals the sequential fold lane-for-lane.
+    _check_concurrent_update_batch_bands(
+        [
+            lane_items[: _BATCH_PASS + 17],
+            lane_items[_BATCH_PASS + 17 : _BATCH_PASS + 17 + 257],
+            lane_items[_BATCH_PASS + 17 + 257 : _BATCH_PASS + 17 + 258],
+            [],
+        ]
+    )
 
     # Banding lanes: the fixed cases run once per process in
     # ``_check_control`` (see ``_OPTIMAL_CONTROL_CASES``); only the

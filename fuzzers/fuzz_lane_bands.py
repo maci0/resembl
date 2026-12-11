@@ -45,7 +45,12 @@ lane as raw float64 bits and byte for byte:
   drain branch runs) bands are applied in submission order even
   when a reverse-completion fake pool finishes newest first —
   every shorter shape drains only after the submit loop, so an
-  in-loop completion-order apply fault would pass them all;
+  in-loop completion-order apply fault would pass them all; past
+  the SQLite periodic-commit interval (every 10 batches) the
+  in-flight batches must survive the commit — 21 one-row batches
+  at ``jobs=2`` trip it mid-flight, so a commit that detaches or
+  drops queued batches (noticed only on a long reindex) fails here
+  while every shorter shape passes with a single final commit;
 * the import pool (``resembl.cli.import_cmd`` with ``jobs > 1``)
   banded over files submits every file exactly once, consumes
   results in submission order even when workers finish newest
@@ -1050,6 +1055,116 @@ def _check_reindex_threshold_boundary() -> None:
         assert stored == expected, "boundary sequential reindex left noise behind"
 
 
+def _check_banded_reindex_past_commit_interval() -> None:
+    """Assert banded reindex past the periodic commit keeps every batch.
+
+    On SQLite ``_db_reindex`` commits every 10 applied batches so the
+    WAL stays bounded, while the parallel path holds up to
+    ``2 * jobs`` batches in flight.  Every shorter banded shape here
+    finishes under one final commit, so a commit that detaches or
+    drops the queued in-flight batches — the failure the inline
+    ``session.expunge`` (not ``expunge_all``) exists to prevent —
+    would pass them all and lose fingerprints only on a long
+    reindex.  21 rows at ``batch_size=1, jobs=2`` span 21 batches:
+    the periodic commit fires twice mid-flight, the in-loop cap
+    drain runs throughout, and every stored blob must still equal
+    the sequential recomputation byte-for-byte over noise-filled
+    destinations, with every batch submitted exactly once in row
+    order through the counting executor (a silent fallback fails).
+    """
+    codes = _distinct_codes(21)
+    batch_size, jobs = 1, 2
+    assert len(codes) > 10, "fixture never trips the periodic commit"
+    assert -(-len(codes) // batch_size) >= 2 * jobs, "fixture never reaches the in-flight cap"
+    engine = _reset_engine()
+    with Session(engine) as session:
+        noise = b"noise-not-a-fingerprint"
+        expected: dict[str, bytes] = {}
+        for index, code in enumerate(codes):
+            item = snippet_prepare(f"commit_{index}", code, 3)
+            assert item is not None
+            checksum, name, stored_code, _mh = item
+            expected[checksum] = _mh
+            session.add(
+                Snippet(
+                    checksum=checksum,
+                    names=json.dumps([name]),
+                    code=stored_code,
+                    minhash=noise,
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        session.commit()
+        ordered_rows = list(session.exec(select(Snippet).order_by(Snippet.checksum)).all())
+        seq_codes = [row.code for row in ordered_rows]
+        seq_blobs = _reindex_prepare((seq_codes, 3, 128))
+        assert seq_blobs == [
+            expected[row.checksum] for row in ordered_rows
+        ], "sequential worker already diverges; commit-interval check would be vacuous"
+        counting = _InlineCountingExecutor()
+        commits = 0
+        real_commit = session.commit
+
+        def _counting_commit() -> None:
+            """Count periodic-reindex commits, then run the real one.
+
+            Only the call site inside ``apply_batch`` (the periodic
+            commit) counts: setup, index-clear and stamp commits in
+            the same run would otherwise satisfy the assert below
+            with the interval silenced.
+            """
+            nonlocal commits
+            caller = sys._getframe(1)  # pylint: disable=protected-access
+            if caller.f_code.co_name == "apply_batch":
+                commits += 1
+            real_commit()
+
+        # Record commits from the reindex window only (zero the
+        # counter after the setup commit above): byte equality alone
+        # would also pass with the interval silenced (one final
+        # commit writes the same bytes).
+        commits = 0
+        session.commit = _counting_commit  # type: ignore[method-assign]
+        try:
+            with patch(
+                "concurrent.futures.ProcessPoolExecutor",
+                lambda *a, _c=counting, **k: _c,
+            ):
+                result = db_reindex(session, batch_size=batch_size, jobs=jobs)
+        finally:
+            session.commit = real_commit  # type: ignore[method-assign]
+        assert result.get("error") is None, f"commit-interval reindex failed: {result}"
+        # 21 batches at interval 10: periodic commits at batch 10
+        # and 20, both mid-flight with batches still queued.
+        assert commits == 2, (
+            f"periodic commit fired {commits} times, want 2 (batches 10 and 20); "
+            "the interval never tripped mid-flight, so in-flight survival is unproved"
+        )
+        assert result["num_reindexed"] == len(
+            codes
+        ), "every row must be reindexed exactly once past the periodic commit"
+        expected_batches = -(-len(codes) // batch_size)
+        assert len(counting.submitted) == expected_batches, (
+            f"{len(counting.submitted)} batches submitted, {expected_batches} expected "
+            "(silent fallback or dropped/duplicated job past the commit)"
+        )
+        submitted_codes: list[str] = []
+        for job in counting.submitted:
+            assert isinstance(job, tuple) and len(job) == 3, f"malformed job: {job!r}"
+            job_codes = job[0]
+            assert isinstance(job_codes, list)
+            submitted_codes.extend(job_codes)
+        assert submitted_codes == seq_codes, "banded jobs not in row order past the commit"
+        session.expire_all()
+        stored = dict(session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+        assert stored == expected, (
+            "banded bytes differ from sequential past the periodic commit "
+            "(noise left = unwritten row; in-flight batch detached/dropped)"
+        )
+        assert noise not in stored.values(), "noise survived past the periodic commit"
+
+
 #: Pid of the process that has proved the fixed controls (a forked
 #: child has a new pid and re-proves them).
 _CONTROL_PID = -1
@@ -1116,6 +1231,7 @@ def _check_controls() -> None:
         _check_banded_reindex(_distinct_codes(11), batch_size=5, jobs=2)
         _check_banded_reindex(_distinct_codes(3), batch_size=2, jobs=8)
         _check_banded_reindex_at_cap(_distinct_codes(12))
+        _check_banded_reindex_past_commit_interval()
         _check_reindex_threshold_boundary()
         _check_banded_reindex_pool_failure(_distinct_codes(7))
         _check_pooled_import_pool_failure(_distinct_codes(7))

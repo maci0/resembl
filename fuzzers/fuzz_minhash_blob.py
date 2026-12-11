@@ -77,7 +77,12 @@ of a crash:
   bad magic at full length, a sub-header stub -- opens chunk 2):
   the scalar ``ValueError`` type and message must match verbatim
   with no scored prefix returned, and the genuine first-chunk
-  lanes alone stay bit-exact beside the refusal.
+  lanes alone stay bit-exact beside the refusal, and also when a
+  malformed lane sits in a later chunk (no scored prefix may ship);
+* the pairwise lane with corrupt/stale rows interleaved (checksummed
+  last, so drop order is pinned): the mean must be over genuine rows
+  only, as raw float64 bits, or a drop-before-join fault that scores
+  a corrupt blob's bytes as a lane ships silently.
 """
 
 import os
@@ -293,6 +298,8 @@ def _check_control() -> None:
         _check_pairwise_sampled()
         _check_multichunk_batch()
         _check_worker_band_sizing()
+        _check_later_chunk_batch_refusal()
+        _check_pairwise_mixed_corrupt_lanes()
         _CONTROL_PID = os.getpid()
 
 
@@ -961,6 +968,150 @@ def _check_multichunk_batch() -> None:
         f"multichunk batch lanes diverged from scalar bits past the chunk "
         f"boundary: {batch!r} vs {expected!r}"
     )
+
+
+def _check_later_chunk_batch_refusal() -> None:
+    """Assert a malformed lane in chunk 2 refuses verbatim; no prefix ships.
+
+    The non-packed refusal pins above drive each bad blob as the sole
+    lane or inside one chunk.  Production chunks at ``chunk_size``
+    candidates: a fault that scored and kept the first chunk, then
+    returned the scored prefix (or raised a bare NumPy error) on the
+    bad lane in the next chunk would pass those pins while shipping
+    partial scores.  Genuine lanes fill chunk 1 (``chunk_size=2``),
+    the non-packed lane opens chunk 2, and the scalar refusal
+    ``(type, message)`` must match verbatim; the genuine lanes alone
+    stay bit-exact beside the refusal.
+    """
+
+    def _refusal(run) -> tuple[str, str]:
+        """Return the ``(type, message)`` of the ``ValueError`` *run* raises."""
+        try:
+            run()
+        except ValueError as exc:
+            return (type(exc).__name__, str(exc))
+        raise AssertionError("malformed later-chunk lane was scored or returned as a prefix")
+
+    query = _CONTROL
+    genuine = _CONTROL_FLIPPED_LAST
+    other = _CONTROL_ZEROED
+    bad = b"not-a-packed-fingerprint"
+    want = _refusal(lambda: minhash_jaccard(query, bad))
+    got = _refusal(
+        lambda: minhash_jaccard_batch(query, [genuine, other, bad, genuine], chunk_size=2)
+    )
+    assert got == want, f"later-chunk batch refusal: {got!r} != scalar {want!r}"
+    # Prefix-shaped fault guard: the call must raise, never return the
+    # two chunk-1 scores (checked above by refusal), and the genuine
+    # lanes alone stay exact.
+    expected = [_DOUBLE_PACK(minhash_jaccard(query, lane)) for lane in (genuine, other)]
+    batch = minhash_jaccard_batch(query, [genuine, other], chunk_size=2)
+    assert [
+        _DOUBLE_PACK(value) for value in batch
+    ] == expected, "genuine chunk-1 lanes diverged beside the later-chunk refusal"
+
+
+def _check_pairwise_mixed_corrupt_lanes() -> None:
+    """Assert the pairwise lane drops corrupt/stale rows before the join.
+
+    The clean and sampled pairwise pins carry no dropped lane: a
+    fault in the drop-before-join cut (scoring a corrupt blob's
+    bytes, or a stale-width row, as a genuine lane) would move the
+    joined mean while those pins still pass.  Genuine rows sit beside
+    a corrupt blob and a stale perm-7 row, checksummed last so
+    checksum order puts both drops after the genuine rows; the
+    reference is the exact rational mean over genuine rows only,
+    compared as raw float64 bits, and the sampled count must name
+    only those rows.  Non-vacuity: the naive float mean differs in
+    the last bit, and scoring the stale row as a genuine lane moves
+    the mean, so neither form can pass.
+    """
+    import json as _json
+    import random as _random
+    from fractions import Fraction
+
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from resembl.diagnostics import _similarity_estimate
+    from resembl.models import Snippet
+
+    def packed(lanes: list[int]) -> bytes:
+        """Return a packed blob carrying *lanes*."""
+        return (
+            MINHASH_MAGIC + struct.pack(">I", len(lanes)) + struct.pack(f">{len(lanes)}I", *lanes)
+        )
+
+    width = 100
+    rng = _random.Random(11)
+    rows = [[rng.randrange(4) for _ in range(width)] for _ in range(10)]
+    rows.append([(value % 4 + 1) % 4 for value in rows[0]])
+    pair_counts = [
+        sum(1 for a, b in zip(rows[i], rows[j], strict=True) if a == b)
+        for i in range(len(rows))
+        for j in range(i + 1, len(rows))
+    ]
+    assert any(0 < count < width for count in pair_counts), "no interior pair; check vacuous"
+    assert any(count == 0 for count in pair_counts), "no zero pair; check vacuous"
+    expected = float(Fraction(sum(pair_counts), width * len(pair_counts)))
+    naive = sum(count / width for count in pair_counts) / len(pair_counts)
+    assert _DOUBLE_PACK(naive) != _DOUBLE_PACK(
+        expected
+    ), "naive float mean already equals exact mean; bit check vacuous"
+    stale_row = [0] * 7
+    stale_counts = [
+        sum(1 for a, b in zip(row[:7], stale_row, strict=True) if a == b) for row in rows
+    ]
+    with_stale = float(
+        Fraction(sum(pair_counts) + sum(stale_counts), width * (len(pair_counts) + len(rows)))
+    )
+    assert _DOUBLE_PACK(with_stale) != _DOUBLE_PACK(
+        expected
+    ), "scoring the stale lane would not move the mean; drop check vacuous"
+
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        for index, lanes in enumerate(rows):
+            session.add(
+                Snippet(
+                    checksum=f"{index:064d}",
+                    names=_json.dumps([f"row_{index}"]),
+                    code=f"MOV EAX, {index}",
+                    minhash=packed(lanes),
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        session.add(
+            Snippet(
+                checksum="e" * 64,
+                names=_json.dumps(["stale"]),
+                code="MOV EAX, 254",
+                minhash=packed(stale_row),
+                tags="[]",
+                collection=None,
+            )
+        )
+        session.add(
+            Snippet(
+                checksum="f" * 64,
+                names=_json.dumps(["corrupt"]),
+                code="MOV EAX, 255",
+                minhash=b"not-packed",
+                tags="[]",
+                collection=None,
+            )
+        )
+        session.commit()
+        result, sampled = _similarity_estimate(session, sample_size=1000)
+    assert sampled == len(rows), (
+        f"sampled count {sampled} must name only genuine lanes ({len(rows)}), "
+        "not the corrupt/stale drops"
+    )
+    assert result is not None
+    assert _DOUBLE_PACK(result) == _DOUBLE_PACK(
+        expected
+    ), "mixed-sample similarity lanes diverged from the genuine-only exact rational mean"
 
 
 def _check_scalar_fallback(candidate: bytes, candidates: list[bytes]) -> None:
