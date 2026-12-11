@@ -172,6 +172,13 @@ class TestParallelImportMatchesSequential(unittest.TestCase):
                     "RESEMBL_CACHE_DIR": os.path.join(tmp, "cache"),
                 }
                 if parallel:
+                    # Fresh witness per run: this helper runs twice
+                    # against one log (attempt 0 and 1 below), and a
+                    # worker line left by attempt 0 would satisfy the
+                    # pool proof for a fallback attempt 1 that started
+                    # no worker -- the check-then-act verdict must judge
+                    # only lines this run appended.
+                    witness_log.unlink(missing_ok=True)
                     # Positive pool proof, same sitecustomize witness as
                     # the band-edge sibling: the stderr refusal below is
                     # only negative evidence (a fallback under a
