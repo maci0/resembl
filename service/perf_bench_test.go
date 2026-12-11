@@ -6,9 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/maci0/resembl/service/internal/buildinfo"
 )
 
 func benchSvc(b *testing.B) *Service {
@@ -23,8 +27,42 @@ func benchSvc(b *testing.B) *Service {
 	return s
 }
 
+// benchLevel names the instruction-set level this benchmark binary was
+// built for, beside the shipped level (GOAMD64=v1 / GOARM64=v8.0, the
+// Go defaults the Makefile/Dockerfile builds record). A figure without
+// a level reads as the shipped level's; a GOEXPERIMENT=simd or wider
+// level build times different code.
+func benchLevel() string {
+	level := map[string]string{"amd64": "GOAMD64", "arm64": "GOARM64"}[runtime.GOARCH]
+	if level == "" {
+		return "arch " + runtime.GOARCH + " (no shipped level named); " + buildinfo.String()
+	}
+	ship := "v1"
+	if level == "GOARM64" {
+		ship = "v8.0"
+	}
+	got := "default"
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == level && s.Value != "" {
+				got = s.Value
+			}
+			if s.Key == "GOEXPERIMENT" && s.Value != "" {
+				got += " GOEXPERIMENT=" + s.Value
+			}
+		}
+	}
+	return level + "=" + got + " (shipped " + level + "=" + ship + "); " + buildinfo.String()
+}
+
+func benchSvcLog(b *testing.B) *Service {
+	b.Helper()
+	b.Log("bench level: " + benchLevel())
+	return benchSvc(b)
+}
+
 func BenchmarkServeFind(b *testing.B) {
-	s := benchSvc(b)
+	s := benchSvcLog(b)
 	body := `{"query":"ret"}`
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
@@ -40,7 +78,7 @@ func BenchmarkServeFind(b *testing.B) {
 }
 
 func BenchmarkServeHealthz(b *testing.B) {
-	s := benchSvc(b)
+	s := benchSvcLog(b)
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest("GET", "/healthz", nil)
@@ -53,7 +91,7 @@ func BenchmarkServeHealthz(b *testing.B) {
 }
 
 func BenchmarkServeUnknownPath(b *testing.B) {
-	s := benchSvc(b)
+	s := benchSvcLog(b)
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		req, _ := http.NewRequest("GET", "http://x/nope", nil)
@@ -74,6 +112,7 @@ func BenchmarkServeUnknownPath(b *testing.B) {
 var benchSink string
 
 func BenchmarkNewRequestIDUnseeded(b *testing.B) {
+	b.Log("bench level: " + benchLevel())
 	// newRequestID branches on RESEMBL_SEED: an inherited seed in the
 	// shell that runs `go test -bench` would time the seeded draw
 	// under the unseeded name and the two figures would compare
@@ -90,6 +129,7 @@ func BenchmarkNewRequestIDUnseeded(b *testing.B) {
 }
 
 func BenchmarkNewRequestIDSeeded(b *testing.B) {
+	b.Log("bench level: " + benchLevel())
 	b.Setenv("RESEMBL_SEED", "42")
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
@@ -98,7 +138,7 @@ func BenchmarkNewRequestIDSeeded(b *testing.B) {
 }
 
 func BenchmarkMetricsRender(b *testing.B) {
-	s := benchSvc(b)
+	s := benchSvcLog(b)
 	for i := 0; i < 1000; i++ {
 		s.metrics.record("/v1/find", 200, 0.001)
 	}
@@ -109,7 +149,7 @@ func BenchmarkMetricsRender(b *testing.B) {
 }
 
 func BenchmarkMetricsRecord(b *testing.B) {
-	s := benchSvc(b)
+	s := benchSvcLog(b)
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		s.metrics.record("/v1/find", 200, 0.001)
@@ -121,6 +161,7 @@ func BenchmarkMetricsRecord(b *testing.B) {
 // query runs under the engine's BEGIN IMMEDIATE writer fence, so
 // concurrent dispatches would serialize (or collide) server-side anyway.
 func BenchmarkFindPinnedSingle(b *testing.B) {
+	b.Log("bench level: " + benchLevel())
 	index, artifact, generation := strings.Repeat("a", 64), strings.Repeat("b", 64), "gen"
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -5,6 +5,7 @@
 import hashlib
 import itertools
 import os
+import platform
 import sys
 
 import pytest
@@ -72,6 +73,20 @@ _FIXED_TOKENS_RAW = ["MOV", "EAX", "1", "RET"]
 _FIXED_NORMALIZED = "MOV EAX , 1\nRET"
 
 
+def _numpy_simd_extensions() -> str:
+    """Name numpy runtime SIMD extensions this figure ran on.
+
+    Vector work here is numpy's; the wheel dispatches at runtime, so
+    the extension list names the lanes timed. Import failure names itself.
+    """
+    try:
+        from numpy._core._multiarray_umath import __cpu_features__
+    except Exception:  # pylint: disable=broad-except
+        return "unavailable (numpy import failed)"
+    enabled = sorted(k for k, v in __cpu_features__.items() if v)
+    return ",".join(enabled) if enabled else "none"
+
+
 def _benchmark_mode(benchmark) -> str:
     """Name the workload and the mode a timing was (or was not) taken in.
 
@@ -88,7 +103,10 @@ def _benchmark_mode(benchmark) -> str:
     mode = "benchmark-enable" if not benchmark.disabled else "benchmark-disable"
     benchmark.extra_info["build_mode"] = (
         f"python {sys.version.split()[0]}; {mode} (no optimized/unoptimized split: "
-        "interpreted code, no compile flag)"
+        "interpreted code, no compile flag); "
+        f"arch {platform.machine()}; numpy SIMD runtime "
+        f"{_numpy_simd_extensions()}; shipped ISA level undeclared "
+        "(no -march/target flag in tree; numpy wheel dispatch is runtime)"
     )
     benchmark.extra_info["corpus"] = (
         f"{_CORPUS_SIZE} corpus files, sha256:{_CORPUS_FINGERPRINT} "

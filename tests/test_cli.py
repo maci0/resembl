@@ -941,8 +941,12 @@ class TestCLIImport(BaseCLITest):
         and the assertions run where spawn pool construction is
         unavailable (there the CLI silently falls back to sequential,
         comparing the code with itself). The counter proves every job
-        was submitted to the pool exactly once and the pooled path
-        ran; a sequential import of the same files into a second
+        was submitted to the pool exactly once (7 files, 7 submissions —
+        at least as many passed on a duplicate) and the pooled path
+        ran (>1 distinct pool thread — fallback compares itself).
+        Both destinations are pre-seeded with the same ``test_snippet``
+        row (included in the snapshot), so an unwritten or overwritten
+        row shows; a sequential import of the same files into a second
         scratch database supplies the reference bytes.
         """
         import json
@@ -984,21 +988,39 @@ class TestCLIImport(BaseCLITest):
             engine.dispose()
             import threading
 
-            submitted: list[int] = []
+            submitted_args: list[tuple] = []
+            pool_thread_idents: set[int] = set()
             submitted_lock = threading.Lock()
 
             class _CountingExecutor(_ThreadPoolExecutor):
                 # pylint: disable=arguments-differ
                 def submit(self, fn, *args, **kwargs):
                     with submitted_lock:
-                        submitted.append(1)
+                        submitted_args.append(args)
                     return super().submit(fn, *args, **kwargs)
 
                 # pylint: enable=arguments-differ
 
+            def _record_thread(fn_with_arg):
+                fn, arg = fn_with_arg
+
+                def _run(arg=arg, fn=fn):
+                    with submitted_lock:
+                        pool_thread_idents.add(threading.get_ident())
+                    return fn(arg)
+
+                return _run
+
             def _pool_factory(*_args, **kwargs):
                 kwargs.pop("mp_context", None)
-                return _CountingExecutor(**kwargs)
+                executor = _CountingExecutor(**kwargs)
+                real_submit = executor.submit
+
+                def submit(fn, *args, **kwargs):  # pylint: disable=unused-argument
+                    return real_submit(_record_thread((fn, args[0] if args else None)), *args[1:])
+
+                executor.submit = submit  # type: ignore[method-assign]
+                return executor
 
             pool_patch = (
                 patch("resembl.cli.ProcessPoolExecutor", _pool_factory) if jobs > 0 else None
@@ -1023,7 +1045,7 @@ class TestCLIImport(BaseCLITest):
             finally:
                 if pool_patch is not None:
                     pool_patch.stop()
-            return result, submitted
+            return result, submitted_args, pool_thread_idents
 
         with tempfile.TemporaryDirectory() as work_dir:
             import_dir = os.path.join(work_dir, "src")
@@ -1034,13 +1056,12 @@ class TestCLIImport(BaseCLITest):
                     f.write(f"MOV EAX, {i}\nMOV EBX, {i * 7}\nRET")
             seq_db = os.path.join(work_dir, "seq.db")
             par_db = os.path.join(work_dir, "par.db")
-            seq_result, _ = _import_into(seq_db, jobs=0)
+            seq_result, _, _ = _import_into(seq_db, jobs=0)
             self.assertEqual(seq_result.exit_code, 0, seq_result.output)
-            par_result, submitted = _import_into(par_db, jobs=2)
+            par_result, submitted_args, pool_thread_idents = _import_into(par_db, jobs=2)
             self.assertEqual(par_result.exit_code, 0, par_result.output)
-            self.assertGreaterEqual(
-                len(submitted), file_count, "parallel path never submitted pool work"
-            )
+            self.assertEqual(len(submitted_args), file_count, "every job must run exactly once")
+            self.assertGreater(len(pool_thread_idents), 1, "banded path fell back to one thread")
             seq_data = json.loads(seq_result.output)
             par_data = json.loads(par_result.output)
             self.assertEqual(par_data["num_imported"], file_count)
