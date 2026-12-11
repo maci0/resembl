@@ -50,6 +50,13 @@ _JOB_SPLIT_RE = re.compile(r"\n  (?=[a-z][a-z0-9_-]*:\n)")
 _WIDE_LEVEL_RE = re.compile(
     r"GOAMD64\s*[:=]\s*[\"']?v[234]\b"
     r"|GOARM64\s*[:=]\s*[\"']?v(?:8\.[1-9]\d*|9)\b"
+    # ``GOEXPERIMENT=simd`` (any recorded experiment): shipped builds
+    # record none (``service/internal/buildinfo`` names any recorded
+    # value not-shipped), and simd autovectorization is a wider codegen
+    # level than GOAMD64=v1/GOARM64=v8.0 -- a build carrying it must not
+    # pass as the shipped level. The Makefile bench target already
+    # refuses any GOEXPERIMENT; the release builds must refuse it too.
+    r"|GOEXPERIMENT\s*[:=]\s*[\"']?[\w,]"
     r"|march=native|mcpu=native|target-cpu=native"
 )
 _RESOLVING_RUN_RE = re.compile(r"uv run\b[^`\n]*--locked\b")
@@ -232,6 +239,10 @@ class CiImagePinTests(unittest.TestCase):
             "GOAMD64='v2'\n",
             "GOARM64=v8.5\n",
             "GOARM64: v9.0\n",
+            "GOEXPERIMENT=simd\n",
+            "GOEXPERIMENT: simd\n",
+            'GOEXPERIMENT="arenas,simd"\n',
+            "GOEXPERIMENT=arenas\n",
         ):
             with self.subTest(widened=widened.strip()):
                 self.assertIsNotNone(wide_level.search(widened), widened.strip())
