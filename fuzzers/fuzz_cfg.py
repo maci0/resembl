@@ -104,7 +104,11 @@ def _check_graph(graph: dict) -> None:
     assert isinstance(num_edges, int) and num_edges >= 0
     assert len(block_sizes) == num_blocks, "block_sizes disagrees with num_blocks"
     assert all(isinstance(s, int) and s >= 0 for s in block_sizes), "negative block size"
-    assert set(adj) == set(range(num_blocks)), "adj keys are not range(num_blocks)"
+    # Key identity and range: the ``index`` each adjacency entry is
+    # visited under must be a valid block, and there must be one entry
+    # per block -- together exactly ``range(num_blocks)`` without
+    # building a second set of the same indices.
+    assert len(adj) == num_blocks, "adj keys are not range(num_blocks)"
     for index, successors in adj.items():
         assert isinstance(index, int) and 0 <= index < num_blocks
         for successor in successors:

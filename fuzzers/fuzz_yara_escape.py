@@ -202,10 +202,13 @@ def _check_escape(text: str) -> None:
         position = match.end()
     # Round-trip: the rule must match the bytes the snippet holds.
     # ``\\xNN`` for a code point above U+00FF emits its UTF-8 bytes, so
-    # the round-trip is exact for every representable input.
-    assert _yara_unescape(escaped) == _matched_bytes(
+    # the round-trip is exact for every representable input.  The
+    # unescaped bytes are computed once: the assert message would
+    # otherwise rebuild the same byte string on every checked input.
+    round_tripped = _yara_unescape(escaped)
+    assert round_tripped == _matched_bytes(
         text
-    ), f"YARA round-trip mismatch for {text!r}: got {_yara_unescape(escaped)!r}"
+    ), f"YARA round-trip mismatch for {text!r}: got {round_tripped!r}"
     # Escaped output is printable ASCII plus escapes, so re-escaping it
     # must only double the backslashes it already carries — never
     # introduce a raw control, quote, or surrogate.
