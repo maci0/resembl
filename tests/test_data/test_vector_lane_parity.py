@@ -13,7 +13,12 @@ fingerprints, and the pooled ``db_reindex`` bands (``jobs > 1``,
 through a counting inline executor) must write byte-identical blobs
 to the one-thread sequential recomputation, with every batch
 submitted exactly once in row order (destinations pre-filled with
-noise, so an unwritten row shows).  The
+noise, so an unwritten row shows); at the in-flight cap the same
+bands must still apply in submission order when the pool finishes
+them newest-first, as the completion-order pin below drives real
+corpus rows through a reverse-completion pool -- the inline
+executor completes every band at submit time in order, so it cannot
+grade completion-order application at the cap.  The
 synthetic tests pin those equalities on generated blobs; this file pins
 them on the real ``.asm`` corpus in this directory, so a lane-order or
 reduction change that only surfaces on real token streams (rare
@@ -2123,6 +2128,232 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                         "banded bytes differ from sequential (noise left = unwritten row)",
                     )
                     self.assertNotIn(noise, stored.values())
+
+    def test_banded_reindex_at_cap_applies_corpus_bands_in_submission_order(self):
+        """At-cap corpus bands apply in submission, not completion, order.
+
+        The sibling banded pin above drives its cap shape
+        (13 rows at ``batch_size=2, jobs=2``) through a counting
+        *inline* executor: every band completes at submit time in
+        submission order, so a consumer that applied results in
+        completion order (``as_completed``-style) here would apply the
+        same bands in the same order and pass -- even though the
+        inline shape names the completion-order fault in its docstring.
+        This pin drives the same cap-reaching shape over real corpus
+        rows (including the largest by tokens) through a fake pool
+        that holds every band pending and runs a band only when its
+        ``result()`` is first asked for, newest pending band first:
+        completion order inside each in-flight window is reversed, so
+        applying completions instead of the submission-order deque
+        writes one band's fingerprint onto another band's rows while
+        the inline pin still passes.  The reverse-completion
+        machinery is the synthetic cap pin's; the rows, expected
+        blobs and noise are this corpus's, so a lane-order fault that
+        only surfaces on real token streams fails here at the cap too.
+
+        Non-vacuity: the shape must reach the cap
+        (``ceil(rows / batch_size) >= 2 * jobs``, so the in-loop drain
+        branch runs), the pool must finish bands out of submission
+        order (asserted on its finish log, or the ordering check is
+        vacuous), the sequential worker must already match the
+        expected blobs positionally, and picked corpus blobs must be
+        distinct so a misapplied band cannot pass.  Every band must
+        also be submitted exactly once in keyset row order at
+        ``jobs=2`` with destinations pre-filled with noise, so a
+        silent sequential fallback or an unwritten row shows as wrong
+        bytes instead of grading one-thread code against itself.
+        """
+        from collections.abc import Callable
+
+        from sqlmodel import Session, SQLModel, create_engine, select
+
+        class _ReverseCompletionFuture(concurrent.futures.Future):
+            """Future that finishes later siblings before answering its own result."""
+
+            def __init__(self, pool: _ReverseCompletionPool, index: int) -> None:
+                super().__init__()
+                self._pool = pool
+                self._index = index
+
+            def result(self, timeout: float | None = None) -> object:  # type: ignore[override]
+                self._pool.finish_through(self._index)
+                return super().result(timeout)
+
+        class _ReverseCompletionPool(concurrent.futures.ProcessPoolExecutor):
+            """Pool stand-in: work runs lazily, newest pending band first."""
+
+            # pylint: disable=arguments-differ,super-init-not-called,unused-argument
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                self.requested_workers: object = kwargs.get("max_workers")
+                self.pending: list[
+                    tuple[_ReverseCompletionFuture, Callable[..., object], tuple[object, ...]]
+                ] = []
+                self.submitted: list[object] = []
+                self.finished: list[int] = []
+
+            def submit(
+                self, fn: Callable[..., object], *args: object, **kwargs: object
+            ) -> concurrent.futures.Future:
+                self.submitted.append(args[0] if args else None)
+                future = _ReverseCompletionFuture(self, len(self.pending))
+                self.pending.append((future, fn, args))
+                return future
+
+            def finish_one(self, entry: int) -> None:
+                future, fn, args = self.pending[entry]
+                if future.done():
+                    return
+                self.finished.append(entry)
+                try:
+                    value = fn(*args)
+                except BaseException as exc:  # pylint: disable=broad-exception-caught
+                    future.set_exception(exc)
+                else:
+                    future.set_result(value)  # type: ignore[arg-type]
+
+            def finish_through(self, index: int) -> None:
+                """Finish every band up to *index*, newest first (reverse completion)."""
+                for entry in range(len(self.pending) - 1, index - 1, -1):
+                    self.finish_one(entry)
+
+            def shutdown(self, wait: bool = True, **kwargs: object) -> None:
+                return None
+
+            # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        largest = _largest_by_tokens(files)
+        picked = list(
+            dict.fromkeys((files[0], files[len(files) // 2], files[-1], largest, *files[1:14]))
+        )[:13]
+        for positional in (files[0], files[len(files) // 2], files[-1], largest):
+            self.assertIn(
+                positional,
+                picked,
+                f"positional pick {positional} missing; at-cap shape would narrow",
+            )
+        self.assertEqual(len(picked), 13, "corpus pick shrank; at-cap shape would change")
+        texts = [_read(name) for name in picked]
+        expected_blobs = [_blob_for_text(text) for text in texts]
+        self.assertEqual(
+            len(set(expected_blobs)),
+            len(expected_blobs),
+            "picked corpus blobs are not distinct; at-cap byte check would be vacuous",
+        )
+        num_rows, batch_size, jobs = 13, 2, 2
+        self.assertGreaterEqual(
+            -(-num_rows // batch_size),
+            2 * jobs,
+            "fixture never reaches the in-flight cap; cap path untested",
+        )
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            noise = b"noise-not-a-fingerprint"
+            for index, (name, text) in enumerate(zip(picked, texts, strict=True)):
+                session.add(
+                    Snippet(
+                        checksum=f"{index:064d}",
+                        names=json.dumps([name]),
+                        code=text,
+                        minhash=noise,
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+            session.commit()
+            ordered_rows = list(session.exec(select(Snippet).order_by(Snippet.checksum)).all())
+            seq_codes = [row.code for row in ordered_rows]
+            self.assertEqual(
+                seq_codes,
+                texts,
+                "stored code is not the verbatim pick text; db_reindex "
+                "re-fingerprints stored code, so at-cap bytes would "
+                "grade a reference the import path never stored",
+            )
+            self.assertEqual(
+                _reindex_prepare((seq_codes, 3, 128)),
+                expected_blobs,
+                "sequential worker already diverges; at-cap check would be vacuous",
+            )
+            pool = _ReverseCompletionPool(max_workers=jobs)
+            progress_seen: list[int] = []
+            with patch(
+                "concurrent.futures.ProcessPoolExecutor",
+                lambda *_args, **_kwargs: pool,
+            ):
+                result = db_reindex(
+                    session,
+                    batch_size=batch_size,
+                    jobs=jobs,
+                    progress=lambda done, _total: progress_seen.append(done),
+                )
+            self.assertIsNone(result.get("error"), f"at-cap reindex failed: {result}")
+            self.assertEqual(
+                pool.requested_workers,
+                jobs,
+                f"at-cap reindex requested max_workers="
+                f"{pool.requested_workers!r}, want {jobs}; the named banded "
+                "shape never ran",
+            )
+            self.assertEqual(
+                result["num_reindexed"], num_rows, "every row must be reindexed exactly once"
+            )
+            expected_batches = -(-num_rows // batch_size)
+            self.assertEqual(
+                len(pool.submitted),
+                expected_batches,
+                f"{len(pool.submitted)} batches submitted, {expected_batches} "
+                "expected (silent fallback or dropped/duplicated job)",
+            )
+            submitted_codes: list[str] = []
+            for job in pool.submitted:
+                self.assertIsInstance(job, tuple)
+                job_tuple: tuple[object, ...] = job  # ty: ignore[invalid-assignment]
+                self.assertEqual(len(job_tuple), 3, f"malformed job: {job!r}")
+                self.assertIsInstance(job_tuple[0], list)
+                job_codes: list[str] = job_tuple[0]  # ty: ignore[invalid-assignment]
+                submitted_codes.extend(job_codes)
+            self.assertEqual(
+                submitted_codes,
+                seq_codes,
+                "bands not submitted in row order or not every row once",
+            )
+            self.assertTrue(pool.finished, "fake pool never finished a job")
+            self.assertNotEqual(
+                pool.finished,
+                sorted(pool.finished),
+                "fake pool finished bands in submission order; "
+                "completion-order fault would pass undetected",
+            )
+            # Applications must land in submission order, graded on the
+            # progress sequence as well as the bytes: a consumer that
+            # applies bands positionally but in completion order writes
+            # the right bytes to the right rows (each band carries its
+            # own rows) while the progress steps run backwards, which
+            # the byte compare alone cannot see.  The inline sibling
+            # above completes bands in order, so neither grading
+            # catches that fault there.
+            self.assertEqual(
+                progress_seen,
+                list(range(batch_size, num_rows + 1, batch_size))
+                + ([num_rows] if num_rows % batch_size else []),
+                "bands applied out of submission order (progress steps not in batch order)",
+            )
+            session.expire_all()
+            stored = dict(session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+            expected_by_checksum = {
+                f"{index:064d}": blob for index, blob in enumerate(expected_blobs)
+            }
+            self.assertEqual(
+                stored,
+                expected_by_checksum,
+                "at-cap bytes diverged from sequential "
+                "(completions applied instead of submission order, or noise left)",
+            )
+            self.assertNotIn(noise, stored.values())
 
     def test_band_buckets_match_scalar_slicing_on_corpus(self):
         """LSH band keys equal an independent scalar slicing of the lanes.
