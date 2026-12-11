@@ -50,6 +50,42 @@ endif
 UV_SYNC := bash .github/actions/uv-sync/uv_sync.sh
 UV_RUN := uv run --frozen --extra dev
 
+# The skip notes `test` and `coverage` print, shared with `check`'s trap: the
+# env-gated suites (PostgreSQL/MySQL and DuckDB integration, the Go half of the
+# runtime attestation, the microbenchmarks, the Python 3.15 leg) skip
+# themselves inside pytest, so without these lines a green `make test` on a
+# machine missing the fixtures reads as covering them. `check`, `test` and
+# `coverage` all wrap the same lines in a `trap ... EXIT` so they print even
+# when the run fails (`set -e` exits before a `; status=$$?` tail can run).
+# One definition keeps them in sync. `$$status`/`$$_py` are the recipe
+# shell's, written `$$` throughout. No single quote appears in the body: it
+# is expanded inside the single-quoted trap string, where one would end the
+# quoting (the pre-extraction trap spelled them `'\''`, and the version probe
+# below needs its `'.'` separator -- hence `chr(46)` for the dot).
+SKIP_NOTES = if [ -z "$${RESEMBL_TEST_PG_URL:-}" ] || [ -z "$${RESEMBL_TEST_MYSQL_URL:-}" ]; then \
+		echo "note: the PostgreSQL and MySQL integration tests were skipped (unset"; \
+		echo "RESEMBL_TEST_PG_URL / RESEMBL_TEST_MYSQL_URL). CI runs them; make db-test does too."; \
+	fi; \
+	if ! command -v go >/dev/null 2>&1; then \
+		echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
+		echo "(no go on PATH); CI service job runs the Go side."; \
+	elif ! go version 2>/dev/null | grep -Eq "go1\.(27|[3-9][0-9]|[0-9]{3})"; then \
+		echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
+		echo "(go on PATH is older than 1.27; see service/go.mod). CI service job runs the Go side."; \
+	fi; \
+	if ! $(UV_RUN) python -c "import duckdb_engine" >/dev/null 2>&1; then \
+		echo "note: the DuckDB integration tests were skipped (duckdb-engine not"; \
+		echo "installed in the dev environment). CI installs the dev extra; re-run"; \
+		echo "make install (or sync --extra dev) to run them."; \
+	fi; \
+	echo "note: the microbenchmarks in tests/test_bench.py are disabled in this run"; \
+	echo "(--benchmark-disable in pyproject.toml addopts); make bench runs them."; \
+	_py=$$( $(UV_RUN) python -c "import sys; print(str(sys.version_info.major) + chr(46) + str(sys.version_info.minor))" 2>/dev/null ) || _py=; \
+	if [ "$$_py" = "3.14" ]; then \
+		echo "note: this check ran on Python 3.14; CI also runs 3.15.2"; \
+		echo "(see .python-version). Re-run via make install to use it."; \
+	fi
+
 # Every target that runs through $(UV_RUN) needs uv on PATH. Without this
 # preflight a contributor who skipped `make install` (or whose PATH lost uv)
 # gets `sh: uv: command not found` from the recipe shell instead of the named
@@ -216,6 +252,7 @@ hygiene:  ## Check the file hygiene the pre-commit hooks enforce (trailing white
 
 test:  ## Run the test suite (pass args through: make test PYTEST_ARGS="-k cache")
 	@$(UV_CHECK)
+	@trap 'status=$$?; $(SKIP_NOTES); exit $$status' EXIT; \
 	$(UV_RUN) pytest -q $(PYTEST_ARGS)
 
 # One-file-or-one-test shortcut: `make test-one TEST=tests/test_cli.py` or
@@ -281,6 +318,7 @@ benchmarks:  ## Run a benchmarks/ timing script (make benchmarks SCRIPT=benchmar
 coverage:  ## Run the suite under coverage (terminal report plus build/coverage.xml)
 	@$(UV_CHECK)
 	@mkdir -p build
+	@trap 'status=$$?; $(SKIP_NOTES); exit $$status' EXIT; \
 	$(UV_RUN) pytest --cov=resembl --cov-report=term-missing --cov-report=xml:build/coverage.xml --junitxml=build/junit-coverage.xml
 
 db-test:  ## Run only the PostgreSQL and MySQL integration tests (needs both URLs set)
@@ -638,31 +676,7 @@ fuzz:  ## Fuzz every entry point for FUZZ_SECONDS, or one via FUZZER=<name> (ins
 # hygiene the commit gate enforces, then the static checks (cheap, fixable),
 # then the suite.
 check: sync  ## Run every check CI runs, plus the commit-gate file checks
-	@trap 'status=$$?; \
-		if [ -z "$${RESEMBL_TEST_PG_URL:-}" ] || [ -z "$${RESEMBL_TEST_MYSQL_URL:-}" ]; then \
-			echo "note: the PostgreSQL and MySQL integration tests were skipped (unset"; \
-			echo "RESEMBL_TEST_PG_URL / RESEMBL_TEST_MYSQL_URL). CI runs them; '\''make db-test'\'' does too."; \
-		fi; \
-		if ! command -v go >/dev/null 2>&1; then \
-			echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
-			echo "(no go on PATH); CI'\''s service job runs the Go side."; \
-		elif ! go version 2>/dev/null | grep -Eq '\''go1\.(27|[3-9][0-9]|[0-9]{3})'\''; then \
-			echo "note: the Go half of tests/test_runtime_attestation.py was skipped"; \
-			echo "(go on PATH is older than 1.27; see service/go.mod). CI'\''s service job runs the Go side."; \
-		fi; \
-		if ! $(UV_RUN) python -c "import duckdb_engine" >/dev/null 2>&1; then \
-			echo "note: the DuckDB integration tests were skipped (duckdb-engine not"; \
-			echo "installed in the dev environment). CI installs the dev extra; re-run"; \
-			echo "'\''make install'\'' (or sync --extra dev) to run them."; \
-		fi; \
-		echo "note: the microbenchmarks in tests/test_bench.py are disabled in this run"; \
-		echo "(--benchmark-disable in pyproject.toml addopts); '\''make bench'\'' runs them."; \
-		_py=$$( $(UV_RUN) python -c "import sys; print(str(sys.version_info.major) + '.' + str(sys.version_info.minor))" 2>/dev/null ); \
-		if [ "$$_py" = "3.14" ]; then \
-			echo "note: this check ran on Python 3.14; CI also runs 3.15.2"; \
-			echo "(see .python-version). Re-run via '\''make install'\'' to use it."; \
-		fi; \
-		exit $$status' EXIT; \
+	@trap 'status=$$?; $(SKIP_NOTES); exit $$status' EXIT; \
 	$(MAKE) hygiene; \
 	$(MAKE) types; \
 	$(UV_RUN) ruff check .; \

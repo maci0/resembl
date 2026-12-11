@@ -128,6 +128,65 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIn("--benchmark-enable", result.stdout)
 
     @unittest.skipIf(os.name == "nt", "the fake uv is a POSIX shell script")
+    def test_make_test_names_database_skip(self) -> None:
+        """`make test` names the PG/MySQL skip `make check` names.
+
+        The integration modules skip themselves when the URLs are unset;
+        `check`'s trap names that, but `test` (and `coverage`, which CI
+        runs) printed nothing, so a green local run read as covering the
+        database suites. A fake `uv` that does nothing lets the real
+        recipe run: the note must print with the URLs unset and must
+        not print when both are set.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            (bin_dir / "uv").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (bin_dir / "uv").chmod(0o755)
+            for urls_set in (False, True):
+                with self.subTest(target="test", urls_set=urls_set):
+                    env = dict(os.environ)
+                    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+                    env.pop("RESEMBL_TEST_PG_URL", None)
+                    env.pop("RESEMBL_TEST_MYSQL_URL", None)
+                    if urls_set:
+                        env["RESEMBL_TEST_PG_URL"] = "postgresql+pg8000://u:p@localhost:5432/db"
+                        env["RESEMBL_TEST_MYSQL_URL"] = "mysql+pymysql://u:p@localhost:3306/db"
+                    result = subprocess.run(
+                        [
+                            make,
+                            "test",
+                            f"SHELL={_which('sh')}",
+                            "PYTEST_ARGS=-q tests/test_bench.py::test_bench_tokenize",
+                        ],
+                        cwd=root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=120,
+                    )
+                    out = result.stdout + result.stderr
+                    # The fake uv runs nothing, so pytest exits 0 either
+                    # way; the note (or its absence) is the only signal.
+                    self.assertEqual(result.returncode, 0, out)
+                    if urls_set:
+                        self.assertNotIn(
+                            "PostgreSQL and MySQL integration tests were skipped", out, out
+                        )
+                    else:
+                        self.assertIn(
+                            "PostgreSQL and MySQL integration tests were skipped", out, out
+                        )
+            # `coverage` shares the note through the same trap, but its
+            # recipe does not take PYTEST_ARGS, so assert the trap text
+            # instead of running it under coverage.
+            self.assertIn("trap 'status=$$?; $(SKIP_NOTES); exit $$status' EXIT", _makefile_text())
+
+    @unittest.skipIf(os.name == "nt", "the fake uv is a POSIX shell script")
     def test_check_names_duckdb_skip(self) -> None:
         """`make check` names the DuckDB suite when its extra is not installed.
 

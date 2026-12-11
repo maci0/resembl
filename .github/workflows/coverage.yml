@@ -115,6 +115,16 @@ jobs:
         if-no-files-found: error
         retention-days: 30
 
+    - name: Name a skipped Codecov upload
+      # The upload below is allowed to fail only when no token is
+      # present (a Dependabot run); the step itself then prints nothing
+      # saying so, and a green coverage job reads as a stored report.
+      # Name the skip in the job log the same way make coverage names
+      # its skipped suites. The token value never prints, only whether
+      # one was present.
+      if: ${{ secrets.CODECOV_TOKEN == '' }}
+      run: "echo \"note: Codecov upload skipped (no CODECOV_TOKEN in this run); coverage.xml above is the only coverage record\""
+
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
       with:

@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `make test` and `make coverage` now name the suites they skip (the
+  PostgreSQL/MySQL and DuckDB integration tests, the Go half of the runtime
+  attestation and the microbenchmarks) the way `make check` already did,
+  instead of a green run reading as covering them. The CI fuzz job and the
+  tokenless Codecov upload likewise print what they did not do.
+
 ### Added
 
 - `make service-bench BENCH=<name>` times one Go service benchmark in the

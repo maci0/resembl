@@ -220,3 +220,15 @@ jobs:
           args: --python 3.15.2 --locked --extra fuzz
       - name: Smoke all fuzz targets on Atheris's supported interpreter
         run: make fuzz FUZZ_SECONDS=1
+      - name: Name the fuzzing this job does not do
+        # The smoke step above proves each target starts; it does not fuzz.
+        # Without this line a green fuzz job reads as a fuzzing pass, the
+        # same silent skip the Makefile check trap names for the database
+        # suites. Named here, in the job's own log, so the gap is visible
+        # wherever the run is read -- no timing is implied.
+        run: |
+          shopt -s nullglob
+          targets=(fuzzers/fuzz_*.py)
+          echo "note: fuzz job smoke-tested ${#targets[@]} target(s) for 1s each:"
+          printf 'note:   %s\n' "${targets[@]}"
+          echo "note: sustained fuzzing is not part of any CI gate; make fuzz runs it locally"
