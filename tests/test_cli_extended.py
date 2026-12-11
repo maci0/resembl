@@ -1698,6 +1698,27 @@ class TestCLIServeLifecycle(BaseCLITest):
                 f.write("0001024")
             self.assertEqual(self._wait_for_port_file(port_file, timeout=1), 1024)
 
+    def test_lock_probe_huge_timeout_ints_refuse_by_name(self):
+        """Huge timeout ints name their refusal, never leak ValueError.
+
+        ``_valid_timeout(-(10**5000))`` formatted the value with
+        ``{timeout!r}``, which raises ``ValueError`` past the
+        4300-digit string limit -- masking the AssertionError the
+        guard exists to give. The positive huge int still caps at
+        one day, and a co-signature huge ``threads`` count in
+        ``ReachedLock`` refuses the same way.
+        """
+        import threading
+
+        from tests.lock_probe import ReachedLock, _valid_timeout
+
+        with self.assertRaisesRegex(AssertionError, "huge negative int"):
+            _valid_timeout(-(10**5000))
+        self.assertEqual(_valid_timeout(10**5000), 86_400.0)
+        self.assertEqual(_valid_timeout(5), 5)
+        with self.assertRaisesRegex(AssertionError, "huge int"):
+            ReachedLock(threading.Lock(), threads=-(10**5000))
+
     def test_serve_subprocess_answers_find_and_shuts_down(self):
         import hashlib
 

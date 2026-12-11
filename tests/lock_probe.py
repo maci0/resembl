@@ -61,6 +61,11 @@ def _valid_timeout(timeout: float) -> float:
     # never reached the negative check. Integer comparisons are exact
     # at any magnitude; only floats need the NaN/Inf probes.
     if timeout < 0:
+        # Formatting a huge int past sys.get_int_max_str_digits()
+        # (4300) via ``{timeout!r}`` raises ValueError, masking this
+        # AssertionError (timeout=-(10**5000)); name it by magnitude.
+        if isinstance(timeout, int) and timeout.bit_length() > 64:
+            raise AssertionError("timeout must be non-negative, got a huge negative int")
         raise AssertionError(f"timeout must be non-negative, got {timeout!r}")
     if isinstance(timeout, float):
         if math.isnan(timeout):
@@ -81,6 +86,10 @@ class ReachedLock:
         # silently means one. Refuse every non-positive-int by name,
         # like ``_valid_timeout`` refuses non-numbers.
         if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+            # ``{threads!r}`` on a negative int past the 4300-digit
+            # string limit raises ValueError, masking this verdict.
+            if isinstance(threads, int) and threads.bit_length() > 64:
+                raise AssertionError("threads must be a positive int, got a huge int")
             raise AssertionError(f"threads must be a positive int, got {threads!r}")
         self._lock = lock
         self._threads = threads

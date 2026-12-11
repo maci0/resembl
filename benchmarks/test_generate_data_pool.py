@@ -57,7 +57,9 @@ from benchmarks.generate_data import (
     _unseeded_rng,
     generate_arithmetic_block,
     generate_bitwise_block,
+    generate_data_block,
     generate_files,
+    generate_stack_block,
     get_random_operand,
 )
 from resembl.models import FINGERPRINT_VERSION
@@ -865,6 +867,38 @@ class TestGenerateFilesCountValidation(unittest.TestCase):
                 handle.write("x")
             with self.assertRaises(OSError):
                 _generate_files_body(data_dir=blocker, num_files=1, jobs=1, seed=1)
+
+    def test_block_instruction_counts_must_be_non_negative_ints(self):
+        """Negative/bool/float counts are refused by name, not emptied.
+
+        ``range(num_instructions)`` silently emptied for ``-3`` (a
+        header-only block timed as ``-3`` instructions) and took
+        ``True``/``False`` as 1/0, while ``1.5``/NaN died in ``range``
+        with a bare ``TypeError`` naming no count. ``0`` stays a valid
+        header-only block, as the count validation above holds for
+        ``generate_files``.
+        """
+        import random as _random
+
+        for generate_block in (
+            generate_arithmetic_block,
+            generate_bitwise_block,
+            generate_stack_block,
+            generate_data_block,
+        ):
+            for bad in (-3, True, False, 1.5, float("nan"), float("inf")):
+                with self.subTest(block=generate_block.__name__, count=bad):
+                    with self.assertRaisesRegex(
+                        ValueError, "num_instructions must be a non-negative int"
+                    ):
+                        generate_block(
+                            bad,  # ty: ignore[invalid-argument-type]
+                            rng=_random.Random(0),
+                        )
+            with self.subTest(block=generate_block.__name__, count=0):
+                self.assertEqual(len(generate_block(0, rng=_random.Random(0))), 1)
+            with self.subTest(block=generate_block.__name__, count=2):
+                self.assertEqual(len(generate_block(2, rng=_random.Random(0))), 3)
 
     def test_operand_size_must_be_a_register_width(self):
         """Only 8/32 are register widths; anything else is refused by name.

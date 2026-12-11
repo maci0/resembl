@@ -212,8 +212,25 @@ def _get_random_operand(size: int, rng: random.Random) -> str:
     return f"{randbelow(0x10000):#x}"
 
 
+def _require_block_count(num_instructions: int) -> None:
+    """Refuse non-int/negative block counts by name.
+
+    ``range(num_instructions)`` silently empties for negatives and
+    ``True`` (``range(True) == range(1)``): a block asking for -3 or
+    True instructions built a header-only block and timed as a block
+    of that many instructions. ``0`` stays valid (header only).
+    """
+    if (
+        isinstance(num_instructions, bool)
+        or not isinstance(num_instructions, int)
+        or num_instructions < 0
+    ):
+        raise ValueError(f"num_instructions must be a non-negative int, got {num_instructions!r}")
+
+
 def generate_arithmetic_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random arithmetic operations."""
+    _require_block_count(num_instructions)
     if rng is None:
         # Default-rng blocks run as one atomic draw sequence under
         # _module_rng_lock: without it two threads split the module
@@ -249,6 +266,7 @@ def generate_arithmetic_block(num_instructions: int, rng: random.Random | None =
 
 def generate_bitwise_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random bitwise shift/rotate operations."""
+    _require_block_count(num_instructions)
     if rng is None:
         with _module_rng_lock:
             return generate_bitwise_block(num_instructions, rng=_default_rng())
@@ -282,6 +300,7 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
 
 def generate_stack_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random stack operations."""
+    _require_block_count(num_instructions)
     if rng is None:
         with _module_rng_lock:
             return generate_stack_block(num_instructions, rng=_default_rng())
@@ -301,6 +320,7 @@ def generate_stack_block(num_instructions: int, rng: random.Random | None = None
 
 def generate_data_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random data movement operations."""
+    _require_block_count(num_instructions)
     if rng is None:
         with _module_rng_lock:
             return generate_data_block(num_instructions, rng=_default_rng())
