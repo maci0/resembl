@@ -2362,7 +2362,7 @@ def verify() -> None:
     if state.format in ("json", "csv"):
         _echo_format(result)
         # The exit status is part of the contract in every format: a script
-        # gating on `verify --format json` must see the same failure the table
+        # gating on `resembl --format json verify` must see the same failure the table
         # render reports, not a clean 0 carrying a non-empty ``issues`` list.
         if result["issues"]:
             raise typer.Exit(code=1)

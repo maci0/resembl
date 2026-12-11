@@ -55,7 +55,8 @@ Last reviewed: 2026-12-11.
 - The user can specify the number of results with `--top-n`.
 - The user can provide the query from a file with `--file` (`-` reads stdin).
 - With neither `--query` nor `--file`, `find` reads the query from stdin when stdin is not a terminal, so `resembl find < snippet.asm` works.
-- The output can be formatted as JSON with `--format json`.
+- The output can be formatted as JSON with the global option before the
+  subcommand: `resembl --format json find --query "..."`.
 - Results are ranked by a hybrid score combining Jaccard and Levenshtein similarity.
 - A search reads the database-backed banded index of [ADR 004](adr/004-database-backed-lsh-index.md) instead of comparing against every snippet; the index is built on the first `find` and kept in step by `add`, `import`, `merge` and `rm`.
 
@@ -193,7 +194,8 @@ Last reviewed: 2026-12-11.
   computed from are left uncolored, so the one number worth reading stands
   out and the rest stay comparable.
 - The user can disable colored output with the `--no-color` flag.
-- The output can be formatted as JSON with `--format json`.
+- The output can be formatted as JSON with the global option before the
+  subcommand: `resembl --format json compare <checksum1> <checksum2>`.
 - Checksum prefixes are accepted for convenience.
 
 ---
@@ -207,7 +209,8 @@ Last reviewed: 2026-12-11.
 **Acceptance Criteria:**
 - `resembl search <pattern>` finds snippets whose names match the pattern.
 - The search is case-insensitive.
-- The output can be formatted as JSON with `--format json`.
+- The output can be formatted as JSON with the global option before the
+  subcommand: `resembl --format json search <pattern>`.
 
 ---
 
@@ -326,7 +329,8 @@ command does with the rows it would read.
 
 **Acceptance Criteria:**
 - `resembl stats` displays the total number of snippets, average snippet size, vocabulary size, and average in-dataset similarity.
-- The output can be formatted as JSON with `--format json`.
+- The output can be formatted as JSON with the global option before the
+  subcommand: `resembl --format json stats`.
 
 ---
 
