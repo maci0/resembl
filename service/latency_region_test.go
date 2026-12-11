@@ -185,7 +185,11 @@ func TestStepClockZeroStepDoesNotPanic(t *testing.T) {
 // backwards. Every other scoped ticks verdict has elapsed >= 0, where
 // truncating and floor division agree, so a truncating mutant passed
 // them all. A negative step mirrors it: elapsed 6s / step -5s floors
-// to -2, not the truncating -1.
+// to -2, not the truncating -1. Same-sign remainders are the paired
+// lane: floor equals truncation there (6s/5s = 1, -6s/-5s = 1), so a
+// ticks() that decremented on every remainder would pass every
+// opposite-sign and exact-multiple case above while reading those
+// one step low.
 func TestStepClockTicksFloorsNegativeElapsed(t *testing.T) {
 	base := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -199,6 +203,10 @@ func TestStepClockTicksFloorsNegativeElapsed(t *testing.T) {
 		{"backwards exact step", 5 * time.Second, -5 * time.Second, -1},
 		{"negative step forward", -5 * time.Second, 6 * time.Second, -2},
 		{"negative step exact", -5 * time.Second, 5 * time.Second, -1},
+		{"forward past one step", 5 * time.Second, 6 * time.Second, 1},
+		{"forward under one step", 5 * time.Second, time.Nanosecond, 0},
+		{"both negative past one step", -5 * time.Second, -6 * time.Second, 1},
+		{"both negative under one step", -5 * time.Second, -time.Nanosecond, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := &stepClock{t: base.Add(tc.delta), base: base, step: tc.step}
