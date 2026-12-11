@@ -939,23 +939,30 @@ def _check_harness_pins() -> None:
 
     with _gc_paused():
         _holder_thread = threading.Thread(target=_holder, daemon=True)
-        _holder_thread.start()
         try:
+            _holder_thread.start()
             assert _entered.wait(timeout=10), "holder thread never entered its pause"
             assert not gc.isenabled(), "overlapping pause must keep GC disabled"
             _gc_set_enabled(True)
             assert not gc.isenabled(), "deferred enable must not re-enable mid-pause"
+            _release.set()
+            _holder_thread.join(timeout=10)
+            assert not _holder_thread.is_alive(), "holder thread never finished"
+            assert _holder_mid == [
+                False,
+                False,
+            ], f"holder saw GC enabled inside overlapping pauses: {_holder_mid}"
+            assert not gc.isenabled(), "inner exit re-enabled GC inside the outer pause"
         finally:
             # Release the holder even when an assert above failed:
             # without this it stayed parked in its pause (GC disabled
             # process-wide, pause count held) until its wait timed out,
             # and as a non-daemon thread it blocked interpreter exit.
+            # A failed assertion above must not orphan the holder: it holds
+            # a _gc_paused count (GC disabled process-wide) until released,
+            # so release and join it on every exit path before the outer
+            # pause unwinds and this test returns.
             _release.set()
-            _holder_thread.join(timeout=10)
-        assert not _holder_thread.is_alive(), "holder thread never finished"
-        assert _holder_mid == [
-            False,
-            False,
-        ], f"holder saw GC enabled inside overlapping pauses: {_holder_mid}"
-        assert not gc.isenabled(), "inner exit re-enabled GC inside the outer pause"
+            if _holder_thread.ident is not None:
+                _holder_thread.join(timeout=10)
     assert gc.isenabled(), "outermost pause exit must restore the prior enabled state"
