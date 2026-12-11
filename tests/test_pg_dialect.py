@@ -99,7 +99,15 @@ class TestDialectDispatch(unittest.TestCase):
             self.assertIn(needle, sql, dialect)
 
     def test_meta_and_version_upserts_are_portable(self):
-        """Single-row upserts use ON DUPLICATE KEY on MySQL, ON CONFLICT elsewhere."""
+        """Single-row upserts use ON DUPLICATE KEY on MySQL, ON CONFLICT elsewhere.
+
+        Each case pins the conflict target and the update body, not
+        only the conflict keyword: an edit that drops the target or
+        the assignment while keeping ``ON CONFLICT`` would otherwise
+        pass with an upsert that errors or no-ops on every repeat
+        insert. MySQL carries no target (its syntax has none), so
+        its cases pin the update assignment alone.
+        """
         from resembl.lsh import _meta_upsert_sql, _version_upsert_sql
 
         for fn in (_meta_upsert_sql, _version_upsert_sql):
@@ -107,6 +115,20 @@ class TestDialectDispatch(unittest.TestCase):
             self.assertIn("ON CONFLICT", fn(_FakeSession("sqlite")))
             self.assertIn("ON CONFLICT", fn(_FakeSession("postgresql")))
             self.assertIn("ON CONFLICT", fn(_FakeSession("duckdb")))
+        # Conflict targets: PG/SQLite spell ON CONFLICT("key") /
+        # ON CONFLICT(id); DuckDB inserts a space before the target.
+        for dialect in ("sqlite", "postgresql"):
+            self.assertIn('ON CONFLICT("key")', _version_upsert_sql(_FakeSession(dialect)))
+            self.assertIn("ON CONFLICT(id)", _meta_upsert_sql(_FakeSession(dialect)))
+        self.assertIn('ON CONFLICT ("key")', _version_upsert_sql(_FakeSession("duckdb")))
+        self.assertIn("ON CONFLICT (id)", _meta_upsert_sql(_FakeSession("duckdb")))
+        # Update bodies.
+        self.assertIn("`value` = :v", _version_upsert_sql(_FakeSession("mysql")))
+        for dialect in ("sqlite", "postgresql", "duckdb"):
+            self.assertIn('"value" = :v', _version_upsert_sql(_FakeSession(dialect)))
+        self.assertIn("threshold = :t, num_perm = :n", _meta_upsert_sql(_FakeSession("mysql")))
+        for dialect in ("sqlite", "postgresql", "duckdb"):
+            self.assertIn("threshold = :t, num_perm = :n", _meta_upsert_sql(_FakeSession(dialect)))
 
     def test_version_upsert_quotes_the_reserved_key_column(self):
         """``key`` is reserved in MySQL: an unquoted reference is a syntax error."""

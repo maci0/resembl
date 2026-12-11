@@ -34,6 +34,13 @@ _FAILED_RE = re.compile(r"(?:^|\s)([0-9]+) failed(?:\s|,|$)")
 # naming ``go test`` also matches, which only forces the pin check
 # on that workflow -- failing closed, never open.
 _GO_DRIVING_RE = re.compile(r"(?m)(?:^|[\s;&|(])go[ \t]+(?:test|build|vet|run)\b")
+# Inline ``GOAMD64=v3 go test`` / ``GOEXPERIMENT=simd go build`` drive
+# the same commands with the same ISA/experiment widening, but without
+# the ``KEY: value`` mapping the pin check below reads they decided
+# nothing: the workflow was checked, no mapping pin was found in the
+# step, and the non-shipped level passed. Matching the shell
+# assignment pins the value exactly where the command is driven.
+_GO_INLINE_ASSIGN_RE = re.compile(r"\b(GOAMD64|GOARM64|GOEXPERIMENT)=([^\s;&|`$\"']+)")
 _GO_ASSIGN_RE = re.compile(r"(?m)^(\s*)(GOAMD64|GOARM64|GOEXPERIMENT):[ \t]*(.+?)[ \t]*$")
 _JOB_SPLIT_RE = re.compile(r"(?m)^  (?=[\w-]+:\s*$)")
 
@@ -173,6 +180,24 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
                     "pytest" in text or "make coverage" in text or "make service-check" in text,
                     "pins the ISA level but never drives Go",
                 )
+            # Inline shell assignments drive Go exactly like the
+            # ``KEY: value`` mapping pins above, but the mapping
+            # check cannot see them: ``GOAMD64=v3 go test`` in a run
+            # block widens the level under a workflow-level pin for
+            # the other steps. Pin each inline value on this text.
+            for key, raw_value in _GO_INLINE_ASSIGN_RE.findall(text):
+                # A trailing comma is YAML comment punctuation
+                # (``GOAMD64=v1, GOARM64=v8.0`` in prose), not part of
+                # the level; strip it before judging the value.
+                value = raw_value.rstrip(",")
+                shipped = {"GOAMD64": "v1", "GOARM64": "v8.0", "GOEXPERIMENT": ""}[key]
+                with self.subTest(workflow=workflow.name, inline=f"{key}={value}"):
+                    self.assertEqual(
+                        value,
+                        shipped,
+                        f"{workflow.name}: inline {key}={value} drives Go at a "
+                        f"non-shipped level (want {key}={shipped!r})",
+                    )
         self.assertGreater(checked, 0, "no workflow installs Go")
 
 

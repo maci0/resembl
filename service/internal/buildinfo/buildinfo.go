@@ -523,23 +523,33 @@ var diagnosticDebugSubflags = map[string]bool{
 // knobs like -T/-D/-R/-E/-H/-I/-L) names a different link whose
 // timings are not comparable (verified go1.27.4: each records
 // verbatim in -ldflags). A double-dash spelling names the same flag
-// (the linker accepts "--linkmode=external"), so one leading dash is
-// stripped before judging. The check is by flag name (up to "="),
-// matching gcflagClean, so a valued "-linkmode=external" and a
-// space-separated "-linkmode external" are both caught; separate-word
-// values of allow-listed flags that take one (-X's definition) are
-// judged with their flag, never as flags of their own, so an -X
+// (the linker accepts "--linkmode=external", verified go1.27.4:
+// "--linkmode=internal" builds and records verbatim), so every
+// leading dash is stripped before judging — TrimPrefix once left
+// "--linkmode=internal" as "-linkmode" after re-adding one dash,
+// which still matched only by accident for the valued form while
+// "--linkmode internal" read as a second flag. The check is by flag
+// name (up to "="), matching gcflagClean, so a valued
+// "-linkmode=external" and a space-separated "-linkmode external"
+// are both caught; separate-word values of allow-listed flags that
+// take one (-X's definition, -linkmode's mode) are judged with their
+// flag and skipped together, never as flags of their own, so an -X
 // payload merely containing flag-shaped bytes cannot misname the
-// build (and a payload hiding a real flag after -X is -X's value, not
-// a linker flag, exactly as the linker reads it).
+// build (and a payload hiding a real flag after -X is -X's value,
+// not a linker flag, exactly as the linker reads it). A bare "-X"
+// with no following definition still names a non-shipped link: the
+// linker refuses it ("flag needs an argument"), so a recorded bare
+// "-X" cannot be the shipped -X spelling — judging it clean read a
+// truncated record as shipped.
 func externalLink(ldflags string) bool {
 	fields := strings.Fields(ldflags)
-	for i, field := range fields {
+	for i := 0; i < len(fields); i++ {
+		field := fields[i]
 		name, value, hasEq := strings.Cut(field, "=")
 		if !hasEq {
 			name = field
 		}
-		name = strings.TrimPrefix(name, "-")
+		name = strings.TrimLeft(name, "-")
 		name = "-" + name
 		switch name {
 		case "-linkmode":
@@ -552,7 +562,11 @@ func externalLink(ldflags string) bool {
 				}
 				continue
 			}
-			if i+1 < len(fields) && fields[i+1] == "internal" {
+			if i+1 < len(fields) {
+				if fields[i+1] != "internal" {
+					return true
+				}
+				i++
 				continue
 			}
 			return true
@@ -561,13 +575,24 @@ func externalLink(ldflags string) bool {
 			// symbols/DWARF: neither changes emitted code.
 			continue
 		case "-X":
+			if hasEq {
+				continue
+			}
 			// "-X def" carries its definition as the next field;
 			// it is -X's value, never a linker flag of its own.
-			continue
+			// Skip it together so a flag-shaped payload cannot
+			// misname (or hide) the next real flag.
+			if i+1 < len(fields) {
+				i++
+				continue
+			}
+			return true
 		}
 		// A bare value field is never a flag: it is the separate-word
 		// value of the flag before it (already judged above, e.g.
-		// "-X def" or the clean "-linkmode internal").
+		// "-X def" or the clean "-linkmode internal" — both now
+		// skipped with their flag, so this only covers a value the
+		// skip above did not consume).
 		if !strings.HasPrefix(field, "-") {
 			continue
 		}
