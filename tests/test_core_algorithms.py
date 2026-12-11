@@ -2142,6 +2142,52 @@ class TestBatchJaccardMalformedRefusal(unittest.TestCase):
         self.assertEqual(got, want)
         self.assertEqual(minhash_jaccard_batch(query, []), [])
 
+    def test_batch_refuses_malformed_in_later_chunk_like_scalar(self):
+        """A malformed lane past chunk 1 refuses verbatim; no partial scores.
+
+        The sole-lane cases above judge one chunk.  Production chunks
+        at ``chunk_size`` candidates: a fault that scored and kept the
+        first chunk, then raised (or returned the scored prefix) on a
+        bad lane in the next chunk would pass those cases while
+        shipping partial scores.  Genuine lanes fill chunk 1
+        (``chunk_size=2``); the long blob opens chunk 2; the scalar
+        ``(type, message)`` must match verbatim, and the genuine
+        first-chunk lanes alone must stay exact beside the refusal.
+        """
+        from resembl.scoring import minhash_jaccard, minhash_jaccard_batch
+
+        query = _packed_lanes([10, 20, 30, 40])
+        genuine = _packed_lanes([10, 99, 99, 99])
+        long_blob = genuine + b"XX"
+
+        def refusal(run):  # type: ignore[no-untyped-def]
+            try:
+                run()
+            except ValueError as exc:
+                return (type(exc).__name__, str(exc))
+            return self.fail("malformed candidate in a later chunk was scored instead of refused")
+
+        candidates = [genuine, genuine, long_blob, genuine]
+        # Non-vacuity: the bad lane is genuinely in chunk 2, and the
+        # genuine lanes are interior (0.25, neither 0.0 nor 1.0).
+        self.assertEqual(len(candidates) // 2, 2, "fixture has no second chunk; vacuous")
+        self.assertEqual(
+            struct.pack(">d", minhash_jaccard(query, genuine)),
+            struct.pack(">d", 0.25),
+            "genuine lane is an endpoint; refusal fixture would be vacuous",
+        )
+        want = refusal(lambda: minhash_jaccard(query, long_blob))
+        got = refusal(lambda: minhash_jaccard_batch(query, candidates, chunk_size=2))
+        self.assertEqual(got, want)
+        self.assertEqual(
+            [
+                struct.pack(">d", value)
+                for value in minhash_jaccard_batch(query, [genuine, genuine], chunk_size=2)
+            ],
+            [struct.pack(">d", 0.25), struct.pack(">d", 0.25)],
+            "genuine first-chunk lanes beside the refusal must stay exact",
+        )
+
 
 class TestBandBucketsLaneSlicing(unittest.TestCase):
     """``band_buckets`` keys equal independent re-packing of the lanes.
