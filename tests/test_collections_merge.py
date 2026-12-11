@@ -1562,12 +1562,28 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                     # fixed window -- see the comment at ``blocked``.
                     reached_op = threading.Event()
                     errors: list[BaseException] = []
+                    # Set by the probe itself only when it completes
+                    # while the main thread still holds counts_lock
+                    # (``held`` is cleared after the with-block, so a
+                    # completion after release cannot set it). The
+                    # bounded window below can miss an unlocked path
+                    # whose completion lands just after 10ms (a loaded
+                    # runner scheduling the trivial op late), reading
+                    # ``blocked`` true over work that ran unlocked;
+                    # this entrant-recorded witness survives that gap
+                    # and is judged after the join below, when every
+                    # completion is published.
+                    finished_while_held = threading.Event()
+                    held = threading.Event()
+                    held.set()
 
                     def probe(  # pylint: disable=dangerous-default-value
                         _operation=operation,
                         _started=started,
                         _finished=finished,
                         _errors=errors,
+                        _held=held,
+                        _finished_while_held=finished_while_held,
                         _reached_op=reached_op,
                     ):
                         _started.set()
@@ -1577,6 +1593,8 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                         except BaseException as exc:
                             _errors.append(exc)
                         finally:
+                            if _held.is_set():
+                                _finished_while_held.set()
                             _finished.set()
 
                     worker = threading.Thread(target=probe, daemon=True)
@@ -1609,6 +1627,7 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                                 # finish, bounded small; a locked path
                                 # stays blocked on counts_lock.
                                 blocked = not finished.wait(0.01)
+                        held.clear()
                         self.assertTrue(
                             reached,
                             f"{name} probe never started under counts_lock; verdict unchallenged",
@@ -1619,6 +1638,15 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                         )
                         worker.join(timeout=5)
                         self.assertFalse(worker.is_alive(), f"{name} deadlocked on counts_lock")
+                        # Entrant-recorded re-check after the join: a
+                        # completion after the 10ms window but before
+                        # release set finished_while_held, and the join
+                        # publishes it. Either witness failing refuses
+                        # the pass.
+                        self.assertFalse(
+                            finished_while_held.is_set(),
+                            f"{name} finished while counts_lock was held (late entrant)",
+                        )
                         if errors and name != "popitem":
                             raise errors[0]
                     finally:

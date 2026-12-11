@@ -403,6 +403,16 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	// false and records before the verdict can miss it.
 	var releaseSeen atomic.Bool
 	var advancedWhileHeld atomic.Bool
+	// heldPeak is the in-flight count a past-bound entrant itself
+	// observed while the first wave was still held (before the test
+	// released it). Sampled by the entrant at entry, it survives the
+	// gap the peak sampled before release cannot: an entrant that
+	// lands after the 100ms bounded window below (a dispatcher whose
+	// extra dispatch was merely slow to schedule on a loaded runner)
+	// still records the overlap it entered under, and the verdict
+	// after the outcome read sees it. Zero means no past-bound
+	// entrant observed a held wave.
+	var heldPeak atomic.Int64
 	var perQueryMu sync.Mutex
 	perQuery := make(map[string]int)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -425,8 +435,32 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 		if nth > maxBatchFanOut {
 			if !releaseSeen.Load() {
 				advancedWhileHeld.Store(true)
+				for {
+					seen := heldPeak.Load()
+					if nth <= seen || heldPeak.CompareAndSwap(seen, nth) {
+						break
+					}
+				}
 			}
 			advancedOnce.Do(func() { close(advancedEntered) })
+			// Hold an early entrant on the same release as wave 1.
+			// Signalling alone let its handler return, its result
+			// join the envelope, and FindBatch complete inside the
+			// bounded window below, while the verdict still read
+			// the peak/flag sampled around that window: an
+			// unbounded dispatcher whose extra dispatch landed
+			// just after the window (or raced the flag store)
+			// recorded no violation and passed (planted fault:
+			// fan-out buffers sized to len(queries) passed green).
+			// Blocking here makes the violation itself wait: the
+			// entrant cannot complete, and the outcome read below
+			// happens-before the peak/flag verdict, so by then
+			// every early entrant has published. A correct
+			// dispatcher never admits one while held, so this
+			// wait never runs on the correct path.
+			if !releaseSeen.Load() {
+				<-releaseFirstWave
+			}
 		}
 		if nth <= maxBatchFanOut {
 			if nth == maxBatchFanOut {
@@ -559,6 +593,15 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	// unbounded fan-out however the peak sampling raced it.
 	if advancedWhileHeld.Load() {
 		t.Fatalf("handler entered past wave bound %d while first wave was held (entrant-recorded witness)", maxBatchFanOut)
+	}
+	// Post-outcome re-read: every handler returned before the outcome
+	// arrived, so this witness cannot miss a late entrant now. A
+	// past-bound entrant still records heldPeak > bound even when it
+	// entered after the pre-release peak sample but before release.
+	// (The cumulative maxEntered is not re-read here: waves 2-3 after
+	// release legitimately raise it past the bound.)
+	if held := heldPeak.Load(); held > maxBatchFanOut {
+		t.Fatalf("handler entered past wave bound %d while first wave was held (entrant-sampled peak %d)", maxBatchFanOut, held)
 	}
 	perQueryMu.Lock()
 	defer perQueryMu.Unlock()
