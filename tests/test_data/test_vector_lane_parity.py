@@ -36,6 +36,7 @@ from fractions import Fraction
 
 from resembl import core as core_module
 from resembl.core import (
+    _find_candidate_jaccards,
     _find_candidate_raw_jaccards,
     _reindex_prepare,
     code_create_minhash,
@@ -79,7 +80,8 @@ _TOKEN_COUNTS: dict[str, tuple[tuple[int, int], int]] = {}
 _CORPUS_LOCK = threading.Lock()
 
 # Serializes the save/set/restore of ``core._FIND_RAW_CANDIDATE_CHUNK``
-# in the raw-find test below.  ``_find_candidate_raw_jaccards`` reads
+# in the raw-find test below (and of ``core._FIND_CANDIDATE_CHUNK`` in
+# the normalized-find test).  ``_find_candidate_raw_jaccards`` reads
 # that module global on every chunk iteration, so two overlapping
 # save/set/call/restore sequences interleave destructively: the second
 # saver captures the first's test value as its "original", each caller
@@ -1005,6 +1007,118 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 finally:
                     # pylint: disable-next=protected-access
                     core_module._FIND_RAW_CANDIDATE_CHUNK = original
+
+    def test_normalized_find_jaccards_match_scalar_bits_on_corpus(self):
+        """Normalized find lanes equal scalar bits over corpus rows.
+
+        ``_find_candidate_jaccards`` is the normalized twin of the
+        raw-find test above: it fetches packed fingerprints per
+        ``_FIND_CANDIDATE_CHUNK`` chunk, drops unusable candidates
+        inside ``_candidate_blobs_scorable`` (corrupt blob, stale
+        permutation count, vanished row), and scores survivors
+        through ``minhash_jaccard_batch``.  The docstring promises
+        ``(keys, jaccards)`` positionally aligned in candidate order
+        and the caller depends on that alignment for its index-based
+        tie-breaks, so a chunk-boundary drop/duplicate/reorder, a
+        corrupt/stale/vanished candidate leaking into the lanes, or
+        a spare lane scored against the wrong row shifts every later
+        lane onto the wrong key.  This file previously pinned only
+        the raw twin on the real corpus; the normalized twin was
+        pinned only on synthetic blobs elsewhere.  Here the expected
+        lanes are re-derived independently -- scalar
+        ``minhash_jaccard`` over each survivor's stored packed
+        fingerprint -- and compared as raw float64 bits at chunk
+        sizes 1, 5 (short final batch over the survivors, drops
+        inside chunks) and the shipped default, so a lane fault that
+        only surfaces on real token streams fails here too.
+
+        Non-vacuity: picked blobs must be distinct with interior
+        and 1.0 expected lanes, and exactly the corrupt, stale and
+        vanished candidates must drop out at every chunk size, so a
+        collapsed corpus or a leak of a dropped lane cannot pass.
+        """
+        from sqlmodel import Session, SQLModel, create_engine, select
+
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        picked = files[::61]
+        texts = [_read(name) for name in picked]
+        blobs = [minhash_pack(code_create_minhash(text, num_perm=128)) for text in texts]
+        self.assertEqual(
+            len(set(blobs)),
+            len(blobs),
+            "picked corpus blobs are not distinct; normalized parity would be vacuous",
+        )
+        query_packed = blobs[0]
+        expected_by_blob = [minhash_jaccard(query_packed, blob) for blob in blobs]
+        self.assertTrue(
+            any(0.0 < value < 1.0 for value in expected_by_blob),
+            "no interior expected lane; normalized parity would be vacuous",
+        )
+        self.assertEqual(expected_by_blob[0], 1.0)
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            for index, (name, text, blob) in enumerate(zip(picked, texts, blobs, strict=True)):
+                session.add(
+                    Snippet(
+                        checksum=f"{index:064d}",
+                        names=json.dumps([name]),
+                        code=text,
+                        minhash=blob,
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+            session.commit()
+            rows = list(session.exec(select(Snippet).order_by(Snippet.checksum)).all())
+            self.assertEqual(len(rows), len(blobs))
+            candidates = [row.checksum for row in rows]
+            # Seed one drop of each kind inside the chunked range: a
+            # corrupt blob (bad magic), a stale-permutation blob and
+            # a vanished checksum with no row.
+            corrupt_key, stale_key = candidates[2], candidates[6]
+            rows_by_key = {row.checksum: row for row in rows}
+            rows_by_key[corrupt_key].minhash = b"not-a-packed-fingerprint"
+            stale_blob = minhash_pack(code_create_minhash(texts[6], num_perm=64))
+            rows_by_key[stale_key].minhash = stale_blob
+            session.add(rows_by_key[corrupt_key])
+            session.add(rows_by_key[stale_key])
+            session.commit()
+            vanished = "f" * 64
+            self.assertNotIn(vanished, candidates)
+            ordered = [*candidates[:4], vanished, *candidates[4:]]
+            dropped = {corrupt_key, stale_key, vanished}
+            expected_keys = [key for key in ordered if key not in dropped]
+            key_index = {key: i for i, key in enumerate(candidates)}
+            expected = [expected_by_blob[key_index[key]] for key in expected_keys]
+            self.assertEqual(len(expected), len(blobs) - 2)
+            self.assertTrue(
+                any(0.0 < value < 1.0 for value in expected),
+                "no interior survivor lane; normalized parity would be vacuous",
+            )
+            self.assertIn(1.0, expected)
+            expected_bits = _float_bits(expected)
+            with _CHUNK_LOCK:
+                # pylint: disable=protected-access
+                original: int = core_module._FIND_CANDIDATE_CHUNK
+                try:
+                    for chunk_size in (1, 5, original):
+                        with self.subTest(chunk_size=chunk_size):
+                            core_module._FIND_CANDIDATE_CHUNK = chunk_size
+                            keys, jaccards = _find_candidate_jaccards(
+                                session, ordered, query_packed, 128
+                            )
+                            self.assertEqual(
+                                keys,
+                                expected_keys,
+                                "survivors exactly once, in order, drops excluded",
+                            )
+                            self.assertEqual(_float_bits(jaccards), expected_bits)
+                finally:
+                    core_module._FIND_CANDIDATE_CHUNK = original
+                # pylint: enable=protected-access
 
 
 if __name__ == "__main__":
