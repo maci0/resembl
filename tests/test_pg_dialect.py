@@ -6,6 +6,7 @@ the full integration test (``test_pg_integration.py``) runs against a real
 server when ``RESEMBL_TEST_PG_URL`` is set.
 """
 
+import re
 import unittest
 
 from sqlalchemy import inspect
@@ -169,9 +170,17 @@ class TestSchemaPortability(unittest.TestCase):
         # chars): higher thresholds / permutation counts grow the key
         # (`8 * r` chars), and PostgreSQL/MySQL reject overlong inserts.
         # 640 keeps the composite PK inside InnoDB's 3072-byte key limit
-        # (utf8mb4: 640*4 + checksum 64*4 + int).
-        self.assertRegex(bucket_ddl, r"bucket VARCHAR\(\d+\)")
-        self.assertIn("VARCHAR(64)", bucket_ddl)
+        # (utf8mb4: bucket*4 + checksum 64*4 + int).  Pin the width itself:
+        # a bare ``VARCHAR(\d+)`` regex and a ``VARCHAR(64)`` substring
+        # (satisfied by the checksum column) passed for width 10000 too,
+        # whose 40260-byte key MySQL rejects at CREATE TABLE time.
+        match = re.search(r"bucket VARCHAR\((\d+)\)", bucket_ddl)
+        self.assertIsNotNone(match, bucket_ddl)
+        assert match is not None  # narrows for the type checker
+        bucket_width = int(match.group(1))
+        self.assertEqual(bucket_width, 640)
+        self.assertLessEqual(bucket_width * 4 + 64 * 4 + 4, 3072)
+        self.assertIn("checksum VARCHAR(64)", bucket_ddl)
         self.assertNotIn("BLOB", bucket_ddl)
 
     def test_mysql_version_index_bounds_the_text_prefix(self):

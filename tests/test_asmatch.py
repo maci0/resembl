@@ -625,8 +625,8 @@ class TestDBCoreFunctions(_IsolatedDBTest):
         on numpy's blocked float reduction at non-power-of-two counts.
         Snippets are stored with a 97-permutation fingerprint (inserted
         directly, as ``snippet_add`` would use the default count) and the
-        result must equal, bit-for-bit, the mean of ``minhash_jaccard``
-        over every pair computed one pair at a time.
+        result must equal, bit-for-bit, the exact rational mean of the
+        per-pair equality counts, counted directly as integers.
         """
         import random
         import struct
@@ -658,11 +658,17 @@ class TestDBCoreFunctions(_IsolatedDBTest):
             )
         self.session.commit()
 
+        # Integer oracle: count equal uint32 positions directly, mirroring
+        # the production integer accumulation.  Reconstructing counts via
+        # ``round(minhash_jaccard(...) * perm)`` round-trips through a
+        # binary float (banker's rounding on exact halves) and could mask
+        # a one-count drift the bit-identical assertion exists to catch.
         total = 0
         pairs = 0
-        for i, blob_i in enumerate(blobs):
-            for blob_j in blobs[i + 1 :]:
-                total += round(minhash_jaccard(blob_i, blob_j) * perm)
+        unpacked = [struct.unpack(f">{perm}I", blob[8 : 8 + 4 * perm]) for blob in blobs]
+        for i, values_i in enumerate(unpacked):
+            for values_j in unpacked[i + 1 :]:
+                total += sum(a == b for a, b in zip(values_i, values_j, strict=True))
                 pairs += 1
         expected = total / (perm * pairs)
 

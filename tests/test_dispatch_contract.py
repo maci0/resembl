@@ -9,6 +9,7 @@ the schema has to be accepted and its reply has to be valid under it.
 
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -88,6 +89,17 @@ def _errors(value: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
         return [f"{path}: {value!r} is not {schema['type']}"]
     if not isinstance(value, expected):
         return [f"{path}: {value!r} is not {schema['type']}"]
+    # JSON cannot represent NaN/Infinity (``json.dumps`` emits the bare
+    # literals Python's decoder accepts, which the Go backend's decoder
+    # rejects), and a JSON consumer reading numbers as float64 corrupts
+    # integers past 2**53.  Both pass a bare type check, so the contract
+    # checker has to refuse them itself: ``float("nan")`` as a score and
+    # ``2**53 + 1`` as a seed would otherwise green-light a reply the
+    # backend cannot parse, or parses as a different integer.
+    if isinstance(value, float) and not math.isfinite(value):
+        return [f"{path}: {value!r} is not a finite {schema['type']}"]
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) > 2**53:
+        return [f"{path}: {value!r} exceeds the float64-exact integer range"]
     found: list[str] = []
     if isinstance(value, dict):
         properties = schema.get("properties", {})
@@ -166,6 +178,24 @@ class TestDispatchContract(unittest.TestCase):
                 self.assertEqual(_errors(request, schema["request"]), [])
                 reply = self._call(method, path, request)
                 self.assertEqual(_errors(reply, schema["response"]), [], reply)
+
+    def test_checker_rejects_non_finite_and_float64_unsafe_numbers(self) -> None:
+        """Non-finite floats and integers past 2**53 break the contract.
+
+        ``float("nan")`` passed the bare ``number`` type check while
+        ``json.dumps`` renders it as a bare ``NaN`` the Go backend cannot
+        parse, and ``2**53 + 1`` passed ``integer`` while a float64
+        consumer reads it back as ``2**53``.  Both are errors now; the
+        largest float64-exact integer still passes.
+        """
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            self.assertTrue(_errors(bad, {"type": "number"}), bad)
+        for bad in (2**53 + 1, -(2**53 + 1), 2**63):
+            self.assertTrue(_errors(bad, {"type": "integer"}), bad)
+            self.assertTrue(_errors(bad, {"type": "number"}), bad)
+        self.assertEqual(_errors(2**53, {"type": "integer"}), [])
+        self.assertEqual(_errors(-(2**53), {"type": "integer"}), [])
+        self.assertEqual(_errors(1.5, {"type": "number"}), [])
 
     def test_a_score_below_the_floor_is_null_in_the_reply(self) -> None:
         method, path, request = OPS["resembl.score"]
