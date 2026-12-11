@@ -141,9 +141,12 @@ func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage
 	// Drain to EOF on every path (bounded): an unread body keeps the
 	// transport from reusing the connection, and the success path below
 	// already caps its read — without this, every engine reply leaks a
-	// pooled connection until the idle timeout.
-	drain := func() { _, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20)) }
-	defer drain()
+	// pooled connection until the idle timeout. This single drain is
+	// the only one: the oversized-success branch below used to read a
+	// second bounded chunk explicitly and then this deferred drain
+	// read another, discarding up to 2 MiB of an already-rejected
+	// body per oversized reply for the same reuse verdict.
+	defer func() { _, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20)) }()
 	if resp.StatusCode != http.StatusOK {
 		// Consume the error body (discarding it) so the connection is
 		// reusable. Surface its detail: callers and operators relay
@@ -171,11 +174,11 @@ func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage
 		return nil, &EngineError{Status: resp.StatusCode, Message: resp.Status}
 	}
 	// Read up to one byte past the cap so an oversized body is detected
-	// without allocating unboundedly, then discard any remainder so the
-	// connection can be reused.
+	// without allocating unboundedly; the deferred drain above then
+	// discards the remainder so the connection can be reused (exactly
+	// one bounded discard, not two).
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxEngineResponseBytes+1))
 	if err == nil && len(data) > maxEngineResponseBytes {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 		err = errors.New("invalid engine response")
 	}
 	if err != nil {

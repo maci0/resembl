@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 var ErrCapacity = errors.New("no execution capacity")
@@ -26,6 +27,20 @@ type FileCustody struct {
 	// on every request (capacity is fixed at construction). Its length
 	// is the capacity bound Claim iterates.
 	slots []string
+	// hint is a round-robin start index, kept in-process only. Claim
+	// still proves occupancy with mkdir (the durable authority across
+	// restarts and replicas), but starts at the hint instead of
+	// always rescanning from slot-00: at full occupancy the old scan
+	// paid one failed mkdir per occupied slot on every claim, and
+	// under steady load slot-00..k-1 were re-probed for every request
+	// that landed on k. The hint is advanced past each success and
+	// wrapped on release, so a freed slot is re-found within one lap
+	// at most, and a full-custody claim still probes every slot once
+	// (ErrCapacity only after a full lap of exist failures). It
+	// carries no durability meaning: a hint pointing at an occupied
+	// slot costs one failed mkdir, exactly as the old scan's prefix
+	// did, and a restart re-derives it from claims alone.
+	hint atomic.Uint64
 }
 
 func NewFileCustody(directory string, capacity int) (*FileCustody, error) {
@@ -61,10 +76,18 @@ func (f *FileCustody) Claim() (func() error, error) {
 	// Verbatim hoists: capacity, the slot paths and the directory are
 	// fixed at construction and never mutated, so copying them to
 	// locals keeps the loop and the release closure off repeated
-	// field loads through f. Same strings, same order, same errors.
+	// field loads through f.
 	directory := f.directory
 	slots := f.slots
-	for i := 0; i < len(slots); i++ {
+	n := uint64(len(slots))
+	// One atomic fetch per claim (not per probe): every concurrent
+	// claimer takes the next lap start, so claims spread over the
+	// ring instead of all racing slot-00's mkdir first. A full lap
+	// below still bounds the ErrCapacity verdict exactly as the old
+	// prefix scan did -- every slot is probed once before refusing.
+	start := f.hint.Add(1) - 1
+	for k := uint64(0); k < n; k++ {
+		i := int((start + k) % n)
 		slot := slots[i]
 		if err := os.Mkdir(slot, 0700); err != nil {
 			if os.IsExist(err) {
@@ -73,8 +96,14 @@ func (f *FileCustody) Claim() (func() error, error) {
 			return nil, err
 		}
 		if err := syncDir(directory); err != nil {
+			// The mkdir already published the slot durably enough
+			// that a later Claim must see it as occupied (same
+			// retention the sequential scan had); point the hint
+			// past it so the next claim does not re-pay its probe.
+			f.hint.Store(start + k + 1)
 			return nil, err
 		}
+		f.hint.Store(start + k + 1)
 		var once sync.Once
 		var releaseErr error
 		return func() error {
@@ -84,6 +113,13 @@ func (f *FileCustody) Claim() (func() error, error) {
 					return
 				}
 				releaseErr = syncDir(directory)
+				// The freed slot is the only one whose occupancy
+				// just changed; fold the hint back to it so the
+				// next claim finds it on its first probe instead
+				// of after a lap of exist failures. A stale Store
+				// here only costs a later claim one extra lap --
+				// mkdir remains the authority either way.
+				f.hint.Store(start + k)
 			})
 			return releaseErr
 		}, nil
