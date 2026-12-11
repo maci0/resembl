@@ -503,6 +503,11 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 	arrived := make(map[string]bool, n)
 	perQuery := make(map[string]int, n)
 	var completionOrder []int
+	// firstWaveDone is closed when the first wave's last completion
+	// lands, so the tail-arming wait below blocks on a channel instead
+	// of polling len(completionOrder) every millisecond under mu.
+	firstWaveDone := make(chan struct{})
+	firstWaveOnce := sync.Once{}
 	type gate struct {
 		arrivals int
 		want     int
@@ -555,6 +560,9 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 		time.Sleep(time.Duration(n-idx) * 2 * time.Millisecond)
 		mu.Lock()
 		completionOrder = append(completionOrder, idx)
+		if len(completionOrder) >= maxBatchFanOut {
+			firstWaveOnce.Do(func() { close(firstWaveDone) })
+		}
 		mu.Unlock()
 		quoted, _ := json.Marshal(body.Query)
 		w.Header().Set("Content-Type", "application/json")
@@ -581,19 +589,14 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 	}()
 	// Arm the size-1 gate for the short tail once the first wave has
 	// completed: waves are sequential, so the tail cannot arrive
-	// before this swap (FindBatch joins wave 1 first).
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		mu.Lock()
-		c := len(completionOrder)
-		mu.Unlock()
-		if c >= maxBatchFanOut {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("first wave never completed under the reverse gate (fan-out deadlocked or fell back?)")
-		}
-		time.Sleep(time.Millisecond)
+	// before this swap (FindBatch joins wave 1 first). Block on the
+	// completion signal the handler closes instead of polling every
+	// millisecond; the timeout keeps a deadlocked fan-out a named
+	// failure rather than a hang.
+	select {
+	case <-firstWaveDone:
+	case <-time.After(30 * time.Second):
+		t.Fatal("first wave never completed under the reverse gate (fan-out deadlocked or fell back?)")
 	}
 	mu.Lock()
 	g = &gate{want: 1, ch: make(chan struct{})}

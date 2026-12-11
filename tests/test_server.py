@@ -3093,7 +3093,6 @@ class TestScoreEndpoints(_ServeTestCase):
         """
         import time
 
-        from resembl.scoring import string_normalize
         from resembl.server import (
             MAX_SCORE_TEXT_BYTES,
             MAX_SCORE_WORK,
@@ -3144,6 +3143,11 @@ class TestScoreEndpoints(_ServeTestCase):
         # rounds two and three. The three candidates therefore carry
         # distinct first tokens, and the equality checks below refuse
         # a drift that left them equal where the scorer reads them.
+        # Only the fingerprint lane is checked client-side: it is the
+        # scorer's output, so distinct prints already imply distinct
+        # normalized inputs. The separate full normalize set lexed
+        # three 256 KiB listings again (~1.4 s CPU each run) to prove
+        # what the fingerprint set proves on its own.
         # The transport timeout is set from the budget, not equal to it, so
         # an over-budget request reports the budget verdict instead of
         # expiring inside the client first.
@@ -3151,9 +3155,6 @@ class TestScoreEndpoints(_ServeTestCase):
         for round_candidate in round_candidates:
             self.assertEqual(len(round_candidate), len(candidate))
         self.assertEqual(len(set(round_candidates)), 3)
-        self.assertEqual(
-            len({string_normalize(round_candidate) for round_candidate in round_candidates}), 3
-        )
         self.assertEqual(
             len(
                 {
