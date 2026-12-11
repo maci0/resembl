@@ -759,6 +759,137 @@ class TestBatchConsistency(BaseScalingTest):
                 stored = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
                 self.assertEqual(stored, expected)
 
+    def test_parallel_reindex_applies_in_submission_order_despite_completion_order(self):
+        """Bands apply in submission order, never worker-completion order.
+
+        A reordering consumer (``as_completed``) still heals every stale
+        blob -- each batch carries its own rows, so final bytes match --
+        but ``progress`` then jumps by a later band's size first and
+        lands short of ``total`` mid-run, and the side effects no longer
+        follow the one-thread order a replay reproduces.  The counting
+        executors above run compares nothing about that order: each
+        future is already done at submit time, so completion order and
+        submission order coincide inside them.  This executor instead
+        defers ``fn`` until the test releases it in reverse submission
+        order: every future is complete (out of order) when the apply
+        loop drains the queue, so only a FIFO drain reports batches
+        first-to-last.  ``batch_size=3`` over 35 stale rows makes 12
+        batches (an 11-batch tail plus a 2-row short batch), so a
+        completion-order apply permutes the progress steps non-trivially
+        and a dropped short batch shows as a missing final step.
+        """
+        from concurrent.futures import Future
+        from concurrent.futures import ProcessPoolExecutor as _RealExecutor
+
+        expected_all = self._seed_stale_fingerprints()  # 30 stale rows
+        for i in range(30, 35):
+            extra = snippet_prepare(
+                f"fn_{i}", f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET", 3
+            )
+            assert extra is not None
+            cs, name, code, _mh = extra
+            OrmSession.execute(
+                self.session,
+                text(
+                    "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+                    "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+                ),
+                {
+                    "checksum": cs,
+                    "names": json.dumps([name]),
+                    "code": code,
+                    "minhash": minhash_pack(code_create_minhash(code + "\nNOP")),
+                    "tags": "[]",
+                    "collection": None,
+                },
+            )
+            expected_all[cs] = minhash_pack(code_create_minhash(code))
+        self.session.commit()
+        self.assertEqual(len(expected_all), 35)
+
+        class _ReverseCompletionExecutor(_RealExecutor):
+            """Defers each job; they complete newest-first on first wait.
+
+            ``submit`` records the job and returns a pending future --
+            the band is never run inline, so completion order is the
+            test's to choose, not submission's.  The first ``result()``
+            call (the apply loop waiting on the oldest band) completes
+            every pending job in reverse submission order -- exactly
+            the order a completion-order consumer would apply them in
+            when workers finish newest-first.  ``shutdown`` completes
+            any still-pending job the same way (the drain loop has
+            already consumed the queue by then, so it is a no-op there).
+            """
+
+            # pylint: disable=arguments-differ,super-init-not-called,unused-argument
+            def __init__(self, *args, **kwargs):
+                self.jobs: list[tuple[Future, object, tuple, dict]] = []
+
+            def submit(self, fn, *args, **kwargs):
+                executor = self
+
+                class _ReversedFuture(Future):
+                    """Completes every queued band reversed, then waits."""
+
+                    def result(self, timeout=None):
+                        executor.complete_reversed()
+                        return super().result(timeout)
+
+                future = _ReversedFuture()
+                self.jobs.append((future, fn, args, kwargs))
+                return future
+
+            def complete_reversed(self) -> None:
+                for future, fn, args, kwargs in reversed(self.jobs):
+                    if future.done():
+                        continue
+                    try:
+                        future.set_result(fn(*args, **kwargs))
+                    except BaseException as exc:
+                        future.set_exception(exc)
+
+            def shutdown(self, wait=True, **kwargs):
+                self.complete_reversed()
+
+            # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
+        reversing = _ReverseCompletionExecutor()
+        progress_calls: list[tuple[int, int]] = []
+
+        def progress(done: int, total: int) -> None:
+            progress_calls.append((done, total))
+
+        with patch(
+            "concurrent.futures.ProcessPoolExecutor",
+            lambda *a, _reversing=reversing, **k: _reversing,
+        ):
+            result = db_reindex(
+                self.session,
+                ngram_size=3,
+                batch_size=3,
+                jobs=2,
+                progress=progress,
+            )
+
+        # 35 rows at batch_size=3: 11 full batches plus a 2-row short
+        # batch, each submitted exactly once, applied in submission
+        # order -- so progress climbs in 3-row steps to the short final
+        # batch, never by a later band's size first.
+        self.assertEqual(len(reversing.jobs), 12, "banded path did not submit every batch once")
+        self.assertEqual(result["num_reindexed"], 35)
+        self.assertEqual(
+            progress_calls,
+            [(min(3 * step, 33), 35) for step in range(1, 12)] + [(35, 35)],
+        )
+        self.session.expire_all()
+        stored = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
+        for checksum, blob in expected_all.items():
+            self.assertEqual(
+                stored[checksum],
+                blob,
+                f"fingerprint for {checksum} was not persisted by the parallel reindex",
+            )
+
 
 class TestWorkerCount(unittest.TestCase):
     """Worker-band counts stay within the CPUs this process may run on."""
