@@ -18,6 +18,17 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The pre-commit hooks, the Build workflow's smoke install and the documented
+  service image build now pin what they run. The black, ruff and pylint hooks
+  name `--extra dev` like the ty hook and `make test` (those tools live in the
+  dev extra, so a runtime-only sync left the commit gate unable to spawn
+  them). The Build workflow exports the locked hashes and installs the wheel
+  and sdist with `--require-hashes` (a `--constraint` without hashes pinned
+  versions only, so a wrong wheel served for a right version installed
+  unchecked). The `docker build` examples in `service/README.md` and
+  `service/Dockerfile` pass the HEAD commit time as `SOURCE_DATE_EPOCH` like
+  CI, instead of the Dockerfile's 1970 default. Build only.
+
 - F16-resembl-001. `resembl verify-backup` reads only the backup file. It
   opened the configured database first, so `make backup-drill` with no
   `RESEMBL_DATABASE_URL` or `DATABASE_URL` set created an empty `assembly.db`

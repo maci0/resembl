@@ -43,12 +43,14 @@ Build from the repository root (the Dockerfile's COPY paths are relative
 to it, so passing `service/` as the build context fails):
 
 ```sh
-docker build --platform linux/amd64 -f service/Dockerfile --build-arg VERSION=<tag> .
+docker build --platform linux/amd64 -f service/Dockerfile --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" --build-arg VERSION=<tag> .
 # For arm64 (e.g. Apple Silicon, Raspberry Pi):
-docker build --platform linux/arm64 -f service/Dockerfile --build-arg VERSION=<tag> .
+docker build --platform linux/arm64 -f service/Dockerfile --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" --build-arg VERSION=<tag> .
 ```
 
-The build pins `GOARCH` to the target architecture (`TARGETARCH`), so
+The build also passes the HEAD commit time as `SOURCE_DATE_EPOCH`,
+the same clock CI pins in `service.yml`, instead of the Dockerfile's
+1970 default. The build pins `GOARCH` to the target architecture (`TARGETARCH`), so
 the `--platform` selects the binary architecture correctly; omitting
 `--platform` builds for the builder's native architecture.
 

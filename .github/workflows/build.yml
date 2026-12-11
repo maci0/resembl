@@ -56,9 +56,11 @@ jobs:
         run: make dist-verify
 
       - name: Export the locked runtime versions as install constraints
-        # uv pip reads requirements syntax, not uv.lock itself.
+        # uv pip reads requirements syntax, not uv.lock itself. Hashes stay
+        # in: a --constraint without them pins versions only, so a wrong
+        # wheel served for a right version would install unchecked.
         run: |
-          uv export --frozen --no-dev --no-emit-project --no-hashes \
+          uv export --frozen --no-dev --no-emit-project \
             --format requirements-txt > "$RUNNER_TEMP/constraints.txt"
 
       - name: Install the wheel and run the entry point
@@ -67,12 +69,20 @@ jobs:
           uv venv --python 3.15.2 dist/wheel-venv
           # --no-deps is not an option here: the wheel declares its runtime
           # dependencies, and an install that skipped them would pass a
-          # smoke test the real installation would fail.  --constraint
-          # pins that resolution to the committed uv.lock, so the smoke
-          # test runs the exact versions a release ships instead of
-          # whatever the index serves that day.
+          # smoke test the real installation would fail.  --require-hashes
+          # over the exported requirements pins that resolution to the
+          # committed uv.lock byte for byte, so the smoke test runs the
+          # exact artifacts a release ships instead of whatever the index
+          # serves that day. The wheel itself is hashed into the same file:
+          # a bare path argument carries no hash for --require-hashes to
+          # check, and --hash must sit on the requirement line itself.
+          wheel=$(ls dist/*.whl)
+          printf 'resembl @ file://%s/%s --hash=sha256:%s\n' "$PWD" "$wheel" \
+            "$(sha256sum "$wheel" | cut -d' ' -f1)" \
+            >> "$RUNNER_TEMP/constraints.txt"
           uv pip install --python dist/wheel-venv/bin/python \
-            --constraint "$RUNNER_TEMP/constraints.txt" dist/*.whl
+            --require-hashes \
+            -r "$RUNNER_TEMP/constraints.txt"
           dist/wheel-venv/bin/resembl --help
           dist/wheel-venv/bin/resembl-find --help
 
@@ -80,8 +90,20 @@ jobs:
         run: |
           set -euo pipefail
           uv venv --python 3.15.2 dist/sdist-venv
+          # Same hashed requirements, with the sdist as the hashed artifact.
+          # The build backend is left to its pyproject.toml version pin
+          # (setuptools==84.2.1): it is not in uv.lock, so the export
+          # carries no trusted hash for it yet.
+          : > "$RUNNER_TEMP/sdist-constraints.txt"
+          grep -v '^resembl @ file://' "$RUNNER_TEMP/constraints.txt" \
+            > "$RUNNER_TEMP/sdist-constraints.txt" || true
+          sdist=$(ls dist/*.tar.gz)
+          printf 'resembl @ file://%s/%s --hash=sha256:%s\n' "$PWD" "$sdist" \
+            "$(sha256sum "$sdist" | cut -d' ' -f1)" \
+            >> "$RUNNER_TEMP/sdist-constraints.txt"
           uv pip install --python dist/sdist-venv/bin/python \
-            --constraint "$RUNNER_TEMP/constraints.txt" dist/*.tar.gz
+            --require-hashes \
+            -r "$RUNNER_TEMP/sdist-constraints.txt"
           dist/sdist-venv/bin/resembl --help
           dist/sdist-venv/bin/resembl-find --help
 

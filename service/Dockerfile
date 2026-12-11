@@ -1,5 +1,5 @@
 # Build from the repository root (the COPY paths are relative to it):
-#   docker build --platform linux/amd64 -f service/Dockerfile --build-arg VERSION=<tag> .
+#   docker build --platform linux/amd64 -f service/Dockerfile --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" --build-arg VERSION=<tag> .
 # Passing service/ as the build context instead fails, because the COPY
 # instructions below name service/... paths.
 # Multi-arch: `docker buildx build --platform linux/arm64` builds an arm64

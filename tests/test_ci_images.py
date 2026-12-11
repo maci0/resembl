@@ -202,6 +202,72 @@ class CiImagePinTests(unittest.TestCase):
         agents = (_ROOT / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn(scope, agents, "AGENTS.md pylint scope")
 
+    def test_pre_commit_hooks_carry_the_dev_extra(self) -> None:
+        """Every local hook runs from the dev extra the Makefile names.
+
+        black, ruff and pylint live in the dev extra (pyproject.toml); the ty
+        hook already names `--extra dev`. A hook entry without it runs against
+        whatever environment is on disk: after a runtime-only sync it fails to
+        spawn at all, and from a clean clone it builds a runtime-only
+        environment for the commit gate, so the local gate and CI's
+        `--extra dev` gate can disagree.
+        """
+        text = (_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+        for tool in ("black", "ruff check", "pylint"):
+            with self.subTest(tool=tool):
+                self.assertIn(f"entry: uv run --locked --extra dev {tool}", text)
+
+    def test_build_workflow_smoke_install_verifies_hashes(self) -> None:
+        """The Build smoke install checks the locked hashes it exports.
+
+        `uv export --no-hashes` strips the lockfile hashes, and a
+        `--constraint` without hashes pins versions only: a wrong wheel
+        served for a right version installs unchecked. The export must keep
+        hashes, and the install must run with `--require-hashes` over a
+        requirements file that hashes the artifact under test itself (a bare
+        path arg has no hash to check in that mode).
+        """
+        text = (_ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        self.assertNotIn("--no-hashes", text, "build.yml strips the locked hashes")
+        self.assertIn("--require-hashes", text)
+        for line in text.splitlines():
+            self.assertNotIn("--require-build-hashes", line.lstrip("#"), line.strip())
+        self.assertIn("--hash=sha256:", text, "artifact requirement carries its digest")
+
+    def test_default_python_matches_the_pinned_matrix_python(self) -> None:
+        """`.python-version` names the same patch the workflows pin.
+
+        The file is what uv reads when a job passes no python-version; the
+        workflows pin 3.15.2 explicitly. A bump of one without the other
+        builds the release artifacts on a different interpreter than the
+        tested matrix, with no test noticing.
+        """
+        default = (_ROOT / ".python-version").read_text(encoding="utf-8").strip()
+        self.assertRegex(default, r"^\d+\.\d+\.\d+$")
+        for path in (_ROOT / ".github" / "workflows" / "build.yml",):
+            with self.subTest(workflow=path.name):
+                self.assertIn(f"python-version: '{default}'", path.read_text(encoding="utf-8"))
+        makefile = (_ROOT / "Makefile").read_text(encoding="utf-8")
+        self.assertIn(f"--python {default}", makefile, "Makefile fuzz python")
+
+    def test_documented_docker_build_pins_the_epoch(self) -> None:
+        """The documented `docker build` passes the commit-clock epoch through.
+
+        The Dockerfile defaults SOURCE_DATE_EPOCH to 0; service.yml passes the
+        HEAD commit time explicitly for exactly that reason. The commands an
+        operator copies from service/README.md and the Dockerfile header must
+        carry the same build-arg, or the documented build stamps 1970 while
+        CI stamps the commit time and the two images differ.
+        """
+        for rel in ("service/README.md", "service/Dockerfile"):
+            text = (_ROOT / rel).read_text(encoding="utf-8")
+            with self.subTest(file=rel):
+                self.assertIn(
+                    '--build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"',
+                    text,
+                    f"{rel} docker build example lacks the epoch build-arg",
+                )
+
     def test_sbom_validation_uses_uv_python(self) -> None:
         """The SBOM JSON check runs on the pinned interpreter, not bare python3.
 
