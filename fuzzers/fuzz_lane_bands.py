@@ -37,7 +37,21 @@ lane as raw float64 bits and byte for byte:
   writes byte-identical fingerprints to the one-thread
   recomputation over destinations pre-filled with noise (an
   unwritten row keeps its noise, a band one row late writes the
-  wrong fingerprint).
+  wrong fingerprint;
+* the import pool (``resembl.cli.import_cmd`` with ``jobs > 1``)
+  banded over files submits every file exactly once, consumes
+  results in submission order even when workers finish newest
+  first, and writes byte-identical rows (row order,
+  ``names``/alias order, stored code, fingerprints) to the
+  one-thread import with ``jobs = 0``.  The fuzzer drives the real
+  ``import_cmd`` loop through a recording in-process pool fake (the
+  real worker ``_import_prepare_file`` runs for every submission,
+  the fake ``wait`` finishes the newest pending future first), so
+  a silent sequential fallback submits nothing and fails, and
+  fewer files than bands / a short final window still run every
+  job once.  Shapes stay small: the alias-order case there uses
+  identical content under two names in one small window, never
+  the 10,000-row flush-straddling corpus the unit tests own.
 
 No fuzzer input is needed for the assertions to mean anything: the
 once-per-process fixed controls run the same checks over fixed
@@ -145,10 +159,23 @@ def _check_normalized_find(codes: list[str]) -> None:
         assert len(rows) == len(codes), "fixture rows missing; check would be vacuous"
         query_packed = minhash_pack(code_create_minhash(query, ngram_size=3, num_perm=128))
         candidates = [row.checksum for row in rows]
-        corrupt_key, stale_key = candidates[2], candidates[6]
+        # Seed the drops on rows that are not the query row: positions
+        # 2/6 in checksum order can be the exact-text row itself when
+        # two fuzzed codes normalize to one fingerprint (dedup keeps
+        # one row), and dropping it makes the 1.0-lane non-vacuity
+        # assert below fail on the fixture, not on the lanes.
+        query_key = next(row.checksum for row in rows if row.code == query)
+        # Positions 2/6 as before, unless one is the query row, in
+        # which case fall forward/back to the nearest non-query row.
+        corrupt_key = candidates[2] if candidates[2] != query_key else candidates[3]
+        stale_key = (
+            candidates[6] if candidates[6] not in (query_key, corrupt_key) else candidates[5]
+        )
+        if stale_key == corrupt_key:
+            stale_key = candidates[7] if candidates[7] != query_key else candidates[4]
         rows_by_key = {row.checksum: row for row in rows}
         rows_by_key[corrupt_key].minhash = b"not-a-packed-fingerprint"
-        stale_obj = code_create_minhash(codes[6], ngram_size=3, num_perm=64)
+        stale_obj = code_create_minhash(rows_by_key[stale_key].code, ngram_size=3, num_perm=64)
         rows_by_key[stale_key].minhash = minhash_pack(stale_obj)
         session.add(rows_by_key[corrupt_key])
         session.add(rows_by_key[stale_key])
@@ -347,6 +374,180 @@ def _check_banded_reindex(codes: list[str], batch_size: int, jobs: int) -> None:
         assert noise not in stored.values(), "noise survived: a row was never written"
 
 
+def _check_pooled_import(codes: list[str], jobs: int) -> None:
+    """Assert pooled import equals sequential import, every job once.
+
+    Drives the real ``import_cmd`` loop (submission, bounded window,
+    ready-prefix consumption, flush) at ``jobs`` against the same
+    loop at ``jobs=0``.  Workers are replaced by a recording fake
+    whose ``wait`` finishes the newest pending future first, so
+    completion order is deterministically reverse window order;
+    the real ``_import_prepare_file`` worker runs for every
+    submission.  Asserts the recording saw every file exactly once
+    in submission order (a silent sequential fallback submits
+    nothing and fails, so this never compares the sequential code
+    with itself), completions really arrived out of order, and
+    the stored rows are byte-identical as ``(names, code, minhash)``
+    in row order.  The first two codes share one body under two
+    names, whose alias merge order is submission-order sensitive:
+    a consumer applying results in completion order records the
+    names reversed and fails the row compare.  Empty bodies cover
+    the ``None`` prepare (reject) lane on both sides.
+    """
+    import tempfile
+    from collections.abc import Callable, Collection
+    from concurrent.futures import Future
+    from contextvars import Context
+    from pathlib import Path
+
+    from typer.testing import CliRunner
+
+    from resembl import cli as _cli
+    from resembl import database as _database
+
+    class _ReversePool:
+        """Recording pool fake; ``wait_latest`` finishes newest first."""
+
+        def __init__(self) -> None:
+            self.pending: list[
+                tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
+            ] = []
+            self.submitted: list[tuple[str, int, int]] = []
+
+        def __enter__(self):
+            """Return the fake for the ``with`` block."""
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            """Leave the ``with`` block without suppressing."""
+            return
+
+        def submit(
+            self, fn: Callable[[tuple[str, int, int]], object], arg: tuple[str, int, int]
+        ) -> Future:
+            """Record one submission and hold its future pending."""
+            future: Future = Future()
+            self.pending.append((future, fn, arg))
+            self.submitted.append(arg)
+            return future
+
+    pools: list[_ReversePool] = []
+    finished: list[str] = []
+
+    def _make_pool(*_args: object, **_kwargs: object) -> _ReversePool:
+        """Build one recording pool and remember it."""
+        pools.append(_ReversePool())
+        return pools[-1]
+
+    def _wait_latest(futures: Collection, return_when: str):
+        """Run the real worker for the newest pending future first."""
+        from concurrent.futures import FIRST_COMPLETED
+
+        assert return_when == FIRST_COMPLETED, "pool wait must yield on first completion"
+        assert len(pools) == 1, "import pool not constructed exactly once"
+        wanted = set(futures)
+        waiting = []
+        seen: set = set()
+        for entry in reversed(pools[0].pending):
+            if entry[0] in wanted and entry[0] not in seen:
+                waiting.append(entry)
+                seen.add(entry[0])
+                if len(waiting) >= len(futures):
+                    break
+        waiting.reverse()
+        future, fn, arg = next(e for e in reversed(waiting) if not e[0].done())
+        future.set_result(fn(arg))
+        finished.append(os.path.basename(arg[0]))
+        done = {e[0] for e in waiting if e[0].done()}
+        return done, {e[0] for e in waiting} - done
+
+    def _snapshot(db_path: str) -> list[tuple[tuple[str, ...], str, bytes]]:
+        """Return stored ``(names, code, minhash)`` rows in row order."""
+        engine = create_engine(f"sqlite:///{db_path}")
+        try:
+            with Session(engine) as session:
+                from sqlalchemy import text as _text
+                from sqlalchemy.orm import Session as _OrmSession
+
+                rows = _OrmSession.execute(
+                    session,
+                    _text("SELECT names, code, minhash FROM snippet ORDER BY rowid"),
+                ).all()
+        finally:
+            engine.dispose()
+        return [(tuple(json.loads(r[0])), r[1], bytes(r[2])) for r in rows]
+
+    def _run_import(  # pylint: disable=protected-access
+        db_path: str, src: Path, run_jobs: int, *, parallel: bool
+    ) -> None:
+        """Run one real ``import`` against *db_path* at *run_jobs*."""
+        patches = [
+            patch.object(_database, "_engine", None),
+            patch.object(_cli, "state", _cli.State()),
+            patch.object(_cli, "_active_session", None),
+        ]
+        if parallel:
+            patches.extend(
+                [
+                    patch.object(_cli, "ProcessPoolExecutor", _make_pool),
+                    patch.object(_cli, "wait", _wait_latest),
+                ]
+            )
+        for patcher in patches:
+            patcher.start()
+        try:
+            result = Context().run(
+                CliRunner().invoke,
+                _cli.app,
+                ["--format", "json", "import", "--force", "--jobs", str(run_jobs), str(src)],
+                env={"DATABASE_URL": f"sqlite:///{db_path}"},
+                catch_exceptions=False,
+            )
+        finally:
+            _cli._close_active_session()
+            if _database._engine is not None:
+                _database._engine.dispose()
+            for patcher in reversed(patches):
+                patcher.stop()
+        assert result.exit_code == 0, f"import jobs={run_jobs} failed: {result.stderr}"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "src"
+        src.mkdir()
+        # First two files: same body, two names (alias merge on
+        # checksum, order = submission order).  Last file empty
+        # (rejected prepare).  Every body distinct otherwise.
+        bodies = [codes[0], codes[0] + "\n; twin\n"] if codes else []
+        bodies += list(codes[1:])
+        names = [f"s{i:02d}.asm" for i in range(len(bodies))]
+        for name, body in zip(names, bodies, strict=True):
+            (src / name).write_text(body, encoding="utf-8")
+        (src / "s99.asm").write_text("", encoding="utf-8")
+        expected_names = sorted([*names, "s99.asm"])
+
+        seq_db = os.path.join(tmp, "seq.db")
+        _run_import(seq_db, src, 0, parallel=False)
+        expected = _snapshot(seq_db)
+
+        pools.clear()
+        finished.clear()
+        par_db = os.path.join(tmp, "par.db")
+        _run_import(par_db, src, jobs, parallel=True)
+        assert len(pools) == 1, "pooled import constructed no pool (silent fallback?)"
+        submitted = [os.path.basename(arg[0]) for arg in pools[0].submitted]
+        assert submitted == expected_names, (
+            f"jobs={jobs} files={len(bodies) + 1}: pooled submissions "
+            f"{submitted} != every file once in order {expected_names}"
+        )
+        assert len(finished) == len(expected_names), "pooled jobs did not every run once"
+        assert finished != sorted(
+            finished
+        ), "completions arrived in order: out-of-order consumption unexamined"
+        assert (
+            _snapshot(par_db) == expected
+        ), f"jobs={jobs} files={len(bodies) + 1}: pooled rows differ from sequential"
+
+
 #: Pid of the process that has proved the fixed controls (a forked
 #: child has a new pid and re-proves them).
 _CONTROL_PID = -1
@@ -382,6 +583,8 @@ def _check_controls() -> None:
         )
         _check_banded_reindex(_distinct_codes(11), batch_size=5, jobs=2)
         _check_banded_reindex(_distinct_codes(3), batch_size=2, jobs=8)
+        _check_pooled_import(_distinct_codes(23), jobs=4)
+        _check_pooled_import(_distinct_codes(3), jobs=8)
 
 
 def test_one_input(data):
@@ -399,6 +602,7 @@ def test_one_input(data):
     _check_banded_reindex(codes, batch_size=5, jobs=2)
     if row_count > 2:
         _check_banded_reindex(codes[:3], batch_size=2, jobs=8)
+    _check_pooled_import(codes, jobs=2)
 
 
 def main():

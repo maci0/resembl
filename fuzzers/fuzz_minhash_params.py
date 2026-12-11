@@ -42,6 +42,13 @@ of a crash:
   repeats the same bytes (a no-op under a per-lane minimum) fails here
   even though the batch and token paths agree with each other — both
   sides reach the expansion, so their agreement cannot see it.
+* the banding lanes of ``optimal_param`` (the vectorized ``(b, r)``
+  search behind every LSH band layout) equal an independent scalar
+  ``math.fsum`` search over the same candidates in the documented
+  ``b``-ascending, ``r``-ascending tie order, so a reassociated
+  reduction that flips a near-tie winner fails here even though both
+  sides use the same quadrature nodes - the scalar side reduces one
+  candidate at a time with ``fsum``, never a lane reduction;
 
 Parameter values are drawn from an edge set (zero, negatives, the
 ``MAX_NUM_PERM`` bounds, floats, bools, numeric strings, huge ints)
@@ -56,7 +63,7 @@ import threading
 import atheris
 
 with atheris.instrument_imports():
-    from resembl.minhash import MinHash
+    from resembl.minhash import MinHash, optimal_param
     from resembl.scoring import (
         MAX_NUM_PERM,
         MINHASH_SEED,
@@ -138,6 +145,57 @@ _CONTROL_LOCK = threading.Lock()
 #: Permutation widths the fixed template-lane control folds at:
 #: the packed floor, an odd non-dyadic width, the default, the cap.
 _TEMPLATE_CONTROL_PERMS: tuple[int, ...] = (2, 97, 128, 4096)
+
+
+def _check_optimal_param_lanes(
+    threshold: float, num_perm: int, fp_weight: float, fn_weight: float
+) -> None:
+    """Assert ``optimal_param`` lanes equal a scalar ``fsum`` search.
+
+    ``optimal_param`` evaluates every ``(b, r)`` candidate as a matrix
+    lane and reduces each column; the documented tie order is first
+    minimum in ``b``-ascending, ``r``-ascending order, and the result
+    sizes every band layout, so a reduction that reassociates terms
+    and flips a near-tie winner silently picks a different banding on
+    one build and not another.  The oracle recomputes each candidate's
+    error one candidate at a time with ``math.fsum`` over the same
+    Gauss-Legendre nodes, in the documented order, and keeps the first
+    minimum - no lane reduction anywhere.  Exact tuple equality, not
+    closeness: the banding is stored state, so a different winner is
+    a different index, not noise.
+    """
+    import math
+
+    import numpy as np
+
+    result = optimal_param(threshold, num_perm, fp_weight, fn_weight)
+    nodes, weights = np.polynomial.legendre.leggauss(128)
+    best: tuple[int, int] | None = None
+    best_error: float | None = None
+    thr = float(threshold)
+    for b in range(1, num_perm + 1):
+        for r in range(1, num_perm // b + 1):
+            fp_terms = [
+                float(w) * (thr / 2.0) * (1.0 - (1.0 - (thr * (float(x) + 1.0) / 2.0) ** r) ** b)
+                for x, w in zip(nodes, weights, strict=True)
+            ]
+            fn_terms = [
+                float(w)
+                * ((1.0 - thr) / 2.0)
+                * (1.0 - (1.0 - (1.0 - (thr + (1.0 - thr) * (float(x) + 1.0) / 2.0) ** r) ** b))
+                for x, w in zip(nodes, weights, strict=True)
+            ]
+            error = math.fsum(fp_terms) * fp_weight + math.fsum(fn_terms) * fn_weight
+            if best_error is None or error < best_error:
+                best_error = error
+                best = (b, r)
+    assert best is not None
+    assert result == best, (
+        f"optimal_param({threshold!r}, {num_perm}, {fp_weight!r}, {fn_weight!r}) "
+        f"lanes picked {result}, scalar fsum search picked {best}"
+    )
+    b, r = result
+    assert b >= 1 and r >= 1 and b * r <= num_perm, "banding is not a divisor split"
 
 
 def _check_template_lanes(items: list[bytes], num_perm: int) -> None:
@@ -367,6 +425,28 @@ def test_one_input(data):
     # ``minhash_from_tokens`` above reaches ``minhash_new`` on both
     # sides, so only a fresh-draw oracle sees a copy fault here.
     _check_template_lanes(lane_items, _LANE_PERM)
+
+    # Banding lanes, fixed control every accepted run.  Widths straddle
+    # the candidate counts of the defaults (128) and a short batch (2, 3),
+    # thresholds straddle the 0.1406/0.1406009 near-tie pair, weights are
+    # lopsided and one-sided, so a reassociation that flips a winner on
+    # any of them fails here even on a run whose draw reaches no edge.
+    for _thr, _nperm, _wfp, _wfn in (
+        (0.5, 128, 0.5, 0.5),
+        (0.1406, 128, 0.5, 0.5),
+        (0.1406009, 128, 0.5, 0.5),
+        (0.5, 2, 0.5, 0.5),
+        (0.8, 97, 0.25, 0.75),
+        (0.4, 97, 1.0, 0.0),
+    ):
+        _check_optimal_param_lanes(_thr, _nperm, _wfp, _wfn)
+    # Fuzzed banding lane: threshold/width/weights from the stream.
+    _check_optimal_param_lanes(
+        fdp.ConsumeFloatInRange(0.0, 1.0),
+        fdp.ConsumeIntInRange(1, 200),
+        fdp.ConsumeFloatInRange(0.0, 2.0),
+        fdp.ConsumeFloatInRange(0.0, 2.0),
+    )
 
     # Weighted expansion must keep the scalar bits too: re-derive the
     # documented pseudo-elements from the token shingles and fold them
