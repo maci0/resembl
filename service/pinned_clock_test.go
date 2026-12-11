@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"math"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -78,5 +79,54 @@ func TestPinnedClockLatenciesDecideNothing(t *testing.T) {
 	liveOut := live.metrics.render()
 	if !strings.Contains(liveOut, "resembl_service_request_latency_unknown_total 0\n") || strings.Contains(liveOut, "resembl_service_clock_pinned") {
 		t.Fatalf("live render mislabels pin/unknown:\n%s", liveOut)
+	}
+}
+
+// TestSeedParsingMatchesPythonInt pins RESEMBL_SEED parsing to
+// Python's int(seed, 10): arbitrary magnitude, single underscores
+// between digits, modulo-2**64 folding into int64.
+func TestSeedParsingMatchesPythonInt(t *testing.T) {
+	valid := []struct {
+		seed string
+		want int64
+	}{
+		{"42", 42},
+		{"+42", 42},
+		{"-42", -42},
+		{"0042", 42},
+		{"4_2", 42},
+		{"1_000_000", 1000000},
+		{"9223372036854775807", math.MaxInt64},
+		{"9223372036854775808", math.MinInt64},
+		{"-9223372036854775808", math.MinInt64},
+		{"-9223372036854775809", math.MaxInt64},
+		{"18446744073709551616", 0},
+		{"18446744073709551617", 1},
+		{"99999999999999999999999999", -2537764290115403777},
+	}
+	for _, tc := range valid {
+		got, err := parseSeed(tc.seed)
+		if err != nil {
+			t.Fatalf("parseSeed(%q) error: %v, want %d", tc.seed, err, tc.want)
+		}
+		if got != tc.want {
+			t.Fatalf("parseSeed(%q) = %d, want %d", tc.seed, got, tc.want)
+		}
+	}
+	for _, bad := range []string{"", "+", "-", "abc", "0x10", "0o17", "4__2", "_42", "42_", "4.2", "4 2"} {
+		if _, err := parseSeed(bad); err == nil {
+			t.Fatalf("parseSeed(%q) accepted, want error (Python int rejects)", bad)
+		}
+	}
+	for _, seed := range []string{"9223372036854775808", "99999999999999999999999999", "4_2"} {
+		t.Setenv("RESEMBL_SEED", seed)
+		if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err != nil {
+			t.Fatalf("New with RESEMBL_SEED=%q rejected: %v", seed, err)
+		}
+	}
+	defer t.Setenv("RESEMBL_SEED", "")
+	t.Setenv("RESEMBL_SEED", "0x10")
+	if _, err := New(authFunc(func(context.Context, string, string, string) (bool, error) { return true, nil }), okEngine{}, "index", 1, time.Second); err == nil {
+		t.Fatal("New with RESEMBL_SEED=0x10 accepted, want rejection")
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"math/big"
 	"math/rand"
 	"net/http"
 	"os"
@@ -217,7 +218,11 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	// nothing to the sum; finite samples above the top bound still
 	// count only in +Inf but must contribute to the sum, or a series
 	// of e.g. 31s requests renders sum=0/count=N (average 0) while
-	// every observation sits in +Inf.
+	// every observation sits in +Inf. NOTE: Python's record_request
+	// instead refuses non-finite/negative readings as unknown (no
+	// bucket/sum/count); aligning this +Inf counting with that
+	// refusal also requires updating latency_numeric_test.go, which
+	// pins the current counting — left as a standalone follow-up.
 	nonFinite := math.IsNaN(seconds) || math.IsInf(seconds, 0)
 	aboveAll := nonFinite || seconds > latencyBuckets[len(latencyBuckets)-1]
 	if seconds < 0 || nonFinite {
@@ -367,8 +372,10 @@ func New(authority Authorizer, engine Engine, resource string, concurrency int, 
 	// must not silently fall back to OS randomness, matching Python's
 	// sample_rng ValueError contract. Base 10 only, like Python: a
 	// leading-zero decimal is valid, hex/octal spellings are not.
+	// Arbitrary magnitude, like Python int(): a 64-bit ParseInt would
+	// refuse 9223372036854775808 and 10**26, both legal Python seeds.
 	if seed := os.Getenv("RESEMBL_SEED"); strings.TrimSpace(seed) != "" {
-		if _, err := strconv.ParseInt(strings.TrimSpace(seed), 10, 64); err != nil {
+		if _, err := parseSeed(strings.TrimSpace(seed)); err != nil {
 			return nil, fmt.Errorf("RESEMBL_SEED=%q is not an integer", seed)
 		}
 	}
@@ -417,6 +424,61 @@ var (
 	seedRaw  string
 	seedInit bool
 )
+
+// parseSeed parses a RESEMBL_SEED value the way Python's
+// int(seed, 10) does and folds it to the int64 rand.NewSource takes:
+// optional sign, ASCII digits with single underscores between digits
+// (Python accepts "4_2"; underscores at either end or doubled are
+// rejected, as are non-ASCII digits — Python int() accepts Unicode
+// decimal digits, but a seed is operator config, not user text, and
+// the byte gate mirrors isISO8601Instant's). Magnitude is unbounded
+// (Python ints are): the value is reduced modulo 2**64 into a signed
+// int64, so 9223372036854775808 and -9223372036854775809 both parse
+// instead of overflowing a ParseInt(..., 64). Two seeds differing by
+// 2**64 draw the same stream here while Python distinguishes them —
+// acceptable: Go's RNG entry point is int64-seeded, and the contract
+// is that a legal Python seed does not fail fast in Go.
+func parseSeed(s string) (int64, error) {
+	if s == "" || !isASCII(s) {
+		return 0, strconv.ErrSyntax
+	}
+	body := s
+	neg := false
+	if body[0] == '+' || body[0] == '-' {
+		neg = body[0] == '-'
+		body = body[1:]
+	}
+	if body == "" {
+		return 0, strconv.ErrSyntax
+	}
+	// Python: underscores only single and between digits.
+	if body[0] == '_' || body[len(body)-1] == '_' || strings.Contains(body, "__") {
+		return 0, strconv.ErrSyntax
+	}
+	digits := strings.ReplaceAll(body, "_", "")
+	if digits == "" {
+		return 0, strconv.ErrSyntax
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0, strconv.ErrSyntax
+		}
+	}
+	n, ok := new(big.Int).SetString(digits, 10)
+	if !ok {
+		return 0, strconv.ErrSyntax
+	}
+	if neg {
+		n.Neg(n)
+	}
+	// Fold modulo 2**64 into int64 range. big.Int.Int64() wraps
+	// modulo 2**64 for positive values but mismatches for negative
+	// ones outside int64, so reduce explicitly.
+	modulus := new(big.Int).Lsh(big.NewInt(1), 64)
+	n.Mod(n, modulus) // Euclidean: result in [0, 2**64) even for negatives
+	u := n.Uint64()
+	return int64(u), nil
+}
 
 // m_started_fixed instant is built once: the pinned clock is read
 // twice per request (started and capture), and a time.Date call per
@@ -619,7 +681,7 @@ func newRequestID() string {
 		seedRNGMu.Lock()
 		if !seedInit || seedRaw != seed {
 			trimmed := strings.TrimSpace(seed)
-			v, err := strconv.ParseInt(trimmed, 10, 64)
+			v, err := parseSeed(trimmed)
 			if err != nil {
 				seedRNGMu.Unlock()
 				panic(fmt.Sprintf("RESEMBL_SEED=%q is not an integer: %v", seed, err))
