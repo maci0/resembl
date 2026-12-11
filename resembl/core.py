@@ -23,11 +23,11 @@ import tempfile
 import unicodedata
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from sqlalchemy import delete, update
 from sqlalchemy import select as orm_select
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import CursorResult, Engine
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, col, func, select, text
@@ -558,6 +558,50 @@ def _merge_names(existing: list[str], incoming: list[str]) -> list[str]:
     return merged
 
 
+def _snippet_list_cas_update(
+    session: Session, checksum: str, colname: str, expected_old: str, new_value: str
+) -> bool:
+    """Write *new_value* into a snippet JSON-list column only if unchanged.
+
+    Compare-and-swap on the stored column text: the UPDATE matches the
+    row only while the column still holds *expected_old*, the bytes the
+    caller read and computed *new_value* from.  A concurrent tag/name
+    write that landed in between changes the column, the predicate
+    matches nothing, and the caller retries from a fresh read instead
+    of silently overwriting the intervening write.  Returns whether
+    the row updated.
+    """
+    result = cast(
+        "CursorResult[Any]",
+        OrmSession.execute(
+            session,
+            update(Snippet)
+            .where(
+                col(Snippet.checksum) == checksum,
+                getattr(Snippet, colname) == expected_old,
+            )
+            .values({colname: new_value}),
+        ),
+    )
+    return bool(result.rowcount)
+
+
+def _snippet_collection_cas_update(
+    session: Session, checksum: str, expected_old: str | None, new_value: str | None
+) -> bool:
+    """Compare-and-swap a snippet's collection column (see the list helper)."""
+    predicate = (
+        col(Snippet.collection).is_(None)
+        if expected_old is None
+        else col(Snippet.collection) == expected_old
+    )
+    stmt = update(Snippet).where(col(Snippet.checksum) == checksum, predicate)
+    result = cast(
+        "CursorResult[Any]", OrmSession.execute(session, stmt.values(collection=new_value))
+    )
+    return bool(result.rowcount)
+
+
 def snippet_name_add(
     session: Session, checksum: str, new_name: str, quiet: bool = False
 ) -> Snippet | None:
@@ -590,8 +634,11 @@ def snippet_name_add(
         return snippet  # Idempotent: already named
 
     name_list.append(new_name)
-    snippet.names = json.dumps(name_list)
-    session.add(snippet)
+    if not _snippet_list_cas_update(
+        session, checksum, "names", snippet.names, json.dumps(name_list)
+    ):
+        session.rollback()
+        return snippet_name_add(session, checksum, new_name, quiet=quiet)
     session.commit()
     session.refresh(snippet)
     return snippet
@@ -631,8 +678,11 @@ def snippet_name_remove(
         return None
 
     name_list.remove(match)
-    snippet.names = json.dumps(name_list)
-    session.add(snippet)
+    if not _snippet_list_cas_update(
+        session, checksum, "names", snippet.names, json.dumps(name_list)
+    ):
+        session.rollback()
+        return snippet_name_remove(session, checksum, name_to_remove, quiet=quiet)
     session.commit()
     session.refresh(snippet)
     return snippet
@@ -670,8 +720,9 @@ def snippet_tag_add(
         return snippet  # Idempotent: already tagged
 
     tag_list.append(tag)
-    snippet.tags = json.dumps(tag_list)
-    session.add(snippet)
+    if not _snippet_list_cas_update(session, checksum, "tags", snippet.tags, json.dumps(tag_list)):
+        session.rollback()
+        return snippet_tag_add(session, checksum, tag, quiet=quiet)
     session.commit()
     session.refresh(snippet)
     return snippet
@@ -699,8 +750,9 @@ def snippet_tag_remove(
         return snippet  # Idempotent: tag not present
 
     tag_list.remove(match)
-    snippet.tags = json.dumps(tag_list)
-    session.add(snippet)
+    if not _snippet_list_cas_update(session, checksum, "tags", snippet.tags, json.dumps(tag_list)):
+        session.rollback()
+        return snippet_tag_remove(session, checksum, tag, quiet=quiet)
     session.commit()
     session.refresh(snippet)
     return snippet
@@ -1674,9 +1726,10 @@ def _snippet_delete_locked(session: Session, checksum: str, quiet: bool = False)
     # no later find would repair it.  The index metadata is read before the
     # writes because an unbuilt index has nothing to purge.
     purge_threshold = lsh_index_purge(session, checksum)
-    # Version history dies with its snippet (the foreign key without a
-    # database-level cascade — DuckDB's FK parser rejects ON DELETE
-    # actions — so the cleanup is explicit and in the same transaction).
+    # Version history dies with its snippet.  The FK now cascades at the
+    # database level on SQLite/PostgreSQL/MySQL; DuckDB's FK parser rejects
+    # ON DELETE actions, so the cleanup stays explicit here — same
+    # transaction either way, belt and braces off DuckDB.
     OrmSession.execute(
         session,
         delete(SnippetVersion).where(col(SnippetVersion.snippet_checksum) == checksum),  # type: ignore[arg-type]
@@ -3855,8 +3908,9 @@ def collection_add_snippet(
             logger.error("Snippet with checksum %s not found.", checksum)
         return None
 
-    snippet.collection = collection_name
-    session.add(snippet)
+    if not _snippet_collection_cas_update(session, checksum, snippet.collection, collection_name):
+        session.rollback()
+        return collection_add_snippet(session, collection_name, checksum, quiet=quiet)
     session.commit()
     session.refresh(snippet)
     return snippet
@@ -3872,8 +3926,9 @@ def collection_remove_snippet(
             logger.error("Snippet with checksum %s not found.", checksum)
         return None
 
-    snippet.collection = None
-    session.add(snippet)
+    if not _snippet_collection_cas_update(session, checksum, snippet.collection, None):
+        session.rollback()
+        return collection_remove_snippet(session, checksum, quiet=quiet)
     session.commit()
     session.refresh(snippet)
     return snippet

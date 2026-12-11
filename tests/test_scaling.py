@@ -2170,11 +2170,29 @@ class TestFingerprintVersion(BaseScalingTest):
         "need at least one array to concatenate" out of a health check.
         """
         from resembl.core import db_verify
-        from resembl.models import LSHMeta
 
         self._add(3)
-        self.session.add(LSHMeta(id=1, threshold=0.5, num_perm=0))
-        self.session.commit()
+        # A legacy/hand-edited row with an unusable banding: the CHECK
+        # constraints on `lsh_meta` refuse this write through the model,
+        # so build the corrupt row the way it would arrive in practice —
+        # a pre-constraint table.  Rebuild `lsh_meta` unconstrained, seed
+        # it, and let verify report what it finds.
+        from sqlalchemy.engine import Engine as _Engine
+
+        bind = self.session.get_bind()
+        assert isinstance(bind, _Engine)
+        with bind.connect() as conn:
+            create_sql = (
+                "CREATE TABLE lsh_meta (id INTEGER NOT NULL, threshold FLOAT NOT NULL, "
+                "num_perm INTEGER NOT NULL, PRIMARY KEY (id))"
+            )
+            for statement in (
+                "DROP TABLE lsh_meta",
+                create_sql,
+                "INSERT INTO lsh_meta (id, threshold, num_perm) VALUES (1, 0.5, 0)",
+            ):
+                conn.exec_driver_sql(statement)
+            conn.commit()
         report = db_verify(self.session)
         self.assertIsNone(report["expected_buckets"])
         self.assertEqual(report["num_buckets"], 0)

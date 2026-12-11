@@ -471,7 +471,16 @@ def test_snapshot_refuses_non_sqlite_connection():
 def test_snapshot_rejects_non_finite_real(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'inf.db'}")
     SQLModel.metadata.create_all(engine)
+    # The `ck_lsh_meta_threshold` CHECK refuses a non-finite threshold
+    # through the model schema, so seed the corrupt row on a legacy
+    # unconstrained table — the shape a pre-constraint database (or a
+    # hand-edited one) presents to the snapshot.
     with engine.begin() as connection:
+        connection.exec_driver_sql("DROP TABLE lsh_meta")
+        connection.exec_driver_sql(
+            "CREATE TABLE lsh_meta (id INTEGER NOT NULL, threshold FLOAT NOT NULL, "
+            "num_perm INTEGER NOT NULL, PRIMARY KEY (id))"
+        )
         connection.exec_driver_sql(
             "INSERT INTO lsh_meta (id,threshold,num_perm) VALUES (1, ?, 128)", (float("inf"),)
         )

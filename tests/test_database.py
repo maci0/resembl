@@ -51,6 +51,17 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "CREATE INDEX ix_lsh_bucket_checksum ON lsh_bucket (checksum)",
                 "DROP INDEX ix_snippet_collection ON snippet",
                 "DROP INDEX ix_snippetversion_snippet_checksum ON snippetversion",
+                (
+                    "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lsh_meta' "
+                    "AND CONSTRAINT_TYPE = 'CHECK'"
+                ),
+                "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_id CHECK (id = 1)",
+                "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_num_perm CHECK (num_perm >= 1)",
+                (
+                    "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_threshold "
+                    "CHECK (threshold >= 0 AND threshold <= 1)"
+                ),
             ],
         )
 
@@ -58,7 +69,7 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
         """1061 (key name exists) and 1091 (nothing to drop) are MySQL's IF [NOT] EXISTS.
 
         The recorder fails every statement with *code*, so exact text and
-        order are pinned here, not just a count: ``len(sent) == 5`` alone
+        order are pinned here, not just a count: ``len(sent) == 9`` alone
         passes a migration that drops the indexes before creating them,
         or swaps a create for a drop, as long as five statements run.
         """
@@ -71,6 +82,17 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             "CREATE INDEX ix_lsh_bucket_checksum ON lsh_bucket (checksum)",
             "DROP INDEX ix_snippet_collection ON snippet",
             "DROP INDEX ix_snippetversion_snippet_checksum ON snippetversion",
+            (
+                "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lsh_meta' "
+                "AND CONSTRAINT_TYPE = 'CHECK'"
+            ),
+            "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_id CHECK (id = 1)",
+            "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_num_perm CHECK (num_perm >= 1)",
+            (
+                "ALTER TABLE lsh_meta ADD CONSTRAINT ck_lsh_meta_threshold "
+                "CHECK (threshold >= 0 AND threshold <= 1)"
+            ),
         ]
         for code in (1061, 1091):
             with self.subTest(code=code):

@@ -8,6 +8,21 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Breaking:** the database schema now enforces its own invariants. Deleting
+  a snippet cascades to its LSH bucket rows and version history, deleting a
+  collection ungroups its snippets (`collection` becomes NULL), and
+  `lsh_meta` carries CHECK constraints (`id = 1`, threshold in [0, 1],
+  `num_perm >= 1`). Fresh databases get the constraints from `create_all`;
+  existing databases migrate on the next `db_create` (SQLite rebuilds the
+  affected tables in place, PostgreSQL/MySQL add the CHECKs; DuckDB keeps
+  the application-level cleanup because its FK parser rejects ON DELETE
+  actions). A corrupt `lsh_meta` row (e.g. a second row, a threshold above
+  1) refuses the migration instead of being silently adopted — fix or drop
+  the row and reopen. Tag/name/collection updates are now compare-and-swap,
+  so concurrent writes no longer silently overwrite each other.
+
+### Changed
+
 - The `README.md` mascot image now reserves its 200x200 rendered box before it
   loads (`height="200"` beside `width="200"`, from the asset's intrinsic
   640x640 aspect) and loads lazily off the critical path (`loading="lazy"`,

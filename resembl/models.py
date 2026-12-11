@@ -6,9 +6,20 @@ import json
 import time  # noqa: F401  (compatibility: `resembl.models.time.sleep` patch target)
 import unicodedata
 from collections.abc import Iterator, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Column, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    Float,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    String,
+    Table,
+    Text,
+    event,
+)
 from sqlmodel import Field, Session, SQLModel, col, select
 
 # Re-exported for external backward compatibility only
@@ -109,6 +120,54 @@ def name_list_parse(value: str) -> list[str]:
         return []
 
 
+def _fk_on_delete_stripped(table: Table) -> dict[ForeignKeyConstraint, str | None]:
+    """Strip ``ON DELETE`` actions from *table*'s FK constraints for DuckDB.
+
+    DuckDB's parser rejects ``CASCADE``, ``SET NULL`` and ``SET DEFAULT``
+    (`FOREIGN KEY constraints cannot use CASCADE...`), so a table carrying
+    them fails `create_all` there outright while creating cleanly on
+    SQLite/PostgreSQL/MySQL.  :func:`_fk_on_delete_restore` puts the
+    actions back after the CREATE, so the in-process metadata still carries
+    the portable intent; only the DuckDB DDL omits the clause, where the
+    application deletes children explicitly (see ``snippet_delete``).
+
+    Returns the saved actions keyed by constraint, for the restore half.
+    """
+    saved: dict[ForeignKeyConstraint, str | None] = {}
+    for constraint in table.constraints:
+        if isinstance(constraint, ForeignKeyConstraint):
+            saved[constraint] = constraint.ondelete
+            constraint.ondelete = None
+    return saved
+
+
+def _fk_on_delete_restore(saved: dict[ForeignKeyConstraint, str | None]) -> None:
+    """Restore actions stripped by :func:`_fk_on_delete_stripped`."""
+    for constraint, ondelete in saved.items():
+        constraint.ondelete = ondelete
+
+
+def _register_fk_on_delete(table: Table) -> None:
+    """Keep DuckDB `create_all` green with portable ``ON DELETE`` actions.
+
+    Registers ``before_create``/``after_create`` listeners on *table* that
+    strip the actions only when the target dialect is DuckDB and restore
+    them immediately after, so a later SQLite/PG/MySQL `create_all` in
+    the same process still emits the cascades.
+    """
+    stripped: dict[ForeignKeyConstraint, str | None] = {}
+
+    @event.listens_for(table, "before_create")
+    def _strip(target: Table, connection: Any, **_kwargs: Any) -> None:
+        if connection.dialect.name == "duckdb":
+            stripped.update(_fk_on_delete_stripped(target))
+
+    @event.listens_for(table, "after_create")
+    def _restore(_target: Table, _connection: Any, **_kwargs: Any) -> None:
+        _fk_on_delete_restore(stripped)
+        stripped.clear()
+
+
 class Collection(SQLModel, table=True):
     """A named group of snippets (e.g., 'libc patterns', 'crypto routines')."""
 
@@ -163,6 +222,18 @@ class SnippetVersion(SQLModel, table=True):
             "created_at",
             mysql_length={"created_at": 32},
         ),
+        # Version history dies with its snippet at the database level:
+        # without the cascade a raw `DELETE FROM snippet` (any path that
+        # skips the ORM cleanup in `snippet_delete`) orphans the rows,
+        # and the next history read serves a snippet that no longer
+        # exists.  DuckDB rejects the action (see `_register_fk_on_delete`
+        # below); there the application cleanup stays load-bearing.
+        ForeignKeyConstraint(
+            ["snippet_checksum"],
+            ["snippet.checksum"],
+            ondelete="CASCADE",
+            name="fk_snippetversion_snippet_checksum",
+        ),
     )
 
     id: int | None = Field(
@@ -178,7 +249,6 @@ class SnippetVersion(SQLModel, table=True):
     snippet_checksum: str = Field(
         sa_column=Column(
             String(64),
-            ForeignKey("snippet.checksum"),
             nullable=False,
         )
     )
@@ -216,7 +286,20 @@ class SnippetVersion(SQLModel, table=True):
 class Snippet(SQLModel, table=True):
     """Model representing a stored assembly snippet."""
 
-    __table_args__ = (Index("ix_snippet_collection_checksum", "collection", "checksum"),)
+    __table_args__ = (
+        Index("ix_snippet_collection_checksum", "collection", "checksum"),
+        # A deleted collection ungroups its snippets instead of blocking
+        # the delete or orphaning them on a dangling reference: the
+        # application (`collection_delete`) nulls the column explicitly;
+        # this makes any raw delete agree.  DuckDB strips the action
+        # (see `_register_fk_on_delete` below).
+        ForeignKeyConstraint(
+            ["collection"],
+            ["collection.name"],
+            ondelete="SET NULL",
+            name="fk_snippet_collection",
+        ),
+    )
 
     checksum: str = Field(primary_key=True, max_length=64)
     names: str = Field(sa_column=Column(Text, nullable=False))  # JSON-encoded list
@@ -232,7 +315,6 @@ class Snippet(SQLModel, table=True):
         default=None,
         sa_column=Column(
             String(128),
-            ForeignKey("collection.name"),
             nullable=True,
         ),
     )
@@ -453,12 +535,24 @@ class LSHBucket(SQLModel, table=True):
 
     __tablename__ = "lsh_bucket"
 
+    __table_args__ = (
+        # Bucket rows die with their snippet at the database level: a raw
+        # `DELETE FROM snippet` that skips `lsh_index_purge` must not leave
+        # bucket rows pointing at a missing snippet for `find` to chase.
+        # DuckDB strips the action (see `_register_fk_on_delete` below).
+        ForeignKeyConstraint(
+            ["checksum"],
+            ["snippet.checksum"],
+            ondelete="CASCADE",
+            name="fk_lsh_bucket_checksum",
+        ),
+    )
+
     band: int = Field(primary_key=True)
     bucket: str = Field(primary_key=True, max_length=LSH_BUCKET_KEY_MAX)
     checksum: str = Field(
         sa_column=Column(
             String(64),
-            ForeignKey("snippet.checksum"),
             nullable=False,
             primary_key=True,
             index=True,
@@ -472,13 +566,28 @@ class LSHMeta(SQLModel, table=True):
     ``id`` is always 1.  A present row means the ``lsh_bucket`` table holds a
     complete index built with ``threshold`` / ``num_perm``; if a caller asks
     for different parameters, the index is rebuilt.
+
+    The CHECK constraints make the singleton and parameter ranges database
+    invariants rather than writer conventions: exactly one row (``id = 1``,
+    the key ``lsh_meta_get``/``lsh_meta_set`` read and delete by), a real
+    similarity threshold in ``[0, 1]``, and a positive permutation count.
+    ``db_verify`` already treats a zero ``num_perm`` as corrupt; without
+    the constraints a stray writer (or a hand edit) could persist values
+    the banding search cannot run with, and ``find`` would take the
+    corrupt-row path instead of failing at the write.
     """
 
     __tablename__ = "lsh_meta"
 
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_lsh_meta_id"),
+        CheckConstraint("threshold >= 0 AND threshold <= 1", name="ck_lsh_meta_threshold"),
+        CheckConstraint("num_perm >= 1", name="ck_lsh_meta_num_perm"),
+    )
+
     id: int = Field(default=1, primary_key=True)
-    threshold: float
-    num_perm: int
+    threshold: float = Field(sa_column=Column(Float, nullable=False))
+    num_perm: int = Field(sa_column=Column(Integer, nullable=False))
 
 
 #: Version of the fingerprint algorithm.  Bumped whenever stored MinHash
@@ -497,3 +606,13 @@ class AppMeta(SQLModel, table=True):
 
     key: str = Field(primary_key=True, max_length=64)
     value: str = Field(sa_column=Column(Text, nullable=False))
+
+
+# DuckDB cannot parse `ON DELETE CASCADE`/`SET NULL` (see
+# `_fk_on_delete_stripped`); register the strip/restore pair on every table
+# carrying a portable action so `create_all` stays green there while the
+# other dialects emit the cascades.  Each listener closes over its own
+# strip dict.
+for _model in (SnippetVersion, Snippet, LSHBucket):
+    _register_fk_on_delete(SQLModel.metadata.tables[_model.__tablename__])
+del _model
