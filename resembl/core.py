@@ -3919,7 +3919,15 @@ def db_verify_backup(
             if not isinstance(data, dict) or data.get("backup") != os.path.basename(backup_path):
                 continue
         if isinstance(data, dict) and isinstance(data.get("num_snippets"), int):
-            manifest_snippets = data["num_snippets"]
+            if isinstance(data.get("num_snippets"), bool):
+                # ``True`` is an ``int`` equal to 1: a manifest recording a
+                # boolean count must not cross-check as a 1-snippet backup.
+                issues.append(
+                    f"snippet count mismatch: manifest records {data['num_snippets']!r}, "
+                    "not an integer count"
+                )
+            else:
+                manifest_snippets = data["num_snippets"]
             manifest_hash = (
                 data.get("content_hash") if isinstance(data.get("content_hash"), str) else None
             )
@@ -3980,7 +3988,16 @@ def db_verify_backup(
             if _now.tzinfo is None:
                 _now = _now.replace(tzinfo=UTC)
             _age_days = (_now - _created).total_seconds() / 86400
-            if _age_days > max_age_days:
+            if _age_days < 0:
+                # A manifest dated after the verify clock is not a fresh
+                # backup: a negative age passes every ``age > bound``
+                # check, so clock skew (or a forged manifest) would read
+                # as inside any bound, however tight.
+                issues.append(
+                    f"backup manifest is dated in the future "
+                    f"({-_age_days:.1f} days ahead of the current clock)"
+                )
+            elif _age_days > max_age_days:
                 issues.append(
                     f"backup is {_age_days:.1f} days old, exceeds max_age_days={max_age_days}"
                 )
@@ -4042,6 +4059,7 @@ def db_verify_backup(
         or "wal sidecar" in i
         or "exceeds max_age_days" in i
         or "invalid max_age_days" in i
+        or "dated in the future" in i
     ]
     return {"ok": not hard_failures, "num_snippets": num_snippets, "issues": issues}
 

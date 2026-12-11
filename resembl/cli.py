@@ -1156,7 +1156,13 @@ def _render_find_payload(payload: dict) -> None:
         table.add_column("Score (Hybrid)", justify="right")
         for i, match in enumerate(matches, 1):
             score = match["score"]
-            color = score_color(score)
+            # Tier the color on the printed hundredths, not the raw
+            # float: 79.998... formats as "80.00" at two decimals, and
+            # colouring that row yellow printed a strong-looking number
+            # in the weak tier.  ``round`` and the ``:.2f`` format are
+            # both correctly rounded from the same binary value, so
+            # the tier always agrees with the digits shown.
+            color = score_color(round(score, 2))
             table.add_row(
                 str(i),
                 match["checksum"][:12] + "…",
@@ -1461,12 +1467,24 @@ def _validate_find_params(
     """
     if not 0.0 <= threshold < 0.99:
         _fail("--threshold must be between 0.0 and 0.99 (exclusive).", code=USAGE_ERROR)
+    # Integer fields must be integers, not merely in-range numbers: a
+    # fractional count passes every range comparison (``2 <= 128.9``)
+    # and only fails later inside the banding search, which misreports
+    # it as a threshold that is too high.  A bool is an int subclass
+    # (``True`` reads as 1) and an integral float (``128.0``) is a count
+    # a caller spelled as a float; both are refused like the server's
+    # ``_as_int`` refuses a fractional value.
+    if isinstance(num_perm, bool) or not isinstance(num_perm, int):
+        _fail(
+            f"num_permutations must be between 2 and {MAX_NUM_PERM} (got {num_perm}).",
+            code=USAGE_ERROR,
+        )
     if not 2 <= num_perm <= MAX_NUM_PERM:
         _fail(
             f"num_permutations must be between 2 and {MAX_NUM_PERM} (got {num_perm}).",
             code=USAGE_ERROR,
         )
-    if ngram_size < 1:
+    if isinstance(ngram_size, bool) or not isinstance(ngram_size, int) or ngram_size < 1:
         _fail(f"ngram_size must be at least 1 (got {ngram_size}).", code=USAGE_ERROR)
     if ngram_size > MAX_NGRAM_SIZE:
         _fail(
@@ -1478,7 +1496,7 @@ def _validate_find_params(
     # truncates the ranking to nothing and reads as a clean "no matches"
     # with a full candidate count next to it, which is indistinguishable
     # from a real miss.
-    if top_n is not None and top_n < 1:
+    if top_n is not None and (isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1):
         _fail(f"--top-n must be at least 1 (got {top_n}).", code=USAGE_ERROR)
     try:
         bands, _ = banding_params(threshold, num_perm)
