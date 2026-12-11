@@ -149,6 +149,8 @@ func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 		// binaries are built for real, so a parser that only matches
 		// the bare "-l" spelling fails here.
 		"valued l": {[]string{"-gcflags=all=-l=1"}, "unoptimized (-gcflags all=-l=1"},
+		"race":     {[]string{"-race"}, "race-instrumented (not the shipped mode"},
+		"cover":    {[]string{"-cover"}, "coverage-instrumented (-cover=true) (not the shipped mode"},
 	} {
 		bin := filepath.Join(t.TempDir(), "resembl-service-testbin")
 		command := exec.Command("go", append(append([]string{"build"}, build.flags...), "-o", bin, ".")...)
@@ -161,11 +163,23 @@ func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s %s: %v\n%s", name, arg, err, out)
 			}
-			if !strings.Contains(string(out), "resembl-service build: go ") {
+			text := string(out)
+			if !strings.Contains(text, "resembl-service build: go ") {
 				t.Fatalf("%s %s: output does not name the build: %q", name, arg, out)
 			}
-			if !strings.Contains(string(out), build.mode) {
+			if !strings.Contains(text, build.mode) {
 				t.Fatalf("%s %s: output does not name mode %q: %q", name, arg, build.mode, out)
+			}
+			// Fail-closed complement: a non-shipped mode must carry
+			// the not-comparable verdict, and the shipped mode must
+			// not. Without this a reason string could name the
+			// instrumentation yet let the figure pass as shipped.
+			if name == "plain" {
+				if strings.Contains(text, "not the shipped mode") || strings.Contains(text, "unknown mode") {
+					t.Fatalf("%s %s: shipped build wrongly denied: %q", name, arg, out)
+				}
+			} else if !strings.Contains(text, "not the shipped mode") {
+				t.Fatalf("%s %s: non-shipped build lacks not-comparable verdict: %q", name, arg, out)
 			}
 		}
 	}

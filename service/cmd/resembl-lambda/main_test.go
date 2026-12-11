@@ -89,7 +89,18 @@ func TestBootstrapRuntimeDenyAll(t *testing.T) {
 	// so a timing from a -race or unoptimized bootstrap cannot pass
 	// as the shipped mode. Read after the response: the line is
 	// printed before the runtime loop starts.
-	if line := log.String(); !strings.Contains(line, "resembl-service build: go ") {
+	line := log.String()
+	if !strings.Contains(line, "resembl-service build: go ") {
 		t.Fatalf("startup log does not name the build mode: %q", line)
+	}
+	// A prefix check alone passes a race/cover/unoptimized bootstrap
+	// whose figure is then read as the shipped mode. Require the
+	// shipped verdict for this plain build, so a mode-naming
+	// regression (unknown mode claimed clean) fails here.
+	if !strings.Contains(line, "optimized (shipped mode") || !strings.Contains(line, "race=false") {
+		t.Fatalf("plain startup log does not name the shipped mode: %q", line)
+	}
+	if strings.Contains(line, "not the shipped mode") || strings.Contains(line, "unknown mode") {
+		t.Fatalf("plain startup log wrongly denies the shipped mode: %q", line)
 	}
 }

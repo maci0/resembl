@@ -1,6 +1,7 @@
 """Exercise recipe shell flags through the shipped Makefile on real shells."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -866,5 +867,101 @@ class MakefileShellTests(unittest.TestCase):
         self.assertIsNotNone(ran, result.stdout)
         assert ran is not None
         modes = re.findall(r"^resembl bench: python \S+; (\S+) ", result.stderr, re.MULTILINE)
-        self.assertEqual(int(ran.group(1)), 6, result.stdout + result.stderr)
-        self.assertEqual(modes, ["benchmark-disable"] * int(ran.group(1)), result.stderr)
+        expected_count = int(ran.group(1))
+        self.assertEqual(expected_count, 6, result.stdout + result.stderr)
+        self.assertEqual(modes, ["benchmark-disable"] * expected_count, result.stderr)
+        # The stderr line names the interpreter and the
+        # interpreted-code caveat beside the mode word: a figure
+        # without them reads as comparable across builds that timed
+        # different code. Count both per test, not merely the mode.
+        self.assertEqual(
+            result.stderr.count("no optimized/unoptimized split"),
+            expected_count,
+            result.stderr,
+        )
+
+    def test_make_bench_measures_rounds_not_a_disabled_pass(self) -> None:
+        """``make bench`` records rounds; a disabled run records none.
+
+        The dry-run pin only checks the recipe string, so a later
+        addopt or flag flip that re-disables pytest-benchmark while
+        keeping the string would pass it having timed nothing. Drive
+        the real target once and require the enabled spelling per
+        test: a silently-disabled run would name benchmark-disable
+        and record no rounds, so this fails when the work never
+        reaches the timed region.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        root = _ROOT
+        # -s un-captures the per-test mode lines (pytest -q alone
+        # swallows them); the benchmark table in stdout proves
+        # rounds were recorded, not merely that the string was passed.
+        enabled = subprocess.run(
+            [make, "bench", "PYTEST_ARGS=-s"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=600,
+        )
+        self.assertEqual(enabled.returncode, 0, enabled.stdout + enabled.stderr)
+        named = re.search(r"(\d+) passed", enabled.stdout)
+        self.assertIsNotNone(named, enabled.stdout)
+        assert named is not None
+        self.assertEqual(int(named.group(1)), 6, enabled.stdout + enabled.stderr)
+        self.assertNotIn("skipped", enabled.stdout, enabled.stdout)
+        self.assertNotIn("deselected", enabled.stdout, enabled.stdout)
+        self.assertIn("benchmark: 6 tests", enabled.stdout, enabled.stdout)
+        self.assertEqual(enabled.stderr.count("benchmark-enable"), 6, enabled.stderr)
+        self.assertNotIn("benchmark-disable", enabled.stderr)
+
+    def test_service_bench_modes_are_named_not_shipped(self) -> None:
+        """Go bench/race binaries name a non-shipped mode; plain names shipped.
+
+        ``service/perf_bench_test.go`` figures are read off `go test
+        -bench` binaries. A -race, -cover or GOAMD64=v3 build of the
+        same sources must not read as the shipped build (counts
+        compared across different flags/modes). Drive the -version
+        entry point for each mode; a refused build skips, never passes.
+        """
+        go = _which("go")
+        if go is None:
+            self.skipTest("go is required")
+        root = _ROOT
+        service_dir = root / "service"
+        env_base = dict(os.environ)
+        env_base["GOFLAGS"] = "-mod=readonly"
+        env_base["GOTOOLCHAIN"] = "local"
+        cases = [
+            ("plain", [], {}, "optimized (shipped mode"),
+            ("race", ["-race"], {}, "race-instrumented"),
+            ("cover", ["-cover"], {}, "coverage-instrumented"),
+            ("goamd64-v3", [], {"GOAMD64": "v3"}, "instruction-set level GOAMD64=v3"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            for name, flags, extra_env, want in cases:
+                with self.subTest(name=name):
+                    bin_path = os.path.join(directory, f"resembl-service-{name}")
+                    cmd_dir = service_dir / "cmd" / "resembl-service"
+                    build = subprocess.run(
+                        [go, "build", *flags, "-o", bin_path, "."],
+                        cwd=str(cmd_dir),
+                        env={**env_base, **extra_env},
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if build.returncode != 0:
+                        self.skipTest(f"{name} build refused here: {build.stdout + build.stderr}")
+                    run = subprocess.run(
+                        [bin_path, "-version"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    out = run.stdout + run.stderr
+                    self.assertEqual(run.returncode, 0, out)
+                    self.assertIn(want, out)
