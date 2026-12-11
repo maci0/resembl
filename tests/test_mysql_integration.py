@@ -9,6 +9,7 @@ KEY UPDATE`` metadata upserts, and the indexable-hex bucket schema.
 
 import os
 import unittest
+from typing import ClassVar
 
 import resembl.models  # noqa: F401  (registers all tables with SQLModel.metadata)
 
@@ -26,7 +27,7 @@ class TestMySQLIntegration(unittest.TestCase):
     # test_idempotency / test_asmatch already uses for this suite's
     # hottest path. Table names are fixed by the ORM metadata, never
     # user input, so interpolating them stays sound here.
-    _DELETE_REVERSED = None
+    _DELETE_REVERSED: ClassVar[list] = []
 
     @classmethod
     def setUpClass(cls) -> None:

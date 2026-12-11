@@ -34,6 +34,13 @@ project follows [Semantic Versioning](https://semver.org/).
   `code_tokenize` docstrings state their normalization behavior
   (comments stripped, whitespace collapsed, registers folded to `REG`)
   instead of one bare line.
+- `make check` is green on a fresh clone again: the two fuzz
+  harnesses that patch `config_path_get` now install a named stub
+  with a rule-scoped `ty: ignore`, the MySQL integration class
+  annotates `_DELETE_REVERSED` as its sibling suites do, `ruff`
+  no longer flags `version.split(".")` in `tests/test_changelog.py`,
+  and one benchmark test is black-formatted, so the documented
+  gate passes instead of failing only after `make install`.
 - `make dist` ships the same sdist bytes from any shell: the tar
   normalization pinned mtime, owner, mode, order and gzip header but
   not the archive format, which GNU tar derives from the builder's

@@ -50,6 +50,7 @@ import os
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
 from typing import Any
 
 import atheris
@@ -323,6 +324,23 @@ _CONFIG_PID = -1
 _FILE_LOCK = threading.RLock()
 
 
+def _config_path_stub(path: str) -> Callable[[], str]:
+    """Return a ``config_path_get`` stand-in naming the scratch *path*.
+
+    A named function rather than a bare ``lambda``: assigning a
+    ``lambda`` to a typed module attribute is ``invalid-assignment``
+    under ty (the lambda's inferred ``() -> str`` does not match the
+    declared ``def config_path_get() -> str``), so the harness names
+    the callable it installs and ``make check`` stays green on a
+    fresh clone.
+    """
+
+    def _get() -> str:
+        return path
+
+    return _get
+
+
 def _config_path() -> str:
     """Return this process's scratch config path, creating it on first use.
 
@@ -368,7 +386,9 @@ def _test_config_file_locked(fdp: atheris.FuzzedDataProvider) -> None:
     # shipped default between cases (and across fork, whose children
     # inherit the restored value).
     _real_config_path_get = _find_client_module.config_path_get
-    _find_client_module.config_path_get = lambda: config_path
+    _find_client_module.config_path_get = _config_path_stub(  # ty: ignore[invalid-assignment]
+        config_path
+    )
     try:
         config = _load_config()
         # The same file read twice yields the same table, compared
@@ -465,7 +485,8 @@ def _check_control() -> None:
             with open(path, "wb") as fh:
                 fh.write(b"top_n = 7\nlsh_threshold = 0.7\n")
             _real_config_path_get = _find_client_module.config_path_get
-            _find_client_module.config_path_get = lambda: path
+            _mod = _find_client_module
+            _mod.config_path_get = _config_path_stub(path)  # ty: ignore[invalid-assignment]
             try:
                 config = _load_config()
             finally:
