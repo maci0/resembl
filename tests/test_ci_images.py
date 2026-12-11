@@ -86,7 +86,11 @@ _WIDE_LEVEL_RE = re.compile(
     # shell word can carry the native march in.  ``-march=x86-64-v1``
     # is the shipped baseline spelling and must not fire.
     r"|(?:march|mcpu|target-cpu)\s*=\s*[\"']?"
-    r"(?:native|x86-64-v[2-9]|armv8(?:\.[1-9])|[a-z0-9_]*native)\b"
+    # ``x86-64-v<N>`` with N>1, any digit count: a single-digit
+    # ``v[2-9]`` followed by ``\b`` let ``v10`` pass as the baseline
+    # (the word boundary after ``v1``), the same hole the GOAMD64
+    # arm already closes for ``v10``. ``v1`` itself must not fire.
+    r"(?:native|x86-64-v(?:[2-9]|\d{2,})|armv8(?:\.[1-9])|[a-z0-9_]*native)\b"
 )
 _RESOLVING_RUN_RE = re.compile(r"uv run\b[^`\n]*--locked\b")
 # Compiled once at import instead of re-parsed per call, like the patterns
@@ -421,6 +425,11 @@ class CiImagePinTests(unittest.TestCase):
             "-march = native\n",
             "target-cpu=native\n",
             "-march=x86-64-v3\n",
+            # Two-digit levels widen exactly as v2-v4 do: a
+            # single-digit pattern with ``\b`` read ``v10`` as the
+            # baseline ``v1`` plus a trailing ``0`` and passed it.
+            "-march=x86-64-v10\n",
+            "-march=x86-64-v20\n",
         ):
             with self.subTest(widened=widened.strip()):
                 self.assertIsNotNone(wide_level.search(widened), widened.strip())
