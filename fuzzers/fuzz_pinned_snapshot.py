@@ -301,7 +301,6 @@ def _check_blob_vs_text() -> None:
         with _CONNECTION_LOCK:
             if os.getpid() == _BLOB_VS_TEXT_PID:
                 return
-            _BLOB_VS_TEXT_PID = os.getpid()
             try:
                 blob_digest = _rows_digest([("c", "[]", "ret", b"ab", "[]", None)])
                 text_digest = _rows_digest([("c", "[]", "ret", "ab", "[]", None)])
@@ -309,6 +308,11 @@ def _check_blob_vs_text() -> None:
                 raise AssertionError("fixed blob/text rows were refused") from exc
             assert blob_digest != text_digest, "blob and text with same bytes share a digest"
             assert hashlib.sha256(b"ab").hexdigest() not in (blob_digest, text_digest)
+            # Stamped only after the body passes (the
+            # ``_CONTROL_DONE_PID`` pattern in
+            # ``fuzz_manifest_readers.py``): stamping before would
+            # credit a failing proof as proved for every later input.
+            _BLOB_VS_TEXT_PID = os.getpid()
 
 
 #: A real SQLite connection built once per process: ``index_digest``

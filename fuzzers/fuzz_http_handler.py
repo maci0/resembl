@@ -355,6 +355,24 @@ _PID = -1
 _LOCK = threading.Lock()
 
 
+def _reset_lock_after_fork() -> None:
+    """Replace ``_LOCK`` with a fresh lock in a forked child.
+
+    A child inherits ``_LOCK`` in the state the parent held it at
+    the fork: if the fork lands while another thread holds it
+    (bind/rebind or ``atexit`` shutdown), only the dead holder can
+    release it and every later ``_ensure_server`` in the child
+    deadlocks.  The child keeps only the calling thread, so a fresh
+    lock loses nothing; the pid check in ``_ensure_server`` remains
+    the sole rebind trigger for the inherited server state.
+    """
+    global _LOCK  # pylint: disable=global-statement
+    _LOCK = threading.Lock()
+
+
+os.register_at_fork(after_in_child=_reset_lock_after_fork)
+
+
 def _ensure_server() -> tuple[_FindServer, int]:
     """Bind the stateless server once per process; the port is discovered.
 

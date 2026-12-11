@@ -704,10 +704,21 @@ def _check_scalar_fallback(candidate: bytes, candidates: list[bytes]) -> None:
     count_lock = threading.Lock()
     original_scalar = _scoring_module.minhash_jaccard
 
+    # Only this check's own batch calls count: the patch swaps a
+    # module global every thread resolves through, so a concurrent
+    # thread calling ``minhash_jaccard`` while the patch is installed
+    # would inflate the count and fail the zero-call assert below on
+    # a batch that never fell back.  The batch fallback runs on this
+    # thread (``minhash_jaccard_batch`` is synchronous), so gate the
+    # increment on thread identity; ``count_lock`` still guards the
+    # shared counter itself.
+    owner = threading.get_ident()
+
     def _counting_scalar(a: bytes, b: bytes) -> float:
         nonlocal scalar_calls
-        with count_lock:
-            scalar_calls += 1
+        if threading.get_ident() == owner:
+            with count_lock:
+                scalar_calls += 1
         return original_scalar(a, b)
 
     with mock.patch.object(_scoring_module, "minhash_jaccard", _counting_scalar):
