@@ -309,6 +309,11 @@ class TestConfig(unittest.TestCase):
                     thread.start()
                 for thread in threads:
                     thread.join(timeout=30)
+                # join() returning on timeout leaves a writer still appending
+                # to `failures` (and still holding the config lock); assert it
+                # finished before reading the list it races.
+                for thread in threads:
+                    self.assertFalse(thread.is_alive(), "config writer never finished")
                 self.assertEqual(failures, [])
                 with open(os.path.join(temp_dir, "config.toml"), "rb") as f:
                     import tomllib

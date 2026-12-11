@@ -58,24 +58,29 @@ def test_pinned_query_blocks_writer_and_rejects_changed_snapshot(tmp_path, monke
                 result.append(json.load(response))
 
         with patch.object(server, "_find_uncached", fake_find):
-            client = threading.Thread(target=post)
+            client = threading.Thread(target=post, daemon=True)
             client.start()
-            assert entered.wait(5)
-
-            # No busy wait: a write the fence blocks fails at once instead of
-            # waiting out a window that a loaded host could also exceed.
             writer = create_engine(f"sqlite:///{db}", connect_args={"timeout": 0})
+            try:
+                assert entered.wait(5)
 
-            def write():
-                with writer.begin() as conn:
-                    conn.exec_driver_sql(
-                        "INSERT INTO app_meta (key,value) VALUES ('test-write','1')"
-                    )
+                # No busy wait: a write the fence blocks fails at once instead of
+                # waiting out a window that a loaded host could also exceed.
+                def write():
+                    with writer.begin() as conn:
+                        conn.exec_driver_sql(
+                            "INSERT INTO app_meta (key,value) VALUES ('test-write','1')"
+                        )
 
-            with pytest.raises(OperationalError, match="database is locked"):
-                write()
-            release.set()
-            client.join(5)
+                with pytest.raises(OperationalError, match="database is locked"):
+                    write()
+            finally:
+                # Releasing the fence unblocks fake_find on every path: an
+                # assertion above must not strand the handler thread in
+                # release.wait() while the outer finally's shutdown() waits
+                # for it, nor leave the client thread in urlopen().
+                release.set()
+                client.join(5)
             write()
             writer.dispose()
             assert result[0]["index_sha256"] == expected

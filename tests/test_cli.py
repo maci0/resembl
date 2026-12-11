@@ -949,12 +949,17 @@ class TestCLIImport(BaseCLITest):
                 engine.dispose()
 
         def _ordered_names(db_path):
-            from sqlmodel import text as _text
-
             engine = create_engine(f"sqlite:///{db_path}")
             try:
                 with Session(engine) as session:
-                    rows = session.exec(_text("SELECT names FROM snippet ORDER BY rowid")).all()
+                    # ty: sqlmodel's exec overloads reject a text() statement
+                    # (pre-existing at HEAD); connection execute keeps the
+                    # rowid ordering this helper exists to pin.
+                    rows = (
+                        session.connection()
+                        .exec_driver_sql("SELECT names FROM snippet ORDER BY rowid")
+                        .all()
+                    )
                 return [json.loads(r[0])[0] for r in rows if json.loads(r[0])[0] != "test_snippet"]
             finally:
                 engine.dispose()
@@ -965,12 +970,16 @@ class TestCLIImport(BaseCLITest):
             with Session(engine) as seed:
                 snippet_add(seed, "test_snippet", "MOV EAX, 1")
             engine.dispose()
+            import threading
+
             submitted: list[int] = []
+            submitted_lock = threading.Lock()
 
             class _CountingExecutor(_ThreadPoolExecutor):
                 # pylint: disable=arguments-differ
                 def submit(self, fn, *args, **kwargs):
-                    submitted.append(1)
+                    with submitted_lock:
+                        submitted.append(1)
                     return super().submit(fn, *args, **kwargs)
 
                 # pylint: enable=arguments-differ
