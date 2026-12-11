@@ -496,10 +496,44 @@ def _csv_safe_tree(value: object) -> object:
     return _csv_safe(value)
 
 
+def _duration_fields_pinned(data: object) -> bool:
+    """Whether *data* carries a duration figure read under a pinned clock.
+
+    ``RESEMBL_NOW`` pins every duration to 0.0; the text rows name the
+    pin beside the figure (:func:`_time_elapsed_row`), but a JSON/CSV
+    reader sees only the field, where ``0.0`` reads as an instant pass
+    against any budget.  Naming the pin in the document itself keeps a
+    field-only reader from mistaking a pinned figure for a measurement.
+    """
+    if not clock_pinned():
+        return False
+    if isinstance(data, dict):
+        return any(k in data for k in ("time_elapsed", "avg_time_per_snippet", "latency_ms"))
+    if isinstance(data, list):
+        return any(isinstance(row, dict) and _duration_fields_pinned(row) for row in data)
+    return False
+
+
 def _echo_format(data: object) -> None:
     """Print data in the requested format (JSON/CSV) unless ``--quiet``."""
     if state.quiet:
         return
+    # A pinned clock makes every duration 0.0 by construction, not a
+    # measurement: name it in the document so a field-only reader does
+    # not pass 0.0 as the fastest verdict (the text rows already do).
+    # Dicts gain one ``clock`` field; lists gain it per duration row.
+    if _duration_fields_pinned(data):
+        if isinstance(data, dict) and "clock" not in data:
+            data = {**data, "clock": "pinned (durations read 0.0)"}
+        elif isinstance(data, list):
+            data = [
+                (
+                    {**row, "clock": "pinned (durations read 0.0)"}
+                    if isinstance(row, dict) and "clock" not in row and _duration_fields_pinned(row)
+                    else row
+                )
+                for row in data
+            ]
     if state.format == "csv":
         if isinstance(data, dict) and "matches" in data:
             data = data["matches"]
@@ -610,12 +644,19 @@ def _snippet_table(rows: Iterable[tuple[str, Sequence[str]]], title: str, start:
 
 
 def _json_text(data: object) -> str:
-    """Serialize one JSON document. A list becomes ``items`` and ``total``."""
+    """Serialize one JSON document. A list becomes ``items`` and ``total``.
+
+    ``allow_nan=False``: JSON cannot represent ``Infinity``/``NaN``, so a
+    non-finite figure (a poisoned ``time_elapsed``/score) raises instead
+    of emitting a non-standard token a strict parser rejects — or, worse,
+    one a lenient reader accepts as a verdict.  Callers guard their
+    figures to finite values; this refuses whatever slips through.
+    """
     if isinstance(data, list):
         data = {"items": data, "total": len(data)}
     if sys.stdout.isatty():
-        return json.dumps(data, indent=2)
-    return json.dumps(data, separators=(",", ":"))
+        return json.dumps(data, indent=2, allow_nan=False)
+    return json.dumps(data, separators=(",", ":"), allow_nan=False)
 
 
 def _write_json_stream(items: Iterator[dict]) -> None:
@@ -631,7 +672,7 @@ def _write_json_stream(items: Iterator[dict]) -> None:
         if total:
             sys.stdout.write(",")
         total += 1
-        sys.stdout.write(json.dumps(item, separators=(",", ":")))
+        sys.stdout.write(json.dumps(item, separators=(",", ":"), allow_nan=False))
     sys.stdout.write(f'],"total":{total}}}\n')
 
 

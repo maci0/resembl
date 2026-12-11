@@ -1505,7 +1505,8 @@ def _health_latency_ms(started: float) -> float:
     the latency histogram — never a negative duration or an ``inf``:
     the figure is serialized as JSON, which cannot represent
     ``Infinity``, and a health probe must not present either as its
-    verdict.
+    verdict.  Kept for callers that need a number; :func:`_health_latency`
+    is the verdict-shaped form :meth:`_FindHandler._handle_health` ships.
     """
     elapsed = monotonic_now() - started
     try:
@@ -1513,6 +1514,32 @@ def _health_latency_ms(started: float) -> float:
     except OverflowError, TypeError, ValueError:
         usable = False
     return round(elapsed * 1000, 3) if usable else 0.0
+
+
+def _health_latency(started: float) -> float | None:
+    """Return the usable ``/health`` latency, or ``None`` deciding nothing.
+
+    ``None`` when no usable reading exists — a backwards or non-finite
+    clock, or a pinned clock (every duration reads 0.0 by construction).
+    Shipping ``0.0`` there (as :func:`_health_latency_ms` returns for its
+    numeric callers) would read as an instant probe beside a genuine
+    near-zero measurement, passing a dead clock as the fastest verdict;
+    omitting the field instead carries no figure.  A usable reading is
+    never negative or ``inf``.
+    """
+    if _clock_pinned_here():
+        return None
+    elapsed = monotonic_now() - started
+    try:
+        usable = math.isfinite(elapsed) and elapsed >= 0
+    except OverflowError, TypeError, ValueError:
+        usable = False
+    if not usable:
+        return None
+    try:
+        return round(elapsed * 1000, 3)
+    except OverflowError:
+        return None
 
 
 _METRICS = _ServerMetrics()
@@ -2109,8 +2136,13 @@ class _FindHandler(BaseHTTPRequestHandler):
             "mode": "database",
             "database": "ok",
             "uptime_seconds": round(_METRICS.uptime_seconds(), 3),
-            "latency_ms": _health_latency_ms(started),
         }
+        # Omit rather than 0.0 when no usable reading exists (backwards/
+        # non-finite clock, or pinned): 0.0 would read as an instant
+        # probe, indistinguishable from a genuine near-zero latency.
+        _latency_ms = _health_latency(started)
+        if _latency_ms is not None:
+            health_payload["latency_ms"] = _latency_ms
         if _clock_pinned_here():
             health_payload["clock"] = "pinned (durations read 0.0)"
         self._respond(200, health_payload)
@@ -2419,10 +2451,14 @@ class _FindHandler(BaseHTTPRequestHandler):
         # A pre-rendered string is the one exception to the JSON envelope:
         # ``/metrics`` is read by a scraper that wants the exposition itself,
         # not a JSON string carrying it.
+        # ``allow_nan=False``: JSON cannot represent ``Infinity``/``NaN``,
+        # so a poisoned figure raises here instead of emitting a
+        # non-standard token a strict client rejects (or a lenient one
+        # accepts as a latency/score verdict).
         data = (
             payload.encode("utf-8")
             if isinstance(payload, str)
-            else json.dumps(payload).encode("utf-8")
+            else json.dumps(payload, allow_nan=False).encode("utf-8")
         )
         self.send_response(status)
         self.send_header("Content-Type", content_type)
