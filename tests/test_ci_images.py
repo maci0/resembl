@@ -85,7 +85,8 @@ _WIDE_LEVEL_RE = re.compile(
     # covers the spaced compiler-flag spellings a Makefile variable or
     # shell word can carry the native march in.  ``-march=x86-64-v1``
     # is the shipped baseline spelling and must not fire.
-    r"|(?:march|mcpu|target-cpu)\s*=\s*[\"']?(?:native|x86-64-v[2-9]|armv8(?:\.[1-9])|[a-z0-9_]*native)\b"
+    r"|(?:march|mcpu|target-cpu)\s*=\s*[\"']?"
+    r"(?:native|x86-64-v[2-9]|armv8(?:\.[1-9])|[a-z0-9_]*native)\b"
 )
 _RESOLVING_RUN_RE = re.compile(r"uv run\b[^`\n]*--locked\b")
 # Compiled once at import instead of re-parsed per call, like the patterns

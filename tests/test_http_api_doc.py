@@ -64,16 +64,18 @@ class TestHttpApiDoc(unittest.TestCase):
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name == "send_error":
                 send_error_bodies.append(node)
-            elif (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "_respond"
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, int)
-                and node.args[0].value >= 400
-            ):
-                answered.add(node.args[0].value)
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                # Split from the argument checks: one boolean chain here
+                # held seven expressions (pylint R0916/ruff PLR0916 cap 5).
+                if node.func.attr != "_respond" or not node.args:
+                    continue
+                first = node.args[0]
+                if (
+                    isinstance(first, ast.Constant)
+                    and isinstance(first.value, int)
+                    and first.value >= 400
+                ):
+                    answered.add(first.value)
         # ``send_error`` is the stdlib hook for a malformed request line
         # (no handler runs); it forwards its code to ``_respond`` as a
         # variable, so the constant scan above cannot see it.  A status

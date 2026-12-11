@@ -105,11 +105,16 @@ project follows [Semantic Versioning](https://semver.org/).
   dev extra is synced. Build only.
 
 - The lint gate is stricter and leaner: ruff now enforces flake8-slots
-  (`SLOT`) and class-attribute builtin shadowing (`A003`), the 25 stale
+  (`SLOT`), class-attribute builtin shadowing (`A003`) and the stable
+  flake8-pytest-style rules the tree already passes (`PT011`, `PT012`,
+  `PT019`-`PT026`, `PT028`, `PT030`, `PT031`), the 25 stale
   `# pylint: disable=import-error` suppressions in the fuzz targets are
-  gone (pylint's `useless-suppression` check flagged each one), and
-  `make service-check` runs the full `go vet` analyzer set explicitly
-  instead of the default subset. Build only.
+  gone (pylint's `useless-suppression` check flagged each one), the two
+  findings that left `make lint` red (a seven-expression boolean chain
+  and a 106-column regex line) are split to the 100-column cap, and
+  `make service-check` runs `go vet` with no analyzer flags, so the
+  default set (copylocks, unreachable, appends, lostcancel and the
+  rest) cannot be narrowed away by a stale flag list. Build only.
 - Empty stored values that no writer produces are now rejected by the
   database on SQLite, PostgreSQL, MySQL and DuckDB: a snippet with empty
   `names`/`tags` text or an empty fingerprint, a snippet version with an

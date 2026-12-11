@@ -472,7 +472,7 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	@$(GO_CHECK)
 	@unformatted=$$(gofmt -l service); \
 	if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi
-	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go vet -atomic -bools -buildtags -directive -errorsas -ifaceassert -nilfunc -printf -slog -stringintconv -tests ./...
+	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go vet ./...
 	@# -v names every test and its verdict in the CI log: without it an
 	@# env-gated test (RESEMBL_TEST_ENGINE_URL, a GOARCH this runner is not)
 	@# reads as a plain `ok` line, so a skip whose condition holds in every

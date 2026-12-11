@@ -366,6 +366,26 @@ select = [
     # class-attribute half of the same check.
     "SLOT",
     "A003",
+    # PT011/PT012/PT019-PT026/PT028/PT030/PT031 (stable, verified clean):
+    # pytest.raises match=/too broad, teardown yield, fixture scope
+    # naming, unittest-style asserts, and parametrize name/value
+    # ordering. PT006 stays off (one deliberate string-form
+    # parametrize) and PT009/PT010/PT018/PT027 stay off (unittest
+    # assertion style is the suite's convention); PT013-PT017 and
+    # PT029 are preview-only.
+    "PT011",
+    "PT012",
+    "PT019",
+    "PT020",
+    "PT021",
+    "PT022",
+    "PT023",
+    "PT024",
+    "PT025",
+    "PT026",
+    "PT028",
+    "PT030",
+    "PT031",
 ]
 
 [tool.ruff.lint.flake8-bugbear]
