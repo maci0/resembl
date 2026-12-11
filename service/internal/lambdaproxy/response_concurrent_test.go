@@ -63,11 +63,18 @@ func TestResponseConcurrentWriters(t *testing.T) {
 func TestResponseOrphanWriterAfterReturn(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(1)
+	// Gate: the orphan's Header read must happen strictly after
+	// ServeHTTP returns (and therefore after Handle seals). Without
+	// the gate the orphan races the still-unsealed handler goroutine:
+	// its X-Late write can land before sealing and leak into the
+	// snapshot, making the test flaky without any recorder race.
+	release := make(chan struct{})
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Line", "early")
 		_, _ = w.Write([]byte("x"))
 		go func() {
 			defer wg.Done()
+			<-release
 			w.Header().Set("X-Late", "late")
 			_, _ = w.Write([]byte("x"))
 		}()
@@ -76,6 +83,7 @@ func TestResponseOrphanWriterAfterReturn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	close(release)
 	wg.Wait()
 	if _, late := out.Headers["X-Late"]; late {
 		t.Fatalf("orphan header leaked into response: %v", out.Headers)
