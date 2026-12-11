@@ -3,15 +3,27 @@
 import argparse
 import contextlib
 import functools
+import hashlib
 import os
 import random
 import sys
 import tempfile
+import threading
 import time
 
 # --- Configuration ---
 DEFAULT_NUM_FILES = 1000
 DEFAULT_DATA_DIR = "data"
+
+# Threads of this process currently inside ``_data_dir_lock`` for a canonical
+# data directory, keyed by thread ident.  ``flock`` excludes separate open file
+# descriptions, so a thread re-entering for its own directory would otherwise
+# wait the full 30s against itself and fail; the guard makes that re-entry a
+# no-op (the outer flock already excludes every other holder).  Guarded by
+# ``_held_lock``; entries are removed on exit, so the map stays bounded by
+# live generations.
+_held_lock = threading.Lock()
+_held_dirs: dict[int, set[str]] = {}
 
 # --- Helper Data ---
 REGISTERS_32 = ["eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp"]
@@ -295,19 +307,53 @@ def _data_dir_lock(data_dir: str):
     Yields ``True`` when the lock is held, ``False`` on the unlocked
     fallback.
     """
-    parent = os.path.dirname(os.path.abspath(data_dir))
+    # Canonical identity: ``realpath`` resolves ``.``/``..``, trailing
+    # slashes and symlinks (``abspath`` alone maps a symlinked alias of
+    # the directory to a different lockfile, so two generations through
+    # the alias and the real path ran unserialized into one directory).
+    # It also collapses the re-entrancy key below onto one spelling.
+    canonical = os.path.realpath(data_dir)
+    # A thread that already holds this directory's lock in this process
+    # re-enters as a no-op: its own ``flock`` (a separate open file
+    # description) would otherwise block against itself for the full
+    # bounded wait and raise ``TimeoutError``.  The outer ``flock``
+    # already excludes every other thread and process, so nothing is
+    # weakened.  Registration happens before any blocking so concurrent
+    # same-thread re-entry cannot race past the check.
+    ident = threading.get_ident()
+    with _held_lock:
+        held = _held_dirs.setdefault(ident, set())
+        if canonical in held:
+            reentrant = True
+        else:
+            held.add(canonical)
+            reentrant = False
+    if reentrant:
+        yield True
+        return
+    parent = os.path.dirname(canonical)
     os.makedirs(parent, exist_ok=True)
     # One sidecar per target directory: a single parent-wide lockfile would
     # serialize generations into *different* directories under one parent
     # (serial/threaded probes in one temp dir) for their whole run and past
     # the 30s bound into a spurious TimeoutError, while protecting nothing
-    # the per-directory lock would not. Keying the name on the directory's
-    # own name keeps the lock scoped to the directory it guards; distinct
-    # dirs that share a parent and a basename cannot occur (same parent +
-    # same basename is the same path), and two spellings of one path
-    # (``a/../data``) are collapsed by ``abspath`` above.
-    lock_name = f".generate_data-{os.path.basename(os.path.abspath(data_dir))}.lock"
-    fd = os.open(os.path.join(parent, lock_name), os.O_CREAT | os.O_RDWR, 0o600)
+    # the per-directory lock would not. The name hashes the canonical
+    # directory path: keying on the basename alone collides distinct
+    # directories that share a basename under different parents
+    # (``/tmp/a/data`` vs ``/tmp/b/data``), serializing unrelated
+    # generations past that same bound, while a hash of the canonical
+    # path is scoped to exactly the directory it guards. Eight hex
+    # digits (32 bits) bound the collision risk negligible for a lock
+    # sidecar name beside the data directories it already sits among.
+    lock_name = f".generate_data-{hashlib.sha256(canonical.encode()).hexdigest()[:8]}.lock"
+    try:
+        fd = os.open(os.path.join(parent, lock_name), os.O_CREAT | os.O_RDWR, 0o600)
+    except BaseException:
+        with _held_lock:
+            _held_dirs[ident].discard(canonical)
+            if not _held_dirs[ident]:
+                del _held_dirs[ident]
+        raise
     locked = False
     try:
         try:
@@ -351,7 +397,13 @@ def _data_dir_lock(data_dir: str):
                 pass
         yield locked
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        finally:
+            with _held_lock:
+                _held_dirs[ident].discard(canonical)
+                if not _held_dirs[ident]:
+                    del _held_dirs[ident]
 
 
 def _generate_files_body(

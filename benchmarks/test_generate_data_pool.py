@@ -29,7 +29,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from unittest.mock import patch
 
 from benchmarks.benchmark import require_find_work, require_imported_count
-from benchmarks.generate_data import _generate_one, generate_files
+from benchmarks.generate_data import _data_dir_lock, _generate_one, generate_files
 
 
 class TestBenchmarkVerdictGuards(unittest.TestCase):
@@ -286,6 +286,71 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                     self.assertEqual(sorted(submitted), sorted(args))
                     self.assertEqual(len(submitted), num_files)
                     self.assertEqual(_read_all(threaded_dir), expected)
+
+    def test_data_dir_lock_is_reentrant_in_one_thread(self) -> None:
+        """Nested acquisition in the holding thread must not self-block.
+
+        ``flock`` excludes separate open file descriptions, including the
+        holder's own second fd, so re-entry waited the full 30s bound
+        against itself and raised ``TimeoutError``. The outer flock
+        already excludes every other thread and process, so re-entry is
+        a no-op that returns at once.
+        """
+        with tempfile.TemporaryDirectory() as work:
+            data_dir = os.path.join(work, "data")
+            os.makedirs(data_dir)
+            with _data_dir_lock(data_dir) as outer:
+                self.assertTrue(outer)
+                with _data_dir_lock(data_dir) as inner:
+                    self.assertTrue(inner)
+
+    def test_data_dir_lock_identifies_directory_not_basename(self) -> None:
+        """Distinct directories sharing a basename must not serialize.
+
+        Keying the sidecar on the basename alone made ``a/data`` and
+        ``b/data`` contend for one lockfile, so a generation into one
+        blocked the other past the 30s bound despite guarding disjoint
+        directories. A symlinked alias of one directory, however, is
+        the same directory: it must contend with the real path.
+        """
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as work:
+            first = os.path.join(work, "a", "data")
+            second = os.path.join(work, "b", "data")
+            os.makedirs(first)
+            os.makedirs(second)
+            acquired: list[bool] = []
+
+            def acquire_other() -> None:
+                with _data_dir_lock(second) as locked:
+                    acquired.append(locked)
+
+            with _data_dir_lock(first):
+                contender = threading.Thread(target=acquire_other)
+                contender.start()
+                contender.join(timeout=10)
+                self.assertFalse(contender.is_alive(), "distinct data dir blocked on the holder")
+                self.assertEqual(acquired, [True])
+
+            alias = os.path.join(work, "alias")
+            os.symlink(first, alias)
+            blocked: list[bool] = []
+
+            def acquire_alias() -> None:
+                with _data_dir_lock(alias) as locked:
+                    blocked.append(locked)
+
+            with _data_dir_lock(first):
+                contender = threading.Thread(target=acquire_alias)
+                contender.start()
+                time.sleep(0.3)
+                self.assertTrue(contender.is_alive(), "symlink alias did not contend")
+                self.assertEqual(blocked, [])
+            contender.join(timeout=10)
+            self.assertFalse(contender.is_alive())
+            self.assertEqual(blocked, [True])
 
 
 if __name__ == "__main__":
