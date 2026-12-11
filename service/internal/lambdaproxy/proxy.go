@@ -350,7 +350,7 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// and is refused only by the maxBody check here.
 	var bodyReader io.Reader
 	if event.IsBase64Encoded {
-		bodyReader = &base64BodyReader{src: event.Body, dec: base64.NewDecoder(base64.StdEncoding, strings.NewReader(event.Body))}
+		bodyReader = &base64BodyReader{dec: base64.NewDecoder(base64.StdEncoding, strings.NewReader(event.Body))}
 	} else {
 		if len(event.Body) > maxBody {
 			return bad(http.StatusRequestEntityTooLarge)
@@ -415,7 +415,6 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// the refill takes mu so every field write stays under the
 		// same lock Read holds.
 		br.mu.Lock()
-		br.src = ""
 		br.dec = bytes.NewReader(buf.Bytes())
 		br.n = 0
 		br.err = nil
@@ -722,7 +721,7 @@ func headerToken(c byte) bool {
 // request while counting bytes and remembering the first decode error.
 // Handle drain-checks it before dispatch (a corrupt tail must be a
 // refused request, never a truncated body reaching the handler), then
-// rewinds it to a fresh decoder over the same event string so the
+// refills it with a fresh reader over the checked bytes so the
 // handler reads the identical bytes from the start. mu serializes
 // concurrent Read calls: a handler fanning body reads out to joined
 // helper goroutines (as it may for response writes) otherwise races
@@ -730,7 +729,6 @@ func headerToken(c byte) bool {
 // error. Reads are serialized whole, never interleaved mid-call.
 type base64BodyReader struct {
 	mu  sync.Mutex
-	src string
 	dec io.Reader
 	n   int
 	err error
@@ -778,17 +776,4 @@ func (r *lockedReadCloser) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.rc.Close()
-}
-
-// reset rewinds the decoder for a second pass; Handle's checked-bytes
-// path no longer calls it, but the method stays so the reader type's
-// contract is unchanged for any other caller.
-func (r *base64BodyReader) reset() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.dec = base64.NewDecoder(base64.StdEncoding, strings.NewReader(r.src))
-	r.n = 0
-	r.err = nil
-	// Keep src: it is the event's own string (no copy), needed again
-	// only until the handler has read the body.
 }

@@ -635,8 +635,9 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
                 self.assertEqual(len(matches), 1, text)
                 _indent, var, value = matches[0]
                 self.assertEqual(var, expected[0])
-                self.assertEqual(_unquote(value), expected[1])
-                self.assertTrue(_isa_level_is_shipped(var, _unquote(value)), text)
+                unquoted = _unquote(value)
+                self.assertEqual(unquoted, expected[1])
+                self.assertTrue(_isa_level_is_shipped(var, unquoted), text)
         widened = {
             "  GOAMD64: v3 # pinned\n": ("GOAMD64", "v3"),
             '  GOAMD64: "v1 # not a comment"\n': ("GOAMD64", "v1 # not a comment"),
@@ -648,8 +649,9 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
                 matches = _GO_ASSIGN_RE.findall(text)
                 self.assertEqual(len(matches), 1, text)
                 _indent, var, value = matches[0]
-                self.assertEqual((var, _unquote(value)), expected)
-                self.assertFalse(_isa_level_is_shipped(var, _unquote(value)), text)
+                unquoted = _unquote(value)
+                self.assertEqual((var, unquoted), expected)
+                self.assertFalse(_isa_level_is_shipped(var, unquoted), text)
 
     def test_padded_numeric_levels_name_the_shipped_level(self):
         """Leading-zero spellings of a numeric level are that level.
@@ -980,8 +982,9 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
                 matches = _GO_ASSIGN_RE.findall(text)
                 self.assertEqual(len(matches), 1, text)
                 _indent, var, value = matches[0]
-                self.assertEqual((var, _unquote(value)), expected)
-                self.assertFalse(_isa_level_is_shipped(var, _unquote(value)), text)
+                unquoted = _unquote(value)
+                self.assertEqual((var, unquoted), expected)
+                self.assertFalse(_isa_level_is_shipped(var, unquoted), text)
         for text, expected in {
             "GOARM64=v8.0,lse go test ./...": ("GOARM64", "v8.0,lse"),
             "GOARM64=v8.0,crypto go test ./...": ("GOARM64", "v8.0,crypto"),
