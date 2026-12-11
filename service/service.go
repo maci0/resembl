@@ -347,6 +347,14 @@ func (m *serviceMetrics) render() string {
 		nowFn = time.Now
 	}
 	uptime := nowFn().Sub(m.started)
+	// Resolve the shipped verdict before taking mu, for the same
+	// reason as the clock above: Shipped's sync.Once runs
+	// debug.ReadBuildInfo on first use, and running that init (file
+	// I/O plus a full parse) under mu stalls every recording handler
+	// behind the first scrape and widens the lock-order window
+	// against the Once's internal lock. The verdict is immutable
+	// after that init, so reading it unlocked is race-free.
+	shipped := buildinfo.Shipped()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// Cardinality is bounded (≤5 labels × statuses + 9 buckets each);
@@ -361,7 +369,7 @@ func (m *serviceMetrics) render() string {
 	// from buildinfo (the -version/startup line's own rule), never
 	// re-derived here.
 	buf = append(buf, "# HELP resembl_service_build_shipped 1 when this process was built in the shipped (optimized) mode, 0 otherwise.\n# TYPE resembl_service_build_shipped gauge\n"...)
-	if buildinfo.Shipped() {
+	if shipped {
 		buf = append(buf, "resembl_service_build_shipped 1\n"...)
 	} else {
 		buf = append(buf, "resembl_service_build_shipped 0\n"...)
