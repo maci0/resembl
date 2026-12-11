@@ -147,10 +147,45 @@ def main() -> None:
     env = dict.fromkeys(DB_URL_ENV_VARS, db_url)
 
     # The run deletes what it creates when it ends, so it must not adopt
-    # something that was already there.
-    for path, option in ((args.data_dir, "--data-dir"), (args.db if is_sqlite else None, "--db")):
-        if path is not None and os.path.exists(path):
-            parser.error(f"{option} {path} already exists; name a new path or remove it first")
+    # something that was already there. Claim both paths atomically
+    # (``O_EXCL`` create for the db file, ``mkdir`` for the data dir): a
+    # check-then-create pair races a second concurrent run naming the same
+    # paths -- both pass the exists check, then one run's cleanup deletes
+    # the other's corpus/db mid-measurement (or import times a corpus the
+    # other run is rewriting). ``generate_files`` re-checks under its
+    # directory lock, so the mkdir here only has to win the race; the
+    # empty dir it leaves is what generation fills. On a lost race the
+    # claimed path is removed so a refused run leaves nothing behind.
+    claimed: list[str] = []
+    try:
+        claim_targets = (
+            (args.data_dir, "--data-dir"),
+            (args.db if is_sqlite else None, "--db"),
+        )
+        for path, option in claim_targets:
+            if path is None:
+                continue
+            parent = os.path.dirname(os.path.abspath(path))
+            os.makedirs(parent, exist_ok=True)
+            try:
+                if option == "--data-dir":
+                    os.mkdir(path)
+                else:
+                    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    os.close(fd)
+            except FileExistsError:
+                parser.error(f"{option} {path} already exists; name a new path or remove it first")
+            claimed.append(path)
+    except SystemExit:
+        for path in reversed(claimed):
+            try:
+                if os.path.isdir(path):
+                    os.rmdir(path)
+                else:
+                    os.remove(path)
+            except OSError:
+                pass
+        raise
 
     print(benchmark_mode_line())
     print(f"Generating {num_files} assembly files...")
@@ -229,7 +264,22 @@ def main() -> None:
                 with open(port_file, encoding="utf-8") as f:
                     advertised = int(f.read().strip())
                 if server_port_allowed(advertised):
-                    break
+                    # Accept only once something answers on the advertised
+                    # port: a previous run's serve may have died leaving
+                    # its (allowed) port behind, and this child has not
+                    # written yet -- breaking here would dial a dead or,
+                    # worse, recycled port and time that refusal as a warm
+                    # find. The probe mirrors serve's own double-serve
+                    # check; a refused probe means keep waiting, a
+                    # timeout/other error is also not proof of ours, so
+                    # either way only a live answer breaks the loop.
+                    import socket as _socket
+
+                    try:
+                        with _socket.create_connection(("127.0.0.1", advertised), timeout=1):
+                            break
+                    except OSError:
+                        pass
                 # A stale or planted port file names a port no serve binds;
                 # accepting it would time the thin client's refusal (or a
                 # dial to a foreign service) as a warm find.

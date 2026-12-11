@@ -283,7 +283,17 @@ def _data_dir_lock(data_dir: str):
     """
     parent = os.path.dirname(os.path.abspath(data_dir))
     os.makedirs(parent, exist_ok=True)
-    fd = os.open(os.path.join(parent, ".generate_data.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    # One sidecar per target directory: a single parent-wide lockfile would
+    # serialize generations into *different* directories under one parent
+    # (serial/threaded probes in one temp dir) for their whole run and past
+    # the 30s bound into a spurious TimeoutError, while protecting nothing
+    # the per-directory lock would not. Keying the name on the directory's
+    # own name keeps the lock scoped to the directory it guards; distinct
+    # dirs that share a parent and a basename cannot occur (same parent +
+    # same basename is the same path), and two spellings of one path
+    # (``a/../data``) are collapsed by ``abspath`` above.
+    lock_name = f".generate_data-{os.path.basename(os.path.abspath(data_dir))}.lock"
+    fd = os.open(os.path.join(parent, lock_name), os.O_CREAT | os.O_RDWR, 0o600)
     locked = False
     try:
         try:
