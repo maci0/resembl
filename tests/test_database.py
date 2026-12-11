@@ -120,6 +120,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 ),
                 (_SNIPPET_CODE_ALTER),
                 (
+                    "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_collection "
+                    "CHECK (collection IS NULL OR length(collection) > 0)"
+                ),
+                (
                     "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_minhash "
                     "CHECK (octet_length(minhash) > 0)"
                 ),
@@ -243,6 +247,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             ),
             "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_checksum CHECK (length(checksum) > 0)",
             _SNIPPET_CODE_ALTER,
+            (
+                "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_collection "
+                "CHECK (collection IS NULL OR length(collection) > 0)"
+            ),
             (
                 "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_minhash "
                 "CHECK (octet_length(minhash) > 0)"
@@ -425,6 +433,31 @@ class TestLSHBucketChecks(unittest.TestCase):
         engine.dispose()
 
 
+class TestPoolRecycle(unittest.TestCase):
+    """Pooled engines recycle idle connections; the in-memory pool cannot take it."""
+
+    def test_file_engine_recycles_idle_connections(self):
+        import tempfile
+
+        from resembl.database import create_db_engine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = create_db_engine(f"sqlite:///{tmp}/pool.db")
+            try:
+                self.assertEqual(engine.pool._recycle, 1800)  # pylint: disable=protected-access
+                pool_timeout = engine.pool.__dict__["_timeout"]
+                self.assertEqual(pool_timeout, 30)
+            finally:
+                engine.dispose()
+        memory = create_db_engine("sqlite:///:memory:")
+        try:
+            # SingletonThreadPool has no recycle/timeout knobs; passing
+            # either raises at engine creation, so the branch must omit both.
+            self.assertEqual(memory.pool._recycle, -1)  # pylint: disable=protected-access
+        finally:
+            memory.dispose()
+
+
 class TestEmptyCodeChecks(unittest.TestCase):
     """Whitespace-only code is unreachable by every writer; reject it at the write.
 
@@ -510,6 +543,51 @@ class TestEmptyKeyChecks(unittest.TestCase):
             session.add(AppMeta(key="stamp", value="v"))
             session.add(Snippet(checksum="a" * 64, names="[]", code="ret", minhash=b"x", tags="[]"))
             session.commit()
+        engine.dispose()
+
+    def test_empty_snippet_collection_is_rejected_but_null_lands(self):
+        """``collection=''`` is a third state beside NULL and a name (ck_snippet_collection).
+
+        No writer stores it (`collection_create` rejects empty names,
+        delete/remove write NULL) and no lookup reaches it, so the
+        CHECK rejects it at the write even on a raw connection with
+        foreign keys off, while NULL (ungrouped) still lands.
+        """
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.exc import IntegrityError
+        from sqlmodel import Session, SQLModel
+
+        from resembl.models import Snippet
+
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            session.add(
+                Snippet(
+                    checksum="a" * 64,
+                    names="[]",
+                    code="ret",
+                    minhash=b"x",
+                    tags="[]",
+                    collection="",
+                )
+            )
+            with self.assertRaises(IntegrityError):
+                session.commit()
+            session.rollback()
+            session.add(Snippet(checksum="a" * 64, names="[]", code="ret", minhash=b"x", tags="[]"))
+            session.commit()
+        # The CHECK fires without the FK pragma too: it is the only
+        # collection rule a raw/Sqlite-default connection enforces.
+        with self.assertRaises(IntegrityError):
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO snippet VALUES "
+                        "('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','[]',"
+                        "'ret',X'78','[]','')"
+                    )
+                )
         engine.dispose()
 
     def test_legacy_database_gains_checks_and_version_index(self):

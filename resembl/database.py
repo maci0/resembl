@@ -49,10 +49,17 @@ def create_db_engine(
     # failing the first statement on it; the default pool has no ping, so a
     # dead connection surfaced as a spurious query error.  pool_timeout is
     # passed only where the pool accepts it: SQLite's in-memory pool
-    # (SingletonThreadPool) rejects it at engine creation.
+    # (SingletonThreadPool) rejects it at engine creation.  pool_recycle
+    # closes pooled connections idle past 30 minutes proactively, so a
+    # long-lived `serve` pool does not hold connections a server-side idle
+    # timeout has already reaped — pre_ping would discard them on checkout
+    # anyway, but recycle keeps the pool from accumulating dead sockets
+    # between requests (NullPool / SingletonThreadPool reject it too, so
+    # it rides the same non-memory branch).
     kwargs: dict[str, object] = {"echo": False, "pool_pre_ping": True}
     if not db_url.startswith("sqlite:///:memory:"):
         kwargs["pool_timeout"] = 30
+        kwargs["pool_recycle"] = 1800
     if pool_size is not None:
         kwargs["pool_size"] = pool_size
     if max_overflow is not None:
@@ -676,6 +683,7 @@ def _ensure_constraints_sqlite(eng: Engine) -> None:
             "fk_snippet_collection",
             "ck_snippet_checksum",
             "ck_snippet_code",
+            "ck_snippet_collection",
             "ck_snippet_names",
             "ck_snippet_tags",
             "ck_snippet_minhash",

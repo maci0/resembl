@@ -16,6 +16,16 @@ project follows [Semantic Versioning](https://semver.org/).
   `make types` gate is green again: the deliberately non-numeric
   `max_age_days` probe in `tests/test_backup.py` now carries the
   scoped `ty: ignore` the other non-numeric probes use.
+- A snippet row whose `collection` is the empty string is now refused
+  at the write (`ck_snippet_collection`): grouping is NULL or a
+  collection name, and `''` matched neither state, so such a row
+  counted as grouped while answering no collection query. Existing
+  databases gain the constraint on the next `db_create`/`serve`
+  startup (SQLite rebuilds the table); a database already holding
+  `collection=''` rows refuses that migration until they are set to
+  NULL. Pooled engines also recycle connections idle past 30 minutes
+  (`pool_recycle=1800`), so a long-lived `serve` pool does not hold
+  sockets a server-side idle timeout has already reaped.
 - `make dist-verify` now completes its second build: the archived
   snapshot it rebuilds under `.scratch/` carries no `.git` of its own,
   so the snapshot build borrowed the parent repository and every

@@ -397,6 +397,18 @@ class Snippet(SQLModel, table=True):
         # octet_length is portable across SQLite/PG/MySQL/DuckDB, where
         # length() rejects DuckDB BLOBs.
         CheckConstraint("octet_length(minhash) > 0", name="ck_snippet_minhash"),
+        # `collection` has exactly two legal states: NULL (ungrouped) or
+        # a collection name (the FK below, and `ck_collection_name`'s
+        # non-empty rule). An empty string is a third state no writer
+        # produces (`collection_create` rejects empty names, delete and
+        # remove write NULL) and no lookup reaches (`collection = ''`
+        # never matches a real collection), so a row carrying it would
+        # read as ungrouped in the `IS NOT NULL` counts while answering
+        # no collection query. Reject it at the write; NULL passes
+        # because the comparison is UNKNOWN, not false.
+        CheckConstraint(
+            "collection IS NULL OR length(collection) > 0", name="ck_snippet_collection"
+        ),
     )
 
     checksum: str = Field(primary_key=True, max_length=64)
