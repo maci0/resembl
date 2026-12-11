@@ -1424,6 +1424,145 @@ class TestImportJobs(BaseCLITest):
             self.assertEqual(len(finished), num_files)
             self.assertEqual(snapshot(par_db), expected)
 
+    def test_parallel_import_window_refill_alias_merge_matches_sequential(self):
+        """A duplicate straddling the refill window aliases in order, byte-equal.
+
+        The refill pin above uses distinct bodies, so every file is its
+        own row: a consumer that applied completions instead of the
+        ready prefix would still be caught by row order there, but the
+        alias merge itself is not exercised -- a duplicate pair
+        straddling the in-flight window (``max(jobs*4, 16)`` == 16 at
+        ``--jobs 4``) merges names onto the first row, and a
+        completion-order consumer would flip or drop that merge while
+        distinct-body rows stay byte-equal in count.  File 16 twins
+        file 0 (same normalized tokens, comment padding), so
+        ``snippet_add_batch`` must alias ``s16`` onto ``s00``'s row in
+        that order, and the pooled bytes must equal the ``--jobs 1``
+        bytes with every job submitted exactly once.
+        """
+        from collections.abc import Callable, Collection
+        from concurrent.futures import FIRST_COMPLETED, Future
+        from typing import Self
+
+        from sqlmodel import Session as _Session
+        from sqlmodel import create_engine as _create_engine
+        from sqlmodel import text as _text
+
+        num_files = 21
+
+        class _ReversedWindowPool:
+            """Holds work pending; ``wait`` finishes the latest pending first."""
+
+            def __init__(self) -> None:
+                self.pending: list[
+                    tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
+                ] = []
+                self.submitted: list[tuple[str, int, int]] = []
+
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(
+                self, fn: Callable[[tuple[str, int, int]], object], arg: tuple[str, int, int]
+            ) -> Future:
+                future: Future = Future()
+                self.pending.append((future, fn, arg))
+                self.submitted.append(arg)
+                return future
+
+        pools: list[_ReversedWindowPool] = []
+        finished: list[str] = []
+
+        def make_pool(*_args: object, **_kwargs: object) -> _ReversedWindowPool:
+            pools.append(_ReversedWindowPool())
+            return pools[-1]
+
+        def wait_latest(
+            futures: Collection[Future], return_when: str
+        ) -> tuple[set[Future], set[Future]]:
+            self.assertEqual(return_when, FIRST_COMPLETED)
+            self.assertEqual(len(pools), 1)
+            waiting = [entry for entry in pools[0].pending if entry[0] in futures]
+            future, fn, arg = [entry for entry in waiting if not entry[0].done()][-1]
+            future.set_result(fn(arg))
+            finished.append(os.path.basename(arg[0]))
+            done = {entry[0] for entry in waiting if entry[0].done()}
+            return done, {entry[0] for entry in waiting} - done
+
+        def snapshot(db_path):
+            engine = _create_engine(f"sqlite:///{db_path}")
+            try:
+                with _Session(engine) as session:
+                    rows = OrmSession.execute(
+                        session,
+                        _text("SELECT checksum, names, code, minhash FROM snippet ORDER BY rowid"),
+                    ).all()
+            finally:
+                engine.dispose()
+            return [(r[0], tuple(json.loads(r[1])), r[2], bytes(r[3])) for r in rows]
+
+        with tempfile.TemporaryDirectory() as import_dir:
+            bodies = [
+                f"MOV EAX, {i}\nPUSH EBX\nADD EAX, EBX\nMOV ECX, {i % 5}\nRET\n"
+                for i in range(num_files)
+            ]
+            bodies[0] = "MOV EAX, 700001\nPUSH EBX\nADD EAX, 1\nRET\n"
+            # File 16 twins file 0: same normalized tokens (comment
+            # padding), so it aliases onto file 0's row.  Index 16 is
+            # past the initial 16-wide window, so the twin is submitted
+            # only on a refill.
+            bodies[16] = bodies[0] + "; pad\n" * 64
+            paths: list[str] = []
+            for index, body in enumerate(bodies):
+                path = os.path.join(import_dir, f"s{index:02d}.asm")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(body)
+                paths.append(path)
+            # Non-vacuity: distinct checksums except the twin pair, or a
+            # dropped/duplicated job could hide behind a collapsed corpus.
+            from resembl.cli import _import_prepare_file
+
+            prepared = [_import_prepare_file((path, 3, 128)) for path in paths]
+            self.assertTrue(all(item is not None for item in prepared))
+            checksums = [item[0] for item in prepared if item is not None]
+            self.assertEqual(checksums[16], checksums[0])
+            self.assertEqual(len(set(checksums)), num_files - 1)
+
+            work_dir = os.path.dirname(self.db_name)
+            seq_db = os.path.join(work_dir, "seq-alias.db")
+            result_seq = self.run_command(
+                f"--format json import --force --jobs 1 {import_dir}",
+                extra_env={"DATABASE_URL": f"sqlite:///{seq_db}"},
+            )
+            self.assertEqual(result_seq.returncode, 0, result_seq.stderr)
+            self.assertEqual(json.loads(result_seq.stdout)["num_imported"], num_files - 1)
+            expected = snapshot(seq_db)
+            self.assertEqual(len(expected), num_files - 1)
+
+            par_db = os.path.join(work_dir, "par-alias.db")
+            with (
+                patch("resembl.cli.ProcessPoolExecutor", make_pool),
+                patch("resembl.cli.wait", wait_latest),
+            ):
+                result_par = self.run_command(
+                    f"--format json import --force --jobs 4 {import_dir}",
+                    extra_env={"DATABASE_URL": f"sqlite:///{par_db}"},
+                )
+            self.assertEqual(result_par.returncode, 0, result_par.stderr)
+            self.assertEqual(json.loads(result_par.stdout)["num_imported"], num_files - 1)
+            self.assertEqual(len(pools), 1)
+            submitted_names = [os.path.basename(arg[0]) for arg in pools[0].submitted]
+            self.assertEqual(submitted_names, [f"s{i:02d}.asm" for i in range(num_files)])
+            self.assertEqual(len(finished), num_files)
+            self.assertNotEqual(finished, [f"s{i:02d}.asm" for i in range(num_files)])
+            stored = snapshot(par_db)
+            self.assertEqual(stored, expected)
+            twin_names = next(names for _c, names, _code, _mh in stored if "s00" in names)
+            self.assertEqual(twin_names, ("s00", "s16"))
+
     def test_parallel_import_broken_pool_redo_matches_sequential_bytes(self):
         """A dead pool's in-process redo stores the one-thread bytes exactly.
 
