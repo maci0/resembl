@@ -33,14 +33,19 @@ type FileCustody struct {
 	// (e.g. a 0300 directory): Claim then falls back to opening per
 	// call, preserving that failure surfacing at Claim, not here.
 	dirFile *os.File
-	// dirMu serializes Close against Claim/syncDirFile on dirFile:
-	// os.File Sync/Stat are concurrent-safe with each other, but a
-	// Sync racing Close would surface a spurious closed-file error
-	// (and, after fd reuse, could sync an unrelated file). Claim
-	// snapshots dirFile under dirMu and syncs while holding it;
+	// dirMu guards dirFile against Close only: Claim snapshots
+	// dirFile under dirMu, releases it, then Stat+Syncs the
+	// snapshot unlocked, so concurrent claims fsync in parallel
+	// instead of serializing on dirMu for the whole disk flush
+	// (the old held-across-Sync form made Claim latency the sum
+	// of every queued fsync). A snapshot racing Close may surface
+	// a closed-file error from that one sync (Close is shutdown,
+	// not the steady state, and the next claim takes the per-call
+	// open fallback); it can never sync an unrelated file, because
+	// Go's os.File keeps the descriptor pinned until its last
+	// in-flight call returns -- Close only prevents new calls.
 	// Close takes dirMu, closes once, and nils dirFile so later
-	// claims take syncDirFile's per-call open fallback. The mutex
-	// is held only across the Stat+Sync pair, never across Mkdir.
+	// claims take syncDirFile's per-call open fallback.
 	dirMu sync.Mutex
 	// slots holds the precomputed slot-%02d paths, one per capacity
 	// index, so Claim does not re-Join and re-format the same strings
@@ -194,14 +199,16 @@ func (f *FileCustody) Close() error {
 	return err
 }
 
-// syncHeldDir syncs the held directory under dirMu, or takes
-// syncDirFile's per-call open fallback when Close already ran.
-// Holding dirMu across Stat+Sync keeps Close from closing the
-// descriptor (and the fd being reused) mid-sync.
+// syncHeldDir snapshots dirFile under dirMu, then Stat+Syncs the
+// snapshot unlocked (see dirMu), or takes syncDirFile's per-call
+// open fallback when Close already ran. The snapshot holds the
+// *os.File alive for this call even if Close closes it meanwhile.
 func (f *FileCustody) syncHeldDir() error {
 	f.dirMu.Lock()
-	defer f.dirMu.Unlock()
-	return syncDirFile(f.dirFile, f.directory)
+	file := f.dirFile
+	dir := f.directory
+	f.dirMu.Unlock()
+	return syncDirFile(file, dir)
 }
 
 func (f *FileCustody) Claim() (func() error, error) {

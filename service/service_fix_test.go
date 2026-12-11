@@ -592,12 +592,13 @@ func TestCustodyConcurrentDoubleRelease(t *testing.T) {
 }
 
 // TestCustodyConcurrentCloseWithClaim pins Close racing Claim and
-// release: dirMu serializes the held-descriptor Stat+Sync against
-// Close, so no claim surfaces a closed-file error from a descriptor
-// closed mid-sync (and no fd is leaked past Close). Without the
-// mutex, a Close landing between Claim's dirFile snapshot and its
-// Sync would race the descriptor close (fd reuse could sync an
-// unrelated file); the fallback path must keep every verdict nil.
+// release: dirMu guards the dirFile snapshot only, and Stat+Sync
+// runs on the snapshot unlocked (Go's os.File pins the descriptor
+// until its last in-flight call returns, so a Close landing
+// between the snapshot and its Sync cannot sync an unrelated
+// file -- at worst that one sync reads closed and the next claim
+// takes the per-call open fallback). No fd leaks past Close, and
+// claims after Close must keep every verdict nil.
 func TestCustodyConcurrentCloseWithClaim(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {

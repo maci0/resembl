@@ -227,6 +227,14 @@ class TestChangelog(unittest.TestCase):
         # re-scanning per test.
         cls.unreleased = unreleased_body(cls.text)
         cls.unreleased_bullets = parse_bullets(cls.unreleased)
+        # Split once here: the grouped-body test re-scans every line
+        # and the two vacuity guards each re-split the body just to
+        # ask whether any line starts a bullet.  One list serves all
+        # three, so the per-test work is a scan, not a re-split.
+        cls.unreleased_lines = cls.unreleased.splitlines()
+        cls.unreleased_has_bullet = any(
+            line.lstrip().startswith("- ") for line in cls.unreleased_lines
+        )
         with (cls.root / "pyproject.toml").open("rb") as handle:
             cls.manifest_version = tomllib.load(handle)["project"]["version"]
 
@@ -431,7 +439,6 @@ class TestChangelog(unittest.TestCase):
         # verdict cannot pass over a changelog with no ``[Unreleased]``
         # section.  An empty section (the state right after a release)
         # still passes: there is nothing to group yet.
-        body = self.unreleased
         # Every bullet must sit under an impact heading: a bullet
         # before the first ``###`` has no category to group it by and
         # previously passed unchecked.
@@ -439,7 +446,7 @@ class TestChangelog(unittest.TestCase):
             self.assertTrue(
                 category, f"[Unreleased] bullet outside any impact heading: {bullet[:80]!r}"
             )
-        for line in body.splitlines():
+        for line in self.unreleased_lines:
             if line.startswith("### "):
                 self.assertRegex(line, _CATEGORY_RE)
             if _BREAKING_LINE_RE.match(line):
@@ -467,10 +474,7 @@ class TestChangelog(unittest.TestCase):
         # still sees bullets whenever the section is non-empty.  An
         # empty section (right after a release) has nothing to check.
         bullets = self.unreleased_bullets
-        body_has_bullet = any(
-            line.lstrip().startswith("- ") for line in self.unreleased.splitlines()
-        )
-        self.assertEqual(bool(bullets), body_has_bullet, "unparsed [Unreleased] bullets")
+        self.assertEqual(bool(bullets), self.unreleased_has_bullet, "unparsed [Unreleased] bullets")
         for bullet, category in bullets:
             if category == "Added" or _CONTRACT_CHANGE_RE.search(bullet) is None:
                 continue
@@ -491,10 +495,7 @@ class TestChangelog(unittest.TestCase):
         # Same vacuous-loop guard as above: a parser yielding no
         # bullets over a non-empty section would pass a duplicate.
         bullets = self.unreleased_bullets
-        body_has_bullet = any(
-            line.lstrip().startswith("- ") for line in self.unreleased.splitlines()
-        )
-        self.assertEqual(bool(bullets), body_has_bullet, "unparsed [Unreleased] bullets")
+        self.assertEqual(bool(bullets), self.unreleased_has_bullet, "unparsed [Unreleased] bullets")
         seen: set[str] = set()
         for bullet, _category in bullets:
             self.assertNotIn(bullet, seen, f"duplicate [Unreleased] bullet: {bullet[:80]!r}")
