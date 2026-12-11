@@ -25,9 +25,10 @@ import os
 import struct
 import unittest
 
-from resembl.core import code_create_minhash, code_tokenize
+from resembl.core import _reindex_prepare, code_create_minhash, code_tokenize
 from resembl.minhash import _BATCH_PASS, MinHash
 from resembl.models import minhash_jaccard, minhash_jaccard_batch, minhash_pack
+from resembl.scoring import _shingle_weight_tokens, minhash_from_tokens
 
 _TEST_DATA = os.path.dirname(__file__)
 
@@ -258,6 +259,155 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                 batched = MinHash(num_perm=128)
                 batched.update_batch(token.encode("utf-8") for token in tokens)
                 self.assertEqual(full_digest, batched.digest().tolist())
+
+    def test_weighted_shingle_lanes_match_scalar_expansion_on_corpus(self):
+        """Weighted shingle expansion folded in lanes equals scalar folds.
+
+        ``minhash_from_tokens`` expands each shingle to one pseudo-element
+        (weight 1) or ``w`` distinct ``base|0`` … ``base|w-1`` elements
+        (weight ``w > 1``) and folds them through the ``update_batch``
+        lanes; the stored fingerprint is that expansion's per-lane
+        minimum, contractually exact.  Every other corpus comparison
+        here builds both sides through the same expansion, so a fault
+        in it -- numbered from 1, the weight dropped, or the same bytes
+        repeated (a no-op under a per-lane minimum) -- changes every
+        weighted fingerprint while passing them all.  The reference
+        below re-derives the expansion from the documented form and
+        folds it with scalar ``update``, one element at a time; the
+        weight function itself is pinned by its own unit tests.
+
+        Non-vacuity: each picked file must actually carry weighted
+        shingles, and its reference digest must differ from the
+        unweighted, ``k+1`` and repeated-bytes fault folds, so the
+        comparison cannot pass over an expansion that never expands.
+        The largest file at ``ngram_size=5`` also spans more than one
+        ``_BATCH_PASS`` pass of expanded inputs, pinning multi-pass
+        accumulation through the shingle path, not only over raw tokens.
+        """
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        largest = max(files, key=lambda name: os.path.getsize(os.path.join(_TEST_DATA, name)))
+        picks = list(dict.fromkeys((files[0], files[len(files) // 2], files[-1], largest)))
+
+        def folded(inputs: list[bytes]) -> list[int]:
+            scalar = MinHash(num_perm=128)
+            for item in inputs:
+                scalar.update(item)
+            return scalar.digest().tolist()
+
+        def expansions(shingles: list[tuple[str, ...]]) -> dict[str, list[bytes]]:
+            forms: dict[str, list[bytes]] = {
+                "reference": [],
+                "unweighted": [],
+                "k_plus_one": [],
+                "repeated": [],
+            }
+            for shingle in shingles:
+                base = " ".join(shingle).encode("utf-8", errors="surrogatepass")
+                weight = _shingle_weight_tokens(shingle)
+                forms["unweighted"].append(base)
+                forms["repeated"].extend([base] * (max(1, weight)))
+                if weight <= 1:
+                    forms["reference"].append(base)
+                    forms["k_plus_one"].append(base)
+                else:
+                    forms["reference"].extend(
+                        base + b"|" + str(k).encode("utf-8") for k in range(weight)
+                    )
+                    forms["k_plus_one"].extend(
+                        base + b"|" + str(k + 1).encode("utf-8") for k in range(weight)
+                    )
+            return forms
+
+        for name in picks:
+            tokens = code_tokenize(_read(name))
+            for ngram_size in (3, 5):
+                with self.subTest(file=name, ngram_size=ngram_size):
+                    self.assertGreaterEqual(
+                        len(tokens), ngram_size, f"{name} too short for {ngram_size}-grams"
+                    )
+                    weighted = [
+                        shingle
+                        for shingle in set(
+                            zip(*[tokens[i:] for i in range(ngram_size)], strict=False)
+                        )
+                        if _shingle_weight_tokens(shingle) > 1
+                    ]
+                    self.assertTrue(
+                        weighted,
+                        f"{name} at ngram {ngram_size} has no weighted shingle; check vacuous",
+                    )
+                    shingles = list(
+                        set(zip(*[tokens[i:] for i in range(ngram_size)], strict=False))
+                    )
+                    forms = expansions(shingles)
+                    reference = folded(forms["reference"])
+                    if name == largest and ngram_size == 5:
+                        self.assertGreater(
+                            len(forms["reference"]),
+                            _BATCH_PASS,
+                            f"{name} expands to {len(forms['reference'])} inputs, inside one "
+                            f"_BATCH_PASS ({_BATCH_PASS}); multi-pass shingle fold untested",
+                        )
+                    for fault in ("unweighted", "k_plus_one", "repeated"):
+                        self.assertNotEqual(
+                            reference,
+                            folded(forms[fault]),
+                            f"{name} at ngram {ngram_size}: reference equals its {fault} fold; "
+                            "weighted expansion is vacuous over this token stream",
+                        )
+                    production = minhash_from_tokens(tokens, ngram_size, num_perm=128)
+                    self.assertEqual(reference, production.digest().tolist())
+
+    def test_reindex_worker_batch_matches_sequential_packed_on_corpus(self):
+        """The pooled reindex worker's batch equals sequential packed bytes.
+
+        ``_reindex_prepare`` is the pure worker ``db_reindex`` submits to
+        its process pool in bands of ``batch_size`` codes; its output
+        list is zipped positionally against the batch's rows, so a
+        reordered, dropped or duplicated lane writes one snippet's
+        fingerprint onto another.  The contract is exact (stored blobs
+        are byte-identical to the sequential recomputation), so every
+        blob is compared byte-for-byte, in order, against sequential
+        ``code_create_minhash`` + ``minhash_pack`` -- never through a
+        Jaccard, which would forgive a swapped pair of near-identical
+        fingerprints.  Batch shapes cover a single code (fewer rows
+        than workers), an odd count leaving a short final batch in the
+        caller, and the largest file alone at a wider n-gram.
+
+        Non-vacuity: the picked codes must pack to distinct blobs, so
+        a worker that replayed its first lane (or reversed its batch)
+        cannot pass; the distinctness assert is what makes the
+        positional comparison a real one.
+        """
+        files = _corpus_files()
+        self.assertGreater(len(files), 0, "test corpus is missing")
+        _assert_corpus_pinned(self, files)
+        largest = max(files, key=lambda name: os.path.getsize(os.path.join(_TEST_DATA, name)))
+        picked = list(dict.fromkeys((files[0], files[len(files) // 2], files[-1], largest)))
+        codes = [_read(name) for name in picked] + [""]
+        shapes = (
+            (codes, 3, 128),
+            (codes[:1], 3, 128),
+            (codes[:3], 3, 128),
+            ([_read(largest)], 5, 128),
+            (codes, 5, 97),
+        )
+        for batch_codes, ngram_size, num_perm in shapes:
+            with self.subTest(count=len(batch_codes), ngram_size=ngram_size, num_perm=num_perm):
+                expected = [
+                    minhash_pack(
+                        code_create_minhash(code, ngram_size=ngram_size, num_perm=num_perm)
+                    )
+                    for code in batch_codes
+                ]
+                self.assertEqual(
+                    len(set(expected)),
+                    len(expected),
+                    "expected blobs are not distinct; positional batch check would be vacuous",
+                )
+                self.assertEqual(_reindex_prepare((batch_codes, ngram_size, num_perm)), expected)
 
 
 if __name__ == "__main__":
