@@ -536,8 +536,10 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		// ~1.44 MB/op vs 2.84 MB/op and ~1.8 ms vs ~4.0 ms per 1 MiB
 		// (benchtime=30x, benchmem). Safe here: buf never escapes
 		// except through this string, Encode filled it completely,
-		// and nothing mutates buf afterwards. Empty body keeps the
-		// "" literal so no zero-length unsafe.String is formed.
+		// and nothing mutates buf afterwards (immutable for the
+		// string's whole lifetime, up to EncodedLen(maxResponse)
+		// ~5.3 MiB saved per non-HEAD invocation). Empty body keeps
+		// the "" literal so no zero-length unsafe.String is formed.
 		if n := w.body.Len(); n == 0 {
 			out.Body = ""
 		} else {
