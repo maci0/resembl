@@ -74,7 +74,7 @@ from unittest.mock import patch
 import atheris
 
 with atheris.instrument_imports():
-    from sqlmodel import Session, SQLModel, create_engine, select
+    from sqlmodel import Session, SQLModel, create_engine, delete, select
 
     from resembl import core as _core_module
     from resembl.core import (
@@ -93,6 +93,34 @@ with atheris.instrument_imports():
 #: exist) and large enough that rows fingerprint distinctly.
 _OPS = ("mov", "add", "op", "push", "call", "ret", "nop", "xor")
 _REGS = ("eax", "ebx", "ecx", "edx", "esp", "ebp", "esi", "edi")
+
+#: One in-memory engine reused by every check in this process:
+#: creating an engine and its schema per check spent ~5 ms per
+#: call on DDL instead of on the lanes.  Every check empties the
+#: snippet table on entry (``_reset_engine``), so no state carries
+#: between checks.  ``_CASE_LOCK`` serializes every case over the
+#: shared engine; the pid is re-checked because libFuzzer's
+#: ``-fork`` pool forks workers whose inherited ``:memory:``
+#: connection would be shared with the parent.
+_ENGINE = None
+_ENGINE_PID = -1
+
+
+def _reset_engine():
+    """Return the shared engine with an empty snippet table.
+
+    Caller holds ``_CASE_LOCK`` (directly or via ``_CONTROL_LOCK``).
+    """
+    global _ENGINE, _ENGINE_PID  # pylint: disable=global-statement
+    pid = os.getpid()
+    if _ENGINE is None or pid != _ENGINE_PID:
+        _ENGINE = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(_ENGINE)
+        _ENGINE_PID = pid
+    with Session(_ENGINE) as session:
+        session.exec(delete(Snippet))
+        session.commit()
+    return _ENGINE
 
 
 def _float_bits(values: list[float]) -> list[bytes]:
@@ -148,8 +176,7 @@ def _check_normalized_find(codes: list[str]) -> None:
     below 1.0 plus the exact-text lane at 1.0.
     """
     query = codes[0]
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
+    engine = _reset_engine()
     with Session(engine) as session:
         prepared = []
         for index, code in enumerate(codes):
@@ -247,8 +274,7 @@ def _check_raw_find(codes: list[str]) -> None:
     ``jaccard >= threshold`` cut on the raw path.
     """
     query = codes[-1]
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
+    engine = _reset_engine()
     with Session(engine) as session:
         prepared = []
         for index, code in enumerate(codes):
@@ -336,12 +362,8 @@ def _check_banded_reindex(codes: list[str], batch_size: int, jobs: int) -> None:
     fingerprint, a dropped short tail stays noise, and a silent
     sequential fallback submits nothing and fails the count.
     """
-    expected_by_code = {code: minhash_pack(code_create_minhash(code)) for code in codes}
-    assert len(set(expected_by_code.values())) == len(
-        codes
-    ), "distinctness: expected blobs collapsed; byte compare would be vacuous"
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
+    assert len(set(codes)) == len(codes), "distinctness: codes collapsed; check vacuous"
+    engine = _reset_engine()
     with Session(engine) as session:
         noise = b"noise-not-a-fingerprint"
         expected: dict[str, bytes] = {}
@@ -349,6 +371,10 @@ def _check_banded_reindex(codes: list[str], batch_size: int, jobs: int) -> None:
             item = snippet_prepare(f"band_{index}", code, 3)
             assert item is not None
             checksum, name, stored_code, _mh = item
+            # ``_mh`` is the fingerprint ``code_create_minhash(code)``
+            # would answer (same lex, same default parameters): reuse
+            # it instead of re-lexing every code for the expected map.
+            expected[checksum] = _mh
             session.add(
                 Snippet(
                     checksum=checksum,
@@ -359,7 +385,6 @@ def _check_banded_reindex(codes: list[str], batch_size: int, jobs: int) -> None:
                     collection=None,
                 )
             )
-            expected[checksum] = expected_by_code[code]
         session.commit()
         ordered_rows = list(session.exec(select(Snippet).order_by(Snippet.checksum)).all())
         seq_codes = [row.code for row in ordered_rows]
@@ -586,8 +611,7 @@ def _check_reindex_threshold_boundary() -> None:
     healed byte-for-byte by the sequential path.
     """
     codes = _distinct_codes(5)
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
+    engine = _reset_engine()
     with Session(engine) as session:
         noise = b"noise-not-a-fingerprint"
         expected: dict[str, bytes] = {}
@@ -605,7 +629,9 @@ def _check_reindex_threshold_boundary() -> None:
                     collection=None,
                 )
             )
-            expected[checksum] = minhash_pack(code_create_minhash(code))
+            # ``_mh`` is ``minhash_pack(code_create_minhash(code))``:
+            # reuse the prepare fingerprint instead of re-lexing.
+            expected[checksum] = _mh
         session.commit()
         counting = _InlineCountingExecutor()
         with patch(

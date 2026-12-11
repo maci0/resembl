@@ -353,13 +353,59 @@ def _check_control_locked() -> None:
     ), f"control verify drifted: {result!r}"
 
 
+#: One scratch directory reused by every input in this process:
+#: minting a temporary directory per input spent the run on
+#: mkdir/rmdir (and the rmtree walk over its files) instead of on
+#: the readers.  The pid is re-checked on every call because
+#: libFuzzer's ``-fork`` pool forks workers after import: a child
+#: inheriting the parent's path would share its files, so a changed
+#: pid mints a fresh directory (the ``_config_path`` pattern in
+#: ``fuzz_config_file.py``).  ``test_one_input`` empties the
+#: directory before each case, so ``_check_missing_and_directory``
+#: still starts from an empty tree.
+_SCRATCH_DIR: str | None = None
+_SCRATCH_PID = -1
+_SCRATCH_LOCK = threading.RLock()
+
+
+def _scratch_dir() -> str:
+    """Return this process's scratch directory, creating it on first use."""
+    global _SCRATCH_DIR, _SCRATCH_PID  # pylint: disable=global-statement
+    if _SCRATCH_DIR is not None and os.getpid() == _SCRATCH_PID:
+        return _SCRATCH_DIR
+    with _SCRATCH_LOCK:
+        pid = os.getpid()
+        if _SCRATCH_DIR is None or pid != _SCRATCH_PID:
+            _SCRATCH_DIR = tempfile.mkdtemp(prefix=f"resembl-fuzz-case-{pid}-")
+            _SCRATCH_PID = pid
+        return _SCRATCH_DIR
+
+
+def _reset_scratch_dir(tmp: str) -> None:
+    """Remove every entry under *tmp* so the next case starts empty.
+
+    Caller holds ``_SCRATCH_LOCK`` (via ``test_one_input``), so
+    concurrent inputs cannot see a half-emptied tree.
+    """
+    for entry in os.listdir(tmp):
+        path = os.path.join(tmp, entry)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+
+
 def test_one_input(data):
     fdp = atheris.FuzzedDataProvider(data)
     # The fixed control runs once per process (``_check_control``);
-    # only the per-input temp directory is minted here, and it must
-    # start empty for ``_check_missing_and_directory``.
+    # the per-input directory is reused scratch (see ``_scratch_dir``)
+    # emptied here, and it must start empty for
+    # ``_check_missing_and_directory``.  The lock serializes the
+    # reset and the whole case over the shared files.
     _check_control()
-    with tempfile.TemporaryDirectory() as tmp:
+    with _SCRATCH_LOCK:
+        tmp = _scratch_dir()
+        _reset_scratch_dir(tmp)
         raw = _build_document(fdp)
         # An oversized document is a length-check case, not a parser
         # case; keep the corpus on the interesting side of the guards.

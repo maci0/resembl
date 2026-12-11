@@ -454,43 +454,69 @@ def _check_control() -> None:
     _CONTROL_PID = os.getpid()
 
 
+#: One scratch directory reused by every input in this process:
+#: minting a temporary directory per input spent the run on
+#: mkdir/rmdir instead of on the verifier.  The pid is re-checked
+#: on every call because libFuzzer's ``-fork`` pool forks workers
+#: after import (the ``_config_path`` pattern in
+#: ``fuzz_config_file.py``).  ``_run_case`` overwrites both files
+#: it reads (``manifest.json``, ``module.py``) before each case and
+#: the missing-file probe names a file this harness never creates,
+#: so no state carries between inputs.  Caller holds ``_CASE_LOCK``.
+_SCRATCH_DIR: str | None = None
+_SCRATCH_PID = -1
+
+
+def _scratch_dir() -> str:
+    """Return this process's scratch directory, creating it on first use."""
+    global _SCRATCH_DIR, _SCRATCH_PID  # pylint: disable=global-statement
+    if _SCRATCH_DIR is not None and os.getpid() == _SCRATCH_PID:
+        return _SCRATCH_DIR
+    with _CACHE_LOCK:
+        pid = os.getpid()
+        if _SCRATCH_DIR is None or pid != _SCRATCH_PID:
+            _SCRATCH_DIR = tempfile.mkdtemp(prefix=f"resembl-fuzz-case-{pid}-")
+            _SCRATCH_PID = pid
+        return _SCRATCH_DIR
+
+
 def _run_case(fdp: atheris.FuzzedDataProvider) -> None:
     """Run one manifest case; caller holds ``_CASE_LOCK``."""
     _check_control()
-    with tempfile.TemporaryDirectory() as tmp:
-        # Warm before building digests: ``_drive`` clears
-        # ``sys.modules`` to the warm set and ``verify_runtime``
-        # requires a digest for every module in it, so a warm module
-        # first imported here (``encodings.utf_16``) must already be
-        # loaded -- and therefore already covered -- when
-        # ``_real_digests`` snapshots the required set.  Building
-        # first left mode 0 uncoverable, and every accepted-path
-        # proof below it unreachable.
-        _warm_imports()
-        digests = _real_digests(tmp)
-        path = os.path.join(tmp, "manifest.json")
-        raw = _build_document(fdp, digests)
-        # An oversized document is a length-check case, not a parser
-        # case; keep the corpus on the interesting side of the guard.
-        if len(raw) > 4096:
-            raw = raw[:4096]
-        _drive(fdp, tmp, path, raw)
-        # A second drive over a missing file and a directory: the
-        # file state is untrusted input too, and the reader must
-        # answer ValueError there as well.
-        missing = os.path.join(tmp, "missing.json")
-        try:
-            verify_runtime(missing, "0" * 64)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("missing manifest was accepted")
-        try:
-            verify_runtime(tmp, "0" * 64)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("directory as manifest was accepted")
+    tmp = _scratch_dir()
+    # Warm before building digests: ``_drive`` clears
+    # ``sys.modules`` to the warm set and ``verify_runtime``
+    # requires a digest for every module in it, so a warm module
+    # first imported here (``encodings.utf_16``) must already be
+    # loaded -- and therefore already covered -- when
+    # ``_real_digests`` snapshots the required set.  Building
+    # first left mode 0 uncoverable, and every accepted-path
+    # proof below it unreachable.
+    _warm_imports()
+    digests = _real_digests(tmp)
+    path = os.path.join(tmp, "manifest.json")
+    raw = _build_document(fdp, digests)
+    # An oversized document is a length-check case, not a parser
+    # case; keep the corpus on the interesting side of the guard.
+    if len(raw) > 4096:
+        raw = raw[:4096]
+    _drive(fdp, tmp, path, raw)
+    # A second drive over a missing file and a directory: the
+    # file state is untrusted input too, and the reader must
+    # answer ValueError there as well.
+    missing = os.path.join(tmp, "missing.json")
+    try:
+        verify_runtime(missing, "0" * 64)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("missing manifest was accepted")
+    try:
+        verify_runtime(tmp, "0" * 64)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("directory as manifest was accepted")
 
 
 def main():
