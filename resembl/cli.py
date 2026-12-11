@@ -1827,10 +1827,13 @@ def import_cmd(
             # PendingRollbackError instead of redoing the work.
             state.session.rollback()
             # Redo every file sequentially, exactly as the pool run would
-            # have (inserts dedupe on checksum): reset the flushed counters
-            # too, or already-flushed chunks are counted twice.
-            added_total = 0
-            aliased_total = 0
+            # have (inserts dedupe on checksum).  Counters for chunks
+            # flush_prepared already committed stay: those rows are
+            # committed, so the sequential redo sees them as already
+            # present (added 0, aliased 0) and resetting would report
+            # only the unflushed tail.  Only pending prepares are dropped
+            # (their counters were never added); rejects are re-counted
+            # by the redo.
             rejects = 0
             prepared = []
             prepare_sequential()
