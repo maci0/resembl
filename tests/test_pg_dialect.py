@@ -164,24 +164,25 @@ class TestSchemaPortability(unittest.TestCase):
 
         from resembl.models import Collection, LSHBucket, Snippet, SnippetVersion
 
-        # Read the name once into a local: a publication on another
-        # thread after this read cannot tear this call's snapshot.
-        cached = type(self)._DDL_CACHE
-        if cached is None:
-            with type(self)._DDL_CACHE_LOCK:
-                cached = type(self)._DDL_CACHE
-                if cached is None:
-                    dialects = {
-                        "mysql": mysql.dialect(),
-                        "postgresql": postgresql.dialect(),
-                        "sqlite": sqlite.dialect(),
-                    }
-                    tables = tuple(
-                        inspect(model).local_table
-                        for model in (LSHBucket, Snippet, Collection, SnippetVersion)
-                    )
-                    cached = (dialects, tables)
-                    type(self)._DDL_CACHE = cached
+        # Double-checked locking: the fast-path read takes the same
+        # lock that publishes ``_DDL_CACHE`` below (and in
+        # ``_index_ddl``). An unlocked read races that publication on
+        # a free-threaded build and can observe the class attribute
+        # mid-store, so the whole check-then-build runs under the lock.
+        with type(self)._DDL_CACHE_LOCK:
+            cached = type(self)._DDL_CACHE
+            if cached is None:
+                dialects = {
+                    "mysql": mysql.dialect(),
+                    "postgresql": postgresql.dialect(),
+                    "sqlite": sqlite.dialect(),
+                }
+                tables = tuple(
+                    inspect(model).local_table
+                    for model in (LSHBucket, Snippet, Collection, SnippetVersion)
+                )
+                cached = (dialects, tables)
+                type(self)._DDL_CACHE = cached
         assert cached is not None  # populated above
         # The text cache is checked under the same lock that built the
         # dialect/table snapshot, so a concurrent first build cannot

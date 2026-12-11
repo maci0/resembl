@@ -124,14 +124,16 @@ class TestDbBackup(FileDBTest):
         """
         snippet_add(self.session, "foo", "mov eax, 1\nret")
         backup_dir = os.path.join(self._tmpdir.name, "backups")
-        real_fchmod = getattr(os, "fchmod", None)
-        if hasattr(os, "fchmod"):
-            delattr(os, "fchmod")
-        try:
+        # Hide the name entirely, as on Windows, via ``mock.patch.dict``
+        # (the TestFchmodPortability idiom below) rather than a bare
+        # ``delattr`` restored by hand: patch restores the attribute
+        # on the same thread that removed it, so a concurrent reader
+        # (a backup/export in a worker thread) never observes the
+        # module-global missing outside this test's body, and an
+        # interruption inside ``db_backup`` cannot strand it deleted.
+        with mock.patch.dict(os.__dict__, {"fchmod": None}):
+            del os.__dict__["fchmod"]
             result = db_backup(self.session, backup_dir)
-        finally:
-            if real_fchmod is not None:
-                os.fchmod = real_fchmod
         self.assertTrue(os.path.isfile(result["backup"]))
         check = db_verify_backup(self.session, result["backup"])
         self.assertTrue(check["ok"], check["issues"])
