@@ -59,7 +59,8 @@ runs:
         restore-keys: |
           uv-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
 
-    - name: Install uv
+    - name: Install uv (POSIX)
+      if: runner.os != 'Windows'
       shell: bash
       # The input reaches the script through the environment, never spliced
       # into it, so a caller cannot turn a version string into shell code.
@@ -79,17 +80,27 @@ runs:
           echo "${UV_INSTALLER_SHA256}  /tmp/uv-install.sh" | shasum -a 256 --check -
         fi
         sh /tmp/uv-install.sh
-        # The installer prints where it put the binary and leaves PATH alone.
-        # The Linux and macOS runner images already carry a uv, so only the
-        # Windows leg noticed; there the next step failed with "The term 'uv'
-        # is not recognized". $GITHUB_PATH takes the platform's own path
-        # spelling, which is why the Git Bash view of ~/.local/bin is converted
-        # when cygpath is there.
-        installed="$HOME/.local/bin"
-        if command -v cygpath >/dev/null 2>&1; then
-          installed="$(cygpath -w "$installed")"
-        fi
-        printf '%s\n' "$installed" >> "$GITHUB_PATH"
+        printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
         if [ -n "$UV_PYTHON_REQUESTED" ]; then
           echo "UV_PYTHON=$UV_PYTHON_REQUESTED" >> "$GITHUB_ENV"
         fi
+
+    - name: Install uv (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        UV_VERSION: "0.13.10"
+        UV_INSTALLER_SHA256: "5b8e12d392c80cd6ccf0f758b71fa82fe6f5e0dead5871dc94e96afc44876269"
+        UV_PYTHON_REQUESTED: ${{ inputs.python-version }}
+        UV_UNMANAGED_INSTALL: ${{ runner.temp }}\resembl-uv
+      run: |
+        $installer = Join-Path $env:RUNNER_TEMP 'resembl-uv-install.ps1'
+        Invoke-WebRequest -Uri "https://astral.sh/uv/$env:UV_VERSION/install.ps1" -MaximumRetryCount 3 -OutFile $installer
+        if ((Get-FileHash -Algorithm SHA256 -Path $installer).Hash -ne $env:UV_INSTALLER_SHA256) {
+          throw 'uv installer checksum mismatch'
+        }
+        & $installer
+        $env:UV_UNMANAGED_INSTALL | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        if ($env:UV_PYTHON_REQUESTED) {
+          "UV_PYTHON=$env:UV_PYTHON_REQUESTED" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        }
