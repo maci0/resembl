@@ -87,6 +87,15 @@ class TestHttpApiDoc(unittest.TestCase):
                             answered.add(first.value)
                     else:
                         non_int_statuses.append(first.value)
+                elif not (isinstance(first, ast.Name) and first.id == "code"):
+                    # A negative literal (``-500`` parses as unary minus
+                    # over a constant), an arithmetic expression such as
+                    # ``40 * 10``, or any other non-variable status also
+                    # vanishes above while the wire ``%d`` keeps its
+                    # value -- collect it for the same refusal.  The one
+                    # variable status, ``send_error``'s ``code``, is
+                    # pinned by signature below.
+                    non_int_statuses.append(ast.unparse(first))
         # ``send_error`` is the stdlib hook for a malformed request line
         # (no handler runs); it forwards its code to ``_respond`` as a
         # variable, so the constant scan above cannot see it.  A status
