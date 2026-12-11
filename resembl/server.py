@@ -576,6 +576,14 @@ def _parse_find_request(body: dict, params: ResemblConfig) -> _FindRequest:
     )
 
 
+#: Per-engine cache ids: an engine's URL is immutable for its lifetime, so
+#: the SHA-256 of its unmasked render is computed once instead of on every
+#: find (a ``/find-batch`` pays it per query).  Weak keys: a discarded
+#: engine must not pin its entry (and the rendered URL hash) forever.
+_DB_CACHE_IDS: weakref.WeakKeyDictionary[Engine, str] = weakref.WeakKeyDictionary()
+_DB_CACHE_IDS_LOCK = threading.Lock()
+
+
 def _db_cache_id(engine: Engine) -> str:
     """Return the result-cache key component identifying *engine*'s database.
 
@@ -586,9 +594,16 @@ def _db_cache_id(engine: Engine) -> str:
     counters matched.  Hash the unmasked URL instead: credentials never
     appear verbatim in the key, yet different passwords keep distinct keys.
     """
-    return hashlib.sha256(
+    with _DB_CACHE_IDS_LOCK:
+        cached = _DB_CACHE_IDS.get(engine)
+    if cached is not None:
+        return cached
+    digest = hashlib.sha256(
         engine.url.render_as_string(hide_password=False).encode("utf-8", errors="surrogatepass")
     ).hexdigest()
+    with _DB_CACHE_IDS_LOCK:
+        _DB_CACHE_IDS[engine] = digest
+    return digest
 
 
 def _find_one(
@@ -596,14 +611,19 @@ def _find_one(
     body: dict,
     query: str,
     params: ResemblConfig | None = None,
+    request: _FindRequest | None = None,
 ) -> dict:
     """Run one find, served from the version-guarded cache when possible.
 
     Raises :class:`BadRequestError` for unusable parameters; handlers turn
-    that into the 400 error envelope.
+    that into the 400 error envelope.  *request*, when given, is the
+    already-validated parameter set for this batch: ``/find-batch``
+    validates once for the whole request instead of re-parsing identical
+    parameters per query.
     """
-    params = params if params is not None else _DEFAULT_FIND_PARAMS
-    request = _parse_find_request(body, params)
+    if request is None:
+        params = params if params is not None else _DEFAULT_FIND_PARAMS
+        request = _parse_find_request(body, params)
     db_id = _db_cache_id(_session_engine(session))
     key = (
         _query_cache_key(query),
@@ -2321,7 +2341,7 @@ class _FindHandler(BaseHTTPRequestHandler):
         # request, not any one query, so repeating it in every entry (as the
         # per-query path did) told the caller nothing extra and cost N finds.
         try:
-            _parse_find_request(body, self.find_defaults)
+            batch_request = _parse_find_request(body, self.find_defaults)
         except BadRequestError as exc:
             self._respond(400, {"error": str(exc)})
             return
@@ -2339,7 +2359,10 @@ class _FindHandler(BaseHTTPRequestHandler):
                     query_started = monotonic_now()
                     try:
                         results.append(
-                            {"query": query, **_find_one(session, body, query, self.find_defaults)}
+                            {
+                                "query": query,
+                                **_find_one(session, body, query, request=batch_request),
+                            }
                         )
                     except BadRequestError as exc:
                         # A parameter the caller controls is a bad request, not

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 
 from sqlalchemy import Engine, event
@@ -13,6 +14,10 @@ from sqlmodel import SQLModel, create_engine
 # tables that ``db_create`` creates (an empty metadata creates nothing).
 from . import models  # noqa: F401
 from .paths import db_url_get
+
+#: Compiled once for ``_live_constraint_names_sqlite``: avoids a
+#: per-call compile/cache lookup and a function-local import.
+_CONSTRAINT_NAME_RE = re.compile(r"CONSTRAINT\s+(\w+)", re.IGNORECASE)
 
 
 def create_db_engine(
@@ -363,8 +368,6 @@ def _live_constraint_names_sqlite(conn, table: str) -> set[str]:
     DDL for them is exact for the question asked — has the rebuild
     already run? — without parsing SQL.
     """
-    import re as _re
-
     from sqlalchemy import text as _text
 
     row = conn.execute(
@@ -373,7 +376,7 @@ def _live_constraint_names_sqlite(conn, table: str) -> set[str]:
     ).scalar()
     if not row:
         return set()
-    return set(_re.findall(r"CONSTRAINT\s+(\w+)", row, flags=_re.IGNORECASE))
+    return set(_CONSTRAINT_NAME_RE.findall(row))
 
 
 def _ensure_constraints_sqlite(eng: Engine) -> None:

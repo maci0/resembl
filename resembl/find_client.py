@@ -47,6 +47,29 @@ from .paths import (
 #: gigabytes via a port-file swap (see _read_bounded_response).
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
+#: One process-lifetime no-proxy opener: ``build_opener`` wires a full
+#: handler chain (~0.24 ms), paid per request when rebuilt.  ``ProxyHandler({})``
+#: still disables proxies exactly as the per-call opener did.  Built lazily
+#: so importing this module stays cheap for the thin client.
+_loopback_opener: urllib.request.OpenerDirector | None = None  # pylint: disable=invalid-name
+_loopback_opener_source: object = None  # pylint: disable=invalid-name
+
+
+def _loopback_opener_get() -> urllib.request.OpenerDirector:
+    """Return the shared no-proxy opener, building it once.
+
+    The opener is rebuilt when ``urllib.request.build_opener`` itself has
+    been replaced (tests patch it): identity of the builder function is
+    the cache key, so a patch takes effect on the next request and the
+    unpatched builder is restored afterwards without a manual reset.
+    """
+    global _loopback_opener, _loopback_opener_source
+    builder = urllib.request.build_opener
+    if _loopback_opener is None or _loopback_opener_source is not builder:
+        _loopback_opener = builder(urllib.request.ProxyHandler({}))
+        _loopback_opener_source = builder
+    return _loopback_opener
+
 
 class _Readable(Protocol):
     def read(self, size: int, /) -> bytes: ...
@@ -461,8 +484,7 @@ def _main(argv: list[str] | None = None) -> int:
         # opener there only wrapped it as an HTTPSHandler context, so the
         # default opener's env ProxyHandler still proxied the http request.
         # OpenerDirector.open() is the opener-aware path.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(request, timeout=5) as response:
+        with _loopback_opener_get().open(request, timeout=5) as response:
             payload = json.loads(_read_bounded_response(response).decode("utf-8"))
     except urllib.error.HTTPError as exc:
         # A 4xx answer carries the server's own JSON error envelope: report

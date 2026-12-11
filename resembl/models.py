@@ -86,6 +86,11 @@ def name_normalize(name: str) -> str:
         if next_stripped == stripped:
             break
         stripped = next_stripped
+    # ASCII is already NFC; names are ASCII in the common case and this
+    # runs per name in bulk paths (merge, name lists), so skip the
+    # unicodedata call there.
+    if stripped.isascii():
+        return stripped
     return unicodedata.normalize("NFC", stripped)
 
 
