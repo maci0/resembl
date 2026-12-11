@@ -13,11 +13,13 @@ on:
 # github.ref: a push to main (refs/heads/main) and a pull_request for the
 # same head (refs/pull/N/merge) carry different refs, so a ref-keyed group
 # serializes neither against the other and both can edit the draft at once.
-# One static group serializes every run; cancel-in-progress drops the
-# superseded run, as on the other workflows.
+# One static group serializes every run. Unlike the other workflows,
+# cancel-in-progress stays false: cancelling a run mid-edit can leave the
+# shared draft half-updated, and the superseding run must queue behind it
+# and rewrite the whole draft instead of racing a cancelled writer.
 concurrency:
   group: release-drafter
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 # The drafter edits the draft release on main and comments the changelog
 # preview on the PR, so it needs exactly these two write scopes.

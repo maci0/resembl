@@ -2124,7 +2124,7 @@ class TestServerMode(_ServeTestCase):
             _result_cache_put,
         )
 
-        _RESULT_CACHE.clear()
+        _clear_result_cache()
         self.addCleanup(_clear_result_cache)
 
         def payload(match_count: int, name: str) -> dict:
@@ -2172,9 +2172,9 @@ class TestServerMode(_ServeTestCase):
         the computed payload after ``put`` and mutating a ``get`` result must
         both leave the stored entry byte-identical.
         """
-        from resembl.server import _RESULT_CACHE, _result_cache_get, _result_cache_put
+        from resembl.server import _result_cache_get, _result_cache_put
 
-        _RESULT_CACHE.clear()
+        _clear_result_cache()
         self.addCleanup(_clear_result_cache)
 
         payload = {
@@ -2204,7 +2204,7 @@ class TestServerMode(_ServeTestCase):
             _query_cache_key,
         )
 
-        _RESULT_CACHE.clear()
+        _clear_result_cache()
         snippet_find_matches(self._session, "push ebx\nret")  # the index serve builds at startup
         self.addCleanup(_clear_result_cache)
 
@@ -2263,10 +2263,8 @@ class TestServerMode(_ServeTestCase):
         from resembl import server as server_mod
         from resembl.server import _INFLIGHT, _RESULT_CACHE, _find_one
 
-        _RESULT_CACHE.clear()
+        _clear_result_cache()
         snippet_find_matches(self._session, "push ebx\nret")  # the index serve builds at startup
-        self.addCleanup(_clear_result_cache)
-        _INFLIGHT.clear()
         self.addCleanup(_clear_result_cache)
 
         real_find = server_mod.snippet_find_matches
@@ -2379,7 +2377,7 @@ class TestServerMode(_ServeTestCase):
         from resembl.core import snippet_add
         from resembl.server import _RESULT_CACHE, _db_version, _find_one
 
-        _RESULT_CACHE.clear()
+        _clear_result_cache()
         snippet_find_matches(self._session, "push ebx\nret")  # the index serve builds at startup
         self.addCleanup(_clear_result_cache)
         query = "push ebx\nmov eax, 5\npop ebx\nret"
@@ -2443,7 +2441,8 @@ class TestServerMode(_ServeTestCase):
 
         from resembl.server import _RESULT_CACHE
 
-        _RESULT_CACHE.clear()
+        _clear_result_cache()
+        self.addCleanup(_clear_result_cache)
         port = self._start_server()
         query = "push ebx\nmov eax, 5\npop ebx\nret"
 
@@ -2479,7 +2478,7 @@ class TestServerMode(_ServeTestCase):
         """
         from resembl.server import _RESULT_CACHE, _find_one
 
-        _RESULT_CACHE.clear()
+        _clear_result_cache()
         self.addCleanup(_clear_result_cache)
         params = ResemblConfig()
         query = "push ebx\nmov eax, 5\npop ebx\nret"
@@ -2533,7 +2532,7 @@ class TestServerMode(_ServeTestCase):
         """
         from resembl.server import _RESULT_CACHE, _find_one
 
-        _RESULT_CACHE.clear()
+        _clear_result_cache()
         self.addCleanup(_clear_result_cache)
 
         _fd, db_b = tempfile.mkstemp(suffix=".db")
@@ -4240,9 +4239,9 @@ class TestResultCacheCoherence(unittest.TestCase):
             raw.close()
 
     def test_stale_entry_not_served_by_a_second_pooled_connection(self):
-        from resembl.server import _RESULT_CACHE, _find_one
+        from resembl.server import _find_one
 
-        _RESULT_CACHE.clear()
+        _clear_result_cache()
         self.addCleanup(_clear_result_cache)
         query = "push ebx\nmov eax, 5\npop ebx\nret"
         body = {"top_n": 5}
@@ -4311,9 +4310,9 @@ class TestResultCacheCoherence(unittest.TestCase):
         advanced counter while it was computed from the pre-write snapshot
         would serve stale results as current.
         """
-        from resembl.server import _RESULT_CACHE, _find_one
+        from resembl.server import _find_one
 
-        _RESULT_CACHE.clear()
+        _clear_result_cache()
         self.addCleanup(_clear_result_cache)
         query = "push ebx\nmov eax, 5\npop ebx\nret"
         body = {"top_n": 5}
