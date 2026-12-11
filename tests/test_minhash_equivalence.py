@@ -280,11 +280,14 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
                     for item in items[:2]:
                         batched.update(item)
                     batched.update_batch(items[2:])
+                    # ``scalar`` is unchanged between the two compares, so
+                    # one digest serves both instead of copying it twice.
+                    scalar_digest = scalar.digest()
                     np.testing.assert_array_equal(
-                        scalar.digest(), batched.digest(), err_msg=f"seed={seed} perm={num_perm}"
+                        scalar_digest, batched.digest(), err_msg=f"seed={seed} perm={num_perm}"
                     )
                     np.testing.assert_array_equal(
-                        scalar.digest(),
+                        scalar_digest,
                         oracle.digest(),
                         err_msg=f"seed={seed} perm={num_perm} oracle",
                     )
@@ -396,13 +399,18 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
                 disjoint = MinHash(
                     hashvalues=[(int(v) + 1) % (1 << 32) for v in ours_a.digest().tolist()]
                 )
+                # One pack of each unchanged fingerprint serves all three
+                # lane checks: ``jaccard``/``minhash_jaccard`` do not mutate
+                # their inputs, so re-packing per check re-serialized the
+                # same digest for no added coverage.
+                packed_a = minhash_pack(ours_a)
                 self.assertEqual(
                     bits(ours_a.jaccard(disjoint)),
-                    bits(minhash_jaccard(minhash_pack(ours_a), minhash_pack(disjoint))),
+                    bits(minhash_jaccard(packed_a, minhash_pack(disjoint))),
                 )
                 self.assertEqual(
                     bits(ours_a.jaccard(ours_a)),
-                    bits(minhash_jaccard(minhash_pack(ours_a), minhash_pack(ours_a))),
+                    bits(minhash_jaccard(packed_a, packed_a)),
                 )
 
     def test_batch_jaccard_lanes_match_packed_scalar_bits(self):

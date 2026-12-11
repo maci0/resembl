@@ -79,36 +79,35 @@ func newServer(args []string) (*http.Server, *service.PinnedSQLiteEngine, error)
 	// follow the standard flag grammar instead of dying as an
 	// undefined flag or printing after unknown-flag usage. Only the
 	// true form exits; a false form continues into normal validation.
-	version := false
+	// Judge a leading -version token on its own first: a true
+	// probe verdict names the mode and exits before any following
+	// flag or custody validation can kill the process, so
+	// `-version=true -listen ...` still names its mode. A false
+	// verdict falls through to the real flag set below, which is
+	// re-parsed from the start so the remaining flags validate as
+	// usual instead of dying as undefined on the probe alone.
 	versionProbe := flag.NewFlagSet("resembl-service-version", flag.ContinueOnError)
 	versionProbe.SetOutput(os.Stderr)
-	versionProbe.BoolVar(&version, "version", false, "name the build mode and exit")
+	leadingVersion := false
+	versionProbe.BoolVar(&leadingVersion, "version", false, "name the build mode and exit")
 	if len(args) > 0 && (args[0] == "-version" || args[0] == "--version" ||
 		strings.HasPrefix(args[0], "-version=") || strings.HasPrefix(args[0], "--version=")) {
-		// Judge only the first token: parsing all args with the
-		// one-flag probe dies on any following flag ("-version=true
-		// -listen ...") before the mode line prints, so a figure taken
-		// with that spelling named no mode. A valued token parses on
-		// its own; a bare "-version" in the first position is true by
-		// flag grammar.
 		first := args[0]
 		if first == "-version" || first == "--version" {
-			version = true
+			leadingVersion = true
 		} else if err := versionProbe.Parse(args[:1]); err != nil {
 			return nil, nil, err
 		}
-		if version {
+		if leadingVersion {
 			fmt.Println(buildinfo.String())
 			os.Exit(0)
 		}
-		// -version=false: fall through to the full flag set below,
-		// re-parsing from the start so the remaining flags validate.
 	}
 	flags := flag.NewFlagSet("resembl-service", flag.ContinueOnError)
-	// Register -version on the real set too: a `-version=false`
-	// fall-through (or `-version` after other flags) must parse
-	// instead of reporting an undefined flag that names no mode.
-	flags.BoolVar(&version, "version", false, "name the build mode and exit")
+	// Register -version on the real set too: the probe above only
+	// sees a leading token, so `-listen x -version` and
+	// `-version=false -listen ...` must parse on the real set.
+	version := flags.Bool("version", false, "name the build mode and exit")
 	address := flags.String("listen", "127.0.0.1:8080", "listen address")
 	engineURL := flags.String("engine", "http://127.0.0.1:8081", "isolated loopback Resembl engine")
 	index := flags.String("index-sha256", "", "verified SQLite index snapshot digest")
@@ -122,7 +121,7 @@ func newServer(args []string) (*http.Server, *service.PinnedSQLiteEngine, error)
 	if err := flags.Parse(args); err != nil {
 		return nil, nil, err
 	}
-	if version {
+	if *version {
 		fmt.Println(buildinfo.String())
 		os.Exit(0)
 	}

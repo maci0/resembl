@@ -289,14 +289,17 @@ class TestPropertyUpdateBatch(unittest.TestCase):
                 for item in (b"x", b"y", b"b"):
                     scalar.update(item)
                 batched.update_batch(items)
-                self.assertEqual(batched.digest().tolist(), scalar.digest().tolist())
+                # ``scalar`` is not mutated below, so one lane list serves
+                # the parity and both non-vacuity compares.
+                scalar_lanes = scalar.digest().tolist()
+                self.assertEqual(batched.digest().tolist(), scalar_lanes)
                 self.assertEqual(batched.permutations[0].tolist(), scalar.permutations[0].tolist())
                 self.assertEqual(batched.permutations[1].tolist(), scalar.permutations[1].tolist())
                 # Non-vacuity: dropping the short final pass changes lanes,
                 # so a dropped-pass fault cannot pass the parity above.
                 dropped = MinHash(num_perm=perm, seed=1)
                 dropped.update_batch([b"x"] * _BATCH_PASS)
-                self.assertNotEqual(dropped.digest().tolist(), scalar.digest().tolist())
+                self.assertNotEqual(dropped.digest().tolist(), scalar_lanes)
                 # A one-pass-short batch (_BATCH_PASS - 1 fillers + tail)
                 # leaves its tail in a 2-element final pass as well.
                 tail_items = [b"x"] * (_BATCH_PASS - 1) + [b"y", b"z"]
@@ -306,10 +309,11 @@ class TestPropertyUpdateBatch(unittest.TestCase):
                 for item in (b"x", b"y", b"z"):
                     scalar2.update(item)
                 batched2.update_batch(iter(tail_items))
-                self.assertEqual(batched2.digest().tolist(), scalar2.digest().tolist())
+                scalar2_lanes = scalar2.digest().tolist()
+                self.assertEqual(batched2.digest().tolist(), scalar2_lanes)
                 dropped2 = MinHash(num_perm=perm, seed=1)
                 dropped2.update_batch(tail_items[:-1])
-                self.assertNotEqual(dropped2.digest().tolist(), scalar2.digest().tolist())
+                self.assertNotEqual(dropped2.digest().tolist(), scalar2_lanes)
 
     @given(
         n=st.integers(min_value=0, max_value=200),

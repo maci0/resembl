@@ -524,8 +524,16 @@ func TestVersionFlagGrammarForms(t *testing.T) {
 		{"--version=true", true, true},
 		{"-version=false", false, false},
 		{"-version=banana", false, false},
+		// A leading -version must not shadow the remaining flags:
+		// `-version=false -listen ...` continues into normal
+		// validation (here: no -resource) instead of dying as an
+		// undefined flag on a version-only probe set.
+		{"-version=false -listen 127.0.0.1:9", false, false},
 	} {
-		out, err := exec.Command(bin, tc.arg).CombinedOutput()
+		out, err := exec.Command(bin, strings.Fields(tc.arg)...).CombinedOutput()
+		if strings.Contains(tc.arg, "-listen") && strings.Contains(string(out), "flag provided but not defined") {
+			t.Fatalf("%s: leading -version shadowed -listen: %s", tc.arg, out)
+		}
 		if tc.wantOK && err != nil {
 			t.Fatalf("%s: %v\n%s", tc.arg, err, out)
 		}
