@@ -23,8 +23,28 @@ try:
     import duckdb_engine  # noqa: F401
 
     _HAS_DUCKDB = True
-except ImportError:
+    _DUCKDB_IMPORT_ERROR: ImportError | None = None
+except ImportError as exc:
     _HAS_DUCKDB = False
+    _DUCKDB_IMPORT_ERROR = exc
+
+
+def _require_duckdb() -> None:
+    """Fail (not skip) when the declared dev extra lacks duckdb.
+
+    ``duckdb`` / ``duckdb-engine`` are dev dependencies
+    (``pyproject.toml``'s ``duckdb`` extra, pulled by ``dev``), so a
+    missing import in the normal suite is a broken environment, not
+    an optional platform: ``skipUnless`` read it as a green run that
+    did no work, letting the whole DuckDB cycle regress unseen on
+    every runner that forgot the extra. Raise with the import error
+    named so the verdict fails loud instead of skipping silent.
+    """
+    if not _HAS_DUCKDB:
+        raise AssertionError(
+            "duckdb / duckdb-engine not installed (declared dev extra); "
+            f"refusing a silent skip of the DuckDB integration verdict: {_DUCKDB_IMPORT_ERROR!r}"
+        )
 
 
 class _CountingExecutor:
@@ -60,11 +80,11 @@ class _CountingExecutor:
         return future
 
 
-@unittest.skipUnless(_HAS_DUCKDB, "duckdb / duckdb-engine not installed")
 class TestDuckDBIntegration(unittest.TestCase):
     """Full cycle against a real DuckDB database."""
 
     def setUp(self):
+        _require_duckdb()
         from sqlmodel import Session, SQLModel, create_engine
 
         # A private directory whose database path does not exist yet:

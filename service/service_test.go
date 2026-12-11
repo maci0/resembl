@@ -354,14 +354,14 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	}
 	var calls atomic.Int64
 	// Wave-bound witness. The first maxBatchFanOut handlers block
-	// until all of them have entered, then respond; a later handler
-	// entering while any of those is still blocked proves the
-	// dispatcher did not wait for its wave (unbounded fan-out).
-	// A correct dispatcher cannot enter a later handler early: it
-	// joins the wave before dispatching the next. A peak-in-flight
-	// counter cannot show this reliably -- at handler entry it also
-	// counts the previous wave's handlers that have responded but
-	// not yet returned, so it races around the bound either way.
+	// until the test releases them; a later handler entering while
+	// any of those is still blocked proves the dispatcher did not
+	// wait for its wave (unbounded fan-out). A correct dispatcher
+	// cannot enter a later handler early: it joins the wave before
+	// dispatching the next. A peak-in-flight counter cannot show
+	// this reliably -- at handler entry it also counts the previous
+	// wave's handlers that have responded but not yet returned, so
+	// it races around the bound either way.
 	var entered atomic.Int64
 	// firstWaveEntered fires when the first wave is fully entered;
 	// the test goroutine then holds it blocked until the dispatcher
@@ -369,6 +369,14 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	// whether any later handler entered, and only then releases.
 	// The release lives in the test, not in a handler, so entrants
 	// cannot release each other before a later dispatch is seen.
+	// Held handlers must NOT also self-release on a wall timeout:
+	// each handler's 2s After started at its own entry, so a wave
+	// entered early and observed late (the test waits 2s for a full
+	// wave on a loaded GOMAXPROCS=1 runner) self-released before the
+	// test's close, letting a correct dispatcher dispatch wave 2
+	// into the witness window and fail an unchanged build. The only
+	// timeout is the test's own outcome wait below, which is the
+	// gate that refuses a never-released wave.
 	firstWaveEntered := make(chan struct{})
 	releaseFirstWave := make(chan struct{})
 	var enteredOnce sync.Once
@@ -407,13 +415,13 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 			if nth == maxBatchFanOut {
 				enteredOnce.Do(func() { close(firstWaveEntered) })
 			}
-			// Hold the first wave until the test releases it (or
-			// a timeout for GOMAXPROCS=1, where the wave can
-			// never be fully entered concurrently).
-			select {
-			case <-releaseFirstWave:
-			case <-time.After(2 * time.Second):
-			}
+			// Hold the first wave until the test releases it. No
+			// per-handler timeout: see the witness comment above --
+			// a handler-side After races the test's own release and
+			// false-fails a correct dispatcher under load. If the
+			// test never releases (first wave never fills), the
+			// outcome wait below fails the run instead of hanging.
+			<-releaseFirstWave
 		}
 		perQueryMu.Lock()
 		perQuery[body.Query]++
@@ -454,23 +462,33 @@ func TestPinnedBatchFanOutSpansWavesInQueryOrder(t *testing.T) {
 	// violation inside the window wake this goroutine at once with
 	// the peak already published, instead of leaving detection to
 	// a peak sampled after a fixed sleep that could read before
-	// an entrant's CAS loop completed.
-	waveEntered := true
+	// an entrant's CAS loop completed. On a correct dispatcher
+	// nothing further enters in the window and maxEntered stays
+	// at the bound. The window must provably run with the wave
+	// held: if the first wave never fills (a dispatcher that
+	// under-dispatches, a starved GOMAXPROCS=1 runner), releasing
+	// anyway and letting byte/count checks pass would judge this
+	// gate on a wave bound that was never witnessed -- a run
+	// that did not do the work, accepted as a pass. Refuse it
+	// instead: release so the outcome wait cannot hang, then
+	// fail loud. The named skip lane for a runner that cannot
+	// fill a wave is a skip, never a pass over an unwitnessed
+	// bound.
 	select {
 	case <-firstWaveEntered:
 	case <-time.After(2 * time.Second):
-		// First wave never filled (e.g. GOMAXPROCS=1): skip the
-		// witness window and let the byte/count checks judge.
-		waveEntered = false
-	}
-	var overlapPeak int64
-	if waveEntered {
+		close(releaseFirstWave)
 		select {
-		case <-advancedEntered:
-		case <-time.After(100 * time.Millisecond):
+		case <-outcome:
+		case <-time.After(10 * time.Second):
 		}
-		overlapPeak = maxEntered.Load()
+		t.Fatal("first wave never fully entered within 2s: wave-bound witness never ran; refusing a verdict over an unwitnessed bound")
 	}
+	select {
+	case <-advancedEntered:
+	case <-time.After(100 * time.Millisecond):
+	}
+	overlapPeak := maxEntered.Load()
 	close(releaseFirstWave)
 	var got []byte
 	select {
