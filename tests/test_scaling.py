@@ -503,8 +503,12 @@ class TestBatchConsistency(BaseScalingTest):
         stale fingerprints so a missed row cannot hide behind identical
         recomputation, and prove the pool actually ran candidates
         (a silent sequential fallback compares the code with itself):
-        wrap the real executor and require at least one submission.
+        an in-process counting executor runs the real ``_reindex_prepare``
+        worker for every submission, so the proof holds on a machine
+        whose ``/dev/shm`` refuses named semaphores and no process can
+        spawn (the sequential fallback would leave ``submitted`` empty).
         """
+        from concurrent.futures import Future
         from concurrent.futures import ProcessPoolExecutor as _RealExecutor
 
         expected_all = self._seed_stale_fingerprints()  # 30 stale rows
@@ -531,20 +535,39 @@ class TestBatchConsistency(BaseScalingTest):
         expected_all[cs] = minhash_pack(code_create_minhash(code))
         self.assertEqual(len(expected_all), 31)
 
-        submitted: list[int] = []
-
         class _CountingExecutor(_RealExecutor):
-            # pylint: disable=arguments-differ
+            """Runs submits inline; records each job exactly once."""
+
+            # pylint: disable=arguments-differ,super-init-not-called,unused-argument
+            def __init__(self, *args, **kwargs):
+                self.submitted: list[object] = []
+
             def submit(self, fn, *args, **kwargs):
-                submitted.append(1)
-                return super().submit(fn, *args, **kwargs)
+                self.submitted.append(fn)
+                future: Future = Future()
+                try:
+                    future.set_result(fn(*args, **kwargs))
+                except BaseException as exc:
+                    future.set_exception(exc)
+                return future
 
-            # pylint: enable=arguments-differ
+            def shutdown(self, wait=True, **kwargs):
+                return None
 
-        with patch("concurrent.futures.ProcessPoolExecutor", _CountingExecutor):
+            # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
+        counting = _CountingExecutor()
+        with patch(
+            "concurrent.futures.ProcessPoolExecutor",
+            lambda *a, _counting=counting, **k: _counting,
+        ):
             result = db_reindex(self.session, ngram_size=3, batch_size=10, jobs=2)
 
-        self.assertGreaterEqual(len(submitted), 1, "parallel path never submitted work")
+        submitted = counting.submitted
+
+        # 31 rows at batch_size=10 is 4 batches; each must be submitted
+        # exactly once (every job of every batch runs exactly once).
+        self.assertEqual(len(submitted), 4, "parallel path did not submit every batch once")
         self.assertEqual(result["num_reindexed"], 31)
         self.session.expire_all()
         stored = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
@@ -652,6 +675,40 @@ class TestBatchConsistency(BaseScalingTest):
                 self.session.expire_all()
                 stored = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
                 self.assertEqual(stored, expected)
+
+
+class TestWorkerCount(unittest.TestCase):
+    """Worker-band counts stay within the CPUs this process may run on."""
+
+    def test_available_cpu_count_fallback_chain(self):
+        """Affinity-aware count falls through and never returns below 1.
+
+        ``available_cpu_count`` is the cap every banded form sizes its
+        pool from: ``os.process_cpu_count()`` (affinity-aware) first,
+        then ``sched_getaffinity``, then ``os.cpu_count()``.  A pinned
+        process must never be handed more bands than cores it may run
+        on, and a 0/empty answer must never hand back a zero pool.
+        """
+        from resembl.core import adaptive_worker_count, available_cpu_count
+
+        # A zero answer from the preferred source still floors at 1.
+        with patch("resembl.core.os.process_cpu_count", return_value=0, create=True):
+            self.assertEqual(available_cpu_count(), 1)
+
+        # No process_cpu_count: the affinity mask is the next source,
+        # ahead of the machine-wide cpu_count.
+        with (
+            patch("resembl.core.os.process_cpu_count", None, create=True),
+            patch("resembl.core.os.sched_getaffinity", return_value={0, 1, 2}, create=True),
+            patch("resembl.core.os.cpu_count", return_value=64),
+        ):
+            self.assertEqual(available_cpu_count(), 3)
+
+        # The band count is capped by that count and floored at 1 even
+        # for a zero-CPU caller.
+        self.assertEqual(adaptive_worker_count(10_000, 3), 3)
+        self.assertEqual(adaptive_worker_count(10_000, 0), 1)
+        self.assertEqual(adaptive_worker_count(0, 8), 1)
 
 
 class TestSnippetAddBatch(BaseScalingTest):

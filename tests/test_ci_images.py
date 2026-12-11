@@ -176,6 +176,32 @@ class CiImagePinTests(unittest.TestCase):
         text = _cached_text(_ROOT / ".github" / "dependabot.yml")
         self.assertIn("package-ecosystem: docker", text)
 
+    def test_service_build_names_no_wide_instruction_level(self) -> None:
+        """The shipped Go binary stays at the Go baseline ISA level.
+
+        Neither the Dockerfile nor the Makefile's service builds name a
+        ``GOAMD64`` level, so Go's default (v1, the x86-64 baseline every
+        amd64 host has) is the shipped level — deliberate, not an
+        oversight: a level is a promise about where the binary runs.
+        Naming ``v2``/``v3``/``v4`` (or a native march anywhere in the
+        workflows) would fault on older CPUs and must arrive as a
+        reviewed change that also says so, never as a drive-by flag.
+        Benchmarks and tests run on the same default level the binary
+        ships, so a measured gain is a gain at the shipped level.
+        """
+        texts = {
+            "service/Dockerfile": _cached_text(_ROOT / "service/Dockerfile"),
+            "Makefile": _cached_text(_ROOT / "Makefile"),
+        }
+        for workflow in _WORKFLOWS:
+            texts[workflow.name] = _cached_text(workflow)
+        wide_level = re.compile(
+            r"GOAMD64\s*=\s*v[234]\b|march=native|mcpu=native|target-cpu=native"
+        )
+        for name, text in texts.items():
+            with self.subTest(file=name):
+                self.assertIsNone(wide_level.search(text), f"{name} widens the shipped ISA level")
+
     def test_service_dockerfile_is_digest_pinned(self) -> None:
         text = _cached_text(_ROOT / "service" / "Dockerfile")
         # The build stage pins its base image through the GO_IMAGE arg;
