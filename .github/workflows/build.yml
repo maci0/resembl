@@ -146,6 +146,21 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
 
+      - name: Name the skipped provenance attestation
+        # The attest job below carries a tag-only job-level `if:`, so
+        # every push and pull-request run skips it with no step in any
+        # log saying why, and a green Build run reads as attested when
+        # no provenance was minted. This step carries the complementary
+        # condition (every non-tag ref), so exactly one of them runs
+        # and the skip is named where the run is read -- the fork-PR
+        # note in release-drafter.yml, the same shape. `always()` so
+        # the line prints even when an earlier dist step failed (the
+        # job is already red then; the note masks nothing).
+        if: always() && !startsWith(github.ref, 'refs/tags/v')
+        run: |
+          echo "note: provenance attestation skipped (tag runs only; this ref is not a v* tag)"
+          echo "note: a v* tag run attests the sdist and wheel as before"
+
   # Provenance for the release artifacts.  The job above builds the sdist and
   # the wheel a release consists of, and the SBOM workflow inventories what is
   # inside them, but neither ties those bytes to this repository: a consumer

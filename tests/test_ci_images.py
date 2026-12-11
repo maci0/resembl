@@ -676,6 +676,22 @@ class CiImagePinTests(unittest.TestCase):
         text = _cached_text(_ROOT / ".github" / "workflows" / "release-drafter.yml")
         self.assertIn("github.event.pull_request.head.repo.full_name != github.repository", text)
 
+    def test_attest_skip_is_named(self) -> None:
+        """The Build workflow names the non-tag provenance-attestation skip.
+
+        The `attest` job carries a tag-only job-level `if:`, so every
+        push and pull-request run skips it with no step in any log
+        saying why, and a green Build run reads as attested when no
+        provenance was minted. The note step in the `dist` job carries
+        the complementary condition (every non-tag ref), so exactly one
+        of them runs and the skip is named where the run is read -- the
+        fork-PR note in release-drafter.yml, the same shape.
+        """
+        text = _cached_text(_ROOT / ".github" / "workflows" / "build.yml")
+        self.assertIn("startsWith(github.ref, 'refs/tags/v')", text)
+        self.assertIn("!startsWith(github.ref, 'refs/tags/v')", text)
+        self.assertIn("provenance attestation skipped", text)
+
     def test_documented_docker_build_pins_the_epoch(self) -> None:
         """The documented `docker build` passes the commit-clock epoch through.
 

@@ -8,6 +8,10 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The Build workflow now names its skipped provenance attestation on
+  non-tag runs (a `note:` line in the `dist` job log), so a green
+  push or pull-request run no longer reads as attested when the
+  tag-only `attest` job minted nothing.
 - `make check` is green on a fresh clone again (`make types`): the
   `lsh_meta` DDL lookup in `tests/test_database.py` now asserts its row
   exists through `require_value` instead of passing the `ty`-unprovable
