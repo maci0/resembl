@@ -1462,11 +1462,14 @@ class TestFindScaling(BaseScalingTest):
         snippet_add_batch(self.session, [i for i in items if i])
         query = "ggg:\n    ret"
 
-        _, full = snippet_find_matches(self.session, query, top_n=len(labels))
-        self.assertEqual(len(full), len(labels))
+        # len(labels) is fixed for this block; one verbatim copy feeds
+        # the find, the length pin, and the top_n range alike.
+        n_labels = len(labels)
+        _, full = snippet_find_matches(self.session, query, top_n=n_labels)
+        self.assertEqual(len(full), n_labels)
         expected_order = [s.checksum for s, _ in full]
 
-        for top_n in range(1, len(labels) + 1):
+        for top_n in range(1, n_labels + 1):
             _, matches = snippet_find_matches(self.session, query, top_n=top_n)
             self.assertEqual(
                 [s.checksum for s, _ in matches],

@@ -36,9 +36,10 @@ func TestBatchResponseLimitIncludesTheAssembledEnvelope(t *testing.T) {
 			if padding < 0 {
 				t.Fatalf("baseline response of %d bytes already exceeds limit %d", len(baseline), limit+delta)
 			}
+			nQueries := len(queries)
 			for i, query := range queries {
-				size := padding / len(queries)
-				if i < padding%len(queries) {
+				size := padding / nQueries
+				if i < padding%nQueries {
 					size++
 				}
 				result := results[query]

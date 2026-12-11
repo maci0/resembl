@@ -897,7 +897,9 @@ class TestDBCoreFunctions(_IsolatedDBTest):
         # a one-count drift the bit-identical assertion exists to catch.
         total = 0
         pairs = 0
-        unpacked = [struct.unpack(f">{perm}I", blob[8 : 8 + 4 * perm]) for blob in blobs]
+        # Hoist the format (fixed for this perm) out of the per-blob unpack.
+        fmt = f">{perm}I"
+        unpacked = [struct.unpack(fmt, blob[8 : 8 + 4 * perm]) for blob in blobs]
         for i, values_i in enumerate(unpacked):
             for values_j in unpacked[i + 1 :]:
                 total += sum(a == b for a, b in zip(values_i, values_j, strict=True))
@@ -950,13 +952,15 @@ class TestDBCoreFunctions(_IsolatedDBTest):
                 )
             )
         self.session.commit()
-        unpacked = [struct.unpack(f">{perm}I", blob[8 : 8 + 4 * perm]) for blob in blobs]
+        fmt = f">{perm}I"
+        unpacked = [struct.unpack(fmt, blob[8 : 8 + 4 * perm]) for blob in blobs]
         total = sum(
             sum(a == b for a, b in zip(left, right, strict=True))
             for i, left in enumerate(unpacked)
             for right in unpacked[i + 1 :]
         )
-        expected = float(Fraction(total, perm * (len(blobs) * (len(blobs) - 1) // 2)))
+        n_blobs = len(blobs)
+        expected = float(Fraction(total, perm * (n_blobs * (n_blobs - 1) // 2)))
         self.assertNotIn(expected, (0.0, 1.0))
         got = db_calculate_average_similarity(self.session, sample_size=1000)
         self.assertEqual(struct.pack(">d", got), struct.pack(">d", expected))
