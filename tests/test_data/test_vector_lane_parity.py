@@ -46,7 +46,13 @@ from resembl.core import (
 )
 from resembl.lsh import band_buckets, banding_params
 from resembl.minhash import _BATCH_PASS, MinHash
-from resembl.models import Snippet, minhash_jaccard, minhash_jaccard_batch, minhash_pack
+from resembl.models import (
+    Snippet,
+    minhash_jaccard,
+    minhash_jaccard_batch,
+    minhash_pack,
+    minhash_unpack,
+)
 from resembl.scoring import _shingle_weight_tokens, code_create_minhash_batch, minhash_from_tokens
 
 _TEST_DATA = os.path.dirname(__file__)
@@ -69,13 +75,40 @@ _CORPUS_FILES: list[str] | None = None
 #: ``casefold`` but is not one the import loads.
 _ASCII_LOWER_TABLE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
-# Serializes the listing cache above.  This module runs single-threaded
-# under pytest/unittest today, but ``_corpus_files`` is a plain function
-# a caller could run from threads (or a future parallel runner could):
-# without the lock two threads could interleave the listing replace and
-# copy-out, and a caller mutating the returned canonical list corrupts
-# every other caller's listing.  The lock is held only around the
-# replace and the copy-out, never around file I/O or tokenization.
+#: Corpus texts keyed by name and stat stamp, read once per file version.
+#: Nine tests each re-read the same strided picks (172 reads of a few
+#: hundred files whose bytes are pinned before any use); a read is
+#: ~2000x cheaper than the fingerprint built from it, so caching text
+#: alone buys nothing -- it exists so the named caches below can key on
+#: the file identity instead of re-deriving it from the text on every
+#: hit.  Entries validate by re-taking the stamp after the read (see
+#: ``_read``), exactly as ``_BLOBS`` entries do.
+_TEXTS: dict[str, tuple[tuple[int, int], str]] = {}
+
+#: Packed fingerprints keyed by ``(name, stat stamp, normalize,
+#: ngram_size, num_perm)``.  The strided picks overlap across tests
+#: (the twelve ``files[::61]`` files are fingerprinted at 128 in four
+#: tests, at 97/100/raw in others, and the reindex shapes re-derive
+#: the same five codes under two shapes), so a fresh
+#: ``code_create_minhash`` + ``minhash_pack`` per test re-lexes and
+#: re-folds ~200 fingerprints whose inputs cannot change under the
+#: pinned digest.  Keying on the stat stamp (same discipline as
+#: ``_TEXTS``) keeps a rewritten file from answering from its
+#: predecessor.  Blobs are immutable ``bytes``; callers needing a
+#: mutable ``MinHash`` unpack a fresh object per call so no test can
+#: mutate another's fingerprint.
+_BLOBS: dict[tuple[str, tuple[int, int], bool, int, int], bytes] = {}
+
+# Serializes the listing cache and the text/fingerprint caches above.
+# This module runs single-threaded under pytest/unittest today, but
+# ``_corpus_files`` and the helpers below are plain functions a caller
+# could run from threads (or a future parallel runner could): without
+# the lock two threads could interleave the listing replace and
+# copy-out or the stat/read/store sequences below and pair one file
+# version's stamp with another version's text or fingerprint, and a
+# caller mutating the returned canonical list corrupts every other
+# caller's listing.  The lock is held only around the replace, cache
+# check/store and the copy-out, never around file I/O or tokenization.
 _CORPUS_LOCK = threading.Lock()
 
 # Serializes the save/set/restore of ``core._FIND_RAW_CANDIDATE_CHUNK``
@@ -115,10 +148,114 @@ def _corpus_files() -> list[str]:
         return list(_CORPUS_FILES)
 
 
+def _stat_key(name: str) -> tuple[int, int]:
+    """``(size, mtime_ns)`` stamp identifying one version of *name*.
+
+    Keys the ``_TEXTS`` and ``_BLOBS`` caches: callers take the stamp
+    before a read/build, re-take it afterwards, and store (or answer)
+    only when it still matches, so a rewrite landing mid-read cannot
+    pair one version's stamp with another version's text/fingerprint.
+    The stamp never keys the corpus pin digest (``_corpus_sha256``
+    always hashes the bytes on disk fresh) or a token count
+    (``_token_count`` re-tokenizes on every call).
+    """
+    stamp = os.stat(os.path.join(_TEST_DATA, name))
+    return (stamp.st_size, stamp.st_mtime_ns)
+
+
 def _read(name: str) -> str:
-    """Read one corpus file as the import path does."""
+    """Read one corpus file as the import path does, once per version.
+
+    The stamp is re-taken after the read and the entry stored only
+    when it still matches, exactly as ``_token_count`` does: a rewrite
+    landing between the first stat and the read would otherwise pair
+    the old stamp with the new file's text, and a later restore under
+    the old stamp would answer from the wrong version forever.  An
+    unchanged file pays one ``os.stat`` instead of a re-read.
+    """
+    stamp = _stat_key(name)
+    with _CORPUS_LOCK:
+        cached = _TEXTS.get(name)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
     with open(os.path.join(_TEST_DATA, name), encoding="utf-8") as handle:
-        return handle.read()
+        text = handle.read()
+    if _stat_key(name) == stamp:
+        with _CORPUS_LOCK:
+            _TEXTS[name] = (stamp, text)
+    return text
+
+
+def _corpus_blob(
+    name: str, *, normalize: bool = True, ngram_size: int = 3, num_perm: int = 128
+) -> bytes:
+    """Packed fingerprint of one corpus file, computed once per version.
+
+    Keyed by ``(name, stat stamp, params)`` under ``_CORPUS_LOCK``;
+    the fingerprint itself is built outside the lock (lexing is the
+    expensive part and must not serialize concurrent callers on a
+    cache miss) and stored only when the stamp still matches after
+    the build, mirroring ``_token_count``.  Distinct parameter tuples
+    are distinct entries, so the 97/100-permutation and raw-token
+    shapes never answer from the default 128-permutation blob.
+    """
+    stamp = _stat_key(name)
+    key = (name, stamp, normalize, ngram_size, num_perm)
+    with _CORPUS_LOCK:
+        cached = _BLOBS.get(key)
+        if cached is not None:
+            return cached
+    blob = minhash_pack(
+        code_create_minhash(
+            _read(name), normalize=normalize, ngram_size=ngram_size, num_perm=num_perm
+        )
+    )
+    if _stat_key(name) == stamp:
+        with _CORPUS_LOCK:
+            _BLOBS[key] = blob
+    return blob
+
+
+def _corpus_blobs(
+    names: list[str], *, normalize: bool = True, ngram_size: int = 3, num_perm: int = 128
+) -> list[bytes]:
+    """Packed fingerprints for *names*, in order, via ``_corpus_blob``."""
+    return [
+        _corpus_blob(name, normalize=normalize, ngram_size=ngram_size, num_perm=num_perm)
+        for name in names
+    ]
+
+
+def _corpus_minhashes(
+    names: list[str], *, normalize: bool = True, ngram_size: int = 3, num_perm: int = 128
+) -> list[MinHash]:
+    """Fresh ``MinHash`` objects for *names* from their cached blobs.
+
+    Unpacking per call keeps each returned object exclusively the
+    caller's to mutate (``update``), while the expensive lex + fold
+    that produced the blob runs once.  Digest equality with a fresh
+    ``code_create_minhash`` is pinned where the object form needs it.
+    """
+    return [
+        minhash_unpack(
+            _corpus_blob(name, normalize=normalize, ngram_size=ngram_size, num_perm=num_perm)
+        )
+        for name in names
+    ]
+
+
+def _blob_for_text(
+    text: str, *, normalize: bool = True, ngram_size: int = 3, num_perm: int = 128
+) -> bytes:
+    """Packed fingerprint of arbitrary *text*, via ``code_create_minhash``.
+
+    For texts that are not corpus files (the empty-code sentinel,
+    reindex codes already read into a list): no stat stamp exists to
+    key on, so nothing is cached beyond the call.
+    """
+    return minhash_pack(
+        code_create_minhash(text, normalize=normalize, ngram_size=ngram_size, num_perm=num_perm)
+    )
 
 
 def _token_count(name: str) -> int:
@@ -311,10 +448,10 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         self.assertGreater(len(files), 0, "test corpus is missing")
         _assert_corpus_pinned(self, files)
         picked = files[::9]
-        blobs = [minhash_pack(code_create_minhash(_read(name))) for name in picked]
+        blobs = _corpus_blobs(picked)
         query = blobs[0]
         # Edge lanes: self-match, empty-code sentinel, exact duplicate.
-        candidates = [query, *blobs, minhash_pack(code_create_minhash("")), query]
+        candidates = [query, *blobs, _blob_for_text(""), query]
         expected = [minhash_jaccard(query, blob) for blob in candidates]
         self.assertEqual(expected[0], 1.0)
         self.assertEqual(expected[-1], 1.0)
@@ -359,7 +496,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         self.assertGreater(len(files), 0, "test corpus is missing")
         _assert_corpus_pinned(self, files)
         picked = files[::61]
-        objects = [code_create_minhash(_read(name)) for name in picked]
+        objects = _corpus_minhashes(picked)
         blobs = [minhash_pack(obj) for obj in objects]
         self.assertEqual(
             len(set(blobs)),
@@ -537,11 +674,18 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                     forms["reference"].append(base)
                     forms["k_plus_one"].append(base)
                 else:
+                    # Constant suffixes (``_shingle_weight_tokens`` returns
+                    # only 1, 2 or 3): same bytes as
+                    # ``base + b"|" + str(k).encode(...)`` without a
+                    # ``str(k)``/encode/concat per weighted shingle, and
+                    # the ``k + 1`` lane stays a distinct byte string.
                     forms["reference"].extend(
-                        base + b"|" + str(k).encode("utf-8") for k in range(weight)
+                        base + suffix
+                        for suffix in ((b"|0", b"|1") if weight == 2 else (b"|0", b"|1", b"|2"))
                     )
                     forms["k_plus_one"].extend(
-                        base + b"|" + str(k + 1).encode("utf-8") for k in range(weight)
+                        base + suffix
+                        for suffix in ((b"|1", b"|2") if weight == 2 else (b"|1", b"|2", b"|3"))
                     )
             return forms
 
@@ -665,12 +809,23 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             ([codes[-2]], 5, 128),
             (codes, 5, 97),
         )
+        # Expected blobs per distinct ``(ngram_size, num_perm)`` shape,
+        # built once over the full code list: the prefix shapes are
+        # prefixes of it and the singleton shape is its ``codes[-2]``
+        # lane, so re-fingerprinting each shape's codes re-derived the
+        # same blobs up to three times over.  Membership is by identity
+        # of position in ``codes``, never by prefix length alone.
+        expected_by_shape = {
+            shape: [_blob_for_text(code, ngram_size=shape[0], num_perm=shape[1]) for code in codes]
+            for shape in dict.fromkeys(
+                (ngram_size, num_perm) for _c, ngram_size, num_perm in shapes
+            )
+        }
+        code_index = {id(code): index for index, code in enumerate(codes)}
         for batch_codes, ngram_size, num_perm in shapes:
             with self.subTest(count=len(batch_codes), ngram_size=ngram_size, num_perm=num_perm):
                 expected = [
-                    minhash_pack(
-                        code_create_minhash(code, ngram_size=ngram_size, num_perm=num_perm)
-                    )
+                    expected_by_shape[(ngram_size, num_perm)][code_index[id(code)]]
                     for code in batch_codes
                 ]
                 self.assertEqual(
@@ -705,9 +860,8 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         _assert_corpus_pinned(self, files)
         shapes = ((128, 0.5), (97, 0.5), (128, 0.8))
         picked = files[::61]
-        texts = [_read(name) for name in picked]
         blobs_by_num_perm = {
-            num_perm: [minhash_pack(code_create_minhash(text, num_perm=num_perm)) for text in texts]
+            num_perm: _corpus_blobs(picked, num_perm=num_perm)
             for num_perm in dict.fromkeys(num_perm for num_perm, _threshold in shapes)
         }
         for blobs in blobs_by_num_perm.values():
@@ -788,7 +942,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         _assert_corpus_pinned(self, files)
         picked = files[::20]
         texts = [_read(name) for name in picked]
-        blobs = [minhash_pack(code_create_minhash(text, num_perm=100)) for text in texts]
+        blobs = _corpus_blobs(picked, num_perm=100)
         self.assertEqual(
             len(set(blobs)),
             len(blobs),
@@ -890,14 +1044,9 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         # Raw scalar fingerprints (the independent reference) and their
         # normalized twins (the anti-vacuity oracle): the raw fold must
         # not be the normalized fold in disguise.
-        raw_objects = [
-            code_create_minhash(text, normalize=False, ngram_size=3, num_perm=128) for text in texts
-        ]
+        raw_objects = _corpus_minhashes(picked, normalize=False, ngram_size=3, num_perm=128)
         raw_blobs = [minhash_pack(obj) for obj in raw_objects]
-        normalized_blobs = [
-            minhash_pack(code_create_minhash(text, normalize=True, ngram_size=3, num_perm=128))
-            for text in texts
-        ]
+        normalized_blobs = _corpus_blobs(picked, normalize=True, ngram_size=3, num_perm=128)
         self.assertEqual(
             len(set(raw_blobs)),
             len(raw_blobs),
@@ -1038,7 +1187,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         _assert_corpus_pinned(self, files)
         picked = files[::61]
         texts = [_read(name) for name in picked]
-        blobs = [minhash_pack(code_create_minhash(text, num_perm=128)) for text in texts]
+        blobs = _corpus_blobs(picked, num_perm=128)
         self.assertEqual(
             len(set(blobs)),
             len(blobs),
