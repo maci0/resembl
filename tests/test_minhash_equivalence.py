@@ -468,6 +468,18 @@ class TestOptimalParamMatchesDatasketch(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 cast("Any", optimal_param)(*args)
 
+    def test_rejects_num_perm_above_product_cap(self):
+        """A permutation count above ``scoring.MAX_NUM_PERM`` is refused.
+
+        The candidate arrays grow with O(num_perm**2) splits, so an
+        uncapped count (10**9) allocated effectively unbounded memory and
+        was OOM-killed before the 4096 cap every other entry point
+        enforces (config, CLI, server, ``minhash_pack``) could run.
+        """
+        for num_perm in (4097, 10**9):
+            with self.subTest(num_perm=num_perm), self.assertRaises(ValueError):
+                optimal_param(0.5, num_perm, 0.5, 0.5)
+
     def test_rejects_non_integer_num_perm(self):
         """A bool/float/str permutation count is rejected, not truncated to 1."""
         for num_perm in (True, 128.0, "128"):

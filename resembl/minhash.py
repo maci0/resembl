@@ -295,6 +295,16 @@ def optimal_param(
     ):
         raise ValueError("num_perm must be at least 1")
     num_perm = int(num_perm_value)
+    # Cap at ``scoring.MAX_NUM_PERM`` (4096), the bound every product entry
+    # point already enforces (config, CLI, server, ``minhash_pack``): the
+    # candidate arrays below hold one entry per (b, r) divisor split, so
+    # an uncapped count allocated O(num_perm**2) entries — 10**9 was
+    # OOM-killed before any downstream range check could refuse it, and
+    # a fingerprint above the cap could never be packed or banded anyway.
+    # The literal mirrors ``scoring.MAX_NUM_PERM`` without importing it
+    # (``scoring`` imports this module).
+    if num_perm > 4096:
+        raise ValueError("num_perm must be at most 4096")
     for label, weight in (
         ("false_positive_weight", false_positive_weight),
         ("false_negative_weight", false_negative_weight),

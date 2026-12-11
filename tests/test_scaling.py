@@ -2514,6 +2514,39 @@ class TestLSHMetaThresholdTolerance(BaseScalingTest):
         self.assertFalse(lsh_meta_matches((float("nan"), 128), float("nan"), 128))
         self.assertFalse(lsh_meta_matches((0.5, 128), float("nan"), 128))
 
+    def test_huge_int_thresholds_never_match(self):
+        """A threshold too large for a float is corrupt, not a crash.
+
+        ``math.isfinite(10**400)`` overflows the float conversion, so an
+        unguarded probe raised ``OverflowError`` out of every find instead
+        of answering "no match" and rebuilding — the sibling validators
+        (``optimal_param``, ``ResemblLSH``) already refuse this shape.
+        A bool threshold likewise never matches: ``True == 1.0`` would
+        otherwise take the equality arm against a stored 1.0.
+        """
+        from resembl.lsh import lsh_meta_matches
+
+        self.assertFalse(lsh_meta_matches((0.5, 128), 10**400, 128))  # type: ignore[arg-type]
+        self.assertFalse(lsh_meta_matches((10**400, 128), 0.5, 128))  # type: ignore[arg-type]
+        self.assertFalse(lsh_meta_matches((1.0, 128), True, 128))  # type: ignore[arg-type]
+
+    def test_meta_get_tolerates_corrupt_threshold_row(self):
+        """A non-numeric stored threshold reads as no index, not a crash.
+
+        A foreign or hand-edited database can hold text in the REAL
+        column (SQLite typing is flexible); ``float(row)`` then raised
+        ``ValueError`` out of every find.  Reading it as missing routes
+        through the rebuild that overwrites the corrupt row.
+        """
+        from resembl.lsh import lsh_meta_get
+
+        OrmSession.execute(
+            self.session,
+            text("INSERT INTO lsh_meta (id, threshold, num_perm) VALUES (1, 'bogus', 128)"),
+        )
+        self.session.commit()
+        self.assertIsNone(lsh_meta_get(self.session))
+
 
 class TestLegacyMigration(BaseScalingTest):
     """Databases created by older versions must keep working.

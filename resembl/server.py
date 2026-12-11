@@ -1287,8 +1287,22 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
             self._handler_rejected += 1
 
     def uptime_seconds(self) -> float:
-        """Seconds this process has been serving."""
-        return monotonic_now() - self._started
+        """Seconds this process has been serving.
+
+        A clock pinned after this process started reads 0.0 against the
+        real monotonic start, and a non-finite reading is unusable: both
+        read as 0.0 rather than a negative uptime or an ``inf`` gauge,
+        mirroring the refusal in :meth:`record_request`.  The figure is
+        serialized to JSON (``/health``), which cannot represent
+        ``Infinity``, and to Prometheus text, where a negative uptime
+        would read as a counter reset.
+        """
+        elapsed = monotonic_now() - self._started
+        try:
+            usable = math.isfinite(elapsed) and elapsed >= 0
+        except OverflowError, TypeError, ValueError:
+            usable = False
+        return elapsed if usable else 0.0
 
     def record_request(self, path: str, status: int, seconds: float | None) -> None:
         """Record one answered request under *path* with *status*.
@@ -1441,6 +1455,24 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
             f"resembl_server_request_latency_unknown_total {latency_unknown}",
         ]
         return "\n".join(lines) + "\n"
+
+
+def _health_latency_ms(started: float) -> float:
+    """Return the ``/health`` probe latency in milliseconds since *started*.
+
+    A backwards or non-finite clock reading is unusable and reads as
+    0.0 ms — the refusal :meth:`_ServerMetrics.record_request` applies to
+    the latency histogram — never a negative duration or an ``inf``:
+    the figure is serialized as JSON, which cannot represent
+    ``Infinity``, and a health probe must not present either as its
+    verdict.
+    """
+    elapsed = monotonic_now() - started
+    try:
+        usable = math.isfinite(elapsed) and elapsed >= 0
+    except OverflowError, TypeError, ValueError:
+        usable = False
+    return round(elapsed * 1000, 3) if usable else 0.0
 
 
 _METRICS = _ServerMetrics()
@@ -2037,7 +2069,7 @@ class _FindHandler(BaseHTTPRequestHandler):
             "mode": "database",
             "database": "ok",
             "uptime_seconds": round(_METRICS.uptime_seconds(), 3),
-            "latency_ms": round((monotonic_now() - started) * 1000, 3),
+            "latency_ms": _health_latency_ms(started),
         }
         if _clock_pinned_here():
             health_payload["clock"] = "pinned (durations read 0.0)"

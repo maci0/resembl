@@ -416,7 +416,18 @@ def lsh_meta_get(session: Session) -> tuple[float, int] | None:
         raise
     if row is None:
         return None
-    return float(row[0]), int(row[1])
+    try:
+        return float(row[0]), int(row[1])
+    except OverflowError, TypeError, ValueError:
+        # A corrupt row (text in the REAL column of a foreign or
+        # hand-edited database, a count too large for a float) must not
+        # crash every find: reading it as no index routes through the
+        # rebuild that overwrites it, like the missing-table case above.
+        logger.error(
+            "Corrupt lsh_meta row %r; treating the index as missing so it rebuilds.",
+            tuple(row),
+        )
+        return None
 
 
 def lsh_meta_set(session: Session, threshold: float, num_perm: int) -> None:
@@ -463,7 +474,18 @@ def lsh_meta_matches(meta: tuple[float, int] | None, threshold: float, num_perm:
     # at ``inf``, ``abs(inf - inf)`` is NaN (not ``>=`` the tolerance) and
     # ``inf == inf`` held, so a corrupt stored row matched a matching
     # request and the unusable index was queried instead of rebuilt.
-    if not math.isfinite(meta[0]) or not math.isfinite(threshold):
+    # ``math.isfinite`` overflows on an int too large for a float, so the
+    # probe is guarded the way ``optimal_param`` guards it: such a value
+    # is corrupt, not a crash.  A bool never matches either (``True``
+    # would take the equality arm against a stored 1.0 below).
+    if isinstance(meta[0], bool) or isinstance(threshold, bool):
+        return False
+    try:
+        finite_meta = math.isfinite(meta[0])
+        finite_threshold = math.isfinite(threshold)
+    except OverflowError, TypeError, ValueError:
+        return False
+    if not finite_meta or not finite_threshold:
         return False
     if abs(meta[0] - threshold) >= _THRESHOLD_MATCH_TOLERANCE:
         return False

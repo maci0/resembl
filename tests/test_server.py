@@ -3070,6 +3070,22 @@ class TestStatelessServe(unittest.TestCase):
         self.assertEqual(payload["mode"], "stateless")
         self.assertNotIn("database", payload)
         self.assertGreaterEqual(payload["uptime_seconds"], 0.0)
+        # A clock pinned after this process started (RESEMBL_NOW) reads 0.0
+        # against a real monotonic start: the raw difference is a large
+        # negative "uptime", and the metrics recorder already refuses that
+        # shape — health must not serialize it either.
+        with patch.dict(os.environ, {"RESEMBL_NOW": "2026-01-01T00:00:00Z"}):
+            status, payload = self._get_status(port, "/health")
+            self.assertEqual(status, 200)
+            self.assertGreaterEqual(payload["uptime_seconds"], 0.0)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=10) as response:
+                metrics_body = response.read().decode()
+            uptime_line = next(
+                line
+                for line in metrics_body.splitlines()
+                if line.startswith("resembl_server_uptime_seconds ")
+            )
+            self.assertGreaterEqual(float(uptime_line.rsplit(" ", 1)[1]), 0.0)
         status, _ = self._get_status(port, "/scheme")
         self.assertEqual(status, 200)
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=10) as response:
@@ -3725,6 +3741,23 @@ class TestServerObservability(_ServeTestCase):
 
         self.assertEqual(_metric_path_label("/find-pinned"), "/find-pinned")
         self.assertEqual(_metric_path_label("/runtime-generation"), "/runtime-generation")
+
+    def test_health_latency_ms_refuses_unusable_clock_readings(self):
+        """A backwards or non-finite clock reads 0.0 ms, never negative/``inf``.
+
+        ``/health`` serializes the figure as JSON, which cannot represent
+        ``Infinity`` and must not present a negative duration as a probe
+        verdict — the same refusal ``record_request`` applies to the
+        latency histogram.
+        """
+        from resembl.clock import monotonic_now
+        from resembl.server import _health_latency_ms
+
+        now = monotonic_now()
+        self.assertGreaterEqual(_health_latency_ms(now), 0.0)
+        self.assertEqual(_health_latency_ms(now + 60.0), 0.0)
+        self.assertEqual(_health_latency_ms(float("inf")), 0.0)
+        self.assertEqual(_health_latency_ms(float("nan")), 0.0)
 
 
 class TestResultCacheCoherence(unittest.TestCase):
