@@ -351,9 +351,6 @@ def test_bench_minhash_large(benchmark):
     assert 0.0 <= result.jaccard(code_create_minhash(_FIXED_CODE)) < 1.0
 
 
-# --- DB-backed benchmarks ---
-
-
 @pytest.fixture(scope="module")
 def db_session():
     """Create an in-memory DB with sample snippets for benchmark queries."""

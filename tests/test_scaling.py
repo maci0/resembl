@@ -15,6 +15,7 @@ Covers:
 # pylint: disable=consider-using-with  # a test keeps a temp file, a temp
 # directory or a child process open for the whole test body on purpose
 
+import concurrent.futures
 import itertools
 import json
 import os
@@ -69,6 +70,29 @@ from resembl.models import (
 )
 from tests import require_value
 from tests.lock_probe import ReachedLock, wait_with_budget
+
+
+class _InlineCountingExecutor(concurrent.futures.ProcessPoolExecutor):
+    """Runs submits inline; records each job exactly once."""
+
+    # pylint: disable=arguments-differ,super-init-not-called,unused-argument
+    def __init__(self, *args, **kwargs):
+        self.submitted: list[object] = []
+
+    def submit(self, fn, *args, **kwargs):
+        self.submitted.append(fn)
+        future: concurrent.futures.Future = concurrent.futures.Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except BaseException as exc:
+            future.set_exception(exc)
+        return future
+
+    def shutdown(self, wait=True, **kwargs):
+        return None
+
+    # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
 
 ENGINE = create_engine("sqlite:///:memory:")
 
@@ -507,31 +531,7 @@ class TestBatchConsistency(BaseScalingTest):
         # with itself, passing a regression in the parallel apply path
         # it exists to catch. An inline counting executor submits the
         # real ``_reindex_prepare`` work and records every batch.
-        from concurrent.futures import Future
-        from concurrent.futures import ProcessPoolExecutor as _RealExecutor
-
-        class _CountingExecutor(_RealExecutor):
-            """Runs submits inline; records each job exactly once."""
-
-            # pylint: disable=arguments-differ,super-init-not-called,unused-argument
-            def __init__(self, *args, **kwargs):
-                self.submitted: list[object] = []
-
-            def submit(self, fn, *args, **kwargs):
-                self.submitted.append(fn)
-                future: Future = Future()
-                try:
-                    future.set_result(fn(*args, **kwargs))
-                except BaseException as exc:
-                    future.set_exception(exc)
-                return future
-
-            def shutdown(self, wait=True, **kwargs):
-                return None
-
-            # pylint: enable=arguments-differ,super-init-not-called,unused-argument
-
-        counting = _CountingExecutor()
+        counting = _InlineCountingExecutor()
         with patch(
             "concurrent.futures.ProcessPoolExecutor",
             lambda *a, _counting=counting, **k: _counting,
@@ -591,9 +591,6 @@ class TestBatchConsistency(BaseScalingTest):
         whose ``/dev/shm`` refuses named semaphores and no process can
         spawn (the sequential fallback would leave ``submitted`` empty).
         """
-        from concurrent.futures import Future
-        from concurrent.futures import ProcessPoolExecutor as _RealExecutor
-
         expected_all = self._seed_stale_fingerprints()  # 30 stale rows
         extra = snippet_prepare("fn_extra", "PUSH EBP\nMOV EBP, ESP\nPOP EBP\nRET", 3)
         assert extra is not None
@@ -618,28 +615,7 @@ class TestBatchConsistency(BaseScalingTest):
         expected_all[cs] = minhash_pack(code_create_minhash(code))
         self.assertEqual(len(expected_all), 31)
 
-        class _CountingExecutor(_RealExecutor):
-            """Runs submits inline; records each job exactly once."""
-
-            # pylint: disable=arguments-differ,super-init-not-called,unused-argument
-            def __init__(self, *args, **kwargs):
-                self.submitted: list[object] = []
-
-            def submit(self, fn, *args, **kwargs):
-                self.submitted.append(fn)
-                future: Future = Future()
-                try:
-                    future.set_result(fn(*args, **kwargs))
-                except BaseException as exc:
-                    future.set_exception(exc)
-                return future
-
-            def shutdown(self, wait=True, **kwargs):
-                return None
-
-            # pylint: enable=arguments-differ,super-init-not-called,unused-argument
-
-        counting = _CountingExecutor()
+        counting = _InlineCountingExecutor()
         with patch(
             "concurrent.futures.ProcessPoolExecutor",
             lambda *a, _counting=counting, **k: _counting,
@@ -676,30 +652,6 @@ class TestBatchConsistency(BaseScalingTest):
         exactly once — the assertion that catches a silent sequential
         fallback comparing the code with itself.
         """
-        from concurrent.futures import Future
-        from concurrent.futures import ProcessPoolExecutor as _RealExecutor
-
-        class _InlineExecutor(_RealExecutor):
-            """Runs submits inline; records each job exactly once."""
-
-            # pylint: disable=arguments-differ,super-init-not-called,unused-argument
-            def __init__(self, *args, **kwargs):
-                self.submitted: list[object] = []
-
-            def submit(self, fn, *args, **kwargs):
-                self.submitted.append(fn)
-                future: Future = Future()
-                try:
-                    future.set_result(fn(*args, **kwargs))
-                except BaseException as exc:
-                    future.set_exception(exc)
-                return future
-
-            def shutdown(self, wait=True, **kwargs):
-                return None
-
-            # pylint: enable=arguments-differ,super-init-not-called,unused-argument
-
         for num_rows, batch_size, jobs in ((5, 10, 4), (3, 2, 8), (31, 10, 4)):
             with self.subTest(num_rows=num_rows, batch_size=batch_size, jobs=jobs):
                 # Fresh stale corpus per shape: re-seed by clearing rows.
@@ -735,7 +687,7 @@ class TestBatchConsistency(BaseScalingTest):
                     cs: minhash_pack(code_create_minhash(code)) for cs, _, code, _ in prepared
                 }
 
-                inline = _InlineExecutor()
+                inline = _InlineCountingExecutor()
                 with patch(
                     "concurrent.futures.ProcessPoolExecutor",
                     lambda *a, _inline=inline, **k: _inline,

@@ -130,8 +130,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# --- Rich Consoles ---
-
 
 def _legacy_windows_for(stream: object) -> bool | None:
     """Return the ``legacy_windows`` setting for a Console over *stream*.
@@ -275,8 +273,6 @@ def _accept_output(value: str) -> str:
     return value
 
 
-# --- Typer apps ---
-
 _HELP_OPTIONS = {"help_option_names": ["-h", "--help"]}
 
 app = typer.Typer(
@@ -301,9 +297,6 @@ app.add_typer(config_app, name="config")
 app.add_typer(name_app, name="name")
 app.add_typer(tag_app, name="tag")
 app.add_typer(collection_app, name="collection")
-
-
-# --- State ---
 
 
 class State:
@@ -1528,9 +1521,6 @@ def _db_open() -> None:
     _active_session = state.session
 
 
-# --- Snippet commands ---
-
-
 @app.command("schema")
 def schema_cmd(
     command: list[str] | None = typer.Argument(
@@ -2727,9 +2717,6 @@ def merge(
         )
 
 
-# --- Name sub-commands ---
-
-
 @name_app.command("add")
 def name_add_cmd(
     checksum: str = typer.Argument(help="The checksum of the snippet."),
@@ -2764,9 +2751,6 @@ def name_remove_cmd(
     )
 
 
-# --- Tag sub-commands ---
-
-
 @tag_app.command("add")
 def tag_add_cmd(
     checksum: str = typer.Argument(help="The checksum of the snippet."),
@@ -2799,9 +2783,6 @@ def tag_remove_cmd(
         plural="tags",
         failure_message="Failed to remove tag from snippet.",
     )
-
-
-# --- Collection sub-commands ---
 
 
 @collection_app.command("create")
@@ -2992,9 +2973,6 @@ def collection_remove_cmd(
         raise typer.Exit(code=1)
 
 
-# --- Version commands ---
-
-
 @app.command("version")
 def version_cmd(
     checksum: str = typer.Argument(help="Checksum (or prefix) of the snippet."),
@@ -3028,9 +3006,6 @@ def version_cmd(
             str(v["id"]), _format_created_at(v["created_at"], "%Y-%m-%d %H:%M:%S %z", state.tz)
         )
     _echo(table)
-
-
-# --- Config sub-commands ---
 
 
 @config_app.command("path")

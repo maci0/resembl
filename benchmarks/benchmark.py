@@ -21,7 +21,6 @@ from benchmarks.generate_data import generate_files
 from resembl.clock import CLOCK_ENV_VAR
 from resembl.paths import DB_URL_ENV_VARS
 
-# --- Benchmark Configuration ---
 NUM_FILES = 1000
 
 # Anchored to the repository root, not the working directory: the script is
@@ -318,7 +317,6 @@ def main():
         # Every variable resembl reads: an exported RESEMBL_DATABASE_URL outranks DATABASE_URL.
         extra_env = dict.fromkeys(DB_URL_ENV_VARS, db_url)
 
-        # --- 1. Generate test data ---
         print(f"Generating {NUM_FILES} assembly files for the benchmark in {work}...")
         # Seeded corpus, matching the seeded query pick below: an
         # unseeded corpus makes the same named query file hold
@@ -327,7 +325,6 @@ def main():
         generate_files(data_dir=data_dir, num_files=NUM_FILES, seed=0)
         print("Generation complete.")
 
-        # --- 2. Benchmark `import` command ---
         print(f"\n--- Benchmarking 'import' on {NUM_FILES} files ---")
         import_time = run_command(["import", "--force", data_dir], extra_env=extra_env)
         # Untimed work-count check after the timed import: fewer
@@ -337,7 +334,6 @@ def main():
         require_imported_count(extra_env, NUM_FILES)
         print(f"Import took: {import_time:.4f} seconds")
 
-        # --- 3. Benchmark `find` command ---
         print("\n--- Benchmarking 'find' on a single query ---")
         # Seeded choice: an unseeded pick times a different query (and a
         # different LSH-candidate count) on every run, so two runs are

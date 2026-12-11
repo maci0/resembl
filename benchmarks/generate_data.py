@@ -10,7 +10,6 @@ import tempfile
 import threading
 import time
 
-# --- Configuration ---
 DEFAULT_NUM_FILES = 1000
 DEFAULT_DATA_DIR = "data"
 
@@ -24,7 +23,6 @@ DEFAULT_DATA_DIR = "data"
 _held_lock = threading.Lock()
 _held_dirs: dict[int, set[str]] = {}
 
-# --- Helper Data ---
 REGISTERS_32 = ["eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp"]
 REGISTERS_8 = ["al", "ah", "bl", "bh", "cl", "ch", "dl", "dh"]
 ARITHMETIC_OPS = ["add", "sub", "and", "or", "xor", "inc", "dec", "neg"]
@@ -77,7 +75,7 @@ def get_random_operand(size: int = 32, rng: random.Random | None = None) -> str:
     if rng is None:
         # Unseeded direct callers keep the historical module-RNG stream;
         # _generate_one always passes its per-file stream explicitly.
-        rng = _module_rng()
+        rng = random._inst  # pylint: disable=protected-access
     # One ``random()`` draw decides the operand kind, and ``_randbelow``
     # indexing is exactly what ``choice``/``randint`` do internally
     # (``choice`` is ``seq[self._randbelow(len(seq))]``; ``randint(a, b)``
@@ -100,18 +98,10 @@ def get_random_operand(size: int = 32, rng: random.Random | None = None) -> str:
     return f"{randbelow(0x10000):#x}"
 
 
-def _module_rng() -> random.Random:
-    """Return the module-level random generator as a Random."""
-    return random._inst  # pylint: disable=protected-access
-
-
-# --- Code Block Generators ---
-
-
 def generate_arithmetic_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random arithmetic operations."""
     if rng is None:
-        rng = _module_rng()
+        rng = random._inst  # pylint: disable=protected-access
     lines = ["; --- Arithmetic Block ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
@@ -131,7 +121,7 @@ def generate_arithmetic_block(num_instructions: int, rng: random.Random | None =
 def generate_bitwise_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random bitwise shift/rotate operations."""
     if rng is None:
-        rng = _module_rng()
+        rng = random._inst  # pylint: disable=protected-access
     lines = ["; --- Bitwise Block ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
@@ -158,7 +148,7 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
 def generate_stack_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random stack operations."""
     if rng is None:
-        rng = _module_rng()
+        rng = random._inst  # pylint: disable=protected-access
     lines = ["; --- Stack Manipulation ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
@@ -173,7 +163,7 @@ def generate_stack_block(num_instructions: int, rng: random.Random | None = None
 def generate_data_block(num_instructions: int, rng: random.Random | None = None) -> list[str]:
     """Generates a block of random data movement operations."""
     if rng is None:
-        rng = _module_rng()
+        rng = random._inst  # pylint: disable=protected-access
     lines = ["; --- Data Movement ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
@@ -190,7 +180,7 @@ def generate_control_flow_block(
 ) -> list[str]:
     """Generates a conditional jump block."""
     if rng is None:
-        rng = _module_rng()
+        rng = random._inst  # pylint: disable=protected-access
     lines = ["; --- Control Flow Block ---"]
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     operand = get_random_operand
@@ -266,7 +256,6 @@ def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, dat
     n_generators = len(_block_generators)
     function_names_sample = [f"generated_func_{randbelow(num_files):04d}" for _ in range(20)]
 
-    # --- Build the function body ---
     body = []
     append = body.append
     extend = body.extend
@@ -280,7 +269,6 @@ def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, dat
             extend(generator(1 + randbelow(3), rng))
         append("")
 
-    # --- Assemble the final file content ---
     content = [
         f"; Function: {name}",
         "; Description: A highly randomized, auto-generated function.",
