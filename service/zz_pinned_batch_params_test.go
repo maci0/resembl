@@ -132,6 +132,161 @@ func TestPinnedBatchResultsFollowQueryOrder(t *testing.T) {
 	}
 }
 
+// TestPinnedBatchShortFinalWaveFatalAndTailRejection pins the banded
+// fan-out's short final wave against the one-thread (serial) order:
+// a fatal error in the tail wave must be returned (first such error in
+// query order, as the serial loop returned) with no bytes and every
+// job of the tail wave dispatched exactly once -- the multi-wave
+// all-valid test cannot see a tail-wave fault (a wave[i] index, a
+// dropped short band, or errs checked per entry after appending), nor
+// that a non-fatal rejection in the short tail still suppresses no
+// later entry. Expected bytes are built independently; the
+// single-query serial reference is Find for one entry.
+func TestPinnedBatchShortFinalWaveFatalAndTailRejection(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	var mu sync.Mutex
+	perQuery := make(map[string]int)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query json.RawMessage `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var queryText string
+		if json.Unmarshal(body.Query, &queryText) != nil {
+			mu.Lock()
+			perQuery["<nonstring>"]++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"bad request: query must be a string"}`))
+			return
+		}
+		mu.Lock()
+		perQuery[queryText]++
+		mu.Unlock()
+		if queryText == "boom-tail" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"engine exploded in tail"}`))
+			return
+		}
+		if queryText == "boom-proof" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"wrong-generation","result":{"echo":"boom-proof"}}`))
+			return
+		}
+		quoted, _ := json.Marshal(queryText)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	countFor := func(keys ...string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, k := range keys {
+			n += perQuery[k]
+		}
+		return n
+	}
+	resetCounts := func() {
+		mu.Lock()
+		perQuery = make(map[string]int)
+		mu.Unlock()
+	}
+	totalCalls := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, c := range perQuery {
+			n += c
+		}
+		return n
+	}
+	queries := make([]string, 0, maxBatchFanOut+3)
+	for i := 0; i < maxBatchFanOut; i++ {
+		queries = append(queries, "head-"+string(rune('a'+i%26)))
+	}
+	queries = append(queries, "tail-ok", "boom-tail", "tail-after")
+	rawQueries, err := json.Marshal(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	if err == nil || len(got) != 0 {
+		t.Fatalf("fatal tail batch: bytes=%d err=%v, want 0 bytes and fatal error", len(got), err)
+	}
+	if !strings.Contains(err.Error(), "engine exploded in tail") {
+		t.Fatalf("fatal tail error = %v, want the first tail error in query order", err)
+	}
+	if total := totalCalls(); total != len(queries) {
+		t.Fatalf("fatal tail dispatch total=%d, want %d (every job exactly once)", total, len(queries))
+	}
+	if n := countFor("tail-ok", "boom-tail", "tail-after"); n != 3 {
+		t.Fatalf("tail wave dispatched %d, want 3 (short final band ran once each)", n)
+	}
+	resetCounts()
+	queries2 := make([]string, 0, maxBatchFanOut+2)
+	for i := 0; i < maxBatchFanOut; i++ {
+		queries2 = append(queries2, "head2")
+	}
+	queries2 = append(queries2, "boom-proof", "boom-tail")
+	raw2, err := json.Marshal(queries2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got2, err2 := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(raw2)+`}`))
+	if err2 == nil || len(got2) != 0 || !strings.Contains(err2.Error(), "invalid snapshot proof") {
+		t.Fatalf("proof tail batch: bytes=%d err=%v, want invalid snapshot proof first", len(got2), err2)
+	}
+	resetCounts()
+	fullQueries := make([]json.RawMessage, 0, maxBatchFanOut+3)
+	for i := 0; i < maxBatchFanOut; i++ {
+		fullQueries = append(fullQueries, json.RawMessage(`"fill"`))
+	}
+	fullQueries = append(fullQueries, json.RawMessage(`"tail-a"`), json.RawMessage(`7`), json.RawMessage(`"tail-b"`))
+	fullRaw, err := json.Marshal(fullQueries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got3, err3 := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(fullRaw)+`}`))
+	if err3 != nil {
+		t.Fatalf("tail rejection batch: %v", err3)
+	}
+	entries3 := make([]json.RawMessage, 0, maxBatchFanOut+3)
+	for i := 0; i < maxBatchFanOut; i++ {
+		entries3 = append(entries3, json.RawMessage(`{"echo":"fill","query":"fill"}`))
+	}
+	entries3 = append(entries3,
+		json.RawMessage(`{"echo":"tail-a","query":"tail-a"}`),
+		json.RawMessage(`{"error":"query must be a string","query":7}`),
+		json.RawMessage(`{"echo":"tail-b","query":"tail-b"}`),
+	)
+	want3, err := json.Marshal(map[string]any{"results": entries3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got3, want3) {
+		t.Fatalf("tail rejection bytes differ:\n got %s\nwant %s", got3, want3)
+	}
+	singleTail, err := engine.Find(context.Background(), json.RawMessage(`{"query":"tail-b"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(singleTail) != `{"echo":"tail-b"}` {
+		t.Fatalf("serial reference single=%s, want tail-b echo", singleTail)
+	}
+}
+
 // TestPinnedBatchMixedRejectionsPreserveOrderAndBytes pins the banded
 // fan-out against the one-thread order when some entries are rejected:
 // valid, empty, non-string and valid queries interleaved must come back

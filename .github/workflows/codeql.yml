@@ -24,6 +24,19 @@ permissions:
   contents: read
   security-events: write
 
+env:
+  # Shipped instruction-set level, named explicitly like service.yml,
+  # tests.yml and coverage.yml: the Go leg extracts service/ with
+  # CodeQL's own Go extractor, which compiles the tree, so a runner
+  # exporting a wider GOAMD64/GOARM64 or a non-empty GOEXPERIMENT
+  # would extract wider code than ships (GOAMD64=v1, GOARM64=v8.0,
+  # no experiment -- the level the Dockerfile ENV and Makefile pin).
+  # GOEXPERIMENT is quoted empty so the runner's empty-value handling
+  # cannot drop it silently.
+  GOAMD64: v1
+  GOARM64: v8.0
+  GOEXPERIMENT: ""
+
 jobs:
   analyze:
     name: Analyze
