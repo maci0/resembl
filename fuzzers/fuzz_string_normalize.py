@@ -67,9 +67,10 @@ def test_one_input(data):
     string_data = fdp.ConsumeUnicode(min(fdp.remaining_bytes(), 400))
     normalized = string_normalize(string_data)
     assert isinstance(normalized, str), f"string_normalize returned non-str: {type(normalized)}"
-    # Fixed point is proven once per process on a survivor text
-    # (see ``_check_control``); re-normalizing every fuzzed input
-    # re-ran the same identity on values the control already covers.
+    # Fixed point on every fuzzed value, not only the control text:
+    # a normalizer correct on the control text but not idempotent
+    # elsewhere would otherwise pass the whole run.
+    assert string_normalize(normalized) == normalized, "normalization is not a fixed point"
 
 
 def main():

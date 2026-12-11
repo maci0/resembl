@@ -221,7 +221,12 @@ def test_one_input(data):
     compute = _score_payload if endpoint == "score" else _band_keys_payload
     try:
         payload = compute(body, ResemblConfig())
-    except BadRequestError:
+    except BadRequestError as exc:
+        # The refusal must carry its message: the handlers answer
+        # ``{"error": str(exc)}``, so an empty message would answer an
+        # empty envelope.  Still a pass for the refusal itself (the
+        # control already proves well-formed bodies are accepted).
+        assert str(exc), f"refusal without a message for {body!r}"
         return
 
     _check_scheme(payload)

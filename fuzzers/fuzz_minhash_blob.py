@@ -284,17 +284,23 @@ def test_one_input(data):
     # The batch contract covers the empty candidate list and an
     # invalid chunk size; both are checked here so a batch that
     # scored nothing (or accepted a bool chunk size as 1) cannot pass
-    # on the non-empty lanes below.
+    # on the non-empty lanes below.  The chunk-size guard runs on
+    # every accepted blob, not only control-width ones: gating it on
+    # ``num_perm == _CONTROL_NUM_PERM`` left other widths (the shapes
+    # odd configurations store) able to accept a bad chunk size
+    # without a verdict.
     assert minhash_jaccard_batch(candidate, []) == [], "empty batch did not answer empty"
-    if num_perm == _CONTROL_NUM_PERM:
-        for bad_chunk in (True, 0, -1, 1.5):
-            try:
-                # ty: ignore[invalid-argument-type] - probing the runtime guard
-                minhash_jaccard_batch(candidate, [_CONTROL], chunk_size=bad_chunk)
-            except ValueError:
-                pass
-            else:
-                raise AssertionError(f"batch accepted chunk_size={bad_chunk!r}")
+    for bad_chunk in (True, 0, -1, 1.5):
+        try:
+            # ty: ignore[invalid-argument-type] - probing the runtime guard
+            # The candidate is the query itself: a mismatched-width
+            # candidate raises ``ValueError`` for the width, which
+            # would mask a batch that accepted the bad chunk size.
+            minhash_jaccard_batch(candidate, [candidate], chunk_size=bad_chunk)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"batch accepted chunk_size={bad_chunk!r}")
     unpacked = minhash_unpack(candidate)
     assert len(unpacked.digest()) == num_perm, "unpacked digest length disagrees with the header"
     # Persistence round trip: what goes into the database must come back out.
