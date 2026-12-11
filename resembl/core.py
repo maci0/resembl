@@ -688,30 +688,36 @@ def snippet_name_add(
             logger.error("Name cannot be empty.")
         return None
 
-    snippet = Snippet.get_by_checksum(session, checksum)
-    if not snippet:
-        if not quiet:
-            logger.error("Snippet with checksum %s not found.", checksum)
-        return None
+    # A CAS loss retries from a fresh read in a loop, never by recursion:
+    # a thread that loses repeatedly under sustained contention would
+    # otherwise grow one stack frame per loss until RecursionError.
+    while True:
+        snippet = Snippet.get_by_checksum(session, checksum)
+        if not snippet:
+            if not quiet:
+                logger.error("Snippet with checksum %s not found.", checksum)
+            return None
 
-    name_list = snippet.name_list
-    # Compare in NFC: a name typed here and the same name imported from a
-    # macOS filesystem (NFD) are one alias, not two.  The query is already
-    # NFC.  ASCII is NFC as well, so composing an ASCII alias again cannot
-    # change equality.  A non-ASCII alias may still be the decomposed
-    # spelling (a row from before names were composed, or from macOS).
-    if any(new_name == (name if name.isascii() else name_normalize(name)) for name in name_list):
-        return snippet  # Idempotent: already named
+        name_list = snippet.name_list
+        # Compare in NFC: a name typed here and the same name imported from a
+        # macOS filesystem (NFD) are one alias, not two.  The query is already
+        # NFC.  ASCII is NFC as well, so composing an ASCII alias again cannot
+        # change equality.  A non-ASCII alias may still be the decomposed
+        # spelling (a row from before names were composed, or from macOS).
+        if any(
+            new_name == (name if name.isascii() else name_normalize(name)) for name in name_list
+        ):
+            return snippet  # Idempotent: already named
 
-    name_list.append(new_name)
-    if not _snippet_list_cas_update(
-        session, checksum, "names", snippet.names, json.dumps(name_list)
-    ):
-        session.rollback()
-        return snippet_name_add(session, checksum, new_name, quiet=quiet)
-    session.commit()
-    session.refresh(snippet)
-    return snippet
+        name_list.append(new_name)
+        if not _snippet_list_cas_update(
+            session, checksum, "names", snippet.names, json.dumps(name_list)
+        ):
+            session.rollback()
+            continue
+        session.commit()
+        session.refresh(snippet)
+        return snippet
 
 
 def snippet_name_remove(
@@ -725,37 +731,40 @@ def snippet_name_remove(
     response instead of exiting 1.  The one-name guard below is different:
     that state was never produced, so it stays a failure.
     """
-    snippet = Snippet.get_by_checksum(session, checksum)
-    if not snippet:
-        if not quiet:
-            logger.error("Snippet with checksum %s not found.", checksum)
-        return None
+    # CAS-loss retry loop (see snippet_name_add): no recursion, so
+    # sustained contention cannot exhaust the call stack.
+    while True:
+        snippet = Snippet.get_by_checksum(session, checksum)
+        if not snippet:
+            if not quiet:
+                logger.error("Snippet with checksum %s not found.", checksum)
+            return None
 
-    # Names are stored in NFC, so the argument is normalized too: passing the
-    # NFD spelling macOS hands back for a file whose name has an accent must
-    # still find the row.
-    name_list = snippet.name_list
-    # A name may have been stored before normalization, or arrived from a
-    # filesystem that spells it decomposed; remove the stored spelling.
-    target = name_normalize(name_to_remove)
-    match = next((n for n in name_list if name_normalize(n) == target), None)
-    if match is None:
-        return snippet  # Idempotent: name not present
+        # Names are stored in NFC, so the argument is normalized too: passing the
+        # NFD spelling macOS hands back for a file whose name has an accent must
+        # still find the row.
+        name_list = snippet.name_list
+        # A name may have been stored before normalization, or arrived from a
+        # filesystem that spells it decomposed; remove the stored spelling.
+        target = name_normalize(name_to_remove)
+        match = next((n for n in name_list if name_normalize(n) == target), None)
+        if match is None:
+            return snippet  # Idempotent: name not present
 
-    if len(name_list) == 1:
-        if not quiet:
-            logger.error("Cannot remove the last name from a snippet.")
-        return None
+        if len(name_list) == 1:
+            if not quiet:
+                logger.error("Cannot remove the last name from a snippet.")
+            return None
 
-    name_list.remove(match)
-    if not _snippet_list_cas_update(
-        session, checksum, "names", snippet.names, json.dumps(name_list)
-    ):
-        session.rollback()
-        return snippet_name_remove(session, checksum, name_to_remove, quiet=quiet)
-    session.commit()
-    session.refresh(snippet)
-    return snippet
+        name_list.remove(match)
+        if not _snippet_list_cas_update(
+            session, checksum, "names", snippet.names, json.dumps(name_list)
+        ):
+            session.rollback()
+            continue
+        session.commit()
+        session.refresh(snippet)
+        return snippet
 
 
 def snippet_tag_add(
@@ -773,29 +782,34 @@ def snippet_tag_add(
             logger.error("Tag cannot be empty.")
         return None
 
-    snippet = Snippet.get_by_checksum(session, checksum)
-    if not snippet:
-        if not quiet:
-            logger.error("Snippet with checksum %s not found.", checksum)
-        return None
+    # CAS-loss retry loop (see snippet_name_add): no recursion, so
+    # sustained contention cannot exhaust the call stack.
+    while True:
+        snippet = Snippet.get_by_checksum(session, checksum)
+        if not snippet:
+            if not quiet:
+                logger.error("Snippet with checksum %s not found.", checksum)
+            return None
 
-    tag_list = snippet.tag_list
-    # Compare in NFC, as names do: a tag stored before normalization (or
-    # merged in from a macOS-written database, which hands out NFD)
-    # spelled the other way is the same tag, not a second one.  The
-    # stored side is normalized unconditionally, unlike the name paths:
-    # an ASCII stored tag can still carry a BOM/space residue from before
-    # tags shared the name normalization, and that residue must match.
-    if any(tag == name_normalize(stored) for stored in tag_list):
-        return snippet  # Idempotent: already tagged
+        tag_list = snippet.tag_list
+        # Compare in NFC, as names do: a tag stored before normalization (or
+        # merged in from a macOS-written database, which hands out NFD)
+        # spelled the other way is the same tag, not a second one.  The
+        # stored side is normalized unconditionally, unlike the name paths:
+        # an ASCII stored tag can still carry a BOM/space residue from before
+        # tags shared the name normalization, and that residue must match.
+        if any(tag == name_normalize(stored) for stored in tag_list):
+            return snippet  # Idempotent: already tagged
 
-    tag_list.append(tag)
-    if not _snippet_list_cas_update(session, checksum, "tags", snippet.tags, json.dumps(tag_list)):
-        session.rollback()
-        return snippet_tag_add(session, checksum, tag, quiet=quiet)
-    session.commit()
-    session.refresh(snippet)
-    return snippet
+        tag_list.append(tag)
+        if not _snippet_list_cas_update(
+            session, checksum, "tags", snippet.tags, json.dumps(tag_list)
+        ):
+            session.rollback()
+            continue
+        session.commit()
+        session.refresh(snippet)
+        return snippet
 
 
 def snippet_tag_remove(
@@ -803,29 +817,34 @@ def snippet_tag_remove(
 ) -> Snippet | None:
     """Remove a tag from a snippet (idempotent — removing a missing tag is a no-op)."""
     tag = name_normalize(tag)
-    snippet = Snippet.get_by_checksum(session, checksum)
-    if not snippet:
-        if not quiet:
-            logger.error("Snippet with checksum %s not found.", checksum)
-        return None
+    # CAS-loss retry loop (see snippet_name_add): no recursion, so
+    # sustained contention cannot exhaust the call stack.
+    while True:
+        snippet = Snippet.get_by_checksum(session, checksum)
+        if not snippet:
+            if not quiet:
+                logger.error("Snippet with checksum %s not found.", checksum)
+            return None
 
-    tag_list = snippet.tag_list
-    # Match in NFC, as snippet_tag_add does: removing the composed
-    # spelling of a tag stored decomposed (or vice versa) must find it.
-    match = next(
-        (stored for stored in tag_list if tag == name_normalize(stored)),
-        None,
-    )
-    if match is None:
-        return snippet  # Idempotent: tag not present
+        tag_list = snippet.tag_list
+        # Match in NFC, as snippet_tag_add does: removing the composed
+        # spelling of a tag stored decomposed (or vice versa) must find it.
+        match = next(
+            (stored for stored in tag_list if tag == name_normalize(stored)),
+            None,
+        )
+        if match is None:
+            return snippet  # Idempotent: tag not present
 
-    tag_list.remove(match)
-    if not _snippet_list_cas_update(session, checksum, "tags", snippet.tags, json.dumps(tag_list)):
-        session.rollback()
-        return snippet_tag_remove(session, checksum, tag, quiet=quiet)
-    session.commit()
-    session.refresh(snippet)
-    return snippet
+        tag_list.remove(match)
+        if not _snippet_list_cas_update(
+            session, checksum, "tags", snippet.tags, json.dumps(tag_list)
+        ):
+            session.rollback()
+            continue
+        session.commit()
+        session.refresh(snippet)
+        return snippet
 
 
 def _snippet_lex_tokens(code: str) -> tuple[str, list[str], list, str] | None:
@@ -1386,78 +1405,88 @@ def _snippet_add_locked(
     ngram_size: int,
     num_perm: int,
 ) -> Snippet | None:
-    """The locked body of :func:`snippet_add` (see its lock rationale)."""
-    existing_snippet = Snippet.get_by_checksum(session, checksum)
+    """The locked body of :func:`snippet_add` (see its lock rationale).
 
-    if existing_snippet:
-        name_list = existing_snippet.name_list
-        merged = _merge_names(name_list, [name] if name else [])
-        if len(merged) > len(name_list):
-            if not _snippet_list_cas_update(
-                session, checksum, "names", existing_snippet.names, json.dumps(merged)
-            ):
-                session.rollback()
-                return _snippet_add_locked(
-                    session, name, code, checksum, token_list, ngram_size, num_perm
-                )
-            session.commit()
-            session.refresh(existing_snippet)
-        return existing_snippet
+    CAS losses and the duplicate-checksum converge loop here rather than
+    recursing: under sustained contention a losing thread could otherwise
+    nest one frame per loss until RecursionError, and each retry also
+    recomputed the fingerprint (below) from scratch.
+    """
+    # The fingerprint is computed once, outside the loop: retries below
+    # only re-read the row and re-attempt the CAS/insert, so they must not
+    # redo the token-to-MinHash work.
+    minhash_bytes: bytes | None = None
+    while True:
+        existing_snippet = Snippet.get_by_checksum(session, checksum)
 
-    minhash_bytes = minhash_pack(minhash_from_tokens(token_list, ngram_size, num_perm=num_perm))
-
-    # Detect an empty database with an O(1) ``LIMIT 1`` probe instead of a
-    # full-table COUNT (same reason as ``snippet_add_batch``): the stamp
-    # reconciliation below may only publish stamp values that hold for the
-    # whole database, so it must know whether pre-existing rows (possibly
-    # foreign-format) are present.
-    fresh_database = session.exec(select(Snippet.checksum).limit(1)).first() is None
-
-    new_snippet = Snippet(
-        checksum=checksum,
-        names=json.dumps([name] if name else []),
-        code=code,
-        minhash=minhash_bytes,
-    )
-    session.add(new_snippet)
-    # Keep the DB-backed LSH index in sync, in the snippet row's transaction:
-    # see ``snippet_add_batch`` for why the two must commit together.
-    try:
-        index_threshold = lsh_index_add(
-            session, new_snippet.checksum, new_snippet.minhash, commit=False
-        )
-        session.commit()
-    except IntegrityError:
-        # A concurrent add of the same checksum committed first; converge
-        # to the alias path instead of failing the retry.
-        session.rollback()
-        existing = Snippet.get_by_checksum(session, checksum)
-        if existing is None:
-            raise
-        if name:
-            existing_names = existing.name_list
-            merged = _merge_names(existing_names, [name])
-            if len(merged) > len(existing_names):
+        if existing_snippet:
+            name_list = existing_snippet.name_list
+            merged = _merge_names(name_list, [name] if name else [])
+            if len(merged) > len(name_list):
                 if not _snippet_list_cas_update(
-                    session, checksum, "names", existing.names, json.dumps(merged)
+                    session, checksum, "names", existing_snippet.names, json.dumps(merged)
                 ):
                     session.rollback()
-                    return _snippet_add_locked(
-                        session, name, code, checksum, token_list, ngram_size, num_perm
-                    )
+                    continue
                 session.commit()
-        session.refresh(existing)
-        return existing
-    if index_threshold is not None:
-        lsh_pickle_cache_remove(index_threshold)
-    session.refresh(new_snippet)
-    fingerprint_stamps_reconcile(
-        session,
-        ngram_size=ngram_size,
-        num_perm=num_perm,
-        fresh_database=fresh_database,
-    )
-    return new_snippet
+                session.refresh(existing_snippet)
+            return existing_snippet
+
+        if minhash_bytes is None:
+            minhash_bytes = minhash_pack(
+                minhash_from_tokens(token_list, ngram_size, num_perm=num_perm)
+            )
+
+        # Detect an empty database with an O(1) ``LIMIT 1`` probe instead of a
+        # full-table COUNT (same reason as ``snippet_add_batch``): the stamp
+        # reconciliation below may only publish stamp values that hold for the
+        # whole database, so it must know whether pre-existing rows (possibly
+        # foreign-format) are present.
+        fresh_database = session.exec(select(Snippet.checksum).limit(1)).first() is None
+
+        new_snippet = Snippet(
+            checksum=checksum,
+            names=json.dumps([name] if name else []),
+            code=code,
+            minhash=minhash_bytes,
+        )
+        session.add(new_snippet)
+        # Keep the DB-backed LSH index in sync, in the snippet row's transaction:
+        # see ``snippet_add_batch`` for why the two must commit together.
+        try:
+            index_threshold = lsh_index_add(
+                session, new_snippet.checksum, new_snippet.minhash, commit=False
+            )
+            session.commit()
+        except IntegrityError:
+            # A concurrent add of the same checksum committed first; converge
+            # to the alias path instead of failing the retry.
+            session.rollback()
+            existing = Snippet.get_by_checksum(session, checksum)
+            if existing is None:
+                raise
+            if name:
+                existing_names = existing.name_list
+                merged = _merge_names(existing_names, [name])
+                if len(merged) > len(existing_names):
+                    if not _snippet_list_cas_update(
+                        session, checksum, "names", existing.names, json.dumps(merged)
+                    ):
+                        session.rollback()
+                        continue
+                    session.commit()
+            session.refresh(existing)
+            return existing
+        if index_threshold is not None:
+            lsh_pickle_cache_remove(index_threshold)
+        session.refresh(new_snippet)
+        fingerprint_stamps_reconcile(
+            session,
+            ngram_size=ngram_size,
+            num_perm=num_perm,
+            fresh_database=fresh_database,
+        )
+        return new_snippet
 
 
 def fingerprints_need_reindex(session: Session, ngram_size: int, num_permutations: int) -> bool:
