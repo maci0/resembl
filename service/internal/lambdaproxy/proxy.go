@@ -63,36 +63,51 @@ var (
 // WriteHeader calls, without going through Write, and may retain
 // the map and mutate it from helper goroutines they join before
 // returning. That retained-map mutation cannot be serialized by
-// mu: the map operations (Set/Add/Del, direct index writes) happen
-// on the handler's goroutine, outside any recorder lock, so a
-// recorder-side merge that iterates the live map at
-// Write/WriteHeader/Flush races those writes (go test -race:
-// concurrent map iteration and mapassign in snapLiveLocked).
-// The recorder therefore never iterates live while ServeHTTP
-// runs. Instead it snaps live -- a header.Clone() copied under mu
-// -- exactly once, at the first final-status latch (WriteHeader
-// final, implicit-200 Write, or Flush latch): the point net/http
-// sends headers, so headers set before that call ship and headers
-// set after it do not, exactly as on a real server (and as
-// httptest.ResponseRecorder snapshots snapHeader). The snapshot
-// copy is the one read of live, and it happens under mu at the
-// latch: a handler whose own goroutines mutate the retained map
-// concurrently with the latch still races that copy -- that
-// remains the handler's synchronization duty, as with
-// httptest.ResponseRecorder (its snapHeader clone has the same
-// contract) -- but recorder-internal concurrency (Flush/Write
-// fan-out from joined helpers that quiesce their map writes
-// before the latch, or that only write body/status) can no
-// longer tear a merge, because there is no earlier merge to race.
-// A handler that never latches a status (headers only) gets the
-// same one snapshot at seal, in the same handler-contract window.
-// Once latched, live is dropped and never read again, so a
+// mu: direct map operations (Set/Add/Del, index writes) on the
+// handed-out map happen on the handler's goroutine, outside any
+// recorder lock -- a plain map cannot be made safe there -- so
+// handler goroutines mutating it must synchronize among
+// themselves, as with httptest.ResponseRecorder. A recorder-side
+// merge that iterates the live map at Write/WriteHeader/Flush
+// would race those writes (go test -race: concurrent map
+// iteration and mapassign in snapLiveLocked), so the recorder
+// never iterates live while ServeHTTP runs. Instead it snaps
+// live -- a header.Clone() copied under mu -- exactly once, at
+// the first final-status latch (WriteHeader final,
+// implicit-200 Write, or Flush latch): the point net/http sends
+// headers, so headers set before that call ship and headers set
+// after it do not, exactly as on a real server (and as
+// httptest.ResponseRecorder snapshots snapHeader). What mu does
+// serialize is Header() itself against the latch and seal: the
+// latch snapshot is the one recorder read of live, and a
+// goroutine that reaches live only through a fresh Header() call
+// on each iteration (the fan-out pattern `w.Header().Set(...)`
+// from helpers) therefore cannot race the snapshot merely by
+// calling Header() while another goroutine latches: either its
+// Header() call lands before the latch (it gets live, and its
+// Set is then the handler's own synchronization duty against the
+// latch clone) or after it (it gets a throwaway, below, and its
+// Set touches no recorder map at all). A handler whose own
+// goroutines mutate the retained map concurrently with the
+// latch still races that copy -- that remains the handler's
+// synchronization duty, as with httptest.ResponseRecorder (its
+// snapHeader clone has the same contract) -- but
+// recorder-internal concurrency (Flush/Write fan-out from joined
+// helpers that quiesce their map writes before the latch, or
+// that only write body/status) can no longer tear a merge,
+// because there is no earlier merge to race. A handler that
+// never latches a status (headers only) gets the same one
+// snapshot at seal, in the same handler-contract window. Once
+// snapped, live is dropped and never read again, so a
 // retained-map orphan spinning past the latch or past seal
-// writes a dropped map Handle never reads. A post-seal Header()
-// returns a throwaway. Interim 1xx latches nothing and snapshots
-// nothing, so headers set before a 103 still ship with the final
-// status. Flush latches (and so snapshots) only when it latches
-// 200; a post-latch Flush snapshots nothing.
+// writes a dropped map Handle never reads. After the snap
+// (latched or sealed), Header() returns a fresh throwaway map
+// per call -- never a new live map that a later latch or seal
+// could mistake for the handed-out one and clone while its
+// writer is still running. Interim 1xx latches nothing and
+// snapshots nothing, so headers set before a 103 still ship with
+// the final status. Flush latches (and so snapshots) only when
+// it latches 200; a post-latch Flush snapshots nothing.
 //
 // Seal also refuses late Write/WriteHeader/Flush, so an orphan
 // cannot grow the frozen body the snapshot length names. Flush
@@ -129,16 +144,21 @@ var errResponseOverflow = errors.New("response too large")
 // ServeHTTP, and concurrent mutation of the map by the handler's
 // own goroutines concurrent with the latch remains the handler's
 // synchronization duty (httptest.ResponseRecorder has the same
-// contract for its snapHeader clone). After ServeHTTP returns,
-// Handle seals the recorder and Header() returns a throwaway map,
-// so a goroutine the handler forgot to join can neither tear the
-// snapshot nor race it — through a fresh Header() call or through
-// a map retained from before the seal (the retained map is
-// dropped at latch/seal and never read again).
+// contract for its snapHeader clone). Once the status has latched
+// (snapshot taken) or Handle has sealed the recorder, Header()
+// returns a throwaway map instead of a fresh live map: a goroutine
+// the handler forgot to join, reaching the recorder only through
+// Header(), then writes a map nobody reads, so it can neither tear
+// the snapshot nor race it — through a fresh Header() call or
+// through a map retained from before the latch (the retained map
+// is dropped at latch/seal and never read again). Keying the
+// throwaway on snapped (not only sealed) is what keeps a
+// post-latch Header() call from recreating live under a writer
+// Handle will later clone at seal.
 func (r *response) Header() http.Header {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.sealed {
+	if r.sealed || r.snapped {
 		return make(http.Header)
 	}
 	if r.live == nil {
@@ -151,13 +171,14 @@ func (r *response) Header() http.Header {
 // recorder-owned header map, exactly once. Caller holds mu at the
 // first final-status latch (WriteHeader final, implicit-200 Write,
 // Flush latch) or at seal for a never-latching handler. The clone
-// is the one read of live: recorder-internal Flush/Write fan-out
-// never iterates live earlier, so joined helper goroutines that
-// quiesce map writes before the latch (or only write body/status)
-// cannot race a merge. Mutating live concurrently with this copy
-// is the handler's duty (see Header). After the snapshot live is
-// dropped and never read again. A nil live (Header never called)
-// snapshots empty.
+// is the one read of live, and it runs under mu: a goroutine that
+// reaches live only through Header() either got live before this
+// snapshot (its own map writes against the clone are its
+// synchronization duty, see Header) or gets a throwaway after it
+// (snapped makes Header() refuse a fresh live), so the recorder
+// itself never hands out a map it will clone under a running
+// writer. After the snapshot live is dropped and never read
+// again. A nil live (Header never called) snapshots empty.
 func (r *response) snapLiveLocked() {
 	if r.snapped {
 		return

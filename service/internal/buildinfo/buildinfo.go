@@ -116,8 +116,15 @@ func computeBuildMode() {
 		reason = firstNonShippedReason(settings)
 	}
 	shipped := !raceEnabled && ok && len(settings) > 0 && reason == ""
-	shippedAtomic.Store(shipped)
+	// Publish the line before the verdict: the two atomics are
+	// read by different entry points (String, then Shipped), and
+	// storing shipped first let a Shipped() caller that ran on a
+	// metrics fast path between the stores observe the final
+	// verdict beside a not-yet-stored line. Line-then-verdict
+	// keeps the verdict the trailing store: any reader that can
+	// see shipped=true can already load the line it names.
 	stringAtomic.Store(buildStringWith(info, ok, shipped, reason))
+	shippedAtomic.Store(shipped)
 }
 
 var buildOnce sync.Once
