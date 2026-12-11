@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -1288,7 +1289,19 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
         return monotonic_now() - self._started
 
     def record_request(self, path: str, status: int, seconds: float) -> None:
-        """Record one answered request under *path* with *status*."""
+        """Record one answered request under *path* with *status*.
+
+        A non-finite or negative *seconds* (a NaN clock reading would
+        poison the running sum for every later scrape, rendering
+        ``nan`` into the Prometheus exposition) is clamped to 0.0 for
+        the sum and buckets; the request itself still counts.
+        """
+        try:
+            _usable = math.isfinite(seconds)
+        except OverflowError:
+            _usable = False
+        if not _usable or seconds < 0:
+            seconds = 0.0
         label = _metric_path_label(path)
         status_label = str(status)
         with self._lock:

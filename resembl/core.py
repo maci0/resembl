@@ -14,6 +14,7 @@ import hashlib
 import heapq
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -3453,15 +3454,37 @@ def db_verify_backup(
     clock (:func:`resembl.clock.timestamp_now`, honoring
     ``RESEMBL_NOW``), not from filesystem mtime, so the check replays
     deterministically.  Legacy manifests without ``created_at`` are
-    skipped rather than failed.
+    skipped rather than failed.  A non-finite or negative bound is a
+    hard failure, not a silently disabled check: ``nan`` compares
+    false against every age, so ``--max-age-days nan`` (which Click's
+    float parser accepts) would otherwise pass a stale backup the
+    operator meant to bound.
     """
     del session
     import sqlite3
     from urllib.parse import quote
 
     issues: list[str] = []
+    if max_age_days is not None:
+        try:
+            _bound_usable = (
+                not isinstance(max_age_days, bool)
+                and isinstance(max_age_days, int | float)
+                and math.isfinite(max_age_days)
+                and max_age_days >= 0
+            )
+        except OverflowError:
+            # ``math.isfinite(10**400)`` overflows the float conversion;
+            # a bound that large is out of range, not usable.
+            _bound_usable = False
+        if not _bound_usable:
+            issues.append(f"invalid max_age_days={max_age_days!r}: expected a finite number >= 0")
     if not os.path.isfile(backup_path):
-        return {"ok": False, "num_snippets": 0, "issues": [f"backup not found: {backup_path}"]}
+        return {
+            "ok": False,
+            "num_snippets": 0,
+            "issues": [*issues, f"backup not found: {backup_path}"],
+        }
     # A backup is a single-file restore point: a restore copies only the
     # ``.db`` file (docs/restore.md).  A ``-wal``/``-shm`` sidecar beside
     # it (a previous restore attempt, a hand-copied live pair) would be
@@ -3493,7 +3516,7 @@ def db_verify_backup(
             uri=True,
         )
     except sqlite3.Error:
-        return {"ok": False, "num_snippets": 0, "issues": ["cannot open backup"]}
+        return {"ok": False, "num_snippets": 0, "issues": [*issues, "cannot open backup"]}
     try:
         tables = {
             row[0]
@@ -3548,7 +3571,7 @@ def db_verify_backup(
         if integrity_rows != ["ok"]:
             issues.append(f"integrity_check failed: {'; '.join(integrity_rows)}")
     except sqlite3.Error:
-        return {"ok": False, "num_snippets": 0, "issues": ["cannot read backup"]}
+        return {"ok": False, "num_snippets": 0, "issues": [*issues, "cannot read backup"]}
     finally:
         connection.close()
 
@@ -3626,7 +3649,11 @@ def db_verify_backup(
     # (``timestamp_now``, honoring ``RESEMBL_NOW``) so the check replays
     # deterministically and never reads filesystem mtime.  A legacy
     # manifest without ``created_at`` is skipped rather than failed.
-    if max_age_days is not None and manifest_created is not None:
+    if (
+        max_age_days is not None
+        and not any(i.startswith("invalid max_age_days") for i in issues)
+        and manifest_created is not None
+    ):
         try:
             _created = datetime.fromisoformat(manifest_created)
         except ValueError:
@@ -3699,6 +3726,7 @@ def db_verify_backup(
         or "integrity_check" in i
         or "wal sidecar" in i
         or "exceeds max_age_days" in i
+        or "invalid max_age_days" in i
     ]
     return {"ok": not hard_failures, "num_snippets": num_snippets, "issues": issues}
 
