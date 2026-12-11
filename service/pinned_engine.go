@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -172,9 +173,14 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 			params[key] = value
 		}
 	}
-	results := make([]json.RawMessage, 0, len(queries))
-	responseBytes := len(`{"results":[]}`)
-	for _, q := range queries {
+	// Accumulate the envelope in one buffer instead of retaining every
+	// marshalled entry and copying them all again in a final Marshal:
+	// the old form held up to maxEngineResponseBytes of entries plus a
+	// second full copy per concurrent batch. The buffer is capped by the
+	// same limit accounting below, so its peak is the response itself.
+	var buf bytes.Buffer
+	buf.WriteString(`{"results":[`)
+	for i, q := range queries {
 		// findPinned overwrites every proof field before dispatch.
 		params["query"] = q
 		var entry map[string]json.RawMessage
@@ -218,15 +224,21 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 		if err != nil {
 			return nil, err
 		}
-		entryBytes := len(encoded)
-		if len(results) > 0 {
-			entryBytes++
-		}
-		if responseBytes+entryBytes > maxEngineResponseBytes {
+		// The envelope is `{"results":[` + entries joined by "," + `]}`;
+		// charge the separator before writing (never past the cap).
+		if i > 0 {
+			if buf.Len()+1+len(encoded)+len(`]}`) > maxEngineResponseBytes {
+				return nil, errors.New("invalid engine response")
+			}
+			buf.WriteByte(',')
+		} else if buf.Len()+len(encoded)+len(`]}`) > maxEngineResponseBytes {
 			return nil, errors.New("invalid engine response")
 		}
-		responseBytes += entryBytes
-		results = append(results, encoded)
+		buf.Write(encoded)
 	}
-	return json.Marshal(map[string]any{"results": results})
+	buf.WriteString(`]}`)
+	if buf.Len() > maxEngineResponseBytes {
+		return nil, errors.New("invalid engine response")
+	}
+	return buf.Bytes(), nil
 }

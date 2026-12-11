@@ -18,6 +18,9 @@ import sys
 import unittest
 from pathlib import Path
 
+#: Declared-test definition, compiled once instead of per scanned file.
+_TEST_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+test_", re.MULTILINE)
+
 
 class CollectionGuardTests(unittest.TestCase):
     """The collected-test list covers every declared test file."""
@@ -33,11 +36,7 @@ class CollectionGuardTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         declared: dict[str, int] = {}
         for p in (root / "tests").glob("test_*.py"):
-            count = len(
-                re.findall(
-                    r"^\s*(?:async\s+)?def\s+test_", p.read_text(encoding="utf-8"), re.MULTILINE
-                )
-            )
+            count = len(_TEST_DEF_RE.findall(p.read_text(encoding="utf-8")))
             if count:
                 declared[f"tests/{p.name}"] = count
         self.assertTrue(declared, "no declared tests under tests/; guard would pass vacuously")

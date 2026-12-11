@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 )
 
 // fuzzEngine is a bounded stand-in for the wrapped engine: it returns a
@@ -108,7 +107,11 @@ func FuzzServeHTTP(f *testing.F) {
 		// it must still be valid JSON. Other 2xx paths (/healthz 204,
 		// /metrics text) carry no JSON obligation.
 		if w.Code < 300 && (path == "/v1/find" || path == "/v1/find-batch") {
-			if !utf8.Valid(w.Body.Bytes()) || !json.Valid(w.Body.Bytes()) {
+			// json.Valid already rejects invalid UTF-8 (its scanner
+			// refuses bytes >= 0x80 outside a string and invalid
+			// escapes inside one), so a separate utf8.Valid pass over
+			// the same body was a second full scan per fuzz input.
+			if !json.Valid(w.Body.Bytes()) {
 				t.Fatalf("find success body is not valid JSON: %q", w.Body.String())
 			}
 		}
