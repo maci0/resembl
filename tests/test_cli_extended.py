@@ -1232,6 +1232,120 @@ class TestImportJobs(BaseCLITest):
             self.assertEqual(len(pools[0].submitted), 5)
             self.assertEqual(snapshot(par_db), expected)
 
+    def test_parallel_import_window_refill_matches_sequential_bytes(self):
+        """In-flight window refills keep every job once, in order, byte-equal.
+
+        The pool above never crosses the in-flight submission window
+        (``max(jobs * 4, 16)``), so ``_submit_next`` only ran during the
+        initial fill: a refill that skipped a file, submitted one twice,
+        or let a late completion overtake an earlier slot would pass both
+        sibling tests.  21 files at ``--jobs 4`` force refills.  The fake
+        pool finishes the latest pending future first on every ``wait``
+        (reversed completion inside each window, including refilled
+        windows) and records submissions, so the test fails if the
+        pooled path fell back to sequential, if any file was submitted
+        other than exactly once, or if stored rows differ from the
+        one-thread ``--jobs 1`` bytes.
+        """
+        from collections.abc import Callable, Collection
+        from concurrent.futures import FIRST_COMPLETED, Future
+        from typing import Self
+
+        from sqlmodel import Session as _Session
+        from sqlmodel import create_engine as _create_engine
+        from sqlmodel import text as _text
+
+        num_files = 21
+
+        class _ReversedWindowPool:
+            """Holds work pending; ``wait`` finishes the latest pending first."""
+
+            def __init__(self) -> None:
+                self.pending: list[
+                    tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
+                ] = []
+                self.submitted: list[tuple[str, int, int]] = []
+
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+            def submit(
+                self, fn: Callable[[tuple[str, int, int]], object], arg: tuple[str, int, int]
+            ) -> Future:
+                future: Future = Future()
+                self.pending.append((future, fn, arg))
+                self.submitted.append(arg)
+                return future
+
+        pools: list[_ReversedWindowPool] = []
+        finished: list[str] = []
+
+        def make_pool(*_args: object, **_kwargs: object) -> _ReversedWindowPool:
+            pools.append(_ReversedWindowPool())
+            return pools[-1]
+
+        def wait_latest(
+            futures: Collection[Future], return_when: str
+        ) -> tuple[set[Future], set[Future]]:
+            self.assertEqual(return_when, FIRST_COMPLETED)
+            self.assertEqual(len(pools), 1)
+            waiting = [entry for entry in pools[0].pending if entry[0] in futures]
+            future, fn, arg = [entry for entry in waiting if not entry[0].done()][-1]
+            future.set_result(fn(arg))
+            finished.append(os.path.basename(arg[0]))
+            done = {entry[0] for entry in waiting if entry[0].done()}
+            return done, {entry[0] for entry in waiting} - done
+
+        def snapshot(db_path):
+            engine = _create_engine(f"sqlite:///{db_path}")
+            try:
+                with _Session(engine) as session:
+                    rows = OrmSession.execute(
+                        session,
+                        _text("SELECT checksum, names, code, minhash FROM snippet ORDER BY rowid"),
+                    ).all()
+            finally:
+                engine.dispose()
+            return [(r[0], r[1], r[2], bytes(r[3])) for r in rows]
+
+        with tempfile.TemporaryDirectory() as import_dir:
+            for i in range(num_files):
+                with open(os.path.join(import_dir, f"s{i:02d}.asm"), "w", encoding="utf-8") as f:
+                    f.write(f"MOV EAX, {i}\nPUSH EBX\nRET\n")
+
+            work_dir = os.path.dirname(self.db_name)
+            seq_db = os.path.join(work_dir, "seq-window.db")
+            result_seq = self.run_command(
+                f"--format json import --force --jobs 1 {import_dir}",
+                extra_env={"DATABASE_URL": f"sqlite:///{seq_db}"},
+            )
+            self.assertEqual(result_seq.returncode, 0, result_seq.stderr)
+            self.assertEqual(json.loads(result_seq.stdout)["num_imported"], num_files)
+            expected = snapshot(seq_db)
+            self.assertEqual(len(expected), num_files)
+
+            par_db = os.path.join(work_dir, "par-window.db")
+            with (
+                patch("resembl.cli.ProcessPoolExecutor", make_pool),
+                patch("resembl.cli.wait", wait_latest),
+            ):
+                result_par = self.run_command(
+                    f"--format json import --force --jobs 4 {import_dir}",
+                    extra_env={"DATABASE_URL": f"sqlite:///{par_db}"},
+                )
+            self.assertEqual(result_par.returncode, 0, result_par.stderr)
+            self.assertEqual(json.loads(result_par.stdout)["num_imported"], num_files)
+            self.assertEqual(len(pools), 1)
+            # Every job exactly once: no skipped or duplicated submission
+            # across the initial fill and the window refills.
+            submitted_names = [os.path.basename(arg[0]) for arg in pools[0].submitted]
+            self.assertEqual(submitted_names, [f"s{i:02d}.asm" for i in range(num_files)])
+            self.assertEqual(len(finished), num_files)
+            self.assertEqual(snapshot(par_db), expected)
+
 
 class TestCLIServeLifecycle(BaseCLITest):
     """End-to-end: a real ``resembl serve`` subprocess answers warm finds.
