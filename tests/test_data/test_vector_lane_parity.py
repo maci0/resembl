@@ -4393,6 +4393,36 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
         def scalar_best(
             threshold: float, num_perm: int, w_fp: float, w_fn: float
         ) -> tuple[int, int]:
+            # Refuse the same domain ``optimal_param`` refuses, with
+            # the same ``ValueError``: a NaN threshold/weight makes
+            # every error NaN and ``err < best_err`` always False, so
+            # an unguarded argmin silently returns the first candidate
+            # ``(1, 1)``; a negative weight inverts the ``max`` scale
+            # below and searches the wrong objective.  Mirroring the
+            # production checks (finite, threshold in [0, 1], weights
+            # finite and non-negative) keeps this reference an oracle
+            # for the shipped contract rather than a second, laxer
+            # implementation of it.
+            if (
+                isinstance(threshold, bool)
+                or not isinstance(threshold, (int, float))
+                or not math.isfinite(threshold)
+                or not 0.0 <= threshold <= 1.0
+            ):
+                raise ValueError(f"threshold must be in [0.0, 1.0], got {threshold!r}")
+            for label, weight_value in (
+                ("false_positive_weight", w_fp),
+                ("false_negative_weight", w_fn),
+            ):
+                if (
+                    isinstance(weight_value, bool)
+                    or not isinstance(weight_value, (int, float))
+                    or not math.isfinite(weight_value)
+                    or weight_value < 0.0
+                ):
+                    raise ValueError(
+                        f"{label} must be a finite non-negative number, got {weight_value!r}"
+                    )
             # Reference normalizes by the larger weight exactly as the
             # documented scale-invariance contract states (winner
             # depends only on the ratio); both-zero stays zero.
@@ -4476,6 +4506,30 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                         want,
                         "banding_params diverged from the scalar winner",
                     )
+        # Refusal parity: production rejects a non-finite or
+        # out-of-domain threshold/weight with ``ValueError`` (a NaN
+        # error would otherwise propagate through ``fsum`` and the
+        # argmin would silently return an arbitrary banding), so the
+        # scalar reference must refuse the same inputs instead of
+        # fabricating a winner -- with NaN every ``err < best_err``
+        # is False and the first candidate ``(1, 1)`` wins by
+        # default, and with a negative weight the ``max`` scale
+        # inverts the search (``(-1.0, 0.5)`` picked ``(128, 1)``).
+        for bad_threshold, bad_w_fp, bad_w_fn in (
+            (float("nan"), 0.5, 0.5),
+            (0.5, float("nan"), 0.5),
+            (0.5, 0.5, float("nan")),
+            (0.5, float("inf"), 0.5),
+            (1.5, 0.5, 0.5),
+            (-0.5, 0.5, 0.5),
+            (0.5, -1.0, 0.5),
+            (0.5, 0.5, -1.0),
+        ):
+            with self.subTest(threshold=bad_threshold, weights=(bad_w_fp, bad_w_fn), refusal=True):
+                with self.assertRaises(ValueError):
+                    scalar_best(bad_threshold, 128, bad_w_fp, bad_w_fn)
+                with self.assertRaises(ValueError):
+                    optimal_param(bad_threshold, 128, bad_w_fp, bad_w_fn)
         # Documented near-tie flip and tie/scale corners, exact.
         self.assertEqual(optimal_param(0.1406, 128, 0.5, 0.5), (59, 2))
         self.assertEqual(optimal_param(0.1406009, 128, 0.5, 0.5), (58, 2))
