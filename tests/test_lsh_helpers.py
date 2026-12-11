@@ -127,6 +127,29 @@ class TestFingerprintStampsDirect(unittest.TestCase):
             FingerprintStamps(version=None, ngram=None, perm=None),
         )
 
+    def test_non_integer_stamp_value_is_refused(self):
+        """A fractional or bool stamp raises instead of persisting as unset.
+
+        ``str(2.9)`` / ``str(True)`` would store a value the readers parse
+        as unset, reindexing on every find for a writer bug that a
+        ``TypeError`` at the write names immediately.
+        """
+        from resembl.lsh import (
+            fingerprint_ngram_get,
+            fingerprint_ngram_set,
+            fingerprint_version_get,
+            fingerprint_version_set,
+        )
+
+        for bad in (2.9, True, "3"):
+            with self.subTest(value=bad):
+                with self.assertRaises(TypeError):
+                    fingerprint_version_set(self.session, cast("int", bad))
+                with self.assertRaises(TypeError):
+                    fingerprint_ngram_set(self.session, cast("int", bad))
+        self.assertIsNone(fingerprint_version_get(self.session))
+        self.assertIsNone(fingerprint_ngram_get(self.session))
+
     def test_set_then_get_roundtrips_all_three(self):
         """Setting each stamp publishes exactly that value, no truncation."""
         fingerprint_stamps_reconcile(self.session, ngram_size=3, num_perm=128, fresh_database=True)

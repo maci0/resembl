@@ -25,6 +25,14 @@ project follows [Semantic Versioning](https://semver.org/).
   `tests.yml` portability legs now name the PostgreSQL/MySQL
   suites they skip on macOS/Windows in the job log (they run on
   the Linux test job).
+- Merging a database ("merge") no longer copies empty aliases or tags
+  from a source row into the destination: a source storing `[""]` (or a
+  whitespace-only entry) passes the JSON-list shape check but no writer
+  ever produces it, so it is now dropped on both merge paths instead of
+  leaving an unreachable empty primary name or tag stored. The
+  fingerprint stamp setters likewise refuse a non-integer value with
+  `TypeError` instead of persisting a stamp the readers parse as unset
+  (which forced a reindex on every find).
 - `make check` / `make test` skip notes no longer claim coverage a
   green run did not get: the DuckDB note said its suite was skipped
   when the suite fails loud on a missing dev extra, and the Go-half

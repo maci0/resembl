@@ -1275,6 +1275,48 @@ class TestDBMergeFailure(unittest.TestCase):
         finally:
             os.unlink(source_path)
 
+    def test_merge_drops_empty_alias_and_tag_entries(self):
+        """Empty names/tags in a source row never reach the destination.
+
+        Writers refuse empty aliases and tags, but a source row storing
+        ``[""]`` or ``[" "]`` passes the JSON-list shape check; copying it
+        verbatim (or unioning it in) left an unreachable empty primary
+        name (new-row branch) and an empty tag (both branches) stored.
+        """
+        new_row = self._raw_row(1)
+        new_row["names"] = json.dumps(["", "  ", "real_name"])
+        new_row["tags"] = json.dumps(["", "realtag"])
+        existing_row = self._raw_row(2)
+        existing_row["names"] = json.dumps(["second_name"])
+        existing_row["tags"] = json.dumps(["  "])
+        source_path = self._create_raw_source_db([new_row, existing_row])
+        self.session.add(
+            Snippet(
+                checksum=existing_row["checksum"],
+                names=json.dumps(["local_2"]),
+                code=existing_row["code"],
+                minhash=existing_row["minhash"],
+                tags=json.dumps(["localtag"]),
+            )
+        )
+        self.session.commit()
+        try:
+            result = db_merge(self.session, source_path)
+            self.assertEqual(result["added"], 1)
+            self.assertEqual(result["updated"], 1)
+            added = snippet_get(self.session, new_row["checksum"])
+            self.assertIsNotNone(added)
+            assert added is not None
+            self.assertEqual(added.name_list, ["real_name"])
+            self.assertEqual(added.tag_list, ["realtag"])
+            updated = snippet_get(self.session, existing_row["checksum"])
+            self.assertIsNotNone(updated)
+            assert updated is not None
+            self.assertEqual(updated.name_list, ["local_2", "second_name"])
+            self.assertEqual(updated.tag_list, ["localtag"])
+        finally:
+            os.unlink(source_path)
+
     def test_merge_disposes_source_engine_when_session_open_fails(self):
         """A source engine whose session fails to open is disposed, not leaked.
 

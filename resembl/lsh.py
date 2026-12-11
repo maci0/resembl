@@ -679,7 +679,16 @@ def _insert_stmt(dialect: str) -> TextClause:
 
 
 def _stamp_set(session: Session, key: str, value: int, *, commit: bool = True) -> None:
-    """Upsert one integer ``app_meta`` stamp."""
+    """Upsert one integer ``app_meta`` stamp.
+
+    A non-integer reaching here (a fractional count, ``bool``) would be
+    persisted verbatim by ``str(value)`` as a stamp the readers parse as
+    unset, forcing a reindex on every find instead of failing at the
+    write that caused it.  Reject it at the boundary, as the config
+    coercion and ``ResemblLSH`` already do for their inputs.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"stamp value must be an int, got {type(value).__name__}")
     key_col, value_col = _app_meta_cols(session)
     OrmSession.execute(
         session,

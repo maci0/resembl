@@ -638,7 +638,11 @@ def _merge_names(existing: list[str], incoming: list[str]) -> list[str]:
     seen = {name_normalize(name) for name in existing}
     for name in incoming:
         normalized = name_normalize(name)
-        if normalized in seen:
+        # An empty incoming entry carries no alias: writers refuse empty
+        # names/tags (``snippet_name_add`` / ``snippet_tag_add``), so a
+        # source row storing one (``[""]``, ``[" "]``) must not poison the
+        # destination with a primary name or tag that no lookup can reach.
+        if not normalized or normalized in seen:
             continue
         seen.add(normalized)
         merged.append(normalized)
@@ -4598,7 +4602,10 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
                     "names": json.dumps(_merge_names([], lists[0])),
                     "code": source_snippet.code,
                     "minhash": packed,
-                    "tags": source_snippet.tags,
+                    # Same re-encoding as names: a verbatim copy carries
+                    # empty entries and uncomposed spellings from the
+                    # source straight into the destination.
+                    "tags": json.dumps(_merge_names([], lists[1])),
                     "collection": coll_name,
                 }
             )
