@@ -35,7 +35,7 @@ def _valid_timeout(timeout: float) -> float:
     """
     # bool is an int subclass (True==1): Event.wait(True) silently
     # waited one second for a caller bug, so refuse it by name.
-    if isinstance(timeout, bool):
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         raise AssertionError(f"timeout must be a number, got {timeout!r}")
     # Compare before converting: math.isnan/isinf and the :g format
     # convert to float, so a huge int (10**400) raised OverflowError
@@ -57,6 +57,13 @@ class ReachedLock:
     ``all_reached`` once *threads* distinct threads have."""
 
     def __init__(self, lock, threads: int = 1) -> None:
+        # ``len(_seen) >= threads`` is the verdict: threads=0/-1 fires on
+        # the first arrival (one thread proves a wait naming none/all),
+        # threads=1.5/NaN never fires (hangs to budget), and True==1
+        # silently means one. Refuse every non-positive-int by name,
+        # like ``_valid_timeout`` refuses non-numbers.
+        if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+            raise AssertionError(f"threads must be a positive int, got {threads!r}")
         self._lock = lock
         self._threads = threads
         # The Thread objects themselves, kept alive for the probe's

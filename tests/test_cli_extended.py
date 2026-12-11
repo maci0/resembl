@@ -822,7 +822,17 @@ class TestCLIFormatFlag(BaseCLITest):
         found = self.run_command("--format json find --query 'mov ecx, ebx; add eax, 1'")
         self.assertEqual(found.returncode, 0, found.stderr)
         top = json.loads(found.stdout)["matches"][0]
-        self.assertEqual((top["names"], top["score"]), (["memcpy"], 100.0))
+        self.assertEqual(top["names"], ["memcpy"])
+        # Perfect score via score_hybrid(1.0, 100.0, w) lands one ulp
+        # below 100 for some weights (w=0.0007: 99.99999999999999);
+        # ``== 100.0`` would fail a genuine self-match. Mirrors
+        # benchmarks.benchmark._is_perfect_score tolerance.
+        self.assertTrue(
+            isinstance(top["score"], (int, float))
+            and not isinstance(top["score"], bool)
+            and abs(top["score"] - 100.0) <= 1e-9,
+            top["score"],
+        )
 
     def test_find_no_normalization_finds_the_exact_text(self):
         """--no-normalization still finds a stored snippet's exact text.
@@ -841,7 +851,14 @@ class TestCLIFormatFlag(BaseCLITest):
         self.assertEqual(result.returncode, 0, result.stderr)
         matches = json.loads(result.stdout)["matches"]
         self.assertEqual(matches[0]["names"], ["routine"])
-        self.assertEqual(matches[0]["score"], 100.0)
+        # Same one-ulp tolerance as above: score_hybrid perfect-match
+        # can round to 99.99999999999999, never assume == 100.0.
+        self.assertTrue(
+            isinstance(matches[0]["score"], (int, float))
+            and not isinstance(matches[0]["score"], bool)
+            and abs(matches[0]["score"] - 100.0) <= 1e-9,
+            matches[0]["score"],
+        )
 
     def test_find_reports_lazy_index_build(self):
         """Table-mode find announces the one-time LSH index build."""
@@ -1446,8 +1463,8 @@ class TestCLIServeLifecycle(BaseCLITest):
         # before converting: bool is an int subclass, and
         # ``math.isfinite`` on a huge int (10**400) raises
         # OverflowError instead of the promised AssertionError shape.
-        if isinstance(timeout, bool):
-            raise AssertionError("port-file wait timeout must be a number, got bool")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            raise AssertionError(f"port-file wait timeout must be a number, got {timeout!r}")
         if timeout < 0:
             raise AssertionError(
                 f"port-file wait timeout must be finite and non-negative, got {timeout!r}"

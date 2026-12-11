@@ -28,6 +28,7 @@ Optional flags:
 
 import argparse
 import json
+import math as _math
 import os
 import random
 import shutil
@@ -86,6 +87,11 @@ def run_command(command: list[str], extra_env: dict | None = None) -> float:
             f"'resembl {' '.join(command)}' exited with {result.returncode}\n"
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
+    # Guard here, not only at the import call site: cold/warm/reindex
+    # figures divide/print this too, and ``%.3f`` rounds a sub-0.5ms
+    # elapsed to 0.000s -- the dead figure _timing_seconds refuses.
+    if elapsed <= 0 or not _math.isfinite(elapsed):
+        raise RuntimeError(f"'resembl {' '.join(command)}' timing is not measurable: {elapsed!r}s")
     return elapsed
 
 
@@ -332,7 +338,14 @@ def main() -> None:
         while time.monotonic() < deadline:
             try:
                 with open(port_file, encoding="utf-8") as f:
-                    advertised = int(f.read().strip())
+                    port_text = f.read().strip()
+                # ASCII digits only, as the test helper does: int()
+                # also accepts "+1024", "1_024" and non-ASCII digits,
+                # spellings serve never writes -- a planted file in
+                # those forms must poll, not dial.
+                if not (port_text.isascii() and port_text.isdigit()):
+                    raise ValueError(port_text)
+                advertised = int(port_text)
                 if server_port_allowed(advertised) and _serve_health_ok(advertised):
                     # Accept only once our own serve answers on the
                     # advertised port (see _serve_health_ok): a previous

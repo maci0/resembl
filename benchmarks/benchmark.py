@@ -148,7 +148,14 @@ def run_command(command, extra_env=None):
             f"'resembl {' '.join(command)}' exited with {result.returncode}\n"
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
-    return end_time - start_time
+    elapsed = end_time - start_time
+    # A subprocess that ran cannot take no time: elapsed <= 0 or
+    # non-finite is a clock that cannot measure the run, mirroring
+    # benchmark_scale's import guard. Printing it (``%.4f`` rounds a
+    # sub-0.05ms run to 0.0000) would pass a dead path as a figure.
+    if elapsed <= 0 or not math.isfinite(elapsed):
+        raise RuntimeError(f"'resembl {' '.join(command)}' timing is not measurable: {elapsed!r}s")
+    return elapsed
 
 
 def run_json_command(command, extra_env=None):
