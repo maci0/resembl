@@ -1613,6 +1613,15 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             # pylint: disable=arguments-differ,super-init-not-called,unused-argument
             def __init__(self, *args: object, **kwargs: object) -> None:
                 self.submitted: list[object] = []
+                # ``db_reindex`` constructs the pool with
+                # ``max_workers=jobs`` (and an ``mp_context`` this
+                # stand-in drops).  Record the requested width so the
+                # shape loop below can refuse a construction that
+                # asked for a different width: ignoring it would
+                # grade inline sequential submits as the banded pool
+                # the shape names, whatever width was requested.
+                self.requested_workers: object = kwargs.get("max_workers")
+                self.requested_context: object = kwargs.get("mp_context")
 
             def submit(self, fn, *args, **kwargs):
                 """Record *args* once, then run the worker inline."""
@@ -1642,6 +1651,18 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         picked = list(
             dict.fromkeys((files[0], files[len(files) // 2], files[-1], largest, *files[1:14]))
         )[:13]
+        # Identity, not just count: ``len == 13`` also passes when the
+        # largest file duplicates a positional pick (``dict.fromkeys``
+        # dedupes it) and the slice backfills from ``files[1:14]`` --
+        # the first/middle/last coverage this shape exists to pin
+        # would silently narrow to fewer distinct positions while the
+        # count still reads 13.  Require each positional pick present.
+        for positional in (files[0], files[len(files) // 2], files[-1], largest):
+            self.assertIn(
+                positional,
+                picked,
+                f"positional pick {positional} missing; banded shapes would narrow",
+            )
         self.assertEqual(len(picked), 13, "corpus pick shrank; banded shapes would change")
         texts = [_read(name) for name in picked]
         expected_blobs = [_blob_for_text(text) for text in texts]
@@ -1698,13 +1719,58 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
                         _reindex_prepare((seq_codes, 3, 128)),
                         shape_expected,
                     )
-                    counting = _InlineCountingExecutor()
+
+                    # One counting instance per shape: the factory
+                    # binds this shape's holder as a default arg
+                    # (evaluated at definition time), never the loop
+                    # variable by closure, which ruff B023 refuses.
+                    holder: list[_InlineCountingExecutor] = []
+
+                    # pylint: disable=dangerous-default-value  # holder is bound per shape; sharing within one shape is the point
+                    def _inline_factory(
+                        *args: object,
+                        _holder: list[_InlineCountingExecutor] = holder,
+                        **factory_kwargs: object,
+                    ) -> _InlineCountingExecutor:
+                        # Forward the construction ``db_reindex`` made
+                        # (``max_workers=jobs``, ``mp_context``) into
+                        # the stand-in so its width record is the
+                        # requested one, then hand back the one
+                        # counting instance this shape grades.
+                        stand_in = _InlineCountingExecutor(*args, **factory_kwargs)
+                        _holder.append(stand_in)
+                        return stand_in
+
+                    # pylint: enable=dangerous-default-value
                     with patch(
                         "concurrent.futures.ProcessPoolExecutor",
-                        lambda *a, _c=counting, **k: _c,
+                        _inline_factory,
                     ):
                         result = db_reindex(session, batch_size=batch_size, jobs=jobs)
                     self.assertIsNone(result.get("error"), f"banded reindex failed: {result}")
+                    self.assertEqual(
+                        len(holder),
+                        1,
+                        f"banded reindex built {len(holder)} pools, want exactly 1",
+                    )
+                    counting = holder[0]
+                    # The pool must have been constructed at the
+                    # shape's width: a lambda that returned the
+                    # prebuilt stand-in regardless of ``max_workers``
+                    # would otherwise pass a ``jobs``-mismatch (a
+                    # production ``max_workers=1`` regression) as the
+                    # named banded run.
+                    self.assertEqual(
+                        counting.requested_workers,
+                        jobs,
+                        f"banded reindex requested max_workers="
+                        f"{counting.requested_workers!r}, want {jobs}",
+                    )
+                    self.assertIsNotNone(
+                        counting.requested_context,
+                        "banded reindex pool carried no mp_context; the "
+                        "spawn-context construction was not exercised",
+                    )
                     self.assertEqual(
                         result["num_reindexed"],
                         num_rows,
@@ -2495,6 +2561,16 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         picked = list(
             dict.fromkeys((files[0], files[len(files) // 2], files[-1], largest, *files[1:14]))
         )[:13]
+        # Identity, not just count (see the banded twin above): a
+        # ``len == 13`` pass over a deduped positional pick backfilled
+        # from ``files[1:14]`` would narrow the pooled shapes' coverage
+        # while the count still reads 13.
+        for positional in (files[0], files[len(files) // 2], files[-1], largest):
+            self.assertIn(
+                positional,
+                picked,
+                f"positional pick {positional} missing; pooled shapes would narrow",
+            )
         self.assertEqual(len(picked), 13, "corpus pick shrank; pooled-import shapes would change")
         texts = {name: _read(name) for name in picked}
         expected_blobs = [_blob_for_text(texts[name]) for name in picked]
@@ -2585,9 +2661,24 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             def _pool_factory(*_args: object, **kwargs: object):
                 kwargs.pop("mp_context", None)
                 max_workers = kwargs.get("max_workers")
-                return _CountingPool(
-                    max_workers=max_workers if isinstance(max_workers, int) else None
-                )
+                # The threaded stand-in must refuse a silent sequential
+                # fallback the way a real pool failure would surface:
+                # ``import_cmd`` catches a pool exception, logs it, and
+                # redoes the work in-process -- so a factory that returned
+                # a one-thread pool (or ``None``) would let the pooled
+                # comparison grade sequential code against itself and
+                # still pass.  Pin the requested width here instead:
+                # ``max_workers`` must be exactly the ``--jobs 2`` the
+                # pooled shape asked for, never an absent/None width
+                # (ThreadPoolExecutor would then default to one worker
+                # per CPU and hide an oversized or undersized request).
+                if max_workers != jobs:
+                    raise AssertionError(
+                        f"pooled import requested max_workers={max_workers!r}, "
+                        f"want exactly {jobs} (--jobs {jobs}); a missing or "
+                        "different width would grade a different pool than named"
+                    )
+                return _CountingPool(max_workers=jobs)
 
             pool_patch = (
                 patch("resembl.cli.ProcessPoolExecutor", _pool_factory) if jobs > 0 else None
