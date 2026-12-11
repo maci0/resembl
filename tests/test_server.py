@@ -2081,8 +2081,9 @@ class TestServerMode(_ServeTestCase):
             last_payload = find(f"push ebx\nmov eax, {i}\npop ebx\nret")
 
         self.assertLessEqual(len(_RESULT_CACHE), _RESULT_CACHE_MAX)
+        first_key = _query_cache_key(first_query)
         self.assertFalse(
-            any(k[0] == _query_cache_key(first_query) for k in _RESULT_CACHE),
+            any(k[0] == first_key for k in _RESULT_CACHE),
             "oldest entry must have been evicted",
         )
         newest = f"push ebx\nmov eax, {_RESULT_CACHE_MAX + 4}\npop ebx\nret"
@@ -3559,9 +3560,10 @@ class TestServerObservability(_ServeTestCase):
     @staticmethod
     def _series_total(exposition: str, series: str) -> int:
         """Return the counter value of *series* in a Prometheus exposition."""
+        prefix = f"{series} "
         for line in exposition.splitlines():
-            if line.startswith(f"{series} "):
-                return int(line.rsplit(" ", 1)[1])
+            if line.startswith(prefix):
+                return int(line[len(prefix) :])
         return 0
 
     def test_a_bad_request_is_counted_by_status(self):

@@ -906,9 +906,10 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
             result = snippet_export(self.session, temp_dir)
             self.assertEqual(result["num_exported"], 1)
             # The file should be inside temp_dir, not outside
+            real_temp_dir = os.path.realpath(temp_dir)
             for fname in os.listdir(temp_dir):
-                full_path = os.path.join(temp_dir, fname)
-                self.assertTrue(os.path.realpath(full_path).startswith(os.path.realpath(temp_dir)))
+                full_path = os.path.realpath(os.path.join(temp_dir, fname))
+                self.assertTrue(full_path.startswith(real_temp_dir))
 
     def test_snippet_export_long_names_do_not_crash(self):
         """A name longer than any filesystem's filename limit still exports.

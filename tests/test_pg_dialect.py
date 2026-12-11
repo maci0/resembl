@@ -137,24 +137,30 @@ class TestSchemaPortability(unittest.TestCase):
     without an explicit length — this pins the schema against that.
     """
 
+    _DDL_CACHE: tuple[dict, tuple] | None = None
+
     def _ddl(self, dialect):
         from sqlalchemy.dialects import mysql, postgresql, sqlite
         from sqlalchemy.schema import CreateTable
 
         from resembl.models import Collection, LSHBucket, Snippet, SnippetVersion
 
-        dialects = {
-            "mysql": mysql.dialect(),
-            "postgresql": postgresql.dialect(),
-            "sqlite": sqlite.dialect(),
-        }
+        if self._DDL_CACHE is None:
+            dialects = {
+                "mysql": mysql.dialect(),
+                "postgresql": postgresql.dialect(),
+                "sqlite": sqlite.dialect(),
+            }
+            tables = tuple(
+                inspect(model).local_table
+                for model in (LSHBucket, Snippet, Collection, SnippetVersion)
+            )
+            type(self)._DDL_CACHE = (dialects, tables)
+        cached = self._DDL_CACHE
+        assert cached is not None  # populated above
+        dialects, tables = cached
         d = dialects[dialect]
-        return (
-            str(CreateTable(inspect(LSHBucket).local_table).compile(dialect=d)),
-            str(CreateTable(inspect(Snippet).local_table).compile(dialect=d)),
-            str(CreateTable(inspect(Collection).local_table).compile(dialect=d)),
-            str(CreateTable(inspect(SnippetVersion).local_table).compile(dialect=d)),
-        )
+        return tuple(str(CreateTable(table).compile(dialect=d)) for table in tables)
 
     def test_mysql_lsh_bucket_has_indexable_string_pk(self):
         bucket_ddl, *_ = self._ddl("mysql")

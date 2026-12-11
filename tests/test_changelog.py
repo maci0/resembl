@@ -347,13 +347,13 @@ class TestChangelog(unittest.TestCase):
         rest = self.text[match.end() :]
         end = rest.find("\n## ")
         body = rest if end == -1 else rest[:end]
-        bullets = [line for line in body.splitlines() if line.startswith("- ")]
+        lines = body.splitlines()
+        bullets = [line for line in lines if line.startswith("- ")]
         if not bullets:
             return
-        for line in body.splitlines():
+        for line in lines:
             if line.startswith("### "):
                 self.assertRegex(line, _CATEGORY_RE)
-        for line in body.splitlines():
             if re.match(r"^\s*-\s+\*?\*?Breaking", line):
                 self.assertIn("**Breaking:**", line)
 
