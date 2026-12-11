@@ -27,12 +27,13 @@ class TestNoColorOutput(BaseCLITest):
     #: the flag. Scoped to --help, the path ``main()`` pre-scans: the
     #: Rich consoles behind stats/list/add still leak bold under
     #: FORCE_COLOR (rich keeps weight escapes with no_color=True), so
-    #: forcing those commands here would fail on a known out-of-scope
-    #: console bug rather than on the pre-scan this gate owns. Those
-    #: four gates therefore time an empty path under CI defaults --
-    #: they pass whether or not --no-color works, and only the help
-    #: gate above proves the flag. Widening them needs the console
-    #: fix (outside this file), not a test change.
+    #: forcing those commands here would fail on the console bug
+    #: rather than on the pre-scan this gate owns. Those four gates
+    #: therefore time an empty path under CI defaults -- they pass
+    #: whether or not --no-color works, and only the help gate above
+    #: proves the flag. Widening them needs the console fix
+    #: (``color_system=None`` alongside ``no_color=True`` in the
+    #: --no-color consoles), not a test change alone.
     _FORCING_ENV: ClassVar[dict[str, str]] = {"FORCE_COLOR": "1", "TERM": "xterm-256color"}
 
     def _run_no_color(self, command: str):

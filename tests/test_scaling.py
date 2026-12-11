@@ -1045,14 +1045,45 @@ class TestSnippetAddBatch(BaseScalingTest):
         self.assertLessEqual(counts["select"], 6)
 
     def test_large_batch_chunked_in(self):
-        """> 500 unique checksums exercises chunked IN queries."""
+        """> 500 unique checksums exercises chunked IN queries.
+
+        The dedup read must stay chunked: 600 fresh rows take one
+        chunked ``IN`` select (plus the stamp/index selects), not one
+        SELECT per row. A row-count-only assertion passes even if the
+        chunked fetch regresses to per-row lookups, so count SELECTs
+        the way :meth:`test_reimport_batches_existing_lookups` does --
+        bounded above, and bounded below so a dead listener (never
+        firing) fails instead of satisfying the upper bound vacuously.
+        """
+        import sqlalchemy.event
+
         items = []
         for i in range(600):
             code = f"MOV EAX, {i}; ADD EBX, {i % 7}"
             items.append(self._prepare(f"fn_{i}", code))
-        result = snippet_add_batch(self.session, items)
+        counts = {"select": 0}
+
+        @sqlalchemy.event.listens_for(ENGINE, "after_cursor_execute")
+        # Fixed SQLAlchemy listener signature; only `statement` is needed.
+        def _count_selects(  # pylint: disable=unused-argument
+            conn, cursor, statement, parameters, context, executemany
+        ):
+            if statement.lstrip().upper().startswith("SELECT"):
+                counts["select"] += 1
+
+        try:
+            result = snippet_add_batch(self.session, [i for i in items if i])
+        finally:
+            sqlalchemy.event.remove(ENGINE, "after_cursor_execute", _count_selects)
+
         self.assertEqual(result["added"], 600)
         self.assertEqual(self.session.exec(select(func.count()).select_from(Snippet)).one(), 600)
+        self.assertGreater(counts["select"], 0, "SELECT counter never fired; gate is vacuous")
+        self.assertLessEqual(
+            counts["select"],
+            6,
+            "600-row dedup read issued per-row SELECTs; chunked IN regressed to N+1",
+        )
 
     def test_batch_invalidates_cache(self):
         from pathlib import Path
