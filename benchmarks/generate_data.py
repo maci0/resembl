@@ -359,6 +359,10 @@ def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, dat
     # The join reads the indented lines once, in order, so building
     # each indent inside the join avoids the intermediate indented
     # list.  Same strings, same separator, byte-identical payload.
+    # ``content`` already star-spread ``body``'s lines; dropping the
+    # duplicate list before the join frees one ~40-line list per file
+    # on the generation path (same strings, same join output).
+    del body
     payload = "\n".join("    " + line if line else line for line in content)
     # Unique temp (mkstemp is O_EXCL) in the target directory: two workers
     # writing the same name (a pool fallback redoing a file a failed pool

@@ -108,14 +108,15 @@ class TestCLIFindBatch(BaseCLITest):
                             )
                 finally:
                     cli.state.format, cli.state.quiet = saved
-                self.assertIn("bad query", stdout.getvalue())
-                self.assertIn("f1", stdout.getvalue())
+                out = stdout.getvalue()
+                self.assertIn("bad query", out)
+                self.assertIn("f1", out)
                 if fmt == "table":
                     # The isolated failure surfaces on stderr, visibly.
                     self.assertIn("boom: internal failure", stderr.getvalue())
                 if fmt == "csv":
                     # The heterogeneous rows render under a union header.
-                    self.assertTrue(stdout.getvalue().splitlines()[0].endswith(",error"))
+                    self.assertTrue(out.splitlines()[0].endswith(",error"))
 
 
 class TestCSVFormulaGuard(unittest.TestCase):
