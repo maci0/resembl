@@ -242,7 +242,13 @@ def _isa_level_is_shipped(var: str, value: str) -> bool:
     if var == "GOARM":
         return value.isascii() and value.isdigit() and (value.lstrip("0") or "0") == shipped
     if var in ("GOAMD64", "GOARM64"):
-        if not value.startswith("v"):
+        # Case-insensitive "v" prefix, as buildinfo's parseLevel:
+        # verified go1.27.4 builds GOAMD64=V1/V01 instruction-
+        # identical to v1 and records it verbatim, so V1 is the
+        # shipped level here too (V2 still parses as major 2 and
+        # is refused; GOARM64=V8.0 is rejected by the toolchain
+        # outright, so no recorded build carries it).
+        if not (value.startswith("v") or value.startswith("V")):
             return False
         major, dot, minor = value[1:].partition(".")
         if not (major.isascii() and major.isdigit()):
@@ -681,6 +687,9 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
             ("GOAMD64", "v001"),
             ("GOAMD64", "v1.0"),
             ("GOAMD64", "v1.00"),
+            ("GOAMD64", "V1"),
+            ("GOAMD64", "V01"),
+            ("GOAMD64", "V1.0"),
             ("GOAMD64", "v" + "0" * 5000 + "1"),
             ("GOARM64", "v8.0"),
             ("GOARM64", "v8.00"),
@@ -706,6 +715,8 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
             ("GOAMD64", "v-1"),
             ("GOAMD64", "v+1"),
             ("GOAMD64", "v02"),
+            ("GOAMD64", "V2"),
+            ("GOAMD64", "V3"),
             ("GOAMD64", "v1."),
             ("GOAMD64", "<indirect>"),
             ("GOARM64", "v8.-1"),

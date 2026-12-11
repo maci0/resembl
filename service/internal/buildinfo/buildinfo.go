@@ -925,7 +925,18 @@ func levelDiffers(level, shipped string) bool {
 }
 
 func parseLevel(level string) (major, minor int64, ok bool) {
+	// The prefix is case-insensitive for the shipped level only in
+	// effect: verified go1.27.4 builds GOAMD64=V1/V01 with codegen
+	// instruction-identical to v1 (mnemonic stream equal), records
+	// the spelling verbatim, and GOARM64=V8.0 is rejected outright.
+	// Accepting "V" here therefore reads V1 as shipped while V2
+	// still parses as major 2 and differs from v1; a V2 build's
+	// codegen need not equal v2 (verified: its mnemonic stream
+	// differs), so no wider folding is safe than this prefix.
 	rest, found := strings.CutPrefix(level, "v")
+	if !found {
+		rest, found = strings.CutPrefix(level, "V")
+	}
 	if !found {
 		return 0, 0, false
 	}
