@@ -2569,6 +2569,15 @@ class TestWorkerBandSizing(unittest.TestCase):
         self.assertEqual(adaptive_worker_count(100, 8), 2)
         self.assertEqual(adaptive_worker_count(0, 8), 1)
         self.assertEqual(adaptive_worker_count(10_000, 0), 1)
+        # Negative floor division must not underflow into a negative pool
+        # size: -1 // 100 == -1 and -101 // 100 == -2 (floor, not
+        # truncation toward zero), and a negative CPU count likewise
+        # floors at 1 via max(1, min(...)) rather than reaching the
+        # executor as 0 or negative.
+        self.assertEqual(adaptive_worker_count(-1, 8), 1)
+        self.assertEqual(adaptive_worker_count(-101, 8), 1)
+        self.assertEqual(adaptive_worker_count(100, -1), 1)
+        self.assertEqual(adaptive_worker_count(-5, -5), 1)
 
 
 if __name__ == "__main__":
