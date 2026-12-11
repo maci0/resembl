@@ -508,12 +508,18 @@ def _generate_files_body(
             jobs = 1
     jobs = min(jobs, max(1, num_files))
 
-    args = [(f"generated_func_{i:04d}", i, num_files, data_dir, seed) for i in range(num_files)]
-
+    # The serial path (the default below 50k files, i.e. both benchmark
+    # scripts' workloads) builds each job tuple on the fly instead of
+    # materializing the whole O(n) arg list first: at the scale this
+    # generator exists for, that list is tens of thousands of tuples
+    # held alive for a run that only ever reads them once in order.
+    # The pool and its serial fallback still take the materialized
+    # list, built once and reused by the fallback if the pool fails.
     if jobs == 1:
-        for a in args:
-            _generate_one(a)
+        for i in range(num_files):
+            _generate_one((f"generated_func_{i:04d}", i, num_files, data_dir, seed))
     else:
+        args = [(f"generated_func_{i:04d}", i, num_files, data_dir, seed) for i in range(num_files)]
         # A pool failure must not fail a run whose serial equivalent is
         # trivially available -- but it must never be silent either (see
         # the warning below).  ``_generate_one`` is deterministic per file,

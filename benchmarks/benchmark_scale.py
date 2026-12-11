@@ -270,17 +270,28 @@ def main() -> None:
     else:
         print("DB size / MinHash footprint: n/a (non-SQLite backend)")
 
-    # Seeded and sorted, as in benchmark.py: an unseeded pick times a
-    # different query — different LSH-candidate count — on every run,
-    # and a pick over unsorted os.listdir order depends on the
-    # filesystem, so two runs are never the same workload. The corpus
-    # is seeded too (default 0): seeding only the pick over an unseeded
-    # corpus still times a different query's bytes on every run under
-    # the same file name, so two default runs compared different
-    # workloads as figure-vs-figure. --seed picks another named
-    # workload, still reproducibly.
+    # Seeded, as in benchmark.py: an unseeded pick times a different
+    # query — different LSH-candidate count — on every run, so two runs
+    # are never the same workload. For num_files < 10000 the known
+    # corpus names (``generated_func_{i:04d}.asm``) are already in
+    # lexicographic order, so indexing that range with the same seeded
+    # ``_randbelow`` draw ``random.choice`` spent picks the identical
+    # file a sorted listing would, without listing and sorting the
+    # whole directory. At 10000+ files the zero-padding overflows and
+    # lexicographic order is not numeric order, so the sorted list is
+    # built from the known names -- still no directory scan, and the
+    # pick is unchanged at every size. The corpus is seeded too
+    # (default 0): seeding only the pick over an unseeded corpus still
+    # times a different query's bytes on every run under the same file
+    # name, so two default runs compared different workloads as
+    # figure-vs-figure. --seed picks another named workload, still
+    # reproducibly.
     random.seed(args.seed)
-    query_file = os.path.join(args.data_dir, random.choice(sorted(os.listdir(args.data_dir))))
+    if num_files < 10_000:
+        query_name = f"generated_func_{random.randrange(num_files):04d}.asm"
+    else:
+        query_name = random.choice(sorted(f"generated_func_{i:04d}.asm" for i in range(num_files)))
+    query_file = os.path.join(args.data_dir, query_name)
 
     print("\n--- Find (cold cache: LSH rebuild + save) ---")
     t_cold = run_command(["--quiet", "find", "--file", query_file], env)

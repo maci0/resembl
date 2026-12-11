@@ -337,9 +337,17 @@ def main():
         print("\n--- Benchmarking 'find' on a single query ---")
         # Seeded choice: an unseeded pick times a different query (and a
         # different LSH-candidate count) on every run, so two runs are
-        # never the same workload. Sorted listing for the same reason.
+        # never the same workload. The corpus names are known
+        # (``generated_func_{i:04d}.asm`` for i in range(NUM_FILES), and
+        # NUM_FILES < 10000 keeps that zero-padding lexicographically
+        # sorted), so ``random.choice`` over the name range spends the
+        # identical seeded draw ``random.choice`` over the sorted
+        # listing spent -- ``choice`` indexes ``_randbelow(len)`` either
+        # way -- without listing and sorting the whole directory.
         random.seed(0)
-        query_file_path = os.path.join(data_dir, random.choice(sorted(os.listdir(data_dir))))
+        query_file_path = os.path.join(
+            data_dir, f"generated_func_{random.randrange(NUM_FILES):04d}.asm"
+        )
         find_time = run_command(["find", "--file", query_file_path], extra_env=extra_env)
         # Untimed: the same query through JSON must reach scoring and
         # self-match (it is a corpus file), or the timed figure above
