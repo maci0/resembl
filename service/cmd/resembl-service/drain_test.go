@@ -89,9 +89,22 @@ func TestMainDrainsBeforeExit(t *testing.T) {
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = command.Process.Kill() }()
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
+	// Reap on every exit path when the happy path has not already
+	// consumed `done`: an early t.Fatal (child never ready, backend
+	// never entered) otherwise leaves the verdict to a Kill whose
+	// Wait nobody joins, so the waiter goroutine outlives the test
+	// and a rerun can meet the child still exiting against the freed
+	// listen address. `reaped` flips only after a `<-done` below, so
+	// the deferred join blocks solely on the not-yet-consumed path.
+	var reaped bool
+	defer func() {
+		_ = command.Process.Kill()
+		if !reaped {
+			<-done
+		}
+	}()
 	client := &http.Client{Timeout: 20 * time.Second}
 	ready := false
 	var lastStatus int
@@ -156,6 +169,7 @@ func TestMainDrainsBeforeExit(t *testing.T) {
 	// there even if it slipped past this window.
 	select {
 	case err := <-done:
+		reaped = true
 		t.Fatalf("main exited before backend completed: %v; %s", err, logs.String())
 	case <-time.After(200 * time.Millisecond):
 	}
@@ -170,6 +184,7 @@ func TestMainDrainsBeforeExit(t *testing.T) {
 	}
 	select {
 	case err := <-done:
+		reaped = true
 		if err != nil {
 			t.Fatalf("child exit: %v; %s", err, logs.String())
 		}

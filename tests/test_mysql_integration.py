@@ -36,6 +36,29 @@ class TestMySQLIntegration(unittest.TestCase):
         SQLModel.metadata.drop_all(cls.engine)
         cls.engine.dispose()
 
+    def setUp(self) -> None:
+        # ``cls.session`` is shared by both cycle tests and nothing
+        # clears it between them: the import cycle's 50 rows dedup the
+        # parallel test's identical preparations (content-addressed
+        # ``snippet_add_batch`` merges aliases instead of inserting),
+        # so the parallel test's stale-fingerprint seeding and its
+        # 51-row parity count silently depend on alphabetical method
+        # order -- run alone, or after a future third test, it asserts
+        # over the previous test's corpus.  Empty the tables per test,
+        # mirroring ``BaseDBTest`` in ``test_unicode_text``, so each
+        # cycle starts from the created schema.  A fresh session per
+        # test also drops the identity map test one populated.
+        from sqlalchemy import text as sql_text
+        from sqlalchemy.orm import Session as OrmSession
+        from sqlmodel import Session, SQLModel
+
+        self.session.close()
+        with Session(self.engine) as session:
+            for table in reversed(SQLModel.metadata.sorted_tables):
+                OrmSession.execute(session, sql_text(f"DELETE FROM {table.name}"))
+            session.commit()
+        type(self).session = Session(self.engine)
+
     def test_import_build_find_cycle(self):
         from resembl.core import (
             db_reindex,
