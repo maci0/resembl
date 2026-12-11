@@ -160,48 +160,68 @@ def _retry_sleep(delay: float) -> None:
     time.sleep(delay)
 
 
-def avg_time_per_item(time_elapsed: float, item_count: int) -> float:
+def usable_elapsed(time_elapsed: float | None) -> float | None:
+    """Return *time_elapsed* if it is a genuine reading, else ``None``.
+
+    A genuine duration is a finite, non-negative ``int``/``float`` (never
+    ``bool``) read under an unpinned clock.  A pinned clock makes every
+    ``monotonic_now()`` difference 0.0 by construction, and a poisoned
+    clock can yield a negative/NaN/``inf`` difference: shipped as-is,
+    either reads as an instant (or absurd) verdict to a direct API
+    reader comparing only the field -- the guard the CLI serializer
+    applies in ``_verdictless_averages`` must therefore also hold at
+    every producer, so no reader has to re-derive it.  ``None`` (no work
+    ran, or the reading decides nothing) passes through unchanged, so
+    callers that already ship ``None`` for no-work keep doing so.
+    ``-0.0`` is normalized to ``0.0``: a signed zero renders as
+    ``-0.0`` in JSON and text rows, the fastest-looking verdict under
+    an unparseable sign.
+    """
+    if time_elapsed is None:
+        return None
+    if isinstance(time_elapsed, bool) or not isinstance(time_elapsed, (int, float)):
+        return None
+    try:
+        if not math.isfinite(time_elapsed) or time_elapsed < 0:
+            return None
+    except OverflowError, TypeError, ValueError:
+        return None
+    if clock_pinned():
+        return None
+    # ``+ 0.0`` folds -0.0 to 0.0 and is identity on every other finite
+    # non-negative value (including huge ints, which stay exact).
+    return time_elapsed + 0.0
+
+
+def avg_time_per_item(time_elapsed: float, item_count: int) -> float | None:
     """Return the exact per-item seconds for *item_count* processed items.
 
-    *time_elapsed* is in seconds; *item_count* is a 1-based count, so 0
-    (nothing processed) yields 0.0 rather than dividing by zero: there is
-    no per-item verdict to report, and callers that print the average must
-    suppress it when the count is 0 (as the CLI import table does).
-    A negative count is a caller bug and also yields 0.0; a non-finite or
-    negative elapsed time is rejected to 0.0 rather than propagated, since
-    NaN/Inf in the elapsed reading would silently poison every downstream
-    total, and a negative reading (a clock step backwards, or a pinned
-    clock's difference gone wrong) must never read as a negative per-item
-    cost.  The 0.0 here decides nothing by itself: it is the division
-    guard, not a measurement.  Callers must not serialize it as a verdict
-    for a no-work or unusable reading (see
-    :func:`resembl.cli._echo_format`, which withholds it there).  A pinned
-    clock (``time_elapsed == 0.0`` from :func:`monotonic_now`) yields the
-    same 0.0 over any count: callers that serialize the average must
-    also name the clock pin (``clock_pinned`` / ``_echo_format``) or a
-    field-only reader passes it as an instant verdict.
+    *time_elapsed* is in seconds; *item_count* is a 1-based count.  Every
+    unusable reading -- no items, a non-int/bool/negative count, a
+    non-finite, negative, boolean, or non-numeric elapsed, a count beyond
+    float range, or a pinned clock (elapsed 0.0 by construction) --
+    yields ``None``, never 0.0: a 0.0 average shipped beside a genuine
+    count passes a field-only reader as an instant verdict, and a
+    sentinel that decides nothing must not be the one value every budget
+    accepts.  The CLI serializer's nulling then holds at the producer
+    too, for direct API readers who never pass through ``_echo_format``.
     """
     # A bool is an int subclass (``True`` reads as a one-item count, and
     # as a one-second elapsed) and a count beyond float range overflows
     # the division's int-to-float conversion: all are caller bugs, and
-    # all must read 0.0 like the other unusable readings instead of
+    # all must read ``None`` like the other unusable readings instead of
     # raising or inventing an average.
     if isinstance(time_elapsed, bool):
-        return 0.0
+        return None
     if isinstance(item_count, bool) or not isinstance(item_count, int) or item_count <= 0:
-        return 0.0
+        return None
+    elapsed = usable_elapsed(time_elapsed)
+    if elapsed is None:
+        return None
     try:
-        finite = math.isfinite(time_elapsed)
-    except OverflowError, TypeError, ValueError:
-        # A huge int elapsed overflows the float conversion inside
-        # ``math.isfinite``; treat it like the other unusable readings.
-        return 0.0
-    if not finite or time_elapsed < 0:
-        return 0.0
-    try:
-        return float(time_elapsed) / item_count
+        return float(elapsed) / item_count
     except OverflowError:
-        return 0.0
+        return None
 
 
 def timestamp_normalize(value: str | None) -> str | None:

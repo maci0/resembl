@@ -2056,6 +2056,68 @@ def test_no_work_producers_ship_no_duration_verdict() -> None:
             isinstance(paired, float) and 0.0 <= paired <= 1.0
         ), "two snippets must yield a measured mean beside the refusal"
 
+        # Direct-API producers must also refuse a pinned/poisoned reading
+        # beside real work: under ``RESEMBL_NOW`` every monotonic difference
+        # is 0.0 by construction, and a backwards/non-finite difference is
+        # an absurd figure -- either shipped raw passes a field-only budget
+        # as an instant verdict before any CLI serializer can null it.
+        # ``avg_time_per_item`` itself refuses (``None``, never the 0.0
+        # division guard) so no caller can resurrect the instant pass.
+        import math as _math
+        import os as _os
+
+        import resembl.core as _core
+        from resembl.clock import avg_time_per_item as _avg_time_per_item
+        from resembl.core import db_clean as _db_clean
+        from resembl.core import db_reindex as _db_reindex
+        from resembl.core import snippet_add as _snippet_add
+
+        assert _avg_time_per_item(9.0, 3) == 3.0
+        assert _avg_time_per_item(-1.0, 3) is None, "negative elapsed must decide nothing"
+        assert _avg_time_per_item(9.0, 0) is None, "no items must decide nothing, not 0.0"
+        assert _avg_time_per_item(float("nan"), 3) is None
+        assert _avg_time_per_item(float("inf"), 3) is None
+        _neg_zero_avg = _avg_time_per_item(-0.0, 5)
+        assert (
+            _neg_zero_avg is not None and _math.copysign(1.0, _neg_zero_avg) > 0
+        ), "-0.0 must fold to 0.0"
+        _prior_pin = _os.environ.get("RESEMBL_NOW")
+        _os.environ["RESEMBL_NOW"] = "2024-01-01T00:00:00+00:00"
+        try:
+            assert _avg_time_per_item(0.0, 5) is None, "pinned elapsed must decide nothing"
+            # Add one under the pin itself so the run did real work
+            # beside the dead-clock reading.
+            _pinned_add = snippet_add_batch(
+                session, [("pinned-checksum", "p.asm", "mov eax, 9\nret\n", b"p" * 8)]
+            )
+            assert _pinned_add["time_elapsed"] is None, "pinned batch must ship no elapsed"
+            pinned_export = snippet_export(session, work + "/pinned-out2")
+            assert pinned_export["num_exported"] >= 1
+            assert pinned_export["time_elapsed"] is None, "pinned export must ship no elapsed"
+            assert pinned_export["avg_time_per_snippet"] is None, "pinned export no average"
+            assert _db_clean(session)["time_elapsed"] is None, "pinned clean must ship no elapsed"
+            _pinned_reindex = _db_reindex(session)
+            assert _pinned_reindex["time_elapsed"] is None, "pinned reindex must ship no elapsed"
+            assert _pinned_reindex["avg_time_per_snippet"] is None
+        finally:
+            if _prior_pin is None:
+                _os.environ.pop("RESEMBL_NOW", None)
+            else:
+                _os.environ["RESEMBL_NOW"] = _prior_pin
+        with patch.object(_core, "monotonic_now", side_effect=[100.0, 50.0]):
+            backwards = snippet_export(session, work + "/backwards-out")
+        assert backwards["time_elapsed"] is None, "backwards clock must ship no elapsed verdict"
+        assert backwards["avg_time_per_snippet"] is None
+        with patch.object(_core, "monotonic_now", side_effect=[0.0, float("inf")]):
+            inf_clean = _db_clean(session)
+        assert inf_clean["time_elapsed"] is None, "infinite elapsed must ship no verdict"
+        _check = _snippet_add(session, "q.asm", "mov ebx, 3\nret\n")
+        assert _check is not None
+        normal_export = snippet_export(session, work + "/normal-out")
+        assert isinstance(normal_export["time_elapsed"], float)
+        assert normal_export["time_elapsed"] >= 0
+        assert isinstance(normal_export["avg_time_per_snippet"], float)
+
 
 def test_stored_counts_are_never_truncated_to_identity() -> None:
     """Fractional stored counts read as corrupt, never truncated.

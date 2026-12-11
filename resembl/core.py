@@ -51,6 +51,7 @@ from .clock import (
     monotonic_now,
     timestamp_normalize,
     timestamp_now,
+    usable_elapsed,
 )
 from .lsh import (
     banding_params,
@@ -1371,7 +1372,10 @@ def _snippet_add_batch_locked(
                 fresh_database=fresh_database,
             )
 
-    elapsed = monotonic_now() - start_time
+    # A pinned or poisoned clock reading decides nothing: ship ``None``
+    # at the producer (see ``clock.usable_elapsed``), not a 0.0/negative/
+    # non-finite figure a direct API reader passes as a verdict.
+    elapsed = usable_elapsed(monotonic_now() - start_time)
     return {
         "added": len(new_snippets),
         "aliased": aliased,
@@ -2121,7 +2125,11 @@ def snippet_export_yara(session: Session, output_file: str) -> dict:
         raise
 
     end_time = monotonic_now()
-    time_elapsed = end_time - start_time
+    # ``usable_elapsed`` (pinned/negative/non-finite -> ``None``) keeps a
+    # dead-clock reading from shipping as a verdict alongside real work;
+    # the average derives from the raw difference only when it is usable,
+    # so both fields decide nothing together.
+    time_elapsed = usable_elapsed(end_time - start_time)
     # No work ran, so no duration verdict exists (see ``_db_reindex`` on an
     # empty store): a measured elapsed over zero rules reads as a fast
     # export to a field-only reader.  Both fields ship ``None`` here, not
@@ -2134,7 +2142,9 @@ def snippet_export_yara(session: Session, output_file: str) -> dict:
     return {
         "num_exported": num_exported,
         "time_elapsed": time_elapsed,
-        "avg_time_per_snippet": avg_time_per_item(time_elapsed, num_exported),
+        "avg_time_per_snippet": (
+            avg_time_per_item(time_elapsed, num_exported) if time_elapsed is not None else None
+        ),
     }
 
 
@@ -2328,12 +2338,14 @@ def _db_reindex(
     fingerprint_perm_set(session, num_perm)
 
     end_time = monotonic_now()
-    time_elapsed = end_time - start_time
+    time_elapsed = usable_elapsed(end_time - start_time)
 
     return {
         "num_reindexed": reindexed,
         "time_elapsed": time_elapsed,
-        "avg_time_per_snippet": avg_time_per_item(time_elapsed, num_snippets),
+        "avg_time_per_snippet": (
+            avg_time_per_item(time_elapsed, num_snippets) if time_elapsed is not None else None
+        ),
     }
 
 
@@ -3016,7 +3028,7 @@ def snippet_export(session: Session, export_dir: str) -> dict:
     manifest_written = _export_manifest_write(export_dir, written)
 
     end_time = monotonic_now()
-    time_elapsed = end_time - start_time
+    time_elapsed = usable_elapsed(end_time - start_time)
     # No work ran, so no duration verdict exists (see ``_db_reindex`` on an
     # empty store): a measured elapsed over zero snippets reads as a fast
     # export to a field-only reader.  Both fields ship ``None`` here, not
@@ -3039,7 +3051,9 @@ def snippet_export(session: Session, export_dir: str) -> dict:
     result = {
         "num_exported": num_exported,
         "time_elapsed": time_elapsed,
-        "avg_time_per_snippet": avg_time_per_item(time_elapsed, num_exported),
+        "avg_time_per_snippet": (
+            avg_time_per_item(time_elapsed, num_exported) if time_elapsed is not None else None
+        ),
         "manifest_written": manifest_written,
     }
     if num_removed:
@@ -3169,7 +3183,7 @@ def db_clean(session: Session) -> dict:
             vacuum_success = True
 
     end_time = monotonic_now()
-    time_elapsed = end_time - start_time
+    time_elapsed = usable_elapsed(end_time - start_time)
 
     return {
         "time_elapsed": time_elapsed,
@@ -4714,5 +4728,5 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
         # No work ran, so no duration verdict exists (see ``_db_reindex``
         # on an empty store): a measured elapsed over an empty source
         # reads as a fast merge to a field-only reader.
-        "time_elapsed": (end_time - start_time) if total_source else None,
+        "time_elapsed": usable_elapsed(end_time - start_time) if total_source else None,
     }

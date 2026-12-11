@@ -50,7 +50,14 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 
-from .clock import CLOCK_ENV_VAR, avg_time_per_item, clock_pinned, monotonic_now, parse_instant
+from .clock import (
+    CLOCK_ENV_VAR,
+    avg_time_per_item,
+    clock_pinned,
+    monotonic_now,
+    parse_instant,
+    usable_elapsed,
+)
 from .config import (
     DEFAULTS,
     FORMATS,
@@ -530,7 +537,7 @@ def _duration_fields_pinned(data: object) -> bool:
 
 
 #: Work-count fields naming how many items a figure covered.  An average
-#: over zero items (``avg_time_per_item``'s 0.0 division guard) decides
+#: over zero items (``avg_time_per_item``'s ``None`` refusal) decides
 #: nothing; a reader comparing only the average cannot tell it from a
 #: measured instant pass, so the count rides beside it wherever shipped.
 #: ``num_files`` (import) is the denominator the average was computed over
@@ -549,12 +556,14 @@ def _usable_duration(value: object) -> bool:
     A pinned clock makes every duration 0.0 by construction, and a
     poisoned clock can ship a negative/NaN/``inf`` elapsed: both read as
     an instant (or absurd) verdict beside a genuine measurement.  ``bool``
-    is never a duration.  Callers null the figure instead of shipping it.
+    is never a duration.  ``-0.0`` is unusable too: it passes ``>= 0``
+    but renders as ``-0.0``/``-0.0000s``, a signed fastest verdict.
+    Callers null the figure instead of shipping it.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     try:
-        return math.isfinite(value) and value >= 0
+        return math.isfinite(value) and value >= 0 and math.copysign(1.0, value) > 0
     except OverflowError, TypeError, ValueError:
         return False
 
@@ -801,6 +810,8 @@ def _avg_per_item_row(result: dict, label: str = "Avg per snippet") -> tuple[str
     average = result["avg_time_per_snippet"]
     if average is None:
         return (label, "not measured (no items)")
+    if not _usable_duration(average):
+        return (label, "not measured (unusable reading)")
     if "time_elapsed" in result and not _usable_duration(result["time_elapsed"]):
         return (label, "not measured (unusable reading)")
     for _count_field in ("num_exported", "num_reindexed", "num_files"):
@@ -2149,7 +2160,10 @@ def import_cmd(
     flush_prepared()
 
     end_time = monotonic_now()
-    time_elapsed = end_time - start_time
+    # Null a pinned/poisoned reading at the producer (see
+    # ``clock.usable_elapsed``); the average derives from it only when
+    # usable, so a dead clock ships no verdict on either field.
+    time_elapsed = usable_elapsed(end_time - start_time)
     stats = {
         "num_imported": added_total,
         # Files presented (the average's denominator), shipped so a JSON
@@ -2162,7 +2176,9 @@ def import_cmd(
         # dedupe/alias flush run for every file, so dividing by added_total
         # alone reported 0.0 for a pure re-import (added_total == 0) and
         # inflated the figure by the known-file share otherwise.
-        "avg_time_per_snippet": avg_time_per_item(time_elapsed, len(file_paths)),
+        "avg_time_per_snippet": (
+            avg_time_per_item(time_elapsed, len(file_paths)) if time_elapsed is not None else None
+        ),
     }
     if rejects:
         stats["skipped"] = rejects
