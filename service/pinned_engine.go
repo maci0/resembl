@@ -250,10 +250,17 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 	// entry length is >= 0, so the comparison still fails closed.
 	var buf bytes.Buffer
 	buf.WriteString(`{"results":[`)
+	// wave/errs are sized once at the fan-out cap and reused across
+	// waves: a 1000-query batch is 63 waves, and re-allocating both
+	// slices per wave paid two allocations per wave for buffers whose
+	// length the loop immediately overwrites. Only the first
+	// end-start slots are live in a short final wave; the joined
+	// entries are copied into buf before the next wave overwrites
+	// them, so reuse cannot leak a stale entry into the envelope.
+	wave := make([]json.RawMessage, maxBatchFanOut)
+	errs := make([]error, maxBatchFanOut)
 	for start := 0; start < len(queries); start += maxBatchFanOut {
 		end := min(start+maxBatchFanOut, len(queries))
-		wave := make([]json.RawMessage, end-start)
-		errs := make([]error, end-start)
 		var wg sync.WaitGroup
 		for i := start; i < end; i++ {
 			wg.Add(1)
