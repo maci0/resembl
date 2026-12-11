@@ -155,7 +155,15 @@ def avg_time_per_item(time_elapsed: float, item_count: int) -> float:
     elapsed time is rejected rather than propagated, since NaN/Inf in the
     elapsed reading would silently poison every downstream total.
     """
-    if item_count <= 0 or not math.isfinite(time_elapsed):
+    if item_count <= 0:
+        return 0.0
+    try:
+        finite = math.isfinite(time_elapsed)
+    except OverflowError, TypeError, ValueError:
+        # A huge int elapsed overflows the float conversion inside
+        # ``math.isfinite``; treat it like the other unusable readings.
+        return 0.0
+    if not finite:
         return 0.0
     return float(time_elapsed) / item_count
 

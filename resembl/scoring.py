@@ -789,7 +789,13 @@ def score_hybrid(jaccard: float, levenshtein: float, jaccard_weight: float = 0.4
         # float validator.
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"{label} must be a number, got {value!r}")
-        if not math.isfinite(value):
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:
+            # A huge int (``10**400``) overflows the float conversion inside
+            # ``math.isfinite``; it is out of range, not finite-and-usable.
+            finite = False
+        if not finite:
             raise ValueError(f"{label} must be finite, got {value!r}")
     if not 0.0 <= jaccard <= 1.0:
         raise ValueError(f"jaccard must be in range, got {jaccard!r}")
