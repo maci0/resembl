@@ -243,25 +243,26 @@ class TestDuckDBIntegration(unittest.TestCase):
         from sqlmodel import select as _select
         from sqlmodel import text as _text
 
-        from resembl.core import code_create_minhash, db_reindex, snippet_prepare
+        from resembl.core import db_reindex, snippet_prepare
         from resembl.models import Snippet as _Snippet
-        from resembl.models import minhash_pack
 
         codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(31)]
         prepared = [p for p in (snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)) if p]
         self.assertEqual(len(prepared), 31)
         # Deliberately stale fingerprints: identical recomputation is a
-        # no-op a dropped batch could hide behind.
+        # no-op a dropped batch could hide behind. Derived from the
+        # prepared blob (flip one hash byte past the 8-byte RMLH header)
+        # instead of re-lexing/re-hashing every code a second time here.
         rows = [
             {
                 "checksum": cs,
                 "names": _json.dumps([name]),
                 "code": code,
-                "minhash": minhash_pack(code_create_minhash(code + "\nNOP")),
+                "minhash": mh[:8] + bytes([mh[8] ^ 0xFF]) + mh[9:],
                 "tags": "[]",
                 "collection": None,
             }
-            for cs, name, code, _mh in prepared
+            for cs, name, code, mh in prepared
         ]
         _OrmSession.execute(
             self.session,
@@ -366,23 +367,24 @@ class TestDuckDBIntegration(unittest.TestCase):
         from sqlmodel import select as _select
         from sqlmodel import text as _text
 
-        from resembl.core import code_create_minhash, db_reindex, snippet_prepare
+        from resembl.core import db_reindex, snippet_prepare
         from resembl.models import Snippet as _Snippet
-        from resembl.models import minhash_pack
 
         codes = [f"PUSH EBP\nMOV EBP, ESP\nMOV EAX, {i}\nPOP EBP\nRET" for i in range(6)]
         prepared = [p for p in (snippet_prepare(f"fn_{i}", c, 3) for i, c in enumerate(codes)) if p]
         self.assertEqual(len(prepared), 6)
+        # Stale blob derived from the prepared one (see sibling test):
+        # flipping one hash byte past the header avoids a second lex+hash.
         rows = [
             {
                 "checksum": cs,
                 "names": _json.dumps([name]),
                 "code": code,
-                "minhash": minhash_pack(code_create_minhash(code + "\nNOP")),
+                "minhash": mh[:8] + bytes([mh[8] ^ 0xFF]) + mh[9:],
                 "tags": "[]",
                 "collection": None,
             }
-            for cs, name, code, _mh in prepared
+            for cs, name, code, mh in prepared
         ]
         _OrmSession.execute(
             self.session,

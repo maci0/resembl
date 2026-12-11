@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from sqlmodel import Session, SQLModel, col, create_engine, select, text
+from sqlmodel import Session, SQLModel, col, create_engine, select, text, update
 
 from resembl.config import ResemblConfig
 from resembl.core import (
@@ -102,9 +102,39 @@ class BaseDBTest(unittest.TestCase):
                     row.tags = json.dumps(existing)
                     src_session.add(row)
                 src_session.commit()
-            for name, _code, _tags, col in snippets:
-                if col and name in by_name:
-                    collection_add_snippet(src_session, col, by_name[name])
+            # Bulk collection assignment in one commit: collection_add_snippet
+            # does two SELECTs, an UPDATE, a commit and a refresh per row, so
+            # a many-collection source paid one transaction (and WAL
+            # checkpoint) per snippet for fixture state only. Names are
+            # normalized exactly as collection_add_snippet does before lookup,
+            # and a collection with no row is skipped exactly as its
+            # ``quiet=False`` lookup miss left the snippet unassigned.
+            from resembl.models import name_normalize
+
+            collection_rows = [
+                (name_normalize(col), by_name[name])
+                for name, _code, _tags, col in snippets
+                if col and name in by_name
+            ]
+            if collection_rows:
+                known = {
+                    name_normalize(row)
+                    for row in src_session.exec(select(col(Collection.name))).all()  # type: ignore[attr-defined]
+                }
+                # One UPDATE per distinct collection, not one per snippet,
+                # chunked so no IN list exceeds SQLite's variable bound.
+                by_collection: dict[str, list[str]] = {}
+                for col_name, checksum in collection_rows:
+                    if col_name in known:
+                        by_collection.setdefault(col_name, []).append(checksum)
+                for col_name, checksums in by_collection.items():
+                    for start in range(0, len(checksums), 500):
+                        src_session.exec(
+                            update(Snippet)
+                            .where(col(Snippet.checksum).in_(checksums[start : start + 500]))  # type: ignore[attr-defined]
+                            .values(collection=col_name)
+                        )
+                src_session.commit()
         source_engine.dispose()
         return tmp.name
 

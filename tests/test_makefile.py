@@ -19,6 +19,8 @@ _BENCH_MODE_RE = re.compile(r"^resembl bench: python \S+; (\S+) ", re.MULTILINE)
 # Compiled once, like the patterns above: assertRegex re-parses a
 # string pattern on every call.
 _CONSTRAINTS_HASH_RE = re.compile(r"--hash=sha256:[0-9a-f]{64}")
+_BENCH_SERVE_FIND_RE = re.compile(r"BenchmarkServeFind-\d+\s+\d+\s+\d+\s+ns/op")
+_PASSED_SUMMARY_RE = re.compile(r"^6 passed in [0-9.]+s$")
 
 
 @cache
@@ -1061,7 +1063,7 @@ class MakefileShellTests(unittest.TestCase):
         # run printed: a `Benchmark*` elsewhere in the output beside a
         # figure for a different (or no) benchmark must not pass as
         # timing the named one. The run line is `BenchmarkServeFind-<procs>`.
-        self.assertRegex(result.stdout, r"BenchmarkServeFind-\d+\s+\d+\s+\d+\s+ns/op")
+        self.assertRegex(result.stdout, _BENCH_SERVE_FIND_RE)
         self.assertNotIn("not the shipped mode", result.stdout + result.stderr)
         # The bench log naming the shipped mode is in the output a
         # record reads beside the figure, not dropped by -test.v=0.
@@ -1577,7 +1579,7 @@ class MakefileShellTests(unittest.TestCase):
         # require the last line to be exactly "6 passed in <time>".
         summary_lines = [line for line in result.stdout.splitlines() if _PASSED_RE.search(line)]
         self.assertEqual(len(summary_lines), 1, result.stdout)
-        self.assertRegex(summary_lines[0], rf"^{6} passed in [0-9.]+s$")
+        self.assertRegex(summary_lines[0], _PASSED_SUMMARY_RE)
         self.assertNotIn("skipped", summary_lines[0], result.stdout)
         self.assertNotIn("deselected", summary_lines[0], result.stdout)
         self.assertNotIn(" failed", summary_lines[0], result.stdout)
@@ -1635,7 +1637,7 @@ class MakefileShellTests(unittest.TestCase):
         bench_cases = 6
         summary_lines = [line for line in enabled.stdout.splitlines() if _PASSED_RE.search(line)]
         self.assertEqual(len(summary_lines), 1, enabled.stdout)
-        self.assertRegex(summary_lines[0], r"^6 passed in [0-9.]+s$")
+        self.assertRegex(summary_lines[0], _PASSED_SUMMARY_RE)
         self.assertNotIn(", ", summary_lines[0], enabled.stdout)
         # Same written case list as the disabled-run check above: a
         # bench dropped from test_bench.py shrinks both counts together
