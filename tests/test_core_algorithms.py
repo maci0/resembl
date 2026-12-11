@@ -2038,6 +2038,76 @@ class TestSimilarityEstimateLanes(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(struct.pack(">d", result), struct.pack(">d", expected))
 
+    def test_mixed_sample_skips_corrupt_and_stale_lanes(self):
+        """Survivors beside corrupt/stale rows keep the exact rational mean.
+
+        The clean-sample pin above cannot see a drop fault: admitting a
+        stale-perm or trailing-bytes row, or scoring a skipped lane
+        against the wrong survivor, moves the sampled count and the
+        mean's denominator while every well-formed pair stays exact.
+        Bad rows sit between survivors in checksum order so a shift
+        pairs lanes with the wrong row; the oracle is an independent
+        ``Fraction`` mean over exactly the genuine lanes at a
+        non-dyadic perm (97), compared as raw float64 bits.
+        """
+        import json  # pylint: disable=import-outside-toplevel
+        from fractions import Fraction  # pylint: disable=import-outside-toplevel
+
+        from sqlmodel import Session, SQLModel, create_engine
+
+        from resembl.diagnostics import _similarity_estimate
+        from resembl.models import Snippet
+
+        perm = 97
+        survivor_rows = [
+            [7] * perm,
+            [7] * 50 + [8] * 47,
+            [9] * perm,
+            [7] + [9] * 96,
+        ]
+        self.assertEqual(len(survivor_rows), 4, "judged survivor lanes, want 4")
+        total = 0
+        interior_pair = False
+        for index, left in enumerate(survivor_rows):
+            for right in survivor_rows[index + 1 :]:
+                pair_equal = sum(1 for a, b in zip(left, right, strict=True) if a == b)
+                total += pair_equal
+                interior_pair = interior_pair or 0 < pair_equal < perm
+        pairs = len(survivor_rows) * (len(survivor_rows) - 1) // 2
+        self.assertEqual(pairs, 6, f"judged survivor pairs {pairs}, want 6")
+        expected = float(Fraction(total, perm * pairs))
+        self.assertTrue(0.0 < expected < 1.0, "mean not interior; bits check vacuous")
+        self.assertTrue(interior_pair, "no interior survivor pair; skipped-lane shift would hide")
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            stored = [
+                _packed_lanes(survivor_rows[0]),
+                _packed_lanes([7] * 4),
+                b"garbage-not-packed",
+                _packed_lanes(survivor_rows[1]),
+                _packed_lanes(survivor_rows[2]) + b"XX",
+                _packed_lanes(survivor_rows[2]),
+                _packed_lanes(survivor_rows[3]),
+            ]
+            self.assertEqual(len(stored), 7, "judged stored rows, want 7")
+            for index, blob in enumerate(stored):
+                session.add(
+                    Snippet(
+                        checksum=f"{index:064d}",
+                        names=json.dumps([f"mix_{index}"]),
+                        code=f"MOV EAX, {index}",
+                        minhash=blob,
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+            session.commit()
+            result, sampled = _similarity_estimate(session, sample_size=1000)
+        self.assertEqual(sampled, len(survivor_rows))
+        self.assertIsNotNone(result)
+        self.assertEqual(struct.pack(">d", result), struct.pack(">d", expected))
+
 
 class TestBandedImportExactness(unittest.TestCase):
     """Banded ``import --jobs > 0`` bytes equal ``--jobs 0``, every job once.
