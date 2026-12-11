@@ -17,9 +17,15 @@ on:
   pull_request:
     branches: [main]
 
+# Keyed by ref, not sha: a tag push and the main push of the same commit
+# share a sha, so a sha group put the tag run (the only one that attests)
+# in the same group as the main run and let a later main push cancel it
+# mid-attest; a PR merge sha differs from the push sha, so a sha group
+# ran both instead of superseding. Tag runs never cancel: false here
+# keeps a re-tag or a queued main run from cancelling the attestation.
 concurrency:
-  group: build-${{ github.sha }}
-  cancel-in-progress: true
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # Every `run:` step gets `set -euo pipefail`, so a failed command in a
 # pipeline fails the step instead of passing silently (see service.yml).

@@ -14,9 +14,12 @@ on:
 permissions:
   contents: read
 
+# Keyed by ref, not sha: a tag push and the main push of the same commit
+# share a sha, so a sha group let the main run cancel the tag run whose
+# SBOM artifact is the release inventory. Tag runs never cancel.
 concurrency:
-  group: sbom-${{ github.sha }}
-  cancel-in-progress: true
+  group: sbom-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # Every `run:` step gets `set -euo pipefail`, so a failed command in a
 # pipeline fails the step instead of passing silently (see service.yml).
