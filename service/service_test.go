@@ -644,7 +644,10 @@ func TestPinnedBatchDuplicateQueriesDispatchEachOccurrence(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Fatalf("duplicate-query batch bytes differ (occurrence dropped/reordered):\n got %s\nwant %s", got, want)
 	}
-	if gotCalls := calls.Load(); gotCalls != int64(len(queries)) {
+	// ``len(queries)`` is fixed for this test: read it once for every
+	// verdict below instead of per check. Same value, same bytes.
+	nQueries := len(queries)
+	if gotCalls := calls.Load(); gotCalls != int64(nQueries) {
 		t.Fatalf("backend calls = %d, want %d (every occurrence exactly once)", gotCalls, len(queries))
 	}
 	mu.Lock()

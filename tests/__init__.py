@@ -218,7 +218,10 @@ def _statement_is_select(statement: str) -> bool:
         return False
     depth = 0
     idx = 0
-    while idx < len(upper):
+    # ``upper`` is built once above and never resized in this scan, so
+    # its length is loop-invariant: read it once instead of per char.
+    end = len(upper)
+    while idx < end:
         ch = upper[idx]
         if ch == "(":
             depth += 1

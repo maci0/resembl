@@ -362,8 +362,11 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 	// latencyBuckets rather than a literal index that silently
 	// re-points when a bound is inserted above 30's predecessor.
 	aboveTopOut := m.render()
+	// The line prefix is fixed for every label: build it once instead
+	// of re-concatenating the same constant per label. Same bytes.
+	const bucketPrefix = `resembl_service_request_duration_seconds_bucket{path="/v1/find",status_class="2xx",le="`
 	for _, label := range latencyBucketLabels {
-		wantLine := `resembl_service_request_duration_seconds_bucket{path="/v1/find",status_class="2xx",le="` + label + `"} 0`
+		wantLine := bucketPrefix + label + `"} 0`
 		if !strings.Contains(aboveTopOut, wantLine) {
 			t.Fatalf("above-top sample leaked into finite bucket le=%q: %s", label, aboveTopOut)
 		}

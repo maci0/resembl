@@ -277,12 +277,13 @@ class CiImagePinTests(unittest.TestCase):
         passing on the other workflows' pins.
         """
         pinned_re = _COMMIT_PIN_RE
+        uses_re = _USES_RE
         checked = 0
         for workflow in _WORKFLOWS:
             lines = _cached_lines(workflow)
             found = 0
             for number, line in enumerate(lines, 1):
-                match = _USES_RE.search(line)
+                match = uses_re.search(line)
                 if match is None or match.group(1).startswith("./"):
                     continue
                 found += 1
@@ -431,11 +432,17 @@ class CiImagePinTests(unittest.TestCase):
                         # indent carrying ``- label`` are the labels.
                         indent = len(line) - len(line.lstrip())
                         for following in lines[idx + 1 :]:
-                            stripped_following = following.strip()
-                            if not stripped_following:
+                            # ``lstrip()`` length is the indent test the
+                            # old ``len(following) - len(following.lstrip())``
+                            # recomputed per line; the stripped copy below
+                            # is the same string, so the indent is its
+                            # length gap -- one ``lstrip`` serves both.
+                            lstripped = following.lstrip()
+                            if not lstripped:
                                 continue
-                            if len(following) - len(following.lstrip()) <= indent:
+                            if len(following) - len(lstripped) <= indent:
                                 break
+                            stripped_following = lstripped.strip()
                             item = stripped_following
                             if item.startswith("- "):
                                 label = item[2:].strip().strip("'\"")

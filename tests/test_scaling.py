@@ -516,9 +516,12 @@ class TestBatchConsistency(BaseScalingTest):
         from resembl.scoring import minhash_jaccard_batch
 
         def packed(values):
-            return (
-                b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
-            )
+            # One ``len(values)`` read and one ``Struct`` per call: the
+            # per-call format string rebuilt the same ``>NuI`` shape the
+            # ``>I`` arm already needed, so the count is read once and
+            # the values arm reuses that Struct object verbatim.
+            count = len(values)
+            return b"RMLH" + struct.pack(">I", count) + struct.Struct(f">{count}I").pack(*values)
 
         def bits(values):
             return [struct.pack(">d", v) for v in values]
@@ -569,9 +572,10 @@ class TestBatchConsistency(BaseScalingTest):
         from resembl.scoring import minhash_jaccard_batch
 
         def packed(values):
-            return (
-                b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
-            )
+            # One ``len(values)`` read and one ``Struct`` per call, as in
+            # ``test_jaccard_batch_bit_identical_to_scalar``: same bytes.
+            count = len(values)
+            return b"RMLH" + struct.pack(">I", count) + struct.Struct(f">{count}I").pack(*values)
 
         def bits(values):
             return [struct.pack(">d", v) for v in values]
@@ -586,12 +590,10 @@ class TestBatchConsistency(BaseScalingTest):
         # Zero-match lane: every lane shifted off the query value.
         blobs.append(packed([(value % 4 + 1) % 4 for value in query_values]))
         expected = [minhash_jaccard(query, b) for b in blobs]
+        fmt = f">{perm}I"
+        unpack = struct.Struct(fmt).unpack
         counts = [
-            sum(
-                1
-                for a, b in zip(query_values, struct.unpack(f">{perm}I", blob[8:]), strict=True)
-                if a == b
-            )
+            sum(1 for a, b in zip(query_values, unpack(blob[8:]), strict=True) if a == b)
             for blob in blobs
         ]
         self.assertEqual(counts[0], perm, "self-match lane missing; pin would be vacuous")
@@ -2376,8 +2378,9 @@ class TestIndexBuild(BaseScalingTest):
         from resembl.models import minhash_ensure_packed
 
         mnemonics = ["mov", "add", "xor", "push", "pop", "inc", "dec", "test", "cmp", "jmp"]
+        n_mnemonics = len(mnemonics)
         prepared = [
-            snippet_prepare(f"st_{i}", f"{mnemonics[i % len(mnemonics)]} eax, {i}\nret", 3)
+            snippet_prepare(f"st_{i}", f"{mnemonics[i % n_mnemonics]} eax, {i}\nret", 3)
             for i in range(30)
         ]
         snippet_add_batch(self.session, [x for x in prepared if x is not None])
