@@ -232,10 +232,18 @@ class MinHash:
     def update(self, value: bytes) -> None:
         """Fold one element into the fingerprint (per-position minimum)."""
         hv = sha1_hash32(value)
-        a, b = self.permutations
-        phv = np.bitwise_and((a * hv + b) % _MERSENNE_PRIME, _MAX_HASH)
-        with self._lock:
-            self.hashvalues = np.minimum(phv, self.hashvalues)
+        while True:
+            a, b = self.permutations
+            phv = np.bitwise_and((a * hv + b) % _MERSENNE_PRIME, _MAX_HASH)
+            with self._lock:
+                # __setstate__ can swap seed/permutations/hashvalues under
+                # the lock while phv was computed outside it; folding the
+                # stale phv in would corrupt the restored fingerprint with
+                # another seed's lanes.  Recompute against the new table
+                # when the identity captured for phv no longer matches.
+                if self._permutations is not None and self._permutations[0] is a:
+                    self.hashvalues = np.minimum(phv, self.hashvalues)
+                    return
 
     def update_batch(self, values: Iterable[bytes]) -> None:
         """Fold many elements at once; identical result to repeated :meth:`update`.
@@ -255,14 +263,25 @@ class MinHash:
         # num_perm) temporary instead of three per pass.
         a, b = self.permutations
         for chunk in itertools.batched(values, _BATCH_PASS, strict=False):
-            hv = np.array([sha1_hash32(value) for value in chunk], dtype=np.uint64, ndmin=2).T
-            phv = hv * a
-            phv += b
-            phv %= _MERSENNE_PRIME
-            np.bitwise_and(phv, _MAX_HASH, out=phv)
-            chunk_min = phv.min(axis=0)
-            with self._lock:
-                self.hashvalues = np.minimum(self.hashvalues, chunk_min)
+            while True:
+                hv = np.array([sha1_hash32(value) for value in chunk], dtype=np.uint64, ndmin=2).T
+                phv = hv * a
+                phv += b
+                phv %= _MERSENNE_PRIME
+                np.bitwise_and(phv, _MAX_HASH, out=phv)
+                chunk_min = phv.min(axis=0)
+                with self._lock:
+                    # Same stale-table guard as update(): a concurrent
+                    # __setstate__ restore swaps the permutation table
+                    # under the lock, and this chunk's minimum (computed
+                    # outside it, against the old table) must not fold
+                    # into the restored hashvalues.  Recompute the chunk
+                    # against the new table and retry; the common case
+                    # (no restore) applies on the first pass.
+                    if self._permutations is not None and self._permutations[0] is a:
+                        self.hashvalues = np.minimum(self.hashvalues, chunk_min)
+                        break
+                a, b = self.permutations
 
     def digest(self) -> np.ndarray:
         """Return a copy of the internal hash values."""
@@ -271,17 +290,25 @@ class MinHash:
 
     def jaccard(self, other: MinHash) -> float:
         """Estimated Jaccard similarity: fraction of equal positions."""
-        if other.seed != self.seed:
+        # Snapshot (seed, hashvalues) under each lock, sequentially: reading
+        # the seeds unlocked straddles a concurrent __setstate__ restore,
+        # which swaps seed and hashvalues atomically under the lock, and
+        # would compare one seed's lanes against the other's without
+        # raising.  Each snapshot is internally consistent; the pair is
+        # checked before any lane is compared.
+        with self._lock:
+            my_seed = self.seed
+            mine = self.hashvalues.copy()
+        with other._lock:  # pylint: disable=protected-access
+            other_seed = other.seed
+            theirs = other.hashvalues.copy()
+        if other_seed != my_seed:
             raise ValueError("Cannot compute Jaccard given MinHash with different seeds")
-        if len(self) != len(other):
+        if len(mine) != len(theirs):
             raise ValueError(
                 "Cannot compute Jaccard given MinHash with "
                 "different numbers of permutation functions"
             )
-        with self._lock:
-            mine = self.hashvalues.copy()
-        with other._lock:  # pylint: disable=protected-access
-            theirs = other.hashvalues.copy()
         if len(mine) == 0:
             raise ValueError("Cannot compute Jaccard with no permutation functions")
         return float(np.count_nonzero(mine == theirs)) / float(len(mine))
