@@ -1805,14 +1805,26 @@ class TestIndexBuild(BaseScalingTest):
                 diagnostics._SAMPLE_SEED = None
                 drawn: list[str] = []
                 lock = threading.Lock()
+                draw_errors: list[BaseException] = []
                 start = threading.Barrier(threads)
 
                 def draw() -> None:
-                    # Barrier.wait raises BrokenBarrierError on timeout
-                    # (fail-closed); it is not an Event, so
-                    # wait_with_budget must not wrap it.
-                    start.wait(timeout=30)
-                    local = [_sample_key() for _ in range(per_thread)]
+                    try:
+                        # Barrier.wait raises BrokenBarrierError on timeout
+                        # (fail-closed); it is not an Event, so
+                        # wait_with_budget must not wrap it.
+                        start.wait(timeout=30)
+                        local = [_sample_key() for _ in range(per_thread)]
+                    except BaseException as exc:  # surfaced in the main thread
+                        # Unguarded, a draw failure (barrier timeout, or the
+                        # gated build below timing out under the sampling
+                        # lock) dies in this thread: the join still returns,
+                        # peers build their own generators, and the
+                        # built/drawn asserts misname the cause. Capture it
+                        # like every other thread site in this file.
+                        with lock:
+                            draw_errors.append(exc)
+                        return
                     with lock:
                         drawn.extend(local)
 
@@ -1844,6 +1856,10 @@ class TestIndexBuild(BaseScalingTest):
                         worker.join(timeout=30)
                     for worker in workers:
                         self.assertFalse(worker.is_alive())
+                    # Inside the patch context, before the finally restores
+                    # the saved generator: a captured draw error is the
+                    # verdict, ahead of the stream-shape asserts below.
+                    self.assertEqual(draw_errors, [])
         finally:
             diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED = saved
         # Exactly one generator for the whole run, whichever thread asked
