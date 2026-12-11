@@ -356,26 +356,20 @@ class TestDbBackup(FileDBTest):
 
         snippet_add(self.session, "foo", "mov eax, 1\nret")
         backup_dir = os.path.join(self._tmpdir.name, "backups")
-        original_localtime = time.localtime
-
-        def located_localtime(epoch=None, /) -> time.struct_time:
-            if epoch is None:
-                epoch = time.time()
-            return time.gmtime(epoch - 14400)
 
         # Pin the logical clock to a fixed instant so the stamp is exact and
         # the test does not depend on wall-clock timing (the old ±60s window
-        # was flaky under CI load and second-boundary straddles).
+        # was flaky under CI load and second-boundary straddles). The pin is
+        # parsed as UTC by resembl.clock, never via the host local zone, so
+        # no global time.localtime patch is needed: that patch raced every
+        # other thread calling time.localtime (logging, other tests) for its
+        # whole window while db_backup never called it (traced: zero calls).
         pinned_epoch = calendar.timegm((2024, 6, 1, 12, 0, 0, 0, 0, 0))
-        setattr(time, "localtime", located_localtime)  # noqa: B010
-        try:
-            with mock.patch.dict(
-                os.environ,
-                {"RESEMBL_NOW": "2024-06-01T12:00:00+00:00"},
-            ):
-                result = db_backup(self.session, backup_dir)
-        finally:
-            time.localtime = original_localtime
+        with mock.patch.dict(
+            os.environ,
+            {"RESEMBL_NOW": "2024-06-01T12:00:00+00:00"},
+        ):
+            result = db_backup(self.session, backup_dir)
         backup_name = os.path.basename(result["backup"])
         stamp_str = backup_name.removesuffix(".db").removeprefix("assembly-").rsplit("-", 1)[0]
         parsed = time.strptime(stamp_str, "%Y%m%dT%H%M%S")

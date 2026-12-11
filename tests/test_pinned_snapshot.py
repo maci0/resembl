@@ -254,6 +254,30 @@ def test_warm_restart_rejects_previous_generation(tmp_path, monkeypatch):
         engine.dispose()
 
 
+def _reset_sample_rng(diagnostics) -> tuple:
+    """Save and clear the process-wide sampling RNG under its lock.
+
+    ``sample_rng``/``sample_randbytes`` hold ``diagnostics._SAMPLE_LOCK``
+    across construction and draws, so a bare ``_SAMPLE_RNG = None`` here
+    races a concurrent handler draw: the pair can be observed torn
+    (generator rebuilt from one seed, the other thread restoring the old
+    pair over it), and the seeded replay below then draws from a stream
+    another thread silently replaced. Taking the same RLock for the
+    save/clear and for the restore makes the reset atomic against draws.
+    """
+    with diagnostics._SAMPLE_LOCK:
+        saved = (diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED)
+        diagnostics._SAMPLE_RNG = None
+        diagnostics._SAMPLE_SEED = None
+    return saved
+
+
+def _restore_sample_rng(diagnostics, saved) -> None:
+    """Restore a ``(rng, seed)`` pair saved by :func:`_reset_sample_rng`, under its lock."""
+    with diagnostics._SAMPLE_LOCK:
+        diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED = saved
+
+
 def test_seeded_server_ids_replay_byte_for_byte(tmp_path, monkeypatch):
     """RESEMBL_SEED pins request and generation ids for replay.
 
@@ -269,9 +293,7 @@ def test_seeded_server_ids_replay_byte_for_byte(tmp_path, monkeypatch):
     monkeypatch.setenv("RESEMBL_CACHE_DIR", str(tmp_path / "cache"))
 
     def _run() -> tuple[str, str]:
-        saved = (diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED)
-        diagnostics._SAMPLE_RNG = None
-        diagnostics._SAMPLE_SEED = None
+        saved = _reset_sample_rng(diagnostics)
         try:
             with patch.dict("os.environ", {SEED_ENV_VAR: "1234"}):
                 engine = create_engine(f"sqlite:///{db}")
@@ -285,7 +307,7 @@ def test_seeded_server_ids_replay_byte_for_byte(tmp_path, monkeypatch):
                     httpd.server_close()
                     engine.dispose()
         finally:
-            diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED = saved
+            _restore_sample_rng(diagnostics, saved)
 
     first_gen, first_id = _run()
     second_gen, second_id = _run()
@@ -296,15 +318,13 @@ def test_seeded_server_ids_replay_byte_for_byte(tmp_path, monkeypatch):
         import os as _os
 
         _os.environ.pop(SEED_ENV_VAR, None)
-        saved = (diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED)
-        diagnostics._SAMPLE_RNG = None
-        diagnostics._SAMPLE_SEED = None
+        saved = _reset_sample_rng(diagnostics)
         try:
             a = server._seeded_uuid_hex()
             b = server._seeded_uuid_hex()
             assert a != b
         finally:
-            diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED = saved
+            _restore_sample_rng(diagnostics, saved)
 
 
 def test_blank_seed_uses_os_randomness_not_sampling_stream():
@@ -321,16 +341,15 @@ def test_blank_seed_uses_os_randomness_not_sampling_stream():
 
     for blank in ("", "   "):
         with patch.dict("os.environ", {SEED_ENV_VAR: blank}):
-            saved = (diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED)
-            diagnostics._SAMPLE_RNG = None
-            diagnostics._SAMPLE_SEED = None
+            saved = _reset_sample_rng(diagnostics)
             try:
                 a = server._seeded_uuid_hex()
                 b = server._seeded_uuid_hex()
                 assert a != b
-                assert diagnostics._SAMPLE_RNG is None
+                with diagnostics._SAMPLE_LOCK:
+                    assert diagnostics._SAMPLE_RNG is None
             finally:
-                diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED = saved
+                _restore_sample_rng(diagnostics, saved)
 
 
 def test_snapshot_distinguishes_blob_from_text(tmp_path):
