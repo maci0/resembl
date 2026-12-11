@@ -30,9 +30,32 @@ class TestCache(unittest.TestCase):
         self.session.exec.return_value.one_or_none.return_value = None
 
     def test_lsh_cache_path_get(self):
-        """Test the LSH cache path generation."""
-        path = lsh_cache_path_get(0.75)
-        self.assertTrue(path.endswith("lsh_0.75.pkl"))
+        """Test the LSH cache path generation.
+
+        The threshold is formatted ``%.2f`` (two decimals, round-half-even
+        on the binary value), so this pins both the exact spelling for
+        dyadic values and the collision the formatting creates: distinct
+        thresholds in the same cent bucket (0.751 and 0.754) map to the
+        same legacy file, which is why the path must never be treated as
+        identifying a threshold.
+        """
+        for threshold, suffix in (
+            (0.75, "lsh_0.75.pkl"),
+            (0.5, "lsh_0.50.pkl"),
+            (0.0, "lsh_0.00.pkl"),
+            (1.0, "lsh_1.00.pkl"),
+            (0.751, "lsh_0.75.pkl"),
+            (0.756, "lsh_0.76.pkl"),
+        ):
+            with self.subTest(threshold=threshold):
+                self.assertTrue(lsh_cache_path_get(threshold).endswith(suffix))
+        self.assertEqual(lsh_cache_path_get(0.751), lsh_cache_path_get(0.754))
+        self.assertNotEqual(lsh_cache_path_get(0.75), lsh_cache_path_get(0.76))
+        # -0.0 compares equal to 0.0 but formats distinctly; NaN (which
+        # ``lsh_index_build`` rejects) still formats as a literal name.
+        self.assertTrue(lsh_cache_path_get(-0.0).endswith("lsh_-0.00.pkl"))
+        self.assertNotEqual(lsh_cache_path_get(-0.0), lsh_cache_path_get(0.0))
+        self.assertTrue(lsh_cache_path_get(float("nan")).endswith("lsh_nan.pkl"))
 
     def test_cache_dir_respects_xdg(self):
         """$XDG_CACHE_HOME/resembl is used when no RESEMBL_CACHE_DIR is set."""
@@ -161,10 +184,16 @@ class TestCache(unittest.TestCase):
                 self.assertTrue(os.path.exists(cache_file))
 
     def test_lsh_index_build_invalid_params(self):
-        """Test that building LSH with invalid params returns None."""
-        with self.assertLogs("resembl", level="ERROR"):
-            lsh = lsh_index_build(self.session, 2.0, 128)
-            self.assertIsNone(lsh)
+        """Test that building LSH with invalid params returns None.
+
+        Non-finite thresholds are invalid too: ``0.0 <= nan <= 1.0`` is
+        False (every NaN comparison is false), so NaN and Inf must be
+        rejected here rather than reaching the banding integral.
+        """
+        for threshold in (2.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(threshold=threshold):
+                with self.assertLogs("resembl", level="ERROR"):
+                    self.assertIsNone(lsh_index_build(self.session, threshold, 128))
 
     def test_cache_dir_respects_env_override(self):
         """Verify that cache_dir_get reads the env var at call time."""

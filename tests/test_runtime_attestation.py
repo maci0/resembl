@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from resembl.runtime_attestation import verify_runtime
+from resembl.runtime_attestation import _MAX_MANIFEST_BYTES, verify_runtime
 
 
 def _file_sha256(path: str | Path) -> str:
@@ -169,7 +169,7 @@ def test_manifest_digest_must_be_a_sha256_string(tmp_path: Path) -> None:
 
 def test_oversized_manifest_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "big.json"
-    path.write_bytes(b" " * (2 * 1024 * 1024 + 1))
+    path.write_bytes(b" " * (_MAX_MANIFEST_BYTES + 1))
     with pytest.raises(ValueError, match="manifest mismatch"):
         verify_runtime(str(path), _file_sha256(path))
 
@@ -177,7 +177,7 @@ def test_oversized_manifest_is_refused(tmp_path: Path) -> None:
 def test_manifest_read_stops_at_its_byte_limit(tmp_path: Path) -> None:
     """A refused oversized manifest must not first be loaded whole into memory."""
     path = tmp_path / "oversized.json"
-    limit = 2 * 1024 * 1024
+    limit = _MAX_MANIFEST_BYTES
     with path.open("wb") as output:
         output.seek(3 * limit - 1)
         output.write(b" ")

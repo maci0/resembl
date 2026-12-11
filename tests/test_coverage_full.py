@@ -248,7 +248,11 @@ class TestExportYara(BaseDBTest):
         try:
             result = snippet_export_yara(self.session, out_path)
             self.assertEqual(result["num_exported"], 0)
-            self.assertEqual(result["avg_time_per_snippet"], 0)
+            # Exactly float 0.0, not int 0/False: ``assertEqual(0, 0.0)``
+            # passes for all three, masking an int/float type slip in the
+            # JSON-serialized average.
+            self.assertIs(type(result["avg_time_per_snippet"]), float)
+            self.assertEqual(result["avg_time_per_snippet"], 0.0)
         finally:
             os.unlink(out_path)
 
@@ -284,9 +288,10 @@ class TestAverageSimilarity(BaseDBTest):
     """Tests for db_calculate_average_similarity."""
 
     def test_avg_similarity_one_snippet(self):
-        """With one snippet, should return 1.0."""
+        """With one snippet, should return float 1.0 exactly."""
         snippet_add(self.session, "func", "NOP")
         result = db_calculate_average_similarity(self.session)
+        self.assertIs(type(result), float)
         self.assertEqual(result, 1.0)
 
     def test_avg_similarity_many_snippets(self):
@@ -295,16 +300,23 @@ class TestAverageSimilarity(BaseDBTest):
         The old bounds-only assertion passed for any value in range —
         including the 0.0 a broken implementation returns when it drops
         every pair, and 1.0 when it compares each blob to itself.  Pin the
-        exact mean: pairs are 1.0 (func1/func2 share the normalized token
-        stream), 0.0, 0.5234375, 0.0, 0.5234375 and 0.0, so
-        2.046875 / 6.
+        exact rational mean: pairs are 128/128, 0/128, 67/128, 0/128,
+        67/128 and 0/128 (at 128 perms), so (128+67+67)/(128*6) = 131/384.
+        ``float(Fraction(...))`` is the correctly rounded value production
+        computes as one int/int division; the decimal-literal form
+        ``2.046875 / 6`` happens to agree only because 2.046875 is exact
+        binary (131/64) — a hand-rounded decimal here would silently
+        pin a wrong last bit.
         """
+        from fractions import Fraction
+
         snippet_add(self.session, "func1", "MOV EAX, 1")
         snippet_add(self.session, "func2", "MOV EAX, 2")
         snippet_add(self.session, "func3", "XOR EBX, EBX")
         snippet_add(self.session, "func4", "MOV EAX, 1\nRET")
         result = db_calculate_average_similarity(self.session)
-        self.assertEqual(result, 2.046875 / 6)
+        self.assertIs(type(result), float)
+        self.assertEqual(result, float(Fraction(131, 384)))
 
     def test_avg_similarity_rejects_non_positive_sample_size(self):
         """Sample sizes below 1 raise instead of reporting 1.0 / no limit."""
@@ -641,6 +653,9 @@ class TestDBStats(BaseDBTest):
         """Stats on empty DB should return zeros."""
         stats = db_stats(self.session)
         self.assertEqual(stats["num_snippets"], 0)
+        # ``0`` (the empty branch's literal), not ``0.0``: equality is
+        # the pin here because the non-empty branch returns a float, so
+        # a type pin would fail whichever branch a future fix chooses.
         self.assertEqual(stats["avg_snippet_size"], 0)
         self.assertEqual(stats["vocabulary_size"], 0)
 
@@ -655,6 +670,7 @@ class TestDBStats(BaseDBTest):
         # Vocabulary is the normalized tokens: {"NOP", "RET"}.
         self.assertEqual(stats["vocabulary_size"], 2)
         # NOP and RET share no MinHash positions.
+        self.assertIs(type(stats["avg_jaccard_similarity"]), float)
         self.assertEqual(stats["avg_jaccard_similarity"], 0.0)
 
 

@@ -280,33 +280,42 @@ class TestSafeFilenameSurrogates(unittest.TestCase):
         """The cut must land inside the cluster, not before it.
 
         ``q`` + U+0301 has no precomposed form, so NFC keeps it as two
-        code points in one grapheme cluster (3 UTF-8 bytes). At 198
-        ``a`` bytes the cluster starts inside the 200-byte budget but
-        does not fit whole (198 + 3 = 201), so the whole cluster is
+        code points in one grapheme cluster (3 UTF-8 bytes). At
+        ``MAX - 2`` ``a`` bytes the cluster starts inside the budget but
+        does not fit whole (over by one), so the whole cluster is
         dropped and the stem ends in ``a`` -- never a lone ``q`` from
-        a code-point or byte cut. At 197 it fits exactly and stays.
-        A cut before the cluster (e.g. 228 ``a`` bytes) cannot tell a
-        splitting truncation from a whole-cluster one.
+        a code-point or byte cut. At ``MAX - 3`` it fits exactly.
+        The ``a`` counts are derived from the byte bound, not literals:
+        a literal assumes the bound's value a second time, and the two
+        copies drift apart silently when it changes.
         """
-        stem = _export_safe_filename("a" * 198 + "q\u0301")
-        self.assertEqual(stem, "a" * 198)
+        cluster = "q\u0301"
+        stem = _export_safe_filename("a" * (_EXPORT_STEM_MAX_BYTES - 2) + cluster)
+        self.assertEqual(stem, "a" * (_EXPORT_STEM_MAX_BYTES - 2))
         self.assertLessEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
-        fitting = _export_safe_filename("a" * 197 + "q\u0301")
-        self.assertTrue(fitting.endswith("q\u0301"))
+        fitting = _export_safe_filename("a" * (_EXPORT_STEM_MAX_BYTES - 3) + cluster)
+        self.assertTrue(fitting.endswith(cluster))
         self.assertEqual(len(fitting.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
 
     def test_truncation_does_not_leave_a_dangling_zwj(self):
-        stem = _export_safe_filename("a" * 193 + "\U0001f468\u200d\U0001f469")
+        # Man (4B) + ZWJ (3B) + woman (4B) = 11 bytes; at MAX-7 the
+        # joined cluster overflows whole and is dropped, never split
+        # after the ZWJ.
+        stem = _export_safe_filename(
+            "a" * (_EXPORT_STEM_MAX_BYTES - 7) + "\U0001f468\u200d\U0001f469"
+        )
         self.assertFalse(stem.endswith("\u200d"))
         self.assertLessEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
 
     def test_truncation_does_not_leave_a_lone_regional_indicator(self):
-        stem = _export_safe_filename("a" * 196 + "\U0001f1fa\U0001f1f8")
+        # A flag pair is 8 bytes; at MAX-4 it overflows whole and is
+        # dropped, never split between the two indicators.
+        stem = _export_safe_filename("a" * (_EXPORT_STEM_MAX_BYTES - 4) + "\U0001f1fa\U0001f1f8")
         self.assertFalse(stem.endswith("\U0001f1fa"))
         self.assertLessEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
 
     def test_a_grapheme_that_fits_is_kept_whole(self):
-        stem = _export_safe_filename("a" * 192 + "\U0001f1fa\U0001f1f8")
+        stem = _export_safe_filename("a" * (_EXPORT_STEM_MAX_BYTES - 8) + "\U0001f1fa\U0001f1f8")
         self.assertTrue(stem.endswith("\U0001f1fa\U0001f1f8"))
         self.assertEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
 
