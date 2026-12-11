@@ -329,6 +329,59 @@ func TestAdvanceHintNeverRewinds(t *testing.T) {
 	}
 }
 
+// TestAdvanceHintLateAdvanceAfterPeerWrapDoesNotRePoison pins the
+// interleaved wrap: hintTargets guards the wrapping claim itself, but
+// a peer whose advance is still pending when another claim wraps the
+// hint (Add at MaxUint64 leaves 0) re-poisons it -- the late
+// advanceHint sees cur=0 below its pre-wrap target and CAS-es the
+// hint back across the wrap, so the next claim restarts at
+// MaxUint64%n. advanceHint must compare in wrap-aware (serial)
+// arithmetic: a pre-wrap target is behind a post-wrap hint.
+func TestAdvanceHintLateAdvanceAfterPeerWrapDoesNotRePoison(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewFileCustody(dir, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Claim A starts at MaxUint64-1 ((2^64-2)%3 == 2, so slot-02 at
+	// k=0; advance target MaxUint64, no wrap for this claim).
+	c.hint.Store(math.MaxUint64 - 1)
+	release, err := c.Claim()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.hint.Load(); got != math.MaxUint64 {
+		t.Fatalf("hint after claim A = %d, want MaxUint64", got)
+	}
+	// Peer claim B consumes the wrap: its Add leaves the hint at 0
+	// and its own targets wrap, so B advances nothing. Landing B's
+	// Add here stands in for that interleave.
+	c.hint.Add(1)
+	if got := c.hint.Load(); got != 0 {
+		t.Fatalf("hint after peer wrap = %d, want 0", got)
+	}
+	// A's release now advances to its pre-wrap target (slot-02 ==
+	// MaxUint64-1). Plain cur>=target CAS-es 0 back to MaxUint64-1.
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.hint.Load(); got != 0 {
+		t.Fatalf("late release re-poisoned hint to %d across the wrap, want 0", got)
+	}
+	// The next claim starts post-wrap at 0 and advances normally.
+	release, err = c.Claim()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = release() }()
+	if got := c.hint.Load(); got != 1 {
+		t.Fatalf("hint after post-wrap claim = %d, want 1", got)
+	}
+}
+
 // TestAdvanceHintAtUint64WrapDoesNotRePoison pins the hint arithmetic
 // at the uint64 wrap: a claim starting at MaxUint64 lands k probes
 // from a start whose start+k+1 wraps to a small value. Advancing to

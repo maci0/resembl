@@ -85,17 +85,23 @@ func NewFileCustody(directory string, capacity int) (*FileCustody, error) {
 // keeps the hint monotonic; losing costs nothing, because the
 // winner already moved it at least as far.
 //
-// Callers must not pass a target computed past the uint64 wrap:
-// start+k+1 at start=MaxUint64 wraps to a small value, and a release
-// target of start itself (MaxUint64) CAS-es the hint back to
-// MaxUint64 after the claim's Add already wrapped it to 0 -- every
-// later claim then starts at MaxUint64 again and re-probes the same
-// first slot, collapsing the spread the hint exists to keep. See
-// hintTargets.
+// Callers must not pass a target computed past the uint64 wrap
+// (see hintTargets). The comparison itself is wrap-aware (serial):
+// int64(target-cur) > 0 means target is ahead of the current hint
+// within half the uint64 range. A plain cur >= target reads a
+// post-wrap hint (0, after a peer's Add wrapped it) as behind a
+// still-pending pre-wrap target (MaxUint64-1) and CAS-es the hint
+// back across the wrap, re-poisoning every later claim to restart
+// at MaxUint64%n -- the interleaving hintTargets alone cannot stop,
+// because the pending claim's own targets never wrapped. Ceiling:
+// serial order is unambiguous only within 2^63, and a pending
+// target differs from the hint by at most the in-flight claims
+// plus one lap (each claim Adds 1 and targets start+k, k < 64), so
+// reaching the ambiguity needs ~2^63 concurrent claims.
 func (f *FileCustody) advanceHint(target uint64) {
 	for {
 		cur := f.hint.Load()
-		if cur >= target || f.hint.CompareAndSwap(cur, target) {
+		if int64(target-cur) <= 0 || f.hint.CompareAndSwap(cur, target) {
 			return
 		}
 	}
