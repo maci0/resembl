@@ -489,9 +489,13 @@ class TestBatchConsistency(BaseScalingTest):
             {"ngram_size": 5, "num_perm": 97, "normalize": False},
             {"num_perm": 17},
         )
+        # Scalar lanes per param set, built once and reused by the
+        # non-vacuity check below (it rebuilt the same 15 fingerprints).
+        singles_by_params: list[list] = []
         for kwargs in param_sets:
             with self.subTest(kwargs=kwargs):
                 singles = [code_create_minhash(code, **cast("dict", kwargs)) for code in codes]
+                singles_by_params.append(singles)
                 batch = code_create_minhash_batch(codes, **cast("dict", kwargs))
                 self.assertEqual(len(batch), len(singles))
                 for lane, (got, want) in enumerate(zip(batch, singles, strict=True)):
@@ -511,9 +515,8 @@ class TestBatchConsistency(BaseScalingTest):
         # versus its default-param fingerprint, so a batch that ignored
         # it were compared against scalars built with it would fail.
         defaults = [code_create_minhash(code) for code in codes]
-        for kwargs in param_sets:
+        for kwargs, moved in zip(param_sets, singles_by_params, strict=True):
             with self.subTest(kwargs=kwargs):
-                moved = [code_create_minhash(code, **cast("dict", kwargs)) for code in codes]
                 differs = any(
                     (
                         got.digest().tolist() != want.digest().tolist()
