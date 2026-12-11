@@ -59,14 +59,57 @@ class TestSchema(unittest.TestCase):
         self.assertEqual(document["clispec"], "0.3")
         self.assertEqual(document["name"], "resembl")
         self.assertEqual(document["output"], {"tty": "text", "piped": "text"})
-        self.assertTrue(document["commands"])
-        self.assertTrue(document["errors"])
+        # Pin the full command and error-kind sets: a bare truthiness
+        # gate passes if every command but one is dropped, or if the
+        # error catalogue shrinks to any single entry.
+        self.assertEqual(
+            [command["name"] for command in document["commands"]],
+            [
+                "serve",
+                "add",
+                "export",
+                "export-yara",
+                "import",
+                "list",
+                "show",
+                "rm",
+                "stats",
+                "verify",
+                "reindex",
+                "find",
+                "find-batch",
+                "search",
+                "compare",
+                "clean",
+                "backup",
+                "verify-backup",
+                "restore",
+                "merge",
+                "name add",
+                "name remove",
+                "tag add",
+                "tag remove",
+                "collection create",
+                "collection delete",
+                "collection list",
+                "collection show",
+                "collection add",
+                "collection remove",
+                "version",
+                "config path",
+                "config list",
+                "config get",
+                "config set",
+                "config unset",
+                "schema",
+            ],
+        )
+        self.assertEqual(
+            [error["kind"] for error in document["errors"]],
+            ["usage", "failure", "confirmation_required"],
+        )
         names = [arg["name"] for arg in document["global_args"]]
         self.assertIn("--output", names)
-        kinds = {error["kind"] for error in document["errors"]}
-        self.assertIn("usage", kinds)
-        self.assertIn("failure", kinds)
-        self.assertIn("confirmation_required", kinds)
         for command in document["commands"]:
             self.assertIn(command["effects"], {"read_only", "idempotent", "non_idempotent"})
 
@@ -125,8 +168,10 @@ class TestSchema(unittest.TestCase):
         names = [arg["name"] for arg in document["global_args"]]
         self.assertIn("--output", names)
         self.assertIn("--json", names)
-        self.assertTrue(document["commands"])
-        self.assertTrue(document["errors"])
+        # Pin the find-client's two commands and two error kinds: a
+        # truthiness gate passes with either list shrunk to one entry.
+        self.assertEqual([command["name"] for command in document["commands"]], ["query", "schema"])
+        self.assertEqual([error["kind"] for error in document["errors"]], ["usage", "failure"])
 
 
 class TestDeclaredEffects(BaseCLITest):
@@ -253,7 +298,14 @@ class TestOutputMode(BaseCLITest):
         env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
         result = _run("resembl.find_client", ["-o", "text"], env=env)
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertTrue(result.stderr.startswith("error:"))
+        # Pin the failure envelope's first line, not a bare prefix: any
+        # stderr starting "error:" (a traceback header, a stray log)
+        # passes a prefix gate while the text failure shape regresses.
+        self.assertTrue(result.stderr.startswith("error: "), result.stderr)
+        self.assertEqual(
+            result.stderr.splitlines()[0],
+            "error: no query provided (--query, --file, or stdin)",
+        )
         with self.assertRaises(json.JSONDecodeError):
             json.loads(result.stderr.strip().splitlines()[-1])
 

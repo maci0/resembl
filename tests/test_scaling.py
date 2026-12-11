@@ -686,7 +686,12 @@ class TestBatchConsistency(BaseScalingTest):
         ):
             result = db_reindex(self.session, jobs=2, batch_size=10)
 
-        self.assertTrue(any("sequentially" in message for message in logs.output))
+        # Pin the retrying-sequentially verdict, not any log containing
+        # "sequentially": an unrelated sequential note would pass a bare
+        # membership gate while the pool-failure retry never ran.
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertIn("Parallel reindex failed", logs.output[0])
+        self.assertIn("retrying sequentially", logs.output[0])
         self.assertEqual(result["num_reindexed"], len(expected))
 
         self.session.expire_all()
@@ -2587,8 +2592,13 @@ class TestFingerprintVersion(BaseScalingTest):
         self.session.commit()
         report = db_verify(self.session)
         self.assertEqual(report["num_buckets"], 0)
-        self.assertGreater(len(report["warnings"]), 0)
-        self.assertIn("missing", " ".join(report["warnings"]).lower())
+        # Pin the exact warning: a ``> 0`` count plus a substring join
+        # passes if the missing-table warning is replaced by any other
+        # warning that merely contains "missing".
+        self.assertEqual(
+            report["warnings"],
+            ["lsh_bucket table is missing — the next `find` rebuilds the index"],
+        )
         # The missing table self-heals via the next `find`, so it must not
         # also surface as a stale-index issue (which exits `verify` non-zero).
         self.assertEqual(report["issues"], [])
@@ -2627,7 +2637,15 @@ class TestFingerprintVersion(BaseScalingTest):
         report = db_verify(self.session)
         self.assertIsNone(report["expected_buckets"])
         self.assertEqual(report["num_buckets"], 0)
-        self.assertTrue(any("banding" in issue for issue in report["issues"]), report["issues"])
+        self.assertEqual(
+            report["issues"],
+            [
+                (
+                    "stored LSH parameters (threshold 0.5, 0 permutations) "
+                    "have no usable banding — run `resembl reindex --force`"
+                )
+            ],
+        )
 
     def test_merge_clears_stamp(self):
         """Merge copies source blobs verbatim — the stamp must be cleared."""
