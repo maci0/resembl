@@ -49,10 +49,15 @@ func TestMainDrainsBeforeExit(t *testing.T) {
 	entered := make(chan struct{})
 	unblock := make(chan struct{})
 	var once sync.Once
+	var enteredOnce sync.Once
 	release := func() { once.Do(func() { close(unblock) }) }
 	pin := strings.Repeat("a", 64)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(entered)
+		// Once: httptest serves each request on its own goroutine and the
+		// engine transport may retry on a reused connection (the request
+		// carries a GetBody), so a second hit must not panic on a
+		// double close — it would fail the drain verdict, not pass it.
+		enteredOnce.Do(func() { close(entered) })
 		<-unblock
 		_ = json.NewEncoder(w).Encode(map[string]any{"index_sha256": pin, "artifact_sha256": pin, "generation": "g", "result": map[string]any{"matches": []any{}}})
 	}))
