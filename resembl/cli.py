@@ -337,14 +337,26 @@ state = State()
 #: Mutable lazy singleton, not a constant: pylint's const-rgx would have it
 #: UPPER_CASE because the initializer is a literal.
 _active_session: Session | None = None  # pylint: disable=invalid-name
+#: Serializes claim-and-close on :data:`_active_session`: the callback, a
+#: ``restore`` rebind, and the atexit hook can race in an embedding process
+#: (a test harness driving ``CliRunner`` from threads), and the old
+#: check-then-close let two closers both pass the ``is not None`` check and
+#: close one session twice -- while a closer that ran between a rebind's
+#: ``_close_active_session()`` and its assignment could null the *new*
+#: session without closing it, leaking its pooled connection.  Claim under
+#: the lock, close outside it: only the claimant sees the session, so the
+#: close runs exactly once and never blocks a concurrent rebind.
+_active_session_lock = threading.Lock()
 
 
 def _close_active_session() -> None:
     """Close the session the main callback opened, if one is open."""
     global _active_session
-    if _active_session is not None:
-        _active_session.close()
+    with _active_session_lock:
+        session = _active_session
         _active_session = None
+    if session is not None:
+        session.close()
 
 
 atexit.register(_close_active_session)

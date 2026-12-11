@@ -216,7 +216,21 @@ def _inflight(key: tuple) -> Generator[None]:
             entry = _InFlight()
             _INFLIGHT[key] = entry
         entry.users += 1
-    entry.lock.acquire()
+    try:
+        entry.lock.acquire()
+    except BaseException:
+        # Interrupted while queued (a shutdown signal raises in the waiting
+        # thread): this caller never held the compute lock, so undo only
+        # its registry claim instead of leaking the count -- a leaked
+        # ``users`` keeps the entry registered forever, and every later
+        # request for the key queues behind a lock nobody will grant in
+        # the right order.  The holder is untouched: it still counts its
+        # own claim and releases normally.
+        with _INFLIGHT_LOCK:
+            entry.users -= 1
+            if entry.users == 0:
+                del _INFLIGHT[key]
+        raise
     try:
         yield
     finally:
