@@ -409,6 +409,9 @@ service-test-one:  ## Run one Go service test without -race (make service-test-o
 # Go fuzz targets (service/fuzz_service_test.go, service/internal/lambdaproxy).
 # `go test -fuzz` is the native tool; the Python `fuzz` target below is the
 # Atheris one. FUZZER names a target (e.g. FuzzServeHTTP); FUZZ_SECONDS bounds it.
+# `go test -fuzz` exits 0 with "no fuzz tests to fuzz" when FUZZER matches
+# nothing, so the recipe says so and fails, as service-test-one does for a
+# TEST that matched nothing: a typo must not read as a fuzzing pass.
 service-fuzz:  ## Fuzz the Go service targets for FUZZ_SECONDS, or one via FUZZER=<name>
 	@if ! command -v go >/dev/null 2>&1; then \
 		echo "make service-fuzz needs Go 1.27+ (see service/go.mod)."; \
@@ -417,7 +420,9 @@ service-fuzz:  ## Fuzz the Go service targets for FUZZ_SECONDS, or one via FUZZE
 	@for t in $(if $(FUZZER),$(FUZZER),FuzzHandle FuzzServeHTTP); do \
 		case $$t in FuzzHandle) d=service/internal/lambdaproxy ;; *) d=service ;; esac; \
 		echo "== fuzz $$t in $$d for $(FUZZ_SECONDS)s"; \
-		( cd $$d && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -run=$$t -fuzz=$$t -fuzztime=$(FUZZ_SECONDS)s . ) || exit $$?; \
+		out=$$( ( cd $$d && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test -run=$$t -fuzz=$$t -fuzztime=$(FUZZ_SECONDS)s . ) 2>&1 ) || { status=$$?; echo "$$out"; exit $$status; }; \
+		echo "$$out"; \
+		case "$$out" in *"no fuzz tests to fuzz"*) echo "service-fuzz: FUZZER='$$t' matched no fuzz test in $$d (nothing fuzzed)"; exit 1 ;; esac; \
 	done
 
 # Isolate the maintained Python 3.15 Atheris build from normal development.

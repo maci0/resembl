@@ -402,6 +402,29 @@ class MakefileShellTests(unittest.TestCase):
         # drifts from the patch service-check and the image build use.
         self.assertIn("GOFLAGS=-mod=readonly GOTOOLCHAIN=local go test", result.stdout)
 
+    def test_service_fuzz_no_match_fails(self) -> None:
+        """A FUZZER matching nothing fails instead of passing with nothing fuzzed.
+
+        `go test -fuzz` exits 0 with "no fuzz tests to fuzz" for an unknown
+        target, so a typo in FUZZER otherwise reads as a fuzzing pass,
+        exactly the vacuous pass service-test-one already refuses for TEST.
+        """
+        go = _which("go")
+        make = _which("make")
+        if make is None or go is None:
+            self.skipTest("make and go are required")
+        root = _ROOT
+        result = subprocess.run(
+            [make, "service-fuzz", "FUZZER=NoSuchFuzzTargetAnywhere", "FUZZ_SECONDS=1"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("matched no fuzz test", result.stdout + result.stderr)
+
     @unittest.skipIf(os.name == "nt", "the fake go is a POSIX shell script")
     def test_service_check_cross_compiles_named_goos(self) -> None:
         """service-check vets windows/darwin/js/wasip1 and stops at the first failure.

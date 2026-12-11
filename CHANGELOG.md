@@ -24,9 +24,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Three gate steps that could pass having checked nothing now fail instead.
+- Four gate steps that could pass having checked nothing now fail instead.
   `make fuzz` refuses an empty fuzzer list (no `fuzzers/fuzz_*.py`, no
-  `FUZZER`) rather than exiting 0 over an unrun loop; `make hygiene` now
+  `FUZZER`) rather than exiting 0 over an unrun loop; `make service-fuzz`
+  fails when `FUZZER` matches no Go fuzz target (`go test -fuzz` exits 0
+  with "no fuzz tests to fuzz") rather than reading a typo as a fuzzing
+  pass; `make hygiene` now
   covers every tracked text file (`*.sh`, `*.mod`, `*.sum`, `*.example`,
   `.python-version` join the pathspec list), so a trailing-whitespace edit
   to `uv_sync.sh` or `service/go.mod` is caught here as the commit hook
