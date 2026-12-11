@@ -62,10 +62,15 @@ type slowDrainBody struct {
 }
 
 func (b *slowDrainBody) Read(p []byte) (int, error) {
-	if b.clock != nil {
+	n, err := b.r.Read(p)
+	// Advance only on a data-bearing read: the drain's terminating
+	// EOF read moves no bytes, and charging it a step made the tick
+	// verdict count io.Copy's read pattern (one data read plus one
+	// EOF read for an 11-byte body) instead of drained work. A chunk
+	// is bytes drained; EOF is the absence of one.
+	if n > 0 && b.clock != nil {
 		b.clock.advance()
 	}
-	n, err := b.r.Read(p)
 	if b.drained != nil {
 		b.drained.Add(int64(n))
 	}
@@ -94,8 +99,14 @@ func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 	base := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
 	clock := &stepClock{t: base, base: base, step: 5 * time.Second}
 	s.metrics.now = clock.now // started already read the real clock at New; re-pin for the request
-	// Re-pin started so the request's started and captures share the step clock.
-	s.metrics.started = clock.now()
+	// Re-pin started to the clock's base without a now() read: seeding
+	// via clock.now() spends a tick the tick-count verdict below then
+	// has to include, so the arithmetic counts this test's own read
+	// alongside the handler's. With started at base, the request's
+	// started read returns base, the handler-return capture returns
+	// base+step (elapsed exactly one step), and the drain's advance
+	// lands the clock at base+3*step (capture read + drain advance).
+	s.metrics.started = clock.base
 	var drained atomic.Int64
 	req := httptest.NewRequest("GET", "/healthz", &slowDrainBody{r: strings.NewReader("left-unread"), clock: clock, drained: &drained})
 	w := httptest.NewRecorder()
@@ -110,13 +121,17 @@ func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 	}
 	// The drain must have run for this verdict to mean anything:
 	// every byte of the unread body consumed, and the clock advanced
-	// at least one step past the handler-return capture (started +
-	// capture = 2 ticks, plus >=1 advance per drained chunk).
+	// exactly past the handler-return capture: started read (1 tick),
+	// capture read (1 tick) and one drain advance per chunk (the
+	// 11-byte body drains in one chunk at io.Copy's buffer size) land
+	// at 3 ticks. Exactly, not at least: a further tick means an
+	// extra clock read in the record path after the capture, which
+	// is the drain-charged shape this gate exists to refuse.
 	if got := drained.Load(); got != int64(len("left-unread")) {
 		t.Fatalf("cleanup drain consumed %d bytes, want %d (work never reached the drain)", got, len("left-unread"))
 	}
-	if clock.ticks() < 3 {
-		t.Fatalf("step clock advanced only %d ticks; drain advance never landed", clock.ticks())
+	if got := clock.ticks(); got != 3 {
+		t.Fatalf("step clock advanced %d ticks, want exactly 3 (started + capture reads, one drain advance); drain advance or capture order changed", got)
 	}
 	// Bound in the clock's own units, not a hand-inlined 10: the
 	// handler-return capture is started+step (one step), and one
