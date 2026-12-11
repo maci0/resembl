@@ -64,7 +64,13 @@ of a crash:
   the indeterminable-count fall-through to the affinity mask.
   ``available_cpu_count`` reads ``os.process_cpu_count`` first, so
   the control patches this module's own ``os`` namespace (the
-  global ``os`` the production function resolves), never a copy.
+  global ``os`` the production function resolves), never a copy;
+* the batch lane across a chunk boundary into a short final chunk
+  (``chunk_size=2`` over five candidates: chunks 2+2+1): a fault
+  that scores only the first chunk, or misaligns the lanes after
+  the boundary, passes every one-chunk and single-candidate chunk
+  shape above while corrupting every candidate past the first
+  frame a crowded find scores.
 """
 
 import os
@@ -277,6 +283,7 @@ def _check_control() -> None:
         _check_nonpacked_batch_refusal()
         _check_pairwise_average()
         _check_pairwise_sampled()
+        _check_multichunk_batch()
         _check_worker_band_sizing()
         _CONTROL_PID = os.getpid()
 
@@ -826,6 +833,61 @@ def _check_nonpacked_batch_refusal() -> None:
     assert (
         _DOUBLE_PACK(minhash_jaccard_batch(query, [genuine], chunk_size=1)[0]) == expected_genuine
     ), "genuine lane beside a non-packed refusal diverged from scalar bits"
+
+
+def _check_multichunk_batch() -> None:
+    """Assert batch lanes stay bit-exact across a chunk boundary.
+
+    Every other bit compare here runs in a single chunk
+    (``chunk_size=1``, a ``chunk_size`` past the candidate count, or
+    the default over a handful of candidates): a fault that stops
+    after the first ``chunk_size`` lanes, or scores the short final
+    chunk against the wrong rows, passes all of them while
+    corrupting every candidate a crowded find scores past the
+    first frame.  Five candidates at ``chunk_size=2`` (2+2+1) is
+    the shortest shape with a boundary and a short final chunk;
+    match counts are fixed by construction (one lane flipped per
+    step), so every frame carries an interior lane and the compare
+    cannot pass over collapsed endpoints.  Compared as raw float64
+    bits against scalar ``minhash_jaccard``, never through a
+    reducing checksum.
+    """
+
+    def packed(lanes: list[int]) -> bytes:
+        """Return a packed blob carrying *lanes*."""
+        fmt = ">" + str(len(lanes)) + "I"
+        return MINHASH_MAGIC + struct.pack(">I", len(lanes)) + struct.pack(fmt, *lanes)
+
+    query_lanes = [1, 2, 3, 4]
+    # Candidate k matches the query in k lanes, so each chunk frame
+    # (lanes 0-1, 2-3, 4 alone) holds a distinct interior/endpoint
+    # value and a shift across the boundary moves at least one bit.
+    candidates = [
+        packed([9, 9, 9, 9]),
+        packed([1, 9, 9, 9]),
+        packed([1, 2, 9, 9]),
+        packed([1, 2, 3, 9]),
+        packed([1, 2, 3, 4]),
+    ]
+    assert len(candidates) == 5, "multichunk fixture must span three frames at chunk_size=2"
+    expected = [minhash_jaccard(packed(query_lanes), candidate) for candidate in candidates]
+    assert expected == [
+        0.0,
+        0.25,
+        0.5,
+        0.75,
+        1.0,
+    ], f"match-count fixture drifted: {expected!r}; boundary compare would be vacuous"
+    expected_bits = [_DOUBLE_PACK(value) for value in expected]
+    batch = minhash_jaccard_batch(packed(query_lanes), candidates, chunk_size=2)
+    assert len(batch) == len(candidates), (
+        f"multichunk batch length {len(batch)} over {len(candidates)} candidates "
+        "(lanes past the first chunk dropped or spare lanes appended)"
+    )
+    assert [_DOUBLE_PACK(value) for value in batch] == expected_bits, (
+        f"multichunk batch lanes diverged from scalar bits past the chunk "
+        f"boundary: {batch!r} vs {expected!r}"
+    )
 
 
 def _check_scalar_fallback(candidate: bytes, candidates: list[bytes]) -> None:
