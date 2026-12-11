@@ -4,6 +4,7 @@ import contextlib
 import os
 import signal
 import subprocess
+import threading
 from collections.abc import Generator
 
 
@@ -24,6 +25,12 @@ def counting_selects(engine) -> Generator[dict[str, int]]:
     import sqlalchemy.event
 
     counts = {"select": 0}
+    # The listener fires on whichever thread executes the cursor, so a
+    # body that queries from several threads (a threaded merge/reindex)
+    # increments concurrently: bare ``+= 1`` is a read-modify-write that
+    # loses counts (and can tear the dict on a free-threaded build), which
+    # would let a per-row SELECT regress pass the bounded-count verdict.
+    counts_lock = threading.Lock()
 
     @sqlalchemy.event.listens_for(engine, "after_cursor_execute")
     # Fixed SQLAlchemy listener signature; only `statement` is needed.
@@ -31,7 +38,8 @@ def counting_selects(engine) -> Generator[dict[str, int]]:
         conn, cursor, statement, parameters, context, executemany
     ):
         if statement.lstrip().upper().startswith("SELECT"):
-            counts["select"] += 1
+            with counts_lock:
+                counts["select"] += 1
 
     try:
         yield counts
