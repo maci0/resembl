@@ -19,6 +19,11 @@ project follows [Semantic Versioning](https://semver.org/).
 - The Pylint workflow's two-leg matrix now sets `fail-fast: false` like
   the test and CodeQL matrices, so a failure on one interpreter no
   longer cancels the sibling leg unseen and the run keeps both verdicts.
+- The static-analysis gate is green again and stricter where the tree
+  already passes: `ruff` SIM102 and `ANN201` on the shipped package and
+  the warn-default `ty` rules are now errors, and two disjoint
+  `cast("typer.FileText", ...)` test doubles are real `FileText`
+  instances, so a warning-level defect can no longer scroll by.
 - `--no-color` now emits no ANSI escapes at all: rich's `no_color`
   keeps weight attributes (bold/dim), so the flag still leaked
   `\x1b[1m` sequences into stats/list/add/config-list output; the

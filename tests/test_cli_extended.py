@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from typing import Any, cast
+from typing import Any
 from unittest.mock import patch
 
 import typer
@@ -102,7 +102,7 @@ class TestCLIFindBatch(BaseCLITest):
                     with patch.object(cli, "_find_batch_via_server", return_value=results):
                         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                             cli.find_batch(
-                                file=cast("typer.FileText", io.StringIO("MOV EAX, 1; RET\n")),
+                                file=typer.FileText(io.BytesIO(b"MOV EAX, 1; RET\n")),
                                 top_n=None,
                                 threshold=None,
                             )
@@ -178,7 +178,7 @@ class TestCSVFormulaGuard(unittest.TestCase):
             with patch.object(cli, "_find_batch_via_server", return_value=results):
                 with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                     cli.find_batch(
-                        file=cast("typer.FileText", io.StringIO("MOV EAX, 1; RET\n")),
+                        file=typer.FileText(io.BytesIO(b"MOV EAX, 1; RET\n")),
                         top_n=None,
                         threshold=None,
                     )

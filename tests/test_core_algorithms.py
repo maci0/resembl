@@ -2003,7 +2003,7 @@ class TestBatchJaccardMalformedRefusal(unittest.TestCase):
                 run()
             except ValueError as exc:
                 return (type(exc).__name__, str(exc))
-            self.fail("malformed candidate was scored instead of refused")
+            return self.fail("malformed candidate was scored instead of refused")
 
         judged = 0
         for blob in malformed:

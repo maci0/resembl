@@ -283,11 +283,12 @@ select = [
     # Simplify subrules the tree already passes (needless bool, Yoda
     # conditions, if/else-as-ternary, key-simplifications and set-operation
     # simplifications) plus type-checking-block import hygiene that already
-    # passes (TC001, TC004, TC005, TC006, TC007). SIM102/SIM105/SIM115/SIM117
-    # and TC002/TC003 stay off: verified non-zero on this tree
-    # (collapsible-if, suppressible-exception,
+    # passes (TC001, TC004, TC005, TC006, TC007). SIM102 (nested-if) verified
+    # zero tree-wide; SIM105/SIM115/SIM117 and TC002/TC003 stay off: verified
+    # non-zero on this tree (suppressible-exception,
     # open-file-with-context-handler, multiple-with, runtime-second-import
     # blocks).
+    "SIM102",
     "SIM103",
     "SIM108",
     "SIM118",
@@ -449,13 +450,14 @@ select = [
     "PT016",
     "PT017",
     # Annotation-completeness rules the shipped package already passes
-    # (ANN001/ANN002/ANN003/ANN202/ANN204 plus ANN205/ANN206, verified
-    # zero under resembl/): held on resembl/** by the per-file lane below.
-    # ANN201 (missing return type on public functions) stays off
-    # tree-wide: tests/fuzzers/benchmarks carry 1,175 unannotated
-    # returns, and ANN401 (Any) stays off: 20 load-bearing uses in the
-    # shipped package (lazy __getattr__, SQLAlchemy listener kwargs).
+    # (ANN001/ANN002/ANN003/ANN201/ANN202/ANN204 plus ANN205/ANN206,
+    # verified zero under resembl/): held on resembl/** by the per-file
+    # lane below. ANN201 stays carved out of tests/fuzzers/benchmarks
+    # (1,175 unannotated returns there), and ANN401 (Any) stays off:
+    # 20 load-bearing uses in the shipped package (lazy __getattr__,
+    # SQLAlchemy listener kwargs).
     "ANN001",
+    "ANN201",
     "ANN002",
     "ANN003",
     "ANN202",
@@ -498,7 +500,7 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 # The shipped package is held to its annotation and subprocess/security
-# lane (ANN001/ANN002/ANN003/ANN202/ANN204/ANN205/ANN206,
+# lane (ANN001/ANN002/ANN003/ANN201/ANN202/ANN204/ANN205/ANN206,
 # S101/S104/S105/S108/S110/S310/S311/S324/S602/S603/S607/
 # S608 all verified zero under resembl/ once the named exceptions below
 # are carved out): a new unannotated signature, subprocess call,
@@ -536,10 +538,10 @@ select = [
 # the rest of the S lane (S104/S105/S108/S110/S602/S608/S607…) stays on
 # for new test code.  S608 in these trees fires only on fixed table
 # names / literal DDL, never on interpolated values.
-"tests/**" = ["ANN001", "ANN002", "ANN003", "ANN202", "ANN204", "S101", "S311", "S603", "S608"]
-"fuzzers/**" = ["ANN001", "ANN002", "ANN003", "ANN202", "ANN204", "S101", "S110", "S311", "S608"]
-"benchmarks/**" = ["ANN001", "ANN002", "ANN003", "ANN202", "ANN204", "S311", "S603"]
-# Unannotated test scaffolding (ANN001/ANN002/ANN003/ANN202/ANN204,
+"tests/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "S101", "S311", "S603", "S608"]
+"fuzzers/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "S101", "S110", "S311", "S608"]
+"benchmarks/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "S311", "S603"]
+# Unannotated test scaffolding (ANN001/ANN002/ANN003/ANN201/ANN202/ANN204,
 # carved out above): 472+43+52 violations today, so the ANN lane is
 # held on resembl/** only; ANN205/ANN206 stay on everywhere (verified
 # zero tree-wide).
@@ -569,18 +571,54 @@ allowed-unresolved-imports = ["atheris"]
 # verified by a standalone `ty check --error <rule>` run): a bare
 # `ty: ignore` must name its rule, and literal zero, name-shape
 # mismatches, legacy positional parameters, dynamic bases and
-# version-gated imports must not enter silently. The unsound/
+# version-gated imports must not enter silently. Warn-default rules
+# verified zero tree-wide are promoted to error here so they fail
+# the gate instead of scrolling as warnings. The unsound/
 # possibly-missing family stays off (verified non-zero: they need
 # annotation work this gate does not own).
+ambiguous-protocol-member = "error"
 blanket-ignore-comment = "error"
+deprecated = "error"
+disjoint-cast = "error"
 division-by-zero = "error"
 dynamic-function-decorator-return = "error"
+experimental-syntax = "error"
+ineffective-final = "error"
+invalid-enum-member-annotation = "error"
+invalid-ignore-comment = "error"
 invalid-legacy-positional-parameter = "error"
+invalid-named-tuple-override = "error"
 mismatched-enum-name = "error"
 mismatched-namedtuple-name = "error"
+mismatched-newtype-name = "error"
+mismatched-paramspec-name = "error"
 mismatched-sentinel-name = "error"
+mismatched-type-alias-name = "error"
+mismatched-typeddict-name = "error"
+mismatched-typevar-name = "error"
+mismatched-typevartuple-name = "error"
+possibly-missing-implicit-call = "error"
 possibly-missing-import = "error"
+possibly-missing-submodule = "error"
+pydantic-discarded-extra-argument = "error"
+redundant-cast = "error"
+redundant-condition = "error"
+redundant-final-classvar = "error"
+renamed-rule-in-ignore-comment = "error"
+single-overload = "error"
+subclass-of-dataclass-with-order = "error"
+suspicious-type-is-narrowing = "error"
+truthiness-test-of-callable = "error"
+truthiness-test-of-iterable = "error"
+undefined-reveal = "error"
+unknown-rule-in-ignore-comment = "error"
+unresolved-global = "error"
+unsupported-base = "error"
 unsupported-dynamic-base = "error"
+unused-awaitable = "error"
+unused-ignore-comment = "error"
+unused-type-ignore-comment = "error"
+useless-overload-body = "error"
 
 [tool.pytest.ini_options]
 # --benchmark-disable keeps the microbenchmarks out of the plain gate
