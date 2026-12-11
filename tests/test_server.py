@@ -2946,6 +2946,14 @@ class TestScoreEndpoints(_ServeTestCase):
         )
         self.assertEqual(status, 400)
         self.assertIn(str(MAX_SCORE_WORK), reply["error"])
+        # One untimed request at the bound warms the scorer before the
+        # clock, so the timed sample is not the first-touch unit
+        # (extension load, page faults) whose cost depends on which
+        # tests ran before this one. The budget below is unchanged;
+        # the warm request is checked to have reached the scorer, so
+        # it cannot pass vacuously.
+        warmed = _post_json(port, "/score", {"source": source, "candidates": [listing("ecx")]})
+        self.assertEqual(len(warmed["scores"]), 1)
         start = time.perf_counter()
         at_bound = _post_json(port, "/score", {"source": source, "candidates": [listing("ecx")]})
         elapsed = time.perf_counter() - start

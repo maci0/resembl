@@ -132,8 +132,11 @@ func buildString() string {
 }
 
 // optimizationDisabled reports whether a recorded -gcflags value turns
-// off optimization (-N), inlining (-l) or bounds checking (-B) for any
-// package pattern ("all=-N -l", "-N", "example.com/pkg=-l"). All three
+// off optimization (-N), inlining (-l) or bounds checking (-B), or
+// otherwise changes the code that runs (-spectre mitigations, and the
+// -d subflags checkptr/disablenil that instrument unsafe.Pointer
+// conversions or drop nil checks), for any package pattern
+// ("all=-N -l", "-N", "example.com/pkg=-l"). All
 // change the code that runs, so a timing from such a build is not a
 // timing of the shipped build. The compiler also accepts a value on
 // each flag ("-l=1" caps the inline budget, "-l=-1" disables inlining,
@@ -142,7 +145,11 @@ func buildString() string {
 // package-pattern prefix is stripped, once: a valued flag's own "="
 // must survive to be split off. A "=false" spelling still names the
 // flag — fail-closed, as with -asan: whether the compiler reads it as
-// off is toolchain wording the shipped builds never use.
+// off is toolchain wording the shipped builds never use. A -d field
+// carries a comma-separated subflag list ("-d=checkptr,disablenil"),
+// each entry optionally "name=value": checkptr at any level but 0
+// instruments and disablenil at any spelling enables, so both fail
+// closed above; a pure dump subflag (-d=astdump) stays clean.
 func optimizationDisabled(gcflags string) bool {
 	for _, field := range strings.Fields(gcflags) {
 		// A field that does not lead with "-" carries a package
@@ -154,9 +161,25 @@ func optimizationDisabled(gcflags string) bool {
 				field = flag
 			}
 		}
-		name, _, _ := strings.Cut(field, "=")
-		if name == "-N" || name == "-l" || name == "-B" {
+		name, value, _ := strings.Cut(field, "=")
+		if name == "-N" || name == "-l" || name == "-B" || name == "-spectre" {
 			return true
+		}
+		if name == "-d" {
+			for _, sub := range strings.Split(value, ",") {
+				subName, subValue, hasValue := strings.Cut(sub, "=")
+				switch subName {
+				case "checkptr":
+					// "checkptr=0" is the toolchain's own spelling
+					// for the instrumentation off; every other
+					// recorded form instruments.
+					if !hasValue || subValue != "0" {
+						return true
+					}
+				case "disablenil":
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -176,9 +199,12 @@ func optimizationDisabled(gcflags string) bool {
 // go1.27.4: "-X:simd" in runtime.Version and "GOEXPERIMENT"="simd"
 // in Settings, absent entirely in a default build), and the shipped
 // builds set none, so any recorded value — simd, nosimd, or any
-// other — is a build whose codegen is not the shipped one. Every
-// other setting (-trimpath, -ldflags, CGO, tags, …) leaves codegen
-// unchanged and is ignored.
+// other — is a build whose codegen is not the shipped one. A
+// recorded -tags value selects different files, so it changes the
+// code that runs too (verified on go1.27.4: the go tool records
+// "-tags" only when a non-empty value is passed, and the shipped
+// builds pass none). Every other setting (-trimpath, -ldflags, CGO,
+// …) leaves codegen unchanged and is ignored.
 func nonShippedReason(key, value string) (string, bool) {
 	switch key {
 	case "-gcflags":
@@ -211,6 +237,10 @@ func nonShippedReason(key, value string) (string, bool) {
 	case "GOEXPERIMENT":
 		if value != "" {
 			return fmt.Sprintf("experiment build GOEXPERIMENT=%s (shipped builds record none)", value), true
+		}
+	case "-tags":
+		if value != "" {
+			return fmt.Sprintf("tagged build (-tags %s)", value), true
 		}
 	}
 	return "", false
