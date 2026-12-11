@@ -1947,7 +1947,9 @@ def _candidate_blobs_scorable(
     # slow path's validation against it, and the slow path below keeps
     # the old per-blob verdict for every candidate.
     expected_header = (
-        num_permutations.to_bytes(4, "big") if 2 <= num_permutations <= MAX_NUM_PERM else None
+        MINHASH_MAGIC + num_permutations.to_bytes(4, "big")
+        if 2 <= num_permutations <= MAX_NUM_PERM
+        else None
     )
     blobs: list[bytes] = []
     valid_keys: list[str] = []
@@ -1957,9 +1959,8 @@ def _candidate_blobs_scorable(
             continue
         if (
             expected_header is not None
-            and blob_or_none.startswith(MINHASH_MAGIC)
             and len(blob_or_none) == expected_len
-            and blob_or_none.startswith(expected_header, 4)
+            and blob_or_none.startswith(expected_header)
         ):
             blobs.append(blob_or_none)
             valid_keys.append(key)
