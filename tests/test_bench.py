@@ -386,6 +386,52 @@ def _gc_set_enabled(enabled: bool) -> None:
 # --- Pure function benchmarks (no DB) ---
 
 
+def _timed_tokenize(code, normalize=True):
+    """Time one tokenize whose result is sunk inside the timed call.
+
+    ``benchmark(...)`` returns only the last call's result, so
+    asserting on it alone proves that call did work while an
+    earlier timed round could short-circuit to an empty list under
+    the same figure (the find case below records every such round
+    for the same reason). Raising here, inside the timed region,
+    refuses the figure instead of letting it record empty-path
+    rounds as tokenize work; the caller keeps the last result for
+    its untimed pins as before.
+    """
+    tokens = code_tokenize(code, normalize)
+    if not tokens or not all(isinstance(t, str) and t for t in tokens):
+        raise AssertionError("tokenize timed an empty path: no tokens")
+    return tokens
+
+
+def _timed_normalize(code):
+    """Time one normalize whose result is sunk inside the timed call.
+
+    Same per-round sink as :func:`_timed_tokenize`: an empty return
+    must refuse the figure, not hide in rounds ``benchmark(...)``
+    does not return.
+    """
+    text = string_normalize(code)
+    if not text.strip():
+        raise AssertionError("normalize timed an empty path: empty text")
+    return text
+
+
+def _timed_minhash(code):
+    """Time one MinHash creation whose lanes are sunk inside the call.
+
+    An empty-path MinHash leaves every lane at the all-ones
+    sentinel, so its self-Jaccard is still 1.0: the post-call
+    ``jaccard(self)`` pin alone cannot refuse such rounds.
+    Requiring some lane below the sentinel inside the timed call
+    proves each round folded tokens, not just cloned a template.
+    """
+    result = code_create_minhash(code)
+    if not bool((result.hashvalues < 0xFFFFFFFF).any()):
+        raise AssertionError("minhash timed an empty path: no lane folded")
+    return result
+
+
 def test_bench_tokenize(benchmark):
     """Benchmark tokenizing a real assembly sample.
 
@@ -402,7 +448,7 @@ def test_bench_tokenize(benchmark):
     _check_harness_pins()
     code_tokenize(_SAMPLE_CODE)
     with _gc_paused():
-        result = benchmark(code_tokenize, _SAMPLE_CODE)
+        result = benchmark(_timed_tokenize, _SAMPLE_CODE)
     _check_enabled(benchmark)
     assert isinstance(result, list) and result, "tokenize returned no tokens"
     assert all(isinstance(t, str) and t for t in result)
@@ -422,7 +468,7 @@ def test_bench_tokenize_no_normalize(benchmark):
     _benchmark_mode(benchmark)
     code_tokenize(_SAMPLE_CODE, False)
     with _gc_paused():
-        result = benchmark(code_tokenize, _SAMPLE_CODE, False)
+        result = benchmark(_timed_tokenize, _SAMPLE_CODE, False)
     _check_enabled(benchmark)
     assert isinstance(result, list) and result, "unnormalized tokenize returned no tokens"
     assert all(isinstance(t, str) and t for t in result)
@@ -440,7 +486,7 @@ def test_bench_normalize(benchmark):
     _benchmark_mode(benchmark)
     string_normalize(_SAMPLE_CODE)
     with _gc_paused():
-        result = benchmark(string_normalize, _SAMPLE_CODE)
+        result = benchmark(_timed_normalize, _SAMPLE_CODE)
     _check_enabled(benchmark)
     assert isinstance(result, str) and result.strip(), "normalize returned empty text"
     assert string_normalize(_FIXED_CODE) == _FIXED_NORMALIZED
@@ -460,7 +506,7 @@ def test_bench_minhash_small(benchmark):
     _benchmark_mode(benchmark)
     code_create_minhash(_SAMPLE_CODE)
     with _gc_paused():
-        result = benchmark(code_create_minhash, _SAMPLE_CODE)
+        result = benchmark(_timed_minhash, _SAMPLE_CODE)
     _check_enabled(benchmark)
     assert result.jaccard(result) == 1.0, "minhash must be self-identical"
     # Self-identity alone holds for any deterministic hash, even a broken
@@ -480,7 +526,7 @@ def test_bench_minhash_large(benchmark):
     _benchmark_mode(benchmark)
     code_create_minhash(_LARGE_CODE)
     with _gc_paused():
-        result = benchmark(code_create_minhash, _LARGE_CODE)
+        result = benchmark(_timed_minhash, _LARGE_CODE)
     _check_enabled(benchmark)
     assert result.jaccard(result) == 1.0, "minhash must be self-identical"
     assert result.jaccard(code_create_minhash(_LARGE_CODE)) == 1.0
@@ -518,8 +564,10 @@ def test_bench_find_matches(benchmark, db_session):
     - Repeating one query times its own cache residue: the returned
       ``(candidate_count, matches)`` is identical every round while
       per-query caches (e.g. the LSH banding cache) stay warm.  Rotating
-      one distinct corpus query per round keeps every round doing the
-      uncached query work at the same marked state (index built).
+      one distinct corpus query per round, each warmed once untimed
+      above, keeps every round doing the same warm query work at the
+      same marked state (index built, banding cache warm) -- no round
+      is a first-use cache fill and none re-times a previous round.
     - Fixed rounds, not wall-time-bounded rounds: ``benchmark(...)``
       samples until ~1s elapse, so a faster build is sampled more often
       (more rounds among the same queries does not change the mean, but
@@ -527,6 +575,17 @@ def test_bench_find_matches(benchmark, db_session):
       per-round lists non-comparable).  ``_FIND_ROUNDS`` is the sample.
     """
     _benchmark_mode(benchmark)
+    # Warm every rotating query once, untimed, before any timed round:
+    # the index build is the one-shot work the warm-up below exists to
+    # absorb, and per-query caches (LSH banding) warm on first use.
+    # ``pedantic`` warmup_rounds=1 alone consumed only the first query
+    # untimed and then timed round 20 re-ran that same warmed query
+    # while the other nineteen timed rounds were first-use rounds --
+    # one warm round in twenty beside nineteen cold-cache rounds
+    # under one figure. Warming all twenty here and starting the
+    # timed cycle fresh makes every timed round the same warm class.
+    for _warm_query in _FIND_QUERIES:
+        snippet_find_matches(db_session, _warm_query, top_n=5)
     queries = itertools.cycle(_FIND_QUERIES)
 
     def _setup():
@@ -547,8 +606,14 @@ def test_bench_find_matches(benchmark, db_session):
         # floating point (w=0.0007: 99.99999999999999; the clamp in
         # score_hybrid caps only the over-100 side). ``!= 100.0``
         # would record every round as missed under such a weight, so
-        # accept within a few ulps, as ``benchmarks.benchmark`` does:
-        # a bare ``abs_tol=1e-9`` admits a score ~70,000 ulps short.
+        # accept within the same 4-ulp tolerance
+        # ``benchmarks.benchmark._is_perfect_score`` uses: the looser
+        # 1e-9 bound this once carried admitted a score ~10^4 ulps
+        # below perfect (99.9999999995) there, so a round that missed
+        # the exact self-match by that much timed a near-miss path
+        # under a figure naming exact find work. The ``isfinite``
+        # guard refuses NaN/inf by name (as there), not by accident
+        # of the comparison.
         if not _matches or not (
             math.isfinite(_matches[0][1]) and abs(_matches[0][1] - 100.0) <= 4 * math.ulp(100.0)
         ):
@@ -588,7 +653,9 @@ def test_bench_find_matches(benchmark, db_session):
     # The per-round check in ``_timed_find`` above proves that for every
     # round; this pins the last round's full ordering the same way.
     # Tolerance, not ``== 100.0``: see ``_timed_find`` on the one-ulp
-    # shortfall a legal jaccard_weight can produce.
+    # shortfall a legal jaccard_weight can produce. Same 4-ulp bound
+    # as ``_timed_find`` and ``benchmarks.benchmark``, so all three
+    # perfect-score proofs refuse the same near-misses.
     assert math.isfinite(scores[0]) and abs(scores[0] - 100.0) <= 4 * math.ulp(
         100.0
     ), "rotated find must return the exact self-match first"
