@@ -19,12 +19,15 @@ _SOURCE = "f68bf1c9b2337df27578c89842eb32da6218efd3427a37ace0982693b907a1c6"
 
 
 # Cached: the manifest is read once per test session, not once per
-# subTest case (``_selected`` calls this for every matrix row).
+# subTest case (``_selected`` calls this for every matrix row). A tuple,
+# not a list: ``lru_cache`` hands every caller the same object, so a
+# list would let one caller append/pop and silently corrupt every
+# later verdict in the session.
 @lru_cache(maxsize=1)
-def _requirements() -> list[Requirement]:
+def _requirements() -> tuple[Requirement, ...]:
     """Return the fuzz-extra requirements parsed from ``pyproject.toml``."""
     manifest = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    return [Requirement(line) for line in manifest["project"]["optional-dependencies"]["fuzz"]]
+    return tuple(Requirement(line) for line in manifest["project"]["optional-dependencies"]["fuzz"])
 
 
 def _selected(environment: dict[str, str]) -> Requirement:

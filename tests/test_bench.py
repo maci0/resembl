@@ -9,6 +9,7 @@ import math
 import os
 import platform
 import sys
+import threading
 import types
 from contextlib import contextmanager
 
@@ -273,6 +274,11 @@ def _check_enabled(benchmark, expected_rounds: int | None = None) -> None:
         )
 
 
+_GC_PAUSE_LOCK = threading.Lock()
+_GC_PAUSE_COUNT = 0
+_GC_PAUSED_WAS_ENABLED = False
+
+
 @contextmanager
 def _gc_paused():
     """Freeze cyclic GC collection across a timed region.
@@ -288,14 +294,26 @@ def _gc_paused():
     others. Disabling here, with the caller's prior state restored
     after, keeps every timed round the same work class; the
     correctness pins after the timed call run with GC as found.
+
+    Overlapping pauses (nested or on concurrent threads) share one
+    disable: only the outermost exit re-enables, and only when GC
+    was enabled before it. A per-entry save/restore let the first
+    exiting pause re-enable GC inside a still-open overlapping
+    pause, so that timed region collected garbage it had frozen out.
     """
-    was_enabled = gc.isenabled()
-    gc.disable()
+    global _GC_PAUSE_COUNT, _GC_PAUSED_WAS_ENABLED
+    with _GC_PAUSE_LOCK:
+        if _GC_PAUSE_COUNT == 0:
+            _GC_PAUSED_WAS_ENABLED = gc.isenabled()
+            gc.disable()
+        _GC_PAUSE_COUNT += 1
     try:
         yield
     finally:
-        if was_enabled:
-            gc.enable()
+        with _GC_PAUSE_LOCK:
+            _GC_PAUSE_COUNT -= 1
+            if _GC_PAUSE_COUNT == 0 and _GC_PAUSED_WAS_ENABLED:
+                gc.enable()
 
 
 # --- Pure function benchmarks (no DB) ---
