@@ -14,7 +14,7 @@ from resembl import (
 
 Additional helpers (`snippet_search_by_name`, `snippet_name_add`,
 `snippet_name_remove`, `snippet_tag_add`, `snippet_tag_remove`, `db_verify`,
-`db_backup`, `db_verify_backup`, `snippet_export`, `snippet_export_yara`,
+`db_backup`, `db_verify_backup`, `db_restore`, `snippet_export`, `snippet_export_yara`,
 `snippet_version_list`, `db_clean`, `db_merge`, `db_stats`, `db_reindex`,
 `collection_create`, `collection_delete`, `collection_list`,
 `collection_add_snippet`, `collection_remove_snippet`) are imported from
@@ -165,6 +165,17 @@ directory whose newest copy aged past the RPO target is reported
 instead of passing on contents alone.
 SQLite only; other backends raise `ValueError`. The CLI forms are
 `resembl backup DIR` and `resembl verify-backup PATH` (see `docs/man.md`).
+
+### `db_restore(session, backup_path: str, dest_path: str | None = None) → dict`
+Verify `backup_path` with `db_verify_backup`, then copy it over the
+SQLite file named by `db_url_get()` (or `dest_path`) atomically and
+verify the restored database. An unverifiable backup is never copied
+over the live database. The caller must stop every process using the
+live database first; this function closes its session and disposes
+the engine before the copy. Returns `{restored, num_snippets,
+verified}`, plus `verify_issues` when the post-restore `db_verify`
+reports issues. Non-SQLite and in-memory URLs raise `ValueError`.
+The CLI form is `resembl restore BACKUP_PATH` (see `docs/man.md`).
 
 ### `cfg_extract(code: str) → dict`
 Extract a simplified control-flow graph from assembly code. Returns `{num_blocks, num_edges, block_sizes, adj}`.

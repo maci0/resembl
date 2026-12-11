@@ -57,6 +57,9 @@ project follows [Semantic Versioning](https://semver.org/).
   `code_tokenize` docstrings state their normalization behavior
   (comments stripped, whitespace collapsed, registers folded to `REG`)
   instead of one bare line.
+- The API reference now documents `db_restore`, the restore half of
+  the `db_backup` / `db_verify_backup` pair it already described; the
+  function and its `resembl restore` CLI form existed with no entry.
 - `make check` is green on a fresh clone again: the two fuzz
   harnesses that patch `config_path_get` now install a named stub
   with a rule-scoped `ty: ignore`, the MySQL integration class
