@@ -69,7 +69,7 @@ from resembl.models import (
     minhash_pack,
     minhash_unpack,
 )
-from tests import require_value
+from tests import counting_selects, require_value
 from tests.lock_probe import ReachedLock, wait_with_budget
 
 
@@ -1009,8 +1009,6 @@ class TestSnippetAddBatch(BaseScalingTest):
         known content).  Existing rows are now fetched in one pass of
         chunked IN queries; assert the SELECT count stays bounded.
         """
-        import sqlalchemy.event
-
         # Seed 120 snippets.
         seed = [
             snippet_prepare(f"s{i}", f"PUSH EBP\nMOV EAX, {i}\nPOP EBP\nRET", 3) for i in range(120)
@@ -1026,20 +1024,8 @@ class TestSnippetAddBatch(BaseScalingTest):
             snippet_prepare(f"s{i}_v2", f"PUSH EBP\nMOV EAX, {i}\nPOP EBP\nRET", 3)
             for i in range(120)
         ]
-        counts = {"select": 0}
-
-        @sqlalchemy.event.listens_for(ENGINE, "after_cursor_execute")
-        # Fixed SQLAlchemy listener signature; only `statement` is needed.
-        def _count_selects(  # pylint: disable=unused-argument
-            conn, cursor, statement, parameters, context, executemany
-        ):
-            if statement.lstrip().upper().startswith("SELECT"):
-                counts["select"] += 1
-
-        try:
+        with counting_selects(ENGINE) as counts:
             result = snippet_add_batch(self.session, [i for i in renamed + extra if i])
-        finally:
-            sqlalchemy.event.remove(ENGINE, "after_cursor_execute", _count_selects)
 
         self.assertEqual(result["added"], 10)
         self.assertEqual(result["aliased"], 120)
@@ -1063,26 +1049,12 @@ class TestSnippetAddBatch(BaseScalingTest):
         bounded above, and bounded below so a dead listener (never
         firing) fails instead of satisfying the upper bound vacuously.
         """
-        import sqlalchemy.event
-
         items = []
         for i in range(600):
             code = f"MOV EAX, {i}; ADD EBX, {i % 7}"
             items.append(self._prepare(f"fn_{i}", code))
-        counts = {"select": 0}
-
-        @sqlalchemy.event.listens_for(ENGINE, "after_cursor_execute")
-        # Fixed SQLAlchemy listener signature; only `statement` is needed.
-        def _count_selects(  # pylint: disable=unused-argument
-            conn, cursor, statement, parameters, context, executemany
-        ):
-            if statement.lstrip().upper().startswith("SELECT"):
-                counts["select"] += 1
-
-        try:
+        with counting_selects(ENGINE) as counts:
             result = snippet_add_batch(self.session, [i for i in items if i])
-        finally:
-            sqlalchemy.event.remove(ENGINE, "after_cursor_execute", _count_selects)
 
         self.assertEqual(result["added"], 600)
         self.assertEqual(self.session.exec(select(func.count()).select_from(Snippet)).one(), 600)

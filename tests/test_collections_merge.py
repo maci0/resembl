@@ -37,7 +37,7 @@ from resembl.models import (
     timestamp_normalize,
     timestamp_now,
 )
-from tests import require_value
+from tests import counting_selects, require_value
 
 
 class BaseDBTest(unittest.TestCase):
@@ -785,8 +785,6 @@ class TestDBMerge(BaseDBTest):
         content).  Local rows are now fetched in chunked IN batches; assert
         the local SELECT count stays bounded while merging 120 overlaps.
         """
-        import sqlalchemy.event
-
         # Seed the local database with 120 snippets (one batched insert).
         from resembl.core import snippet_add_batch, snippet_prepare
 
@@ -811,20 +809,10 @@ class TestDBMerge(BaseDBTest):
         ] + [(f"t{i}", f"PUSH ECX\nMOV EBX, {i}\nPOP ECX\nRET", [], None) for i in range(10)]
         source_path = self._create_source_db(source_snippets)
 
-        counts = {"select": 0}
-
-        @sqlalchemy.event.listens_for(self.engine, "after_cursor_execute")
-        # Fixed SQLAlchemy listener signature; only `statement` is needed.
-        def _count_selects(
-            conn, cursor, statement, parameters, context, executemany
-        ):  # pylint: disable=unused-argument
-            if statement.lstrip().upper().startswith("SELECT"):
-                counts["select"] += 1
-
         try:
-            result = db_merge(self.session, source_path)
+            with counting_selects(self.engine) as counts:
+                result = db_merge(self.session, source_path)
         finally:
-            sqlalchemy.event.remove(self.engine, "after_cursor_execute", _count_selects)
             os.unlink(source_path)
 
         self.assertEqual(result["added"], 10)

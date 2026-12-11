@@ -1,14 +1,42 @@
 """Shared helpers for the test suite."""
 
+import contextlib
 import os
 import signal
 import subprocess
+from collections.abc import Generator
 
 
 def require_value[T](value: T | None) -> T:
     """Assert a lookup found its required test fixture."""
     assert value is not None
     return value
+
+
+@contextlib.contextmanager
+def counting_selects(engine) -> Generator[dict[str, int]]:
+    """Count SELECTs issued on *engine* for the ``with`` body.
+
+    Yields a dict whose ``"select"`` entry increments per SELECT, so a
+    batching test can assert the count stays bounded (and above zero,
+    proving the listener fired) instead of issuing one query per row.
+    """
+    import sqlalchemy.event
+
+    counts = {"select": 0}
+
+    @sqlalchemy.event.listens_for(engine, "after_cursor_execute")
+    # Fixed SQLAlchemy listener signature; only `statement` is needed.
+    def _count_selects(  # pylint: disable=unused-argument
+        conn, cursor, statement, parameters, context, executemany
+    ):
+        if statement.lstrip().upper().startswith("SELECT"):
+            counts["select"] += 1
+
+    try:
+        yield counts
+    finally:
+        sqlalchemy.event.remove(engine, "after_cursor_execute", _count_selects)
 
 
 def serve_stop_flags() -> dict:
