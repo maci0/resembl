@@ -44,38 +44,38 @@ func TestLatencyHistogramSplitsByStatusClass(t *testing.T) {
 		`status_class="4xx"`,
 		`status_class="5xx"`,
 		`status_class="other"`,
-		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"2xx\"} 1",
-		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"4xx\"} 1",
-		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"5xx\"} 1",
-		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"other\"} 3",
+		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"2xx\"} 1\n",
+		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"4xx\"} 1\n",
+		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"5xx\"} 1\n",
+		"resembl_service_request_duration_seconds_count{path=\"/v1/find\",status_class=\"other\"} 3\n",
 		// Per-class sums: the fast 5xx sample must not dilute the 2xx
 		// mean, nor the slow 2xx sample inflate the 5xx mean. Counts
 		// alone would pass with pooled sums.
-		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"2xx\"} 0.400000",
-		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"4xx\"} 0.300000",
-		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"5xx\"} 0.001000",
-		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"other\"} 0.009000",
+		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"2xx\"} 0.400000\n",
+		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"4xx\"} 0.300000\n",
+		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"5xx\"} 0.001000\n",
+		"resembl_service_request_duration_seconds_sum{path=\"/v1/find\",status_class=\"other\"} 0.009000\n",
 		// Per-class cumulative buckets: the 0.4s 2xx sample lands in
 		// le="0.5" and above; the 0.001s 5xx sample in le="0.001".
 		// Pooled buckets would show each class with both samples' tail.
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"0.001\"} 0",
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"0.5\"} 1",
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"30\"} 1",
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"+Inf\"} 1",
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"5xx\",le=\"0.001\"} 1",
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"5xx\",le=\"0.5\"} 1",
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"5xx\",le=\"+Inf\"} 1",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"0.001\"} 0\n",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"0.5\"} 1\n",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"30\"} 1\n",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"2xx\",le=\"+Inf\"} 1\n",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"5xx\",le=\"0.001\"} 1\n",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"5xx\",le=\"0.5\"} 1\n",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"5xx\",le=\"+Inf\"} 1\n",
 		// The 0.3s 4xx sample lands in le="0.5" and above only: a fold
 		// merging it into 5xx would show le="0.001" in its class.
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"4xx\",le=\"0.001\"} 0",
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"4xx\",le=\"0.5\"} 1",
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"4xx\",le=\"+Inf\"} 1",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"4xx\",le=\"0.001\"} 0\n",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"4xx\",le=\"0.5\"} 1\n",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"4xx\",le=\"+Inf\"} 1\n",
 		// Residual-class samples (0.002/0.003/0.004s) land in le="0.005"
 		// and above only, never in le="0.001": pooled into 2xx they would
 		// show there, and the 2xx le="0.001" 0 above pins the converse.
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"other\",le=\"0.001\"} 0",
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"other\",le=\"0.005\"} 3",
-		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"other\",le=\"+Inf\"} 3",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"other\",le=\"0.001\"} 0\n",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"other\",le=\"0.005\"} 3\n",
+		"resembl_service_request_duration_seconds_bucket{path=\"/v1/find\",status_class=\"other\",le=\"+Inf\"} 3\n",
 	} {
 		judged++
 		if !strings.Contains(out, want) {
@@ -144,7 +144,7 @@ func TestLatencyHistogramBucketBoundaries(t *testing.T) {
 		`count{path="/v1/find",status_class="2xx"} 4`,
 	} {
 		judged++
-		if !strings.Contains(out, bucketPrefix+want) {
+		if !strings.Contains(out, bucketPrefix+want+"\n") {
 			t.Fatalf("render missing %q:\n%s", want, out)
 		}
 	}
@@ -159,8 +159,8 @@ func TestLatencyHistogramBucketBoundaries(t *testing.T) {
 	}
 	m2.record("/v1/find", 200, 0.0010001)
 	out2 := m2.render()
-	if !strings.Contains(out2, `bucket{path="/v1/find",status_class="2xx",le="0.001"} 0`) ||
-		!strings.Contains(out2, `bucket{path="/v1/find",status_class="2xx",le="0.005"} 1`) {
+	if !strings.Contains(out2, `bucket{path="/v1/find",status_class="2xx",le="0.001"} 0`+"\n") ||
+		!strings.Contains(out2, `bucket{path="/v1/find",status_class="2xx",le="0.005"} 1`+"\n") {
 		t.Fatalf("just-above-bound sample mis-bucketed:\n%s", out2)
 	}
 }

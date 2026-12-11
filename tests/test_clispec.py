@@ -224,16 +224,26 @@ class TestDeclaredEffects(BaseCLITest):
     def test_every_read_only_command_leaves_the_database_unchanged(self) -> None:
         workdir = os.path.dirname(self.db_name)
         backups = os.path.join(workdir, "backups")
+        judged = 0
         for setup in (
             "add other_snippet 'MOV EBX, 2'",
             "collection create kept",
             f"backup {backups} --force --allow-shared-volume",
         ):
+            judged += 1
             result = self.run_command(setup)
             self.assertEqual(result.returncode, 0, setup + result.stderr)
+        self.assertEqual(judged, 3, f"judged {judged} setups, want 3 (table truncated?)")
         list_result = self.run_command("-o json list")
         self.assertEqual(list_result.returncode, 0, list_result.stderr)
-        checksum = json.loads(list_result.stdout)["items"][0]["checksum"]
+        listed = json.loads(list_result.stdout)["items"]
+        # The ``add`` setup must have landed: returncode alone passes if
+        # it became a no-op success, leaving the read-only commands below
+        # judging only the setUp snippet instead of both.
+        listed_names = {name for item in listed for name in item["names"]}
+        self.assertIn("other_snippet", listed_names, listed)
+        self.assertEqual(len(listed), 2, listed)
+        checksum = listed[0]["checksum"]
         # Filter to the database copies: bare ``min`` over the directory
         # would pick the ``.config.toml`` sidecar whenever a live config
         # file exists (``.c`` sorts before ``.d``), sending verify-backup
