@@ -1543,6 +1543,11 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                     # otherwise reach the live dict unlocked.
                     ("reversed", lambda: list(reversed(counts))),
                     ("ior", lambda: counts.__ior__({"select": 1})),
+                    # ``|`` merges through keys()/__getitem__ per key:
+                    # without an atomic snapshot it tears across a
+                    # listener increment (see ``__or__`` in tests).
+                    ("or", lambda: counts | {"select": 1}),
+                    ("ror", lambda: {"select": 1} | counts),
                 ]
                 for name, operation in operations:
                     counts["select"] = 1

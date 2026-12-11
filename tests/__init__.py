@@ -160,6 +160,29 @@ class _SelectCounts(dict):
             super().__ior__(other)  # ty: ignore[no-matching-overload]
         return self
 
+    def __or__(self, other: object) -> dict:
+        # ``dict.__or__`` merges a subclass through ``keys()`` /
+        # ``__getitem__``, each taking the lock separately: the result
+        # is a torn read (key ``a`` from before a listener increment,
+        # key ``b`` from after it). Snapshot each side under its own
+        # lock (one at a time, like ``__eq__``/``update``) and merge
+        # plain dicts, so the merged value is one atomic snapshot.
+        if not isinstance(other, dict):
+            return NotImplemented  # type: ignore[return-value]
+        result = self.copy()
+        result.update(self._snapshot_other(other))
+        return result
+
+    def __ror__(self, other: object) -> dict:
+        # Mirror of ``__or__`` for ``plain | counts``: snapshot the
+        # plain side by copying, then overlay an atomic snapshot of
+        # self; never read self key-by-key under separate lock holds.
+        if not isinstance(other, dict):
+            return NotImplemented  # type: ignore[return-value]
+        result = dict(other)
+        result.update(self.copy())
+        return result
+
     def clear(self) -> None:
         with self._lock:
             super().clear()
