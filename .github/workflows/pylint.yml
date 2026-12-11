@@ -32,6 +32,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
+      # fail-fast: false like tests.yml and codeql.yml, so one leg's
+      # pylint failure does not cancel the sibling leg unseen: the
+      # cancelled leg would record no verdict, and the run would show
+      # one interpreter's result where the gate promises both.
+      fail-fast: false
       matrix:
         python-version: ["3.14.10", "3.15.2"]
     # The matrix interpreter reaches `uv sync` as UV_PYTHON, exported by the

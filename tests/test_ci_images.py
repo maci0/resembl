@@ -1339,16 +1339,26 @@ class CiImagePinTests(unittest.TestCase):
         differ, and a sha group let a main push cancel the tag run that
         attests), so it does not serialize them either. The name
         therefore carries the run id and attempt like the junit names
-        do, however the group is keyed.
+        do, however the group is keyed. The concurrency group keys on
+        the ref, not the sha (each workflow's head comment gives the
+        reason: a sha group put the tag run that attests/inventories
+        in the same group as the main run and let a later main push
+        cancel it), so the run-id-and-attempt in the name is what
+        keeps the unserialized branch and tag runs from colliding.
+        Tag runs never cancel.
         """
         for rel in (".github/workflows/build.yml", ".github/workflows/sbom.yml"):
             text = _cached_text(_ROOT / rel)
             with self.subTest(workflow=rel):
-                # Hoisted verbatim: the pre-jobs head was split three times
-                # for the three membership checks below.
                 head = text.split("jobs:", 1)[0]
                 self.assertIn("group: ", head)
                 self.assertIn("${{ github.ref }}", head)
+                self.assertNotIn("github.sha }}", head)
+                self.assertIn(
+                    "cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}",
+                    head,
+                    "tag runs must never be cancelled by a later group member",
+                )
                 # \S+ can never match these names: the ${{ ... }}
                 # expressions contain spaces, so the old pattern
                 # collected zero names and the loop below decided
@@ -1364,6 +1374,39 @@ class CiImagePinTests(unittest.TestCase):
                             self.assertIn("${{ github.run_id }}", name)
                             self.assertIn("${{ github.run_attempt }}", name)
                 self.assertGreater(checked, 0, f"no sha-named artifact in {rel} to check")
+
+    def test_every_matrix_workflow_disables_fail_fast(self) -> None:
+        """Every matrix workflow sets `fail-fast: false`, so no leg is cancelled unseen.
+
+        The default cancels the sibling legs when one leg fails: a
+        cancelled leg records no verdict and no timings, so the run
+        shows one leg's failure and never the other's result --
+        tests.yml and codeql.yml already opt out. pylint.yml was the
+        one matrix that did not, so a 3.14 failure cancelled the
+        3.15.2 leg before pylint ever ran on it. Count strategies
+        against opt-outs per file: a file-level presence check passes
+        when a second matrix job in the same file forgets its own.
+        """
+        checked = 0
+        for workflow in _WORKFLOWS:
+            text = _cached_text(workflow)
+            strategies = sum(1 for line in text.splitlines() if line.strip() == "strategy:")
+            if not strategies:
+                continue
+            checked += 1
+            opt_outs = sum(1 for line in text.splitlines() if line.strip() == "fail-fast: false")
+            with self.subTest(workflow=workflow.name):
+                self.assertEqual(
+                    opt_outs,
+                    strategies,
+                    f"{workflow.name}: {strategies} matrix job(s) but "
+                    f"{opt_outs} fail-fast: false opt-out(s)",
+                )
+        self.assertEqual(
+            checked,
+            3,
+            "expected the tests, codeql and pylint matrix workflows to be checked",
+        )
 
 
 if __name__ == "__main__":

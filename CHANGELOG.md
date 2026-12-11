@@ -16,6 +16,9 @@ project follows [Semantic Versioning](https://semver.org/).
   make-free gate now names the `make hygiene` steps it cannot spell
   (the whitespace/newline scans, covered only at commit time without
   `make`) instead of claiming full parity.
+- The Pylint workflow's two-leg matrix now sets `fail-fast: false` like
+  the test and CodeQL matrices, so a failure on one interpreter no
+  longer cancels the sibling leg unseen and the run keeps both verdicts.
 - `--no-color` now emits no ANSI escapes at all: rich's `no_color`
   keeps weight attributes (bold/dim), so the flag still leaked
   `\x1b[1m` sequences into stats/list/add/config-list output; the
