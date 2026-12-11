@@ -126,6 +126,22 @@ _BLOBS: dict[tuple[str, tuple[int, int], bool, int, int], bytes] = {}
 #: module fingerprints (code lists it already holds in full).
 _TEXT_BLOBS: dict[tuple[str, bool, int, int], bytes] = {}
 
+#: Token lists keyed by content digest and ``normalize`` (the
+#: ``code_tokenize`` parameters).  The three tests that tokenize corpus
+#: files directly (raw-token update, weighted shingles, template clones)
+#: pick the same first/middle/largest files, so the largest file (5125
+#: tokens) is lexed three times per run -- the pygments lex dominates this
+#: file's profile beside the fingerprinting it feeds -- while each
+#: test's own folds still run over its own copy of the list.  Keying on
+#: the sha256 of the encoded text (as ``_TEXT_BLOBS``) needs no stat
+#: stamp: the key is a function of the bytes tokenized, so a changed
+#: text is a different key by construction.  Callers get a copy: the
+#: token lists are only read downstream, but a cached list handed out
+#: directly would let one caller mutate every later caller's tokens.
+#: Bounded by the distinct texts this module tokenizes directly (the
+#: code lists it already holds in full).
+_TOKENS: dict[tuple[str, bool], list[str]] = {}
+
 # Serializes the listing cache, the text/fingerprint caches above,
 # the weight-suffix cache below, and every ``_TEST_DATA`` snapshot or
 # reassignment.  This module runs single-threaded under pytest/unittest
@@ -468,15 +484,47 @@ def _blob_for_text(
 def _token_count(name: str) -> int:
     """Exact token count for one corpus file, from the bytes just read.
 
-    Never cached: a ``(size, mtime_ns)``-keyed count answers from a
+    Never stamp-cached: a ``(size, mtime_ns)``-keyed count answers from a
     predecessor version after a same-size rewrite with a restored
     mtime, so the argmax fallback below could size its pick by a
-    file that no longer exists under that name.  This scan runs only
-    when the pinned argmax is absent from the listing (the pin assert
-    has already failed loudly by then), so re-tokenizing per call
-    costs nothing on the pinned path.
+    file that no longer exists under that name.  The count is taken
+    from ``_tokens_for_file`` over the text ``_read`` just confirmed,
+    whose cache keys on the content digest rather than the stamp, so
+    it still sizes the pick by the bytes actually read.  This scan
+    runs only when the pinned argmax is absent from the listing (the
+    pin assert has already failed loudly by then), so it costs
+    nothing on the pinned path.
     """
-    return len(code_tokenize(_read(name)))
+    return len(_tokens_for_text(_read(name)))
+
+
+def _tokens_for_text(text: str, *, normalize: bool = True) -> list[str]:
+    """Token list for arbitrary *text*, lexed once per distinct text.
+
+    The digest-keyed counterpart of ``_blob_for_text`` for the tests
+    that tokenize directly instead of fingerprinting: the raw-token,
+    weighted-shingle and template-clone tests pick the same corpus
+    files, and lexing (the pygments pass behind ``code_tokenize``)
+    dominates this file's profile, so re-lexing the largest file in
+    each repeats the run's most expensive invariant work verbatim.
+    The lex runs outside the lock (as in ``_blob_for_text``); callers
+    get a copy, since the cached list is shared state and a caller
+    mutating it in place would corrupt every later caller's tokens.
+    """
+    key = (hashlib.sha256(text.encode("utf-8")).hexdigest(), normalize)
+    with _CORPUS_LOCK:
+        cached = _TOKENS.get(key)
+        if cached is not None:
+            return list(cached)
+    tokens = code_tokenize(text, normalize)
+    with _CORPUS_LOCK:
+        _TOKENS[key] = tokens
+    return list(tokens)
+
+
+def _tokens_for_file(name: str, *, normalize: bool = True) -> list[str]:
+    """Token list for one corpus file, via ``_tokens_for_text`` over ``_read``."""
+    return _tokens_for_text(_read(name), normalize=normalize)
 
 
 def _largest_by_tokens(files: list[str]) -> str:
@@ -1149,7 +1197,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         largest = _largest_by_tokens(files)
         for name in (files[0], files[len(files) // 2], files[-1], largest):
             with self.subTest(file=name):
-                tokens = code_tokenize(_read(name))
+                tokens = _tokens_for_file(name)
                 self.assertTrue(tokens, f"{name} tokenized to nothing; lane check would be vacuous")
                 # Encoded once: the full, single-pass and without-pass
                 # folds below re-fold the same tokens many times, so a
@@ -1293,7 +1341,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
             return forms
 
         for name in picks:
-            tokens = code_tokenize(_read(name))
+            tokens = _tokens_for_file(name)
             for ngram_size in (3, 5):
                 with self.subTest(file=name, ngram_size=ngram_size):
                     self.assertGreaterEqual(
@@ -2183,7 +2231,7 @@ class TestVectorLaneParityOnCorpus(unittest.TestCase):
         _assert_corpus_pinned(self, files)
         largest = _largest_by_tokens(files)
         encoded_by_file = {
-            name: [token.encode("utf-8") for token in code_tokenize(_read(name))]
+            name: [token.encode("utf-8") for token in _tokens_for_file(name)]
             for name in (files[0], files[len(files) // 2], largest)
         }
         for values in encoded_by_file.values():
