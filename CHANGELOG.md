@@ -29,6 +29,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A compiled Go test binary (`service/service.test`, 13 MB, committed by
+  accident in 0a5a95b) is untracked and `*.test` is gitignored: no checkout
+  carries a stale binary no gate rebuilds or runs, and the hygiene test
+  counting tracked text files passes again. Build only.
+
 - `make lint`/`make check` pass on a clean clone again: pylint now
   ignores the optional `atheris` fuzz runtime by name
   (`ignored-modules` in `pyproject.toml`, the form `ty` already

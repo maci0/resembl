@@ -1440,6 +1440,34 @@ class MakefileShellTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, "git check-ignore does not cover .benchmarks/")
 
+    def test_go_test_binary_is_gitignored(self) -> None:
+        """A compiled Go test binary must not be committable source.
+
+        ``go test -c`` in service/ writes ``service.test`` beside the
+        sources; one was committed in 0a5a95b (13 MB), and every
+        checkout since carried a stale binary no gate rebuilds or
+        runs, failing the hygiene-coverage test as an unchecked
+        tracked file. ``*.test`` in .gitignore keeps the next one out.
+        """
+        gitignore = _text_at(".gitignore")
+        self.assertIn("*.test", gitignore)
+        git = _which("git")
+        if git is None:
+            self.skipTest("git is required")
+        # --no-index: check-ignore honors the index, so the still-tracked
+        # binary reads unignored until its deletion lands; the pattern is
+        # what this pins.
+        result = subprocess.run(
+            [git, "check-ignore", "--no-index", "-q", "service/service.test"],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            result.returncode, 0, "git check-ignore does not cover service/service.test"
+        )
+
     def test_benchmarks_target_runs_timing_script(self) -> None:
         """benchmarks wraps benchmarks/benchmark.py; bench stays the pytest one."""
         make = shutil.which("make")
@@ -1498,9 +1526,11 @@ class MakefileShellTests(unittest.TestCase):
         service/go.mod, config.toml.example or .python-version) passes
         `make check` with trailing whitespace the commit hook would
         refuse. Only the committed binary images stay out. The SQLite
-        WAL/SHM sidecars of the default ``assembly.db`` are binaries too:
-        they were committed by accident (7117594) and stay tracked until
-        a maintainer untracks them, so they must not fail a clean clone.
+        WAL/SHM sidecars of the default ``assembly.db`` are binaries too,
+        and a stray ``go test -c`` binary (``service/service.test``,
+        committed by accident in 0a5a95b and untracked here, ``*.test``
+        gitignored) is one as well: neither may fail a clean clone, and
+        neither is a text file the whitespace scan can read.
         """
         make = shutil.which("make")
         if make is None:
@@ -1543,6 +1573,7 @@ class MakefileShellTests(unittest.TestCase):
             ".sqlite3-wal",
             ".sqlite3-shm",
             ".whl",
+            ".test",
         }
         missing = [
             name

@@ -27,6 +27,10 @@ venv/
 build/
 dist/
 *.egg-info/
+# Go test binaries (`go test -c` in service/): a compiled test program is
+# never source, and committing one (13 MB in 0a5a95b) made every checkout
+# carry a stale binary no gate rebuilds or runs.
+*.test
 
 # Other
 .DS_Store
