@@ -12,35 +12,39 @@ import (
 // (a backwards wall-clock step can also make a real elapsed
 // negative) must not render as NaN/+Inf/negative in the Prometheus
 // exposition, nor poison the running sum for later valid samples.
-// Counts still increment: the request happened. Non-finite samples
-// land only in +Inf; a negative sample clamps to 0.
+// record refuses non-finite and negative samples as unknown
+// (latency_unknown, no bucket/sum/count), exactly as Python's
+// record_request and latency_region_test.go pin: clamping a fake
+// sample to 0 or +Inf would ship a false instant/huge latency.
+// MaxFloat64 is finite and saturates instead. The follow-up sample
+// still lands, so the sum bits stay exact after the bad lane.
 func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		seconds float64
 		// wantSum is the exact sum after the bad sample plus the
 		// 0.001 follow-up; wantFirstBucket is the cumulative le=0.001
-		// count. Finite-and-non-negative alone (the previous check)
-		// passed a record that silently dropped the follow-up sample
-		// or clamped a max-finite observation to a small value: the
-		// sum then read plausible while the histogram lied. Max
-		// finite saturates the sum at MaxFloat64 (Max+0.001 rounds
-		// back), every other case leaves the sum at the follow-up
-		// alone. NaN/+Inf/-Inf/max land only above the top bucket
-		// (le=0.001 stays at the follow-up's 1); a finite negative
-		// clamps to 0 and lands in the first bucket (2).
+		// count; wantCount/wantUnknown pin the histogram count and
+		// the unknown counter separately, so a refused lane that
+		// silently entered the histogram (the old clamp/+Inf form)
+		// fails on both axes. Max finite saturates the sum at
+		// MaxFloat64 (Max+0.001 rounds back) and lands above the top
+		// bound; every refused case leaves sum/count at the
+		// follow-up alone with one unknown.
 		wantSum         float64
 		wantFirstBucket int64
+		wantCount       int64
+		wantUnknown     int64
 	}{
-		{"NaN", math.NaN(), 0.001, 1},
-		{"+Inf", math.Inf(1), 0.001, 1},
-		{"-Inf", math.Inf(-1), 0.001, 1},
-		{"negative", -3, 0.001, 2},
-		{"max finite", math.MaxFloat64, math.MaxFloat64, 1},
-		// Negative zero is not < 0, so record's clamp leaves it;
-		// adding it to the zero sum must still render
-		// "0.000000", never "-0.000000".
-		{"negative zero", math.Copysign(0, -1), 0.001, 2},
+		{"NaN", math.NaN(), 0.001, 1, 1, 1},
+		{"+Inf", math.Inf(1), 0.001, 1, 1, 1},
+		{"-Inf", math.Inf(-1), 0.001, 1, 1, 1},
+		{"negative", -3, 0.001, 1, 1, 1},
+		{"max finite", math.MaxFloat64, math.MaxFloat64, 1, 2, 0},
+		// Negative zero is not < 0, so record accepts it; adding it
+		// to the zero sum must still render "0.000000", never
+		// "-0.000000".
+		{"negative zero", math.Copysign(0, -1), 0.001, 2, 2, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &serviceMetrics{
@@ -63,8 +67,17 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 			if sum != tc.wantSum {
 				t.Fatalf("sum after %v sample + 0.001 follow-up = %v, want %v", tc.seconds, sum, tc.wantSum)
 			}
-			if n != 2 {
-				t.Fatalf("count = %d, want 2 (requests still counted)", n)
+			if n != tc.wantCount {
+				t.Fatalf("count = %d, want %d", n, tc.wantCount)
+			}
+			m.mu.Lock()
+			unknown := m.latencyUnknown
+			m.mu.Unlock()
+			if unknown != tc.wantUnknown {
+				t.Fatalf("latency_unknown = %d, want %d", unknown, tc.wantUnknown)
+			}
+			if wantUnknownLine := "resembl_service_request_latency_unknown_total " + strconv.FormatInt(tc.wantUnknown, 10); !strings.Contains(out, wantUnknownLine) {
+				t.Fatalf("after %v sample + 0.001 follow-up, want %q:\n%s", tc.seconds, wantUnknownLine, out)
 			}
 			if strings.Contains(out, "NaN") {
 				t.Fatalf("NaN in exposition:\n%s", out)
@@ -102,9 +115,10 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 			}
 		})
 	}
-	// +Inf/NaN observations must count only in the +Inf bucket.
-	// The bucket lines carry the path and status labels, so the
-	// checks below pin this series, not any other class's.
+	// A refused NaN enters no bucket at all: no finite le= line and
+	// no +Inf line for the series, only the unknown counter. The old
+	// clamp form landed it solely in +Inf; this pins the refusal so
+	// neither landing passes.
 	m := &serviceMetrics{
 		requests: make(map[[2]string]int64),
 		buckets:  make(map[[3]interface{}]int64),
@@ -113,11 +127,14 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 	}
 	m.record("/v1/find", 200, math.NaN())
 	out := m.render()
-	if !strings.Contains(out, `path="/v1/find",status_class="2xx",le="0.001"} 0`) {
-		t.Fatalf("NaN landed in a finite bucket:\n%s", out)
+	if strings.Contains(out, "resembl_service_request_duration_seconds_bucket{") {
+		t.Fatalf("refused NaN entered a duration bucket:\n%s", out)
 	}
-	if !strings.Contains(out, `path="/v1/find",status_class="2xx",le="+Inf"} 1`) {
-		t.Fatalf("NaN missing from +Inf bucket:\n%s", out)
+	if strings.Contains(out, `le="+Inf"`) {
+		t.Fatalf("refused NaN landed in +Inf:\n%s", out)
+	}
+	if !strings.Contains(out, "resembl_service_request_latency_unknown_total 1\n") {
+		t.Fatalf("refused NaN must count only as unknown:\n%s", out)
 	}
 }
 
@@ -170,11 +187,12 @@ func TestSubnormalLatencyLanesKeepTheirBits(t *testing.T) {
 			t.Fatalf("subnormal lane %v rendered sum missing:\n%s", lane, out)
 		}
 	}
-	// A negative subnormal clamps like every negative sample: the
-	// clamp zeroes it before the add, so the sum stays +0 (never -0)
-	// and it lands in the first bucket. Pinning the sign here keeps a
-	// future fast path from treating a tiny negative as a signed zero
-	// that survives into the sum bits.
+	// A negative subnormal is refused like every negative sample:
+	// record counts it unknown only, so no sum entry exists (reads
+	// back +0 bits, never -0), no count, and no bucket. Pinning the
+	// sign here keeps a future fast path from treating a tiny
+	// negative as a signed zero that survives into the sum bits or
+	// the first bucket.
 	neg := math.Float64frombits(0x8000000000000001)
 	m := &serviceMetrics{
 		requests: make(map[[2]string]int64),
@@ -183,13 +201,16 @@ func TestSubnormalLatencyLanesKeepTheirBits(t *testing.T) {
 		counts:   make(map[[2]string]int64),
 	}
 	m.record("/v1/find", 200, neg)
-	sum, n, _ := m.snapshot([2]string{"/v1/find", "2xx"})
-	if n != 1 || math.Float64bits(sum) != math.Float64bits(0.0) {
-		t.Fatalf("negative subnormal: sum bits/count = %v (%x)/%d, want +0 bits/1", sum, math.Float64bits(sum), n)
+	sum, n, recorded := m.snapshot([2]string{"/v1/find", "2xx"})
+	if recorded || n != 0 || math.Float64bits(sum) != math.Float64bits(0.0) {
+		t.Fatalf("negative subnormal: sum bits/count/recorded = %v (%x)/%d/%v, want +0 bits/0/false", sum, math.Float64bits(sum), n, recorded)
 	}
 	rendered := m.render()
-	if want := `path="/v1/find",status_class="2xx",le="0.001"} 1`; !strings.Contains(rendered, want) {
-		t.Fatalf("negative subnormal: want first-bucket cumulative %q:\n%s", want, rendered)
+	if strings.Contains(rendered, "resembl_service_request_duration_seconds_bucket{") {
+		t.Fatalf("negative subnormal entered a duration bucket:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "resembl_service_request_latency_unknown_total 1\n") {
+		t.Fatalf("negative subnormal must count only as unknown:\n%s", rendered)
 	}
 }
 
