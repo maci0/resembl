@@ -2707,6 +2707,15 @@ class _FindServer(
     #: because ``atexit.unregister`` matches by callable alone — sharing one
     #: bare function would let one close drop every server's registration.
     _atexit_cleanup: functools.partial[None]
+    #: Descriptor holding this generation's advertisement lock (see
+    #: :func:`_advertisement_lock_acquire`), or -1 when the platform has
+    #: no locking API and the lock is skipped.  Set by :func:`serve`
+    #: before the port file is published; ``server_close`` closes it
+    #: after retiring the advertisement, and the OS releases it if the
+    #: process dies first.  The instance attribute is created in
+    #: :func:`serve`, never at class level, so closing one generation
+    #: cannot release another's lock through a shared default.
+    _advertisement_lock_fd: int
 
     #: Per-server find defaults; every instance overwrites this class-level
     #: fallback in :func:`serve` (see there for why it cannot be a module
@@ -2720,6 +2729,16 @@ class _FindServer(
         outside the class.
         """
         self._atexit_cleanup = cleanup
+
+    def set_advertisement_lock_fd(self, fd: int) -> None:
+        """Attach this generation's advertisement-lock descriptor.
+
+        Same reasoning as :meth:`set_atexit_cleanup`: :func:`serve` owns
+        the descriptor's lifetime (taken before the probe, released by
+        :meth:`server_close` or on startup failure) but never pokes the
+        protected attribute from outside the class.
+        """
+        self._advertisement_lock_fd = fd
 
     def server_bind(self) -> None:
         """Bind the socket without the reverse-DNS lookup ``HTTPServer`` makes.
@@ -2803,6 +2822,21 @@ class _FindServer(
             # repeated serve/close cycles do not accumulate handlers.
             cleanup()
             atexit.unregister(cleanup)
+        # Release the advertisement lock only after the port file is
+        # retired: a successor takes the lock before its own probe, so
+        # freeing it first would let the successor read this server's
+        # still-published port, find the socket already closed above,
+        # and proceed — harmless — but freeing it after cleanup keeps
+        # the whole probe-to-publish window covered by exactly one
+        # holder.  Closing the descriptor releases flock/msvcrt alike;
+        # -1 marks the no-locking-API fallback where nothing is held.
+        lock_fd = getattr(self, "_advertisement_lock_fd", None)
+        if lock_fd is not None and lock_fd >= 0:
+            self._advertisement_lock_fd = -1
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         """Swallow routine client-disconnection failures; delegate the rest.
@@ -2821,6 +2855,88 @@ class _FindServer(
             exc_info=sys.exc_info(),
         )
         super().handle_error(request, client_address)
+
+
+def _advertisement_lock_acquire(port_file: str, existing_port: int | None) -> int:
+    """Take the lifetime advertisement lock for *port_file*, or fail closed.
+
+    The probe in :func:`serve` alone is check-then-act across processes:
+    two starters can both pass it (neither has published yet), both bind
+    different auto-ports, and the last publisher's port file orphans the
+    first server for every ``find`` client.  Holding an flock on a
+    never-replaced sidecar (``<port file>.lock``, the same pattern as the
+    config-file lock) from before the probe until ``server_close``
+    shrinks that window to the lock itself: whoever holds it is the only
+    generation between probe and publish, and a running server keeps
+    holding it, so a second starter fails here immediately instead of
+    after its own startup build.
+
+    Non-blocking on purpose: a held lock already proves a live or
+    starting peer, so waiting would hang the second starter until the
+    first exits — the refusal is the correct answer, with the
+    advertised port when the peer has published one.  Returns the held
+    descriptor (the caller keeps it open for the server's lifetime and
+    ``server_close`` closes it).  The sidecar is never unlinked:
+    deleting a lock file a peer holds open would let a third starter
+    lock a fresh inode underneath it.  A sidecar that cannot even be
+    opened fails closed with the same refusal — advertising over a lock
+    nobody could take would reopen the race.
+    """
+    try:
+        os.makedirs(os.path.dirname(port_file), mode=0o700, exist_ok=True)
+        fd = os.open(port_file + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError as exc:
+        raise ValueError(
+            "another serve process is already running for this database"
+            + (f" (port {existing_port})" if existing_port is not None else "")
+            + " (advertisement lock unavailable)"
+        ) from exc
+    try:
+        try:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except ImportError:
+            try:
+                import msvcrt
+
+                # msvcrt.locking locks nbytes at the current file position,
+                # so seek to the start to pin the region every holder locks.
+                # A fresh sidecar is 0 bytes and Windows refuses to lock a
+                # byte that does not exist, so ensure one byte is present.
+                os.lseek(fd, 0, os.SEEK_SET)
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
+                    os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+            except ImportError:
+                # A platform with neither locking API (some non-CPython
+                # builds) runs unlocked rather than refusing every serve:
+                # the historical probe-only behavior, which proves a peer
+                # dead before overwriting its advertisement.
+                pass
+    except OSError as exc:
+        os.close(fd)
+        raise ValueError(
+            "another serve process is already running for this database"
+            + (f" (port {existing_port})" if existing_port is not None else "")
+        ) from exc
+    return fd
+
+
+def _advertisement_lock_release(fd: int) -> None:
+    """Close an advertisement-lock descriptor from a failed :func:`serve`.
+
+    Startup failures before the server instance exists cannot go through
+    ``server_close``, so each of :func:`serve`'s own failure exits closes
+    the descriptor through here.  -1 marks the already-released state
+    ``server_close`` leaves behind, so a double release stays a no-op.
+    """
+    if fd >= 0:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def _find_defaults_load() -> ResemblConfig:
@@ -2957,13 +3073,21 @@ def serve(
     # running.  Starting a second one would silently orphan the first — both
     # bind different auto-ports, and find clients use the port file, which
     # the last starter overwrites.  (A stale port file whose port is dead is
-    # ignored and replaced.)
+    # ignored and replaced.)  The probe alone is check-then-act across
+    # processes — two starters can both pass it before either publishes —
+    # so the lifetime advertisement lock is taken first and held until
+    # ``server_close``: whoever holds it is the only generation between
+    # probe and publish (see :func:`_advertisement_lock_acquire`).  The
+    # pre-read of the port file only names the peer in the refusal when
+    # the lock is already held; the authoritative probe below still runs
+    # under the lock, where no peer can publish between check and use.
     port_file = server_port_path(db_url, cache_dir_get())
     try:
         with open(port_file, encoding="utf-8") as f:
             existing_port = int(f.read().strip())
     except OSError, ValueError:
         existing_port = None  # no port file, or malformed
+    lock_fd = _advertisement_lock_acquire(port_file, existing_port)
     if existing_port is not None:
         try:
             # The probe socket must be closed: without a ``with`` it stays
@@ -3056,7 +3180,10 @@ def serve(
         # up to pool_size + max_overflow SQLite handles once warmed, and this
         # process keeps running (embedded callers, test harnesses) after
         # serve raises.  Same contract as the bind-failure dispose below.
+        # The advertisement lock goes with it: a leaked descriptor would
+        # refuse every later serve in this process as a phantom peer.
         engine.dispose()
+        _advertisement_lock_release(lock_fd)
         raise
 
     # A failed bind (port already in use) must not leak the engine: it holds
@@ -3067,10 +3194,15 @@ def serve(
         httpd = _FindServer((host, port), _FindHandler)
     except BaseException:
         engine.dispose()
+        _advertisement_lock_release(lock_fd)
         raise
     # Per-instance shared state (see _FindHandler.engine): each server
-    # generation carries its own engine and find defaults.
+    # generation carries its own engine and find defaults.  The
+    # advertisement lock joins them here, before the port file is
+    # published, so the publish-failure path below (which closes through
+    # ``server_close``) releases it exactly once.
     httpd.engine = engine
+    httpd.set_advertisement_lock_fd(lock_fd)
     httpd.runtime_generation = _seeded_uuid_hex()
     httpd.find_defaults = find_defaults
     httpd.allowed_hosts = _loopback_allowed_hosts(host, int(httpd.server_address[1]))

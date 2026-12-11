@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session as OrmSession
-from sqlmodel import Session, SQLModel, col, select, text
+from sqlmodel import Session, col, select, text
 
 from .models import FINGERPRINT_VERSION, LSH_BUCKET_KEY_MAX, AppMeta
 from .paths import _ASCII_LOWER_TABLE
@@ -300,7 +300,7 @@ def table_ensure(session: Session) -> None:
     """
     from sqlalchemy import Engine
 
-    from .database import _ensure_indexes
+    from .database import ensure_schema
 
     bind = session.get_bind()
     # ``get_bind`` types as Engine | Connection; ``create_all`` and
@@ -308,8 +308,12 @@ def table_ensure(session: Session) -> None:
     # need the statements on that connection instead).
     engine: Engine = bind if isinstance(bind, Engine) else bind.engine
     session.commit()
-    SQLModel.metadata.create_all(engine)
-    _ensure_indexes(engine)
+    # Routed through ``ensure_schema`` (not a bare ``create_all``) so the
+    # cold-start creation race is serialized in-process and retried
+    # across processes here too: ``lsh_index_clear`` reaches this point
+    # outside ``_ensure_tables_once``'s lock, and a second process
+    # cold-building the same database races its CREATEs all the same.
+    ensure_schema(engine)
 
 
 #: Process-wide guard: the CLI creates all tables at startup (``db_create``),

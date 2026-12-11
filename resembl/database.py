@@ -13,7 +13,8 @@ from sqlmodel import SQLModel, create_engine
 # Imported for its side effect: defining the SQLModel classes registers the
 # tables that ``db_create`` creates (an empty metadata creates nothing).
 from . import models  # noqa: F401
-from .paths import db_url_get
+from .clock import _retry_sleep
+from .paths import _ASCII_LOWER_TABLE, db_url_get
 
 #: Compiled once for ``_live_constraint_names_sqlite``: avoids a
 #: per-call compile/cache lookup and a function-local import.
@@ -112,10 +113,96 @@ def get_engine() -> Engine:
     return _engine
 
 
+#: Serializes schema creation within this process.  ``db_create`` and
+#: ``table_ensure`` both funnel through :func:`ensure_schema`; without it,
+#: threads racing a cold database each probe "no such table" and then
+#: CREATE, so every loser but one fails with "table already exists"
+#: (measured: 7 of 8 threads starting together on a fresh file).  One
+#: process-wide lock is enough: schema creation is a startup-only cost,
+#: and separate engines in one process (tests, two ``serve`` generations)
+#: simply serialize their one-time DDL.  The retry in
+#: :func:`ensure_schema` covers the cross-process half a lock cannot.
+_SCHEMA_LOCK = threading.Lock()
+
+#: Bounded retries for a schema-creation race lost to another process.
+_SCHEMA_RETRIES = 5
+
+#: Backoff (seconds) multiplied by the attempt number between retries,
+#: mirroring the index-build loop in :mod:`resembl.cache`.
+_SCHEMA_RETRY_BACKOFF = 0.2
+
+#: PostgreSQL SQLSTATEs for "the thing you are creating exists":
+#: ``42P07`` duplicate_table, ``42710`` duplicate_object.  ``23505``
+#: (unique_violation) is deliberately absent: on a schema path it would
+#: mean a data conflict, which a retry must not paper over.
+_PG_ALREADY_EXISTS_SQLSTATES = frozenset({"42P07", "42710"})
+
+#: MySQL/MariaDB errnos for the same condition: 1050 table exists,
+#: 1061 duplicate key name, 1826 duplicate foreign key constraint name.
+_MYSQL_ALREADY_EXISTS_ERRNOS = frozenset({1050, 1061, 1826})
+
+
+def _schema_race_lost(exc: BaseException) -> bool:
+    """Return whether *exc* only says a concurrent creator won the race.
+
+    Walks the wrapped DBAPI error: a PostgreSQL SQLSTATE or a MySQL
+    errno names the condition portably, while SQLite (and any driver
+    without either) is matched on its message, folded ASCII-only like
+    the other dialect probes here.  "database is locked" is included:
+    after ``busy_timeout`` a cold-start DDL loser surfaces exactly that,
+    and the winner's commit is what the retry's re-probe then observes.
+    """
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        sqlstate = getattr(current, "sqlstate", None) or getattr(current, "pgcode", None)
+        if isinstance(sqlstate, str) and sqlstate in _PG_ALREADY_EXISTS_SQLSTATES:
+            return True
+        orig = getattr(current, "orig", None)
+        args = getattr(orig, "args", None) if orig is not None else None
+        if args and isinstance(args[0], int) and args[0] in _MYSQL_ALREADY_EXISTS_ERRNOS:
+            return True
+        message = str(current).translate(_ASCII_LOWER_TABLE)
+        if "already exists" in message or "database is locked" in message:
+            return True
+        current = getattr(current, "__cause__", None) or orig
+    return False
+
+
+def ensure_schema(eng: Engine) -> None:
+    """Create every table and index on *eng*, safe under concurrent cold starts.
+
+    ``create_all`` is check-first per table, so two creators racing a
+    fresh database both probe missing tables and both CREATE: the loser
+    fails with "table already exists" (SQLite), ``42P07`` (PostgreSQL)
+    or errno 1050 (MySQL) — and the same shape repeats inside
+    :func:`_ensure_indexes` (index creation, the SQLite constraint
+    rebuild's renames).  In-process threads are serialized on
+    :data:`_SCHEMA_LOCK` instead of racing at all; across processes the
+    whole create-then-ensure sequence is retried a bounded number of
+    times, because the retry's check-first probes observe the winner's
+    committed schema and no-op.  A failure that is not a lost creation
+    race re-raises immediately — retrying a real schema error would
+    only delay it.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    with _SCHEMA_LOCK:
+        for attempt in range(_SCHEMA_RETRIES):
+            try:
+                SQLModel.metadata.create_all(eng)
+                _ensure_indexes(eng)
+                return
+            except SQLAlchemyError as exc:
+                if attempt + 1 >= _SCHEMA_RETRIES or not _schema_race_lost(exc):
+                    raise
+                _retry_sleep(_SCHEMA_RETRY_BACKOFF * (attempt + 1))
+
+
 def db_create() -> None:
     """Create database tables if they do not already exist."""
-    SQLModel.metadata.create_all(get_engine())
-    _ensure_indexes(get_engine())
+    ensure_schema(get_engine())
 
 
 def _ensure_indexes(eng: Engine) -> None:

@@ -301,12 +301,16 @@ def port_file_cleanup(port_file: str, port: int) -> None:
     """Remove the port file only when it still advertises our own *port*.
 
     Shared by the server's exit path and any client that verified the
-    advertised port is dead: the double-serve check is not atomic across
-    processes, two invocations started close together both pass it (neither
-    has written yet), both bind, and the last writer owns the advertisement.
-    An unconditional delete on exit would then orphan the surviving server
-    for every ``find`` client, so the file is removed only while its
-    content is still the known *port*.
+    advertised port is dead.  Two invocations started close together used
+    to both pass the double-serve check (neither had written yet), both
+    bind, and the last writer owns the advertisement; ``serve`` now holds
+    a lifetime flock on a ``<port file>.lock`` sidecar from before its
+    probe until close, so only one generation can be between probe and
+    publish at a time.  The content check stays for the paths that never
+    take that lock (a client retiring a verified-dead advertisement, a
+    platform with no locking API): an unconditional delete on exit would
+    then orphan the surviving server for every ``find`` client, so the
+    file is removed only while its content is still the known *port*.
 
     The content check alone is a TOCTOU: writers publish by
     write-temp-then-rename, so a successor server can replace the file
