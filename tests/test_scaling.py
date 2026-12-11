@@ -100,6 +100,32 @@ ENGINE = create_engine("sqlite:///:memory:")
 _N_RUNS_RE = re.compile(r"(?m)^\s+n_runs = (\d+)\s*$")
 
 
+def _sample_state_snapshot(diagnostics) -> tuple[object, object]:
+    """Return the diagnostics ``(_SAMPLE_RNG, _SAMPLE_SEED)`` pair under its lock.
+
+    Production reads and writes the pair only under ``_SAMPLE_LOCK``
+    (:func:`resembl.diagnostics.sample_rng`), so a test that rewrites the
+    pair to simulate a fresh process must take the same lock: unlocked
+    assignments let a concurrent drawer observe a torn pair -- the new
+    generator with the old seed, or no generator with a live seed -- and
+    rebuild or keep drawing from a stream the test meant to discard.
+    """
+    with diagnostics._SAMPLE_LOCK:
+        return (diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED)
+
+
+def _sample_state_replace(diagnostics, rng: object, seed: object) -> None:
+    """Replace the diagnostics ``(_SAMPLE_RNG, _SAMPLE_SEED)`` pair under its lock.
+
+    Arguments are the replacement generator and seed, published together:
+    no drawer can run between the two assignments, so it never sees one
+    updated without the other (see :func:`_sample_state_snapshot`).
+    """
+    with diagnostics._SAMPLE_LOCK:
+        diagnostics._SAMPLE_RNG = rng
+        diagnostics._SAMPLE_SEED = seed
+
+
 def _unpickle_canary() -> None:
     """Called only if a hostile pickle blob is ever deserialized."""
     raise AssertionError("hostile pickle blob was deserialized")
@@ -2009,14 +2035,13 @@ class TestIndexBuild(BaseScalingTest):
         from resembl import diagnostics
 
         def run(seed: str) -> tuple[dict, list[str]]:
-            saved = (diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED)
-            diagnostics._SAMPLE_RNG = None
-            diagnostics._SAMPLE_SEED = None
+            saved = _sample_state_snapshot(diagnostics)
+            _sample_state_replace(diagnostics, None, None)
             try:
                 with patch.dict(os.environ, {SEED_ENV_VAR: seed}):
                     return db_stats(self.session), [_sample_key() for _ in range(3)]
             finally:
-                diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED = saved
+                _sample_state_replace(diagnostics, *saved)
 
         self._add(30, "seeded")
         first, first_keys = run("1234")
@@ -2035,20 +2060,18 @@ class TestIndexBuild(BaseScalingTest):
         """A decimal seed with a leading zero is a valid integer seed."""
         from resembl import diagnostics
 
-        saved = (diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED)
-        diagnostics._SAMPLE_RNG = None
-        diagnostics._SAMPLE_SEED = None
+        saved = _sample_state_snapshot(diagnostics)
+        _sample_state_replace(diagnostics, None, None)
         try:
             with patch.dict(os.environ, {SEED_ENV_VAR: "0123"}):
                 sample_rng()
-                self.assertEqual(diagnostics._SAMPLE_SEED, 123)
-            diagnostics._SAMPLE_RNG = None
-            diagnostics._SAMPLE_SEED = None
+                self.assertEqual(_sample_state_snapshot(diagnostics)[1], 123)
+            _sample_state_replace(diagnostics, None, None)
             with patch.dict(os.environ, {SEED_ENV_VAR: "0x10"}):
                 with self.assertRaises(ValueError):
                     sample_rng()
         finally:
-            diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED = saved
+            _sample_state_replace(diagnostics, *saved)
 
     def test_unseeded_run_reports_the_seed_it_drew(self):
         """An unseeded run logs the seed to replay it with.
@@ -2059,18 +2082,17 @@ class TestIndexBuild(BaseScalingTest):
         """
         from resembl import diagnostics
 
-        saved = (diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED)
-        diagnostics._SAMPLE_RNG = None
-        diagnostics._SAMPLE_SEED = None
+        saved = _sample_state_snapshot(diagnostics)
+        _sample_state_replace(diagnostics, None, None)
         try:
             with patch.dict(os.environ):
                 os.environ.pop(SEED_ENV_VAR, None)
                 with self.assertLogs("resembl.diagnostics", level="INFO") as logs:
                     first = _sample_key()
                 second = _sample_key()
-            seed = diagnostics._SAMPLE_SEED
+            seed = _sample_state_snapshot(diagnostics)[1]
         finally:
-            diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED = saved
+            _sample_state_replace(diagnostics, *saved)
         self.assertIsInstance(seed, int)
         self.assertIn(f"{SEED_ENV_VAR}={seed}", "\n".join(logs.output))
         self.assertNotEqual(first, second)
@@ -2088,15 +2110,13 @@ class TestIndexBuild(BaseScalingTest):
         from resembl import diagnostics
 
         threads, per_thread = 8, 10
-        saved = (diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED)
+        saved = _sample_state_snapshot(diagnostics)
         try:
             with patch.dict(os.environ, {SEED_ENV_VAR: "1234"}):
-                diagnostics._SAMPLE_RNG = None
-                diagnostics._SAMPLE_SEED = None
+                _sample_state_replace(diagnostics, None, None)
                 expected = [_sample_key() for _ in range(threads * per_thread)]
 
-                diagnostics._SAMPLE_RNG = None
-                diagnostics._SAMPLE_SEED = None
+                _sample_state_replace(diagnostics, None, None)
                 drawn: list[str] = []
                 lock = threading.Lock()
                 draw_errors: list[BaseException] = []
@@ -2155,7 +2175,7 @@ class TestIndexBuild(BaseScalingTest):
                     # verdict, ahead of the stream-shape asserts below.
                     self.assertEqual(draw_errors, [])
         finally:
-            diagnostics._SAMPLE_RNG, diagnostics._SAMPLE_SEED = saved
+            _sample_state_replace(diagnostics, *saved)
         # Exactly one generator for the whole run, whichever thread asked
         # first.
         self.assertEqual(built, [1234])
