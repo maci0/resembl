@@ -1247,7 +1247,10 @@ class TestResemblLSH(BaseScalingTest):
         from resembl.models import LSH_BUCKET_KEY_MAX
 
         b, r = banding_params(0.95, 4096)
-        self.assertGreaterEqual(b, 2)  # passes every other validation gate
+        # Exact (47, 87), not >=2: the premise is that this banding passes
+        # every other gate and fails only on key width; a different b/r
+        # could be refused for r<2 or b<2 instead and still pass >=2.
+        self.assertEqual((b, r), (47, 87))
         self.assertGreater(8 * r, LSH_BUCKET_KEY_MAX)
         with self.assertRaisesRegex(ValueError, "bucket key|column limit"):
             ResemblLSH(self.session, 0.95, 4096)

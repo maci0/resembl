@@ -483,11 +483,43 @@ class TestSurrogateAndLengthUnits(unittest.TestCase):
         self.assertEqual(handler._correlation_id(), "é" * 32)
 
     def test_csv_safe_sees_other_invisible_prefixes(self):
-        """WORD JOINER / SOFT HYPHEN / bidi isolates are stripped like U+200B."""
+        """Every invisible the production strip set names is stripped.
+
+        The production set in ``resembl.cli._csv_safe`` is an explicit
+        list; dropping one code point from it (e.g. U+202E RIGHT-TO-LEFT
+        OVERRIDE, U+2060 WORD JOINER, U+180E) left that character as a
+        live formula-prefix evasion while this test — which named only
+        four of them — still passed. Pin the whole set, not a sample:
+        each entry must neutralize ``<ch>=1+1``.
+        """
         from resembl.cli import _csv_safe
 
-        for ch in ("\u2028", "\u00ad", "\u061c", "\u2066"):
+        invisible = (
+            "\ufeff",  # BOM / ZERO WIDTH NO-BREAK SPACE
+            "\u200b",  # ZERO WIDTH SPACE
+            "\u200c",  # ZERO WIDTH NON-JOINER
+            "\u200d",  # ZERO WIDTH JOINER
+            "\u2060",  # WORD JOINER
+            "\u00ad",  # SOFT HYPHEN
+            "\u180e",  # MONGOLIAN VOWEL SEPARATOR
+            "\u061c",  # ARABIC LETTER MARK
+            "\u202a",  # LEFT-TO-RIGHT EMBEDDING
+            "\u202b",  # RIGHT-TO-LEFT EMBEDDING
+            "\u202c",  # POP DIRECTIONAL FORMATTING
+            "\u202d",  # LEFT-TO-RIGHT OVERRIDE
+            "\u202e",  # RIGHT-TO-LEFT OVERRIDE
+            "\u2066",  # LEFT-TO-RIGHT ISOLATE
+            "\u2067",  # RIGHT-TO-LEFT ISOLATE
+            "\u2068",  # FIRST STRONG ISOLATE
+            "\u2069",  # POP DIRECTIONAL ISOLATE
+            "\u2028",  # LINE SEPARATOR (whitespace-stripped, not in lstrip set)
+        )
+        for ch in invisible:
             self.assertEqual(_csv_safe(ch + "=1+1"), "'" + ch + "=1+1", repr(ch))
+        # Interleaved with whitespace/BOM, as in production's loop: a
+        # single-pass strip would miss "^<invisible> =1+1" orderings.
+        for payload in ("\u2060 =1+1", "\ufeff\u202e=1+1", " \u180e =1+1"):
+            self.assertEqual(_csv_safe(payload), "'" + payload, repr(payload))
 
 
 if __name__ == "__main__":

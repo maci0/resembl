@@ -208,15 +208,24 @@ class TestCfgExtract(unittest.TestCase):
         """Code ending with RET should have no successor on the last block."""
         code = "MOV EAX, 1\nRET"
         cfg = cfg_extract(code)
-        self.assertGreaterEqual(cfg["num_blocks"], 1)
-        last_block = cfg["num_blocks"] - 1
-        self.assertEqual(cfg["adj"].get(last_block, []), [])
+        # Exact, not >=1: a RET that split the block or invented a
+        # successor edge (fallthrough past RET) passed the old bounds
+        # check. One block of two instructions, zero edges.
+        self.assertEqual(cfg["num_blocks"], 1)
+        self.assertEqual(cfg["block_sizes"], [2])
+        self.assertEqual(cfg["num_edges"], 0)
+        self.assertEqual(cfg["adj"], {0: []})
 
     def test_code_with_label(self):
         """Labels should start new blocks."""
         code = "MOV EAX, 1\nJMP label1\nlabel1:\nMOV EBX, 2\nRET"
         cfg = cfg_extract(code)
-        self.assertGreaterEqual(cfg["num_blocks"], 2)
+        # Exact: >=2 passed a label splitting every line into its own
+        # block, or a JMP whose target edge was dropped entirely.
+        self.assertEqual(cfg["num_blocks"], 2)
+        self.assertEqual(cfg["block_sizes"], [2, 2])
+        self.assertEqual(cfg["num_edges"], 1)
+        self.assertEqual(cfg["adj"], {0: [1], 1: []})
 
     def test_inline_label_branch_matches_separate_label(self):
         """An instruction on a label line has the same control flow."""
@@ -243,8 +252,13 @@ class TestCfgExtract(unittest.TestCase):
         """Conditional branches should create fallthrough + target edges."""
         code = "CMP EAX, 0\nJZ skip\nMOV EBX, 1\nskip:\nRET"
         cfg = cfg_extract(code)
-        self.assertGreaterEqual(cfg["num_blocks"], 2)
-        self.assertGreaterEqual(cfg["num_edges"], 1)
+        # Exact: >=1 edge passed dropping either the fallthrough or the
+        # target edge. JZ from block 0 reaches both block 1 (fallthrough)
+        # and block 2 (target); block 1 falls through to block 2.
+        self.assertEqual(cfg["num_blocks"], 3)
+        self.assertEqual(cfg["block_sizes"], [2, 1, 1])
+        self.assertEqual(cfg["num_edges"], 3)
+        self.assertEqual(cfg["adj"], {0: [1, 2], 1: [2], 2: []})
 
     def test_dangling_label_no_phantom_edge(self):
         """A label with no following instruction must not create an edge.
