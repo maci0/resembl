@@ -1016,6 +1016,28 @@ class MakefileShellTests(unittest.TestCase):
             needle = "SOURCE_DATE_EPOCH=" + chr(34) + head_epoch.stdout.strip() + chr(34)
             self.assertIn(needle, out, out)
 
+    def test_dist_pins_tar_format(self) -> None:
+        """The sdist tar format does not follow the builder's shell.
+
+        GNU tar defaults to the gnu format, but an exported
+        POSIXLY_CORRECT (a common dotfiles/toolkit setting) switches
+        it to ustar, so two builders of one commit shipped
+        byte-different sdists while dist-verify -- both builds under
+        one shell -- compared equal. The format is pinned on the
+        create line and POSIXLY_CORRECT is exported pinned, so
+        neither the ambient variable nor a future tar default can
+        reshape the archive. ustar's member-name limit (256 bytes
+        with the prefix split) is far above the sdist's longest
+        shipped name, so the pin cannot truncate a path.
+        """
+        text = _makefile_text()
+        self.assertIn("export POSIXLY_CORRECT := 1", text)
+        self.assertIn("tar --create --format=ustar --sort=name", text)
+        # The snapshot extracts read the same pinned format, so a
+        # POSIXLY_CORRECT in the builder's shell cannot reshape the
+        # tree the second build packs either.
+        self.assertEqual(text.count("tar --format=ustar -xf -"), 2)
+
     def test_dist_verify_second_build_runs_elsewhere(self) -> None:
         """The comparison build comes from a different absolute path.
 
@@ -1828,6 +1850,45 @@ class MakefileShellTests(unittest.TestCase):
         out = result.stdout + result.stderr
         self.assertIn("not a bare -benchtime value", out)
         self.assertNotIn("ns/op", out)
+
+    def test_service_check_refuses_goenv_experiment(self) -> None:
+        """A GOENV-file experiment refuses the gate before vet/test run wide.
+
+        ``GOEXPERIMENT=`` as an env prefix does not override a
+        ``go env -w`` value (verified go1.27.4, the same finding
+        service-bench already gates on), so a contributor with
+        ``GOEXPERIMENT=simd`` in their GOENV file gated, tested and
+        built the deployment artifacts wide while every line named
+        the empty pin -- green locally, different bytes from CI.
+        service-check now reads the effective value back and refuses
+        before gofmt/vet/test run, naming the clear command.
+        """
+        go = _which("go")
+        make = _which("make")
+        if make is None or go is None:
+            self.skipTest("make and go are required")
+        root = _ROOT
+        with tempfile.TemporaryDirectory() as directory:
+            goenv = os.path.join(directory, "goenv")
+            env = dict(os.environ)
+            env["GOENV"] = goenv
+            for key in ("GOAMD64", "GOARM64", "GOEXPERIMENT"):
+                env.pop(key, None)
+            Path(goenv).write_text("GOEXPERIMENT=simd\n", encoding="utf-8")
+            result = subprocess.run(
+                [make, "service-check"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+            out = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, out)
+            self.assertIn("effective GOEXPERIMENT=simd", out)
+            self.assertIn("refusing to gate different code", out)
+            self.assertNotIn("FAIL", out)
 
     def test_service_bench_times_in_shipped_mode(self) -> None:
         """A real bench run reports a figure and no non-shipped verdict."""

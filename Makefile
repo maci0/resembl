@@ -174,6 +174,12 @@ FUZZ_SECONDS ?= 60
 export LC_ALL := C
 export TZ := UTC
 export PYTHONHASHSEED := 0
+# Pin the tar format `dist` packs with (ustar): GNU tar's default is gnu,
+# but POSIXLY_CORRECT switches it to ustar, so an exported POSIXLY_CORRECT
+# in the builder's shell otherwise reships the same commit in another
+# archive format. The sdist's longest member name is well inside ustar's
+# 256-byte limit, so the pin cannot split or truncate a shipped path.
+export POSIXLY_CORRECT := 1
 # Scrub the ambient git environment every recipe inherits. An exported
 # GIT_DIR (a hook or CI step leaving one set) otherwise names another
 # repository: the parse-time epoch derivation below (`git log -1`)
@@ -587,6 +593,10 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 		exit 1; \
 	fi
 	@$(GO_CHECK)
+	@eff_exp=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local go env GOEXPERIMENT 2>/dev/null); \
+	if [ -n "$$eff_exp" ]; then \
+		echo "make service-check: effective GOEXPERIMENT=$$eff_exp is set (GOENV file or toolchain default beyond the empty env); shipped builds record none, so refusing to gate different code. Clear it with 'go env -u GOEXPERIMENT' (see service/README.md)."; exit 1; \
+	fi
 	@unformatted=$$(gofmt -s -l service); \
 	if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi
 	cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go vet ./...
@@ -624,6 +634,10 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	@# explicitly (as service.yml env and the Dockerfile ENV do): an
 	@# ambient wider level or experiment in the caller's env would
 	@# otherwise change the artifact bytes and fault on older CPUs.
+	@# GOEXPERIMENT= as an env prefix does not override a GOENV-file
+	@# value (service-bench reads the effective value back and
+	@# refuses for the same reason), so the effective-value refusal
+	@# above gates the whole target before vet/test/build run wide.
 	@mkdir -p .scratch/service-check && \
 	cd service && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT= GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags='-s -w' -o ../.scratch/service-check/resembl-service ./cmd/resembl-service && \
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT= GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags='-s -w' -o ../.scratch/service-check/bootstrap ./cmd/resembl-lambda && \
@@ -1024,7 +1038,7 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 		snap=.; \
 	else \
 		snap=$$(mktemp -d .scratch/dist-snap-XXXXXX); \
-		umask 022; git $(GIT_DIR_ARG) archive HEAD -- $(DIST_PATHSPEC) | env -u TAR_OPTIONS tar -xf - -C "$$snap"; \
+		umask 022; git $(GIT_DIR_ARG) archive HEAD -- $(DIST_PATHSPEC) | env -u TAR_OPTIONS tar --format=ustar -xf - -C "$$snap"; \
 	fi; \
 	trap 'if [ "$$snap" != "." ]; then rm -rf "$$snap"; fi' EXIT; \
 	abs_snap=$$(cd "$$snap" && pwd); \
@@ -1036,7 +1050,7 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 		unpack=$$(mktemp -d .scratch/sdist-XXXXXX); \
 		env -u TAR_OPTIONS tar --extract --file "$$sdist" --directory "$$unpack"; \
 		root=$$(ls "$$unpack"); \
-		env -u TAR_OPTIONS tar --create --sort=name \
+		env -u TAR_OPTIONS tar --create --format=ustar --sort=name \
 			--mtime="@$(SOURCE_DATE_EPOCH)" \
 			--owner=0 --group=0 --numeric-owner \
 			--mode='a+rX' \
@@ -1102,7 +1116,7 @@ dist-verify:  ## Build dist/ twice, compare bytes and the whole installed set ag
 	second=$$(mktemp -d .scratch/dist-second-XXXXXX); \
 	trap 'rm -rf "$$second"' EXIT; \
 	second_git_dir=$$(git rev-parse --absolute-git-dir) || { echo "dist-verify needs a git checkout to name for its second build"; exit 1; }; \
-	git $(GIT_DIR_ARG) archive HEAD | env -u TAR_OPTIONS tar -xf - -C "$$second"; \
+	git $(GIT_DIR_ARG) archive HEAD | env -u TAR_OPTIONS tar --format=ustar -xf - -C "$$second"; \
 	if [ -n "$(strip $(findstring n,$(filter-out --%,$(MAKEFLAGS))))" ]; then \
 		echo "make -n dist-verify: second build at $$second (dry run, not built)"; \
 	else \

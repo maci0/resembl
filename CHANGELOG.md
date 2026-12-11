@@ -8,6 +8,21 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `make dist` ships the same sdist bytes from any shell: the tar
+  normalization pinned mtime, owner, mode, order and gzip header but
+  not the archive format, which GNU tar derives from the builder's
+  `POSIXLY_CORRECT` (gnu by default, ustar under it), so two builders
+  of one commit could ship different sdists while `dist-verify`
+  compared equal. The create and snapshot-extract steps now pin
+  `--format=ustar` and the Makefile exports `POSIXLY_CORRECT=1` for
+  every recipe.
+- `make service-check` refuses a GOENV-file `GOEXPERIMENT` before
+  vet/test/build run: an empty `GOEXPERIMENT=` env prefix does not
+  override a `go env -w` value (the same gap `service-bench` already
+  gated on), so a contributor with an experiment in their GOENV
+  file gated and built wide code while every line named the shipped
+  empty pin. The target now reads the effective value back and
+  refuses, naming `go env -u GOEXPERIMENT`.
 - `make check` is green on a fresh clone again: the average-similarity
   parity check in `tests/test_data/test_vector_lane_parity.py` now
   narrows the nullable `db_calculate_average_similarity` result before
