@@ -197,6 +197,30 @@ def require_imported_count(extra_env, expected: int) -> None:
         )
 
 
+def require_reindexed_count(extra_env, expected: int) -> None:
+    """Refuse a reindex figure whose count skips rows it names.
+
+    The timed ``reindex`` exits 0 over an empty database (its
+    ``num_reindexed`` is 0), and a regression could report success
+    while rewriting fewer fingerprints than rows presented, so its
+    figure alone cannot distinguish reindexing N rows from N=0.
+    ``reindex`` recomputes every row from its code, so an untimed
+    second run over the same database must report ``num_reindexed``
+    equal to the corpus size; a mismatch refuses the whole run before
+    any figure is printed. A run that rewrites garbage blobs still
+    passes the count -- the caller's post-reindex find check is what
+    proves the rewritten fingerprints usable.
+    """
+    reindexed = run_json_command(["-o", "json", "reindex", "--force"], extra_env=extra_env).get(
+        "num_reindexed"
+    )
+    if reindexed != expected:
+        raise RuntimeError(
+            f"benchmark reindex reindexed {reindexed!r} snippets, expected {expected}: "
+            "the timed figure covered a smaller corpus than it names"
+        )
+
+
 def require_find_work(payload: dict, label: str, *, self_match: bool = True) -> None:
     """Refuse a find figure whose query reached no scoring work.
 

@@ -546,7 +546,24 @@ if __name__ == "__main__":
         default=DEFAULT_DATA_DIR,
         help=f"Directory to store generated files (default: '{DEFAULT_DATA_DIR}').",
     )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="RNG seed for a reproducible corpus (default: unseeded, "
+        "a fresh corpus each run; pass a seed for a named workload "
+        "two runs can be compared on).",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="Worker processes for generation (default: one per CPU "
+        "for large runs, serial otherwise).",
+    )
     args = parser.parse_args()
     if args.num_files < 1:
         parser.error(f"--num-files must be at least 1, got {args.num_files}")
-    generate_files(data_dir=args.data_dir, num_files=args.num_files)
+    if args.jobs is not None and args.jobs < 1:
+        parser.error(f"--jobs must be at least 1, got {args.jobs}")
+    generate_files(data_dir=args.data_dir, num_files=args.num_files, jobs=args.jobs, seed=args.seed)

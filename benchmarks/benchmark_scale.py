@@ -46,6 +46,7 @@ from benchmarks.benchmark import (
     interpreter_mode_args,
     require_find_work,
     require_imported_count,
+    require_reindexed_count,
     run_json_command,
 )
 from benchmarks.generate_data import generate_files
@@ -382,13 +383,25 @@ def main() -> None:
             "-o",
             "json",
         ]
-        subprocess.run(
+        warmup = subprocess.run(
             [*run_client, "--query", query_text],
             capture_output=True,
             text=True,
             env=serve_env,
-            check=True,
+            check=False,
         )
+        if warmup.returncode != 0:
+            raise RuntimeError(
+                "thin client warm-up exited with "
+                f"{warmup.returncode}\nstdout:\n{warmup.stdout}\nstderr:\n{warmup.stderr}"
+            )
+        try:
+            warmup_payload = json.loads(warmup.stdout)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"thin client warm-up printed no JSON: {warmup.stdout!r}") from exc
+        if not isinstance(warmup_payload, dict):
+            raise RuntimeError(f"thin client warm-up JSON is not an object: {warmup_payload!r}")
+        require_find_work(warmup_payload, "thin-client warm-up", self_match=False)
         n_runs = 5
         t0 = time.monotonic()
         for run in range(n_runs):
@@ -444,6 +457,17 @@ def main() -> None:
 
     print("\n--- Reindex ---")
     t_reindex = run_command(["--quiet", "reindex", "--force"], env)
+    # Untimed work-count checks, as for import/find above: exit 0 alone
+    # also covers reindexing zero rows, and a figure over rewritten
+    # garbage fingerprints is fast for the wrong reason. The count
+    # run recomputes every row again (untimed); the find afterwards
+    # must self-match the corpus query on the rewritten fingerprints,
+    # or the timed figure covered fingerprints no find can use.
+    # Both run before the figure prints, so a refused run prints none.
+    require_reindexed_count(env, num_files)
+    require_find_work(
+        run_json_command(["-o", "json", "find", "--file", query_file], env), "post-reindex find"
+    )
     print(f"Reindex took: {t_reindex:.3f}s")
 
     if not args.keep:

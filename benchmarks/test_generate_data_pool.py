@@ -28,7 +28,11 @@ import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
 from unittest.mock import patch
 
-from benchmarks.benchmark import require_find_work, require_imported_count
+from benchmarks.benchmark import (
+    require_find_work,
+    require_imported_count,
+    require_reindexed_count,
+)
 from benchmarks.generate_data import _data_dir_lock, _generate_one, generate_files
 
 
@@ -67,6 +71,24 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             {"lsh_candidates": 1, "matches": [{"score": 99.4}]}, "run", self_match=False
         )
         require_find_work({"lsh_candidates": 1, "matches": [{"score": 100.0}]}, "find")
+
+    def test_reindexed_count_mismatch_is_refused(self):
+        # Reindex exits 0 over an empty database, so its count is the
+        # only evidence the timed figure covered the named corpus:
+        # a short count (including the empty-database 0) is refused.
+        for payload in ({"num_reindexed": 0}, {"num_reindexed": 3}, {}):
+            with self.subTest(payload=payload):
+                with patch(
+                    "benchmarks.benchmark.run_json_command",
+                    return_value=payload,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "benchmark reindex reindexed"):
+                        require_reindexed_count({}, 5)
+        with patch(
+            "benchmarks.benchmark.run_json_command",
+            return_value={"num_reindexed": 5},
+        ):
+            require_reindexed_count({}, 5)
 
 
 def _counted_generate_one(one_arg, submitted, errors, lock) -> None:
