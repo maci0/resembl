@@ -284,9 +284,19 @@ func gcflagClean(field string) bool {
 // -d help`: astdump, and the *hash/*dump print family that only
 // reports) stay clean; checkptr=0 stays clean; gcstart with a
 // value stays clean (heap knob). Everything else — softfloat,
-// loopvar, tailcall, escapealiascheck, rangefunccheck, libfuzzer,
-// pgodevirtualize/pgoinline/alignhot, wrapglobalmapctl, fipshash,
-// converthash, fmahash, and any unknown subflag — fails closed.
+// loopvar/loopvarhash, tailcall, escapealiascheck, rangefunccheck,
+// libfuzzer, pgodevirtualize/pgoinline/alignhot, wrapglobalmapctl,
+// fipshash, converthash, fmahash, the inliner knobs
+// (inlbudgetslack/inlscoreadj expand or re-score the inline budget,
+// inlfuncswithclosures/inlstaticinit allow inlining the shipped
+// build does not — verified: their help text names a codegen
+// permission, not a report, so even the default-valued spelling is
+// a different codegen until classified print-only),
+// variablemakethreshold (stack-allocation threshold), and any
+// unknown subflag — fails closed. interfacecycles is likewise absent:
+// it allows anonymous interface cycles, a check the shipped
+// build runs, so a build permitting them is not the shipped
+// codegen even where no cycle is present.
 func debugSubflagClean(sub string) bool {
 	subName, subValue, hasValue := strings.Cut(sub, "=")
 	switch subName {
@@ -332,14 +342,8 @@ var diagnosticDebugSubflags = map[string]bool{
 	"gccheck":               true,
 	"gcprog":                true,
 	"gossahash":             true,
-	"inlbudgetslack":        true,
-	"inlfuncswithclosures":  true,
-	"inlscoreadj":           true,
-	"inlstaticinit":         true,
-	"interfacecycles":       true,
 	"literalallochash":      true,
 	"locationlists":         true,
-	"loopvarhash":           true,
 	"maxshapelen":           true,
 	"mergelocalsdumpfunc":   true,
 	"mergelocalshtrace":     true,
@@ -357,7 +361,6 @@ var diagnosticDebugSubflags = map[string]bool{
 	"syncframes":            true,
 	"typeassert":            true,
 	"variablemakehash":      true,
-	"variablemakethreshold": true,
 	"wb":                    true,
 	"wrapglobalmapdbg":      true,
 }
