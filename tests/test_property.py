@@ -270,8 +270,14 @@ class TestPropertyUpdateBatch(unittest.TestCase):
                 scalar = MinHash(num_perm=perm, seed=1)
                 batched = MinHash(num_perm=perm, seed=1)
                 # _BATCH_PASS fillers + a 2-element short final pass.
+                # The scalar oracle folds the deduped set: ``update`` is
+                # a per-lane minimum, already idempotent for the repeated
+                # ``b"x"`` filler (verified: N repeats digest identically
+                # to one fold before the tail), so folding 4098 copies
+                # re-hashed the same element 4096 times for no added
+                # coverage while the batched side still crosses the pass.
                 items = [b"x"] * _BATCH_PASS + [b"y", b"b"]
-                for item in items:
+                for item in (b"x", b"y", b"b"):
                     scalar.update(item)
                 batched.update_batch(items)
                 self.assertEqual(batched.digest().tolist(), scalar.digest().tolist())
@@ -287,7 +293,8 @@ class TestPropertyUpdateBatch(unittest.TestCase):
                 tail_items = [b"x"] * (_BATCH_PASS - 1) + [b"y", b"z"]
                 scalar2 = MinHash(num_perm=perm, seed=1)
                 batched2 = MinHash(num_perm=perm, seed=1)
-                for item in tail_items:
+                # Same deduped oracle by the same idempotence proof.
+                for item in (b"x", b"y", b"z"):
                     scalar2.update(item)
                 batched2.update_batch(iter(tail_items))
                 self.assertEqual(batched2.digest().tolist(), scalar2.digest().tolist())

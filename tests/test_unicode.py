@@ -141,7 +141,17 @@ class _InMemoryDbTestCase(unittest.TestCase):
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
         SQLModel.metadata.create_all(engine)
         self.session = Session(engine)
-        self.addCleanup(self.session.close)
+
+        def _close_then_dispose() -> None:
+            # One cleanup, session first: session.close() can roll back
+            # on the pooled connection, so disposing the engine first
+            # raises "Cannot operate on a closed database" in that
+            # rollback (verified). An undisposed engine per test held
+            # its connection until GC; disposing returns it promptly.
+            self.session.close()
+            engine.dispose()
+
+        self.addCleanup(_close_then_dispose)
 
 
 class TestSnippetRoundTrip(_InMemoryDbTestCase):

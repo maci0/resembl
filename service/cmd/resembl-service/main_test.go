@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -310,22 +311,51 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
+	// Probe every (binary, spelling) pair concurrently: the binaries
+	// share no state and each -version run is an independent process
+	// (the builds above already fan out the same way). Failures are
+	// collected and reported on the test goroutine after the joins,
+	// never via t.Fatal from a worker. Previously the sequential
+	// nested loop paid one process spawn+exec per pair serially.
+	probeErrs := make(map[string]error, len(builds)*2)
+	for name := range builds {
+		for _, arg := range []string{"-version", "--version"} {
+			probeErrs[name+" "+arg] = nil
+		}
+	}
+	var probeMu sync.Mutex
+	var probeWG sync.WaitGroup
 	for name, build := range builds {
 		bin := bins[name]
 		for _, arg := range []string{"-version", "--version"} {
-			out, err := exec.Command(bin, arg).CombinedOutput()
-			if err != nil {
-				t.Fatalf("%s %s: %v\n%s", name, arg, err, out)
-			}
-			if !strings.Contains(string(out), build.mode) {
-				t.Fatalf("%s %s: output does not name mode %q: %q", name, arg, build.mode, out)
-			}
-			if name != "shipped level" && !strings.Contains(string(out), "not the shipped mode") {
-				t.Fatalf("%s %s: wide-level build reads as shipped: %q", name, arg, out)
-			}
-			if name == "shipped level" && strings.Contains(string(out), "not the shipped mode") {
-				t.Fatalf("%s %s: shipped-level build wrongly denied: %q", name, arg, out)
-			}
+			probeWG.Add(1)
+			go func(name, arg, bin string, mode string) {
+				defer probeWG.Done()
+				out, err := exec.Command(bin, arg).CombinedOutput()
+				text := string(out)
+				var fail error
+				switch {
+				case err != nil:
+					fail = fmt.Errorf("%s: %v\n%s", arg, err, out)
+				case !strings.Contains(text, mode):
+					fail = fmt.Errorf("output does not name mode %q: %q", mode, text)
+				case name != "shipped level" && !strings.Contains(text, "not the shipped mode"):
+					fail = fmt.Errorf("wide-level build reads as shipped: %q", text)
+				case name == "shipped level" && strings.Contains(text, "not the shipped mode"):
+					fail = fmt.Errorf("shipped-level build wrongly denied: %q", text)
+				}
+				if fail != nil {
+					probeMu.Lock()
+					probeErrs[name+" "+arg] = fail
+					probeMu.Unlock()
+				}
+			}(name, arg, bin, build.mode)
+		}
+	}
+	probeWG.Wait()
+	for key, fail := range probeErrs {
+		if fail != nil {
+			t.Fatalf("%s: %v", key, fail)
 		}
 	}
 }
@@ -413,32 +443,50 @@ func TestBuildModeLineIsPrintedByVersionFlag(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
+	// Probe concurrently as in the wide-level test above: independent
+	// binaries × spellings, failures collected for the test goroutine.
+	var probeMu sync.Mutex
+	probeErrs := make(map[string]error)
+	var probeWG sync.WaitGroup
 	for name, build := range builds {
 		bin := bins[name]
 		for _, arg := range []string{"-version", "--version"} {
-			out, err := exec.Command(bin, arg).CombinedOutput()
-			if err != nil {
-				t.Fatalf("%s %s: %v\n%s", name, arg, err, out)
-			}
-			text := string(out)
-			if !strings.Contains(text, "resembl-service build: go ") {
-				t.Fatalf("%s %s: output does not name the build: %q", name, arg, out)
-			}
-			if !strings.Contains(text, build.mode) {
-				t.Fatalf("%s %s: output does not name mode %q: %q", name, arg, build.mode, out)
-			}
-			// Fail-closed complement: a non-shipped mode must carry
-			// the not-comparable verdict, and the shipped mode must
-			// not. Without this a reason string could name the
-			// instrumentation yet let the figure pass as the shipped mode.
-			if name == "plain" {
-				if strings.Contains(text, "not the shipped mode") || strings.Contains(text, "unknown mode") {
-					t.Fatalf("%s %s: shipped build wrongly denied: %q", name, arg, out)
+			probeWG.Add(1)
+			go func(name, arg, bin, mode string) {
+				defer probeWG.Done()
+				out, err := exec.Command(bin, arg).CombinedOutput()
+				text := string(out)
+				var fail error
+				switch {
+				case err != nil:
+					fail = fmt.Errorf("%s: %v\n%s", arg, err, out)
+				case !strings.Contains(text, "resembl-service build: go "):
+					fail = fmt.Errorf("output does not name the build: %q", text)
+				case !strings.Contains(text, mode):
+					fail = fmt.Errorf("output does not name mode %q: %q", mode, text)
 				}
-			} else if !strings.Contains(text, "not the shipped mode") {
-				t.Fatalf("%s %s: non-shipped build lacks not-comparable verdict: %q", name, arg, out)
-			}
+				// Fail-closed complement: a non-shipped mode must carry
+				// the not-comparable verdict, and the shipped mode must
+				// not. Without this a reason string could name the
+				// instrumentation yet let the figure pass as the shipped mode.
+				if fail == nil {
+					if name == "plain" && (strings.Contains(text, "not the shipped mode") || strings.Contains(text, "unknown mode")) {
+						fail = fmt.Errorf("shipped build wrongly denied: %q", text)
+					} else if name != "plain" && !strings.Contains(text, "not the shipped mode") {
+						fail = fmt.Errorf("non-shipped build lacks not-comparable verdict: %q", text)
+					}
+				}
+				if fail != nil {
+					probeMu.Lock()
+					probeErrs[name+" "+arg] = fail
+					probeMu.Unlock()
+				}
+			}(name, arg, bin, build.mode)
 		}
+	}
+	probeWG.Wait()
+	for key, fail := range probeErrs {
+		t.Fatalf("%s: %v", key, fail)
 	}
 }
 
