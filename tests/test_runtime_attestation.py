@@ -153,6 +153,14 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
         env.update(
             GOTOOLCHAIN="local",
             GOFLAGS="-mod=readonly",
+            # Shipped ISA level, as the Makefile's GO_ISA and CI pin it: a
+            # contributor shell exporting GOAMD64=v3 or a non-empty
+            # GOEXPERIMENT otherwise runs this direct `go test` at a level
+            # that never ships (and an unknown experiment fails it outright
+            # on an otherwise correct setup).
+            GOAMD64="v1",
+            GOARM64="v8.0",
+            GOEXPERIMENT="",
             RESEMBL_TEST_ENGINE_URL=url,
             RESEMBL_TEST_INDEX=index,
             RESEMBL_TEST_ARTIFACT=pin,

@@ -769,13 +769,15 @@ class TestDBStats(BaseDBTest):
     """Tests for db_stats."""
 
     def test_stats_empty_db(self):
-        """Stats on empty DB should return zeros."""
+        """Stats on empty DB should return zeros and no average."""
         stats = db_stats(self.session)
         # ``0`` (the empty branch's literal), not ``0.0``, for the size
         # fields: equality is the pin here because the non-empty branch
         # returns floats, so a type pin would fail whichever branch a
-        # future fix chooses.  ``avg_jaccard_similarity`` is ``None``, not
-        # ``0.0``: no pair was compared, so a measured zero would lie.
+        # future fix chooses. Counts and sampled counts are literal 0
+        # in the empty branch. ``avg_jaccard_similarity`` is ``None``,
+        # not ``0.0``: no average exists on an empty database, so a
+        # measured zero would lie (see ``db_stats``).
         self.assertEqual(
             stats,
             {

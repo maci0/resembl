@@ -84,17 +84,18 @@ GO_CHECK = if ! command -v go >/dev/null 2>&1; then \
 
 # The shipped instruction-set levels, pinned for every local Go invocation
 # the way .github/workflows/service.yml pins them in CI
-# (GOAMD64=v1 / GOARM64=v8.0, Go's generic defaults). A contributor shell
-# that exports a wider level (a v3 GOAMD64 from a distro Go config, say)
-# otherwise tests and builds wider code than ships: green locally, fault
-# on an older CPU in production, and the reverse divergence in CI. Prefix
+# (GOAMD64=v1 / GOARM64=v8.0 and an empty GOEXPERIMENT, Go's defaults).
+# A contributor shell that exports a wider level (a v3 GOAMD64 from a
+# distro Go config, say) or a non-empty GOEXPERIMENT otherwise tests
+# and builds wider code than ships: green locally, fault on an older
+# CPU in production, and the reverse divergence in CI. Prefix
 # on the go command line, not exported: a Makefile export would also
 # require the variables to be set for the host's own arch validation in
 # recipes that name a GOOS/GOARCH pair, and prefixing keeps the pin
 # visible in `make -n` next to GOFLAGS/GOTOOLCHAIN. service-bench refuses
 # a wider inherited level instead of pinning, because its whole point is
 # that no wider figure is ever reported; the gates and the edit loop pin.
-GO_ISA := GOAMD64=v1 GOARM64=v8.0
+GO_ISA := GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=
 
 .DEFAULT_GOAL := help
 

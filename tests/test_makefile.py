@@ -1131,7 +1131,7 @@ class MakefileShellTests(unittest.TestCase):
         # network and drifts from the patch and level service-check and
         # the image build use.
         self.assertIn(
-            "GOFLAGS=-mod=readonly GOTOOLCHAIN=local GOAMD64=v1 GOARM64=v8.0 go test",
+            "GOFLAGS=-mod=readonly GOTOOLCHAIN=local GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT= go test",
             result.stdout,
         )
 
@@ -1161,7 +1161,7 @@ class MakefileShellTests(unittest.TestCase):
     def test_service_targets_pin_shipped_isa_levels(self) -> None:
         """Local Go gates pin v1/v8.0 like service.yml; service-bench refuses instead.
 
-        CI names GOAMD64=v1/GOARM64=v8.0 explicitly, but the Makefile's Go
+        CI names GOAMD64=v1/GOARM64=v8.0/GOEXPERIMENT= explicitly, but the Makefile's Go
         recipes inherited the contributor shell's level: a shell exporting
         GOAMD64=v3 gated wider code than ships. The dry runs name the pin
         on the go command line; service-bench keeps refusing, because a
@@ -1171,7 +1171,7 @@ class MakefileShellTests(unittest.TestCase):
         make = _which("make")
         if make is None:
             self.skipTest("make is required")
-        pin = "GOAMD64=v1 GOARM64=v8.0"
+        pin = "GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT="
         for args in (
             ["service-check"],
             ["service-test-one", "TEST=TestBoundaryAndLocalAdapter"],

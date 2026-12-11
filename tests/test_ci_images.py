@@ -293,14 +293,15 @@ class CiImagePinTests(unittest.TestCase):
                 self.assertIsNone(wide_level.search(shipped), shipped.strip())
         # The shipped pins must be present, not merely not-wide: a
         # dropped pin reopens the ambient-env widening above while
-        # this check stays green. The Dockerfile ENV and both
-        # service-check artifact builds name the shipped level.
+        # this check stays green. The Dockerfile ENV, both
+        # service-check artifact builds and the GO_ISA definition (every
+        # other local Go invocation) name the shipped level.
         dockerfile = texts["service/Dockerfile"]
         makefile = texts["Makefile"]
         with self.subTest(file="service/Dockerfile shipped ISA pin"):
             self.assertIn("GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=", dockerfile)
         with self.subTest(file="Makefile shipped ISA pin"):
-            self.assertEqual(makefile.count("GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT="), 2)
+            self.assertEqual(makefile.count("GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT="), 3)
 
     def test_service_dockerfile_is_digest_pinned(self) -> None:
         text = _cached_text(_ROOT / "service" / "Dockerfile")
@@ -381,6 +382,23 @@ class CiImagePinTests(unittest.TestCase):
         self.assertIn(scope, makefile, "Makefile pylint invocation")
         agents = _cached_text(_ROOT / "AGENTS.md")
         self.assertIn(scope, agents, "AGENTS.md pylint scope")
+
+    def test_pylint_ignores_the_optional_fuzz_runtime(self) -> None:
+        """A clean clone's pylint needs no atheris installed to pass.
+
+        `atheris` lives only in the `fuzz` extra (synced into
+        `.venv-fuzz` by `make fuzz`), so a `make install` clone
+        has no importable copy: without the named module pylint fails
+        E0401 on every fuzz target, and `make lint`/`make check`
+        and the pre-commit hook go red on a correct setup while the
+        per-file suppressions that used to paper over it trip
+        `useless-suppression` whenever the optional env exists.
+        `ty` already allows the same unresolved import; pylint's
+        config form is `ignored-modules`.
+        """
+        pyproject = _cached_text(_ROOT / "pyproject.toml")
+        self.assertIn('ignored-modules = ["atheris"]', pyproject)
+        self.assertIn('allowed-unresolved-imports = ["atheris"]', pyproject)
 
     def test_pre_commit_hooks_carry_the_dev_extra(self) -> None:
         """Every local hook runs from the dev extra the Makefile names.

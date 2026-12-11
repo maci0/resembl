@@ -142,6 +142,18 @@ target-version = ["py314"]
 [tool.ruff]
 line-length = 100
 
+[tool.pylint.main]
+# The fuzzing runtime is optional on the regular test and lint lanes
+# (the `fuzz` extra, synced into .venv-fuzz only by `make fuzz`):
+# without this a clean-clone `make install` leaves pylint unable to
+# import it, so `make lint`/`make check` and the pre-commit hook fail
+# with E0401 on every fuzz target. The per-file
+# `disable=import-error` suppressions this replaces were stale
+# exactly when that optional env existed, so `useless-suppression`
+# could not be satisfied both ways; one named module here is the
+# config form ty already uses (`allowed-unresolved-imports`).
+ignored-modules = ["atheris"]
+
 [tool.pylint.format]
 max-line-length = 100
 

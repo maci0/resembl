@@ -29,6 +29,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `make lint`/`make check` pass on a clean clone again: pylint now
+  ignores the optional `atheris` fuzz runtime by name
+  (`ignored-modules` in `pyproject.toml`, the form `ty` already
+  uses), instead of failing E0401 on every fuzz target when only the
+  dev extra is synced. Build only.
+
 - The lint gate is stricter and leaner: ruff now enforces flake8-slots
   (`SLOT`) and class-attribute builtin shadowing (`A003`), the 25 stale
   `# pylint: disable=import-error` suppressions in the fuzz targets are
