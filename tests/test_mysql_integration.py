@@ -86,9 +86,21 @@ class TestMySQLIntegration(unittest.TestCase):
         prepared = [snippet_prepare(f"f{i}", code, 3) for i, code in enumerate(codes)]
         items = [p for p in prepared if p]
         self.assertEqual(len(items), 50)
+        # One batched fetch instead of a get_by_checksum per row (N+1):
+        # all 50 checksums in a single IN query, then mutate via the
+        # identity map so the commit below flushes every stale blob.
+        from sqlmodel import select as _select
+
+        checksums = [checksum for checksum, _name, _code, _mh in items]
+        wanted = set(checksums)
+        stale_by_checksum = {
+            row.checksum: row
+            for row in self.session.exec(_select(Snippet).where(Snippet.checksum.in_(checksums)))
+            if row.checksum in wanted
+        }
+        self.assertEqual(len(stale_by_checksum), 50)
         for checksum, _name, code, _mh in items:
-            stale = Snippet.get_by_checksum(self.session, checksum)
-            assert stale is not None
+            stale = stale_by_checksum[checksum]
             stale.minhash = minhash_pack(code_create_minhash(code + "\nNOP"))
         self.session.commit()
         extra = snippet_prepare("f50", "push ebx\nmov eax, 50\npop ebx\nret", 3)

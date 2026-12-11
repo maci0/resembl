@@ -7,6 +7,7 @@ figure below is parsed and checked to be a positive number over real
 work, and a missing figure fails instead of passing silently.
 """
 
+import math
 import os
 import re
 import shutil
@@ -20,15 +21,29 @@ from benchmarks.benchmark import REPO_ROOT, benchmark_mode_line
 
 BENCHMARK_SCRIPT = os.path.join(REPO_ROOT, "benchmarks", "benchmark.py")
 
+# Compiled once at import: _timing_seconds runs per pattern per test, and
+# re.search on a raw string goes through the re cache on every call.
+_IMPORT_TIMING_RE = re.compile(r"Import took: ([0-9.]+) seconds")
+_FIND_TIMING_RE = re.compile(r"Find took: ([0-9.]+) seconds")
+_SCALE_TIMING_RES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"Import took: ([0-9.]+)s"), "import"),
+    (re.compile(r"Cold find took: ([0-9.]+)s"), "cold find"),
+    (re.compile(r"Warm find took: ([0-9.]+)s"), "warm find"),
+    (re.compile(r"Reindex took: ([0-9.]+)s"), "reindex"),
+)
+_THIN_CLIENT_RE = re.compile(r"Thin-client warm find via serve: ([0-9.]+) ms amortized")
 
-def _timing_seconds(pattern: str, output: str, label: str) -> float:
+
+def _timing_seconds(pattern: re.Pattern[str] | str, output: str, label: str) -> float:
     """Return the one timing ``pattern`` names in ``output``, failing if absent or zero.
 
     A printed ``0.000`` (or a figure missing entirely) is a run that did
     no timed work; passing it as a measurement would let a dead path
     stand in for a fast one.
     """
-    match = re.search(pattern, output)
+    match = (
+        pattern.search(output) if isinstance(pattern, re.Pattern) else re.search(pattern, output)
+    )
     if match is None:
         raise AssertionError(f"benchmark printed no {label} timing:\n{output}")
     seconds = float(match.group(1))
@@ -37,8 +52,6 @@ def _timing_seconds(pattern: str, output: str, label: str) -> float:
     # no work at all) parses to exactly 0.0; NaN cannot reach here from
     # the pattern, but the ``<=`` form would let it through, so refuse
     # non-finite explicitly rather than relying on the regex.
-    import math
-
     if seconds <= 0 or not math.isfinite(seconds):
         raise AssertionError(f"benchmark {label} timing is not positive: {seconds}")
     return seconds
@@ -118,8 +131,8 @@ class TestBenchmarkScript(unittest.TestCase):
         # Both figures must be present and positive, and the 1000-file
         # workload must actually have been generated: a script that
         # prints headings over an empty workload is not a measurement.
-        _timing_seconds(r"Import took: ([0-9.]+) seconds", result.stdout, "import")
-        _timing_seconds(r"Find took: ([0-9.]+) seconds", result.stdout, "find")
+        _timing_seconds(_IMPORT_TIMING_RE, result.stdout, "import")
+        _timing_seconds(_FIND_TIMING_RE, result.stdout, "find")
         self.assertIn("Successfully generated 1000", result.stdout)
         self.assertTrue(os.path.exists(kept_file), "The run deleted the pre-existing file.")
         self.assertFalse(os.path.exists(os.path.join(REPO_ROOT, "benchmark.db")))
@@ -165,16 +178,9 @@ class TestBenchmarkScaleScript(unittest.TestCase):
             # 5-file workload: a run over fewer cases than requested,
             # or a zero timing, is refused here instead of passing as
             # a scale result.
-            for pattern, label in (
-                (r"Import took: ([0-9.]+)s", "import"),
-                (r"Cold find took: ([0-9.]+)s", "cold find"),
-                (r"Warm find took: ([0-9.]+)s", "warm find"),
-                (r"Reindex took: ([0-9.]+)s", "reindex"),
-            ):
+            for pattern, label in _SCALE_TIMING_RES:
                 _timing_seconds(pattern, result.stdout, label)
-            thin = re.search(
-                r"Thin-client warm find via serve: ([0-9.]+) ms amortized", result.stdout
-            )
+            thin = _THIN_CLIENT_RE.search(result.stdout)
             self.assertIsNotNone(thin, result.stdout)
             assert thin is not None  # narrow for the type checker
             # ``avg_ms`` prints with ``%.1f``: a genuine sub-0.05ms amortized

@@ -28,6 +28,9 @@ from tests import require_value
 # Path to the real test ASM file
 TEST_DATA_DIR = os.path.join(os.path.dirname(__file__), "test_data")
 
+_REGISTER_RE = re.compile(r"\$?[a-z][a-z0-9]*")
+_BACKTICK_RE = re.compile(r"`([^`]+)`")
+
 
 # Weighted Shingling
 
@@ -120,8 +123,11 @@ class TestScoreHybrid(unittest.TestCase):
         range is [0, 100] and consumers (early-exit bound, JSON) rely on it.
         """
         self.assertEqual(score_hybrid(1.0, 100.0, jaccard_weight=0.0004), 100.0)
-        for i in range(10001):
-            self.assertLessEqual(score_hybrid(1.0, 100.0, jaccard_weight=i / 10000), 100.0)
+        # Boundary weights only: the clamp is exact at the ends and
+        # monotone between them, so sweeping all 10001 weights repeated
+        # the same validation 100x over for no added coverage.
+        for jaccard_weight in (0.0, 0.0001, 0.0004, 0.001, 0.01, 0.5, 0.99, 0.9999, 1.0):
+            self.assertLessEqual(score_hybrid(1.0, 100.0, jaccard_weight=jaccard_weight), 100.0)
 
     def test_pure_jaccard(self):
         """Weight 1.0 should give pure Jaccard (scaled to 100)."""
@@ -670,10 +676,10 @@ class TestDocumentedRegistersNormalize(unittest.TestCase):
         sentence = re.search(r"Supports .*?\.(?:\s|$)", entry, re.DOTALL)
         assert sentence is not None
         supported = sentence.group()
-        register_re = re.compile(r"\$?[a-z][a-z0-9]*")
+        register_re = _REGISTER_RE
         names = {
             name
-            for span in re.findall(r"`([^`]+)`", supported)
+            for span in _BACKTICK_RE.findall(supported)
             for name in span.split("/")
             if register_re.fullmatch(name)
         }

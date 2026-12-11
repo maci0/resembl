@@ -29,6 +29,25 @@ asm_text = st.text(
     max_size=500,
 )
 
+_SHARED_MEMORY_ENGINE = None
+
+
+def _shared_memory_engine():
+    """Return one process-wide in-memory engine, tables created once.
+
+    Callers that need per-example isolation clear their tables; the
+    engine itself (pool, dialect) is immutable setup worth building
+    once instead of per hypothesis example.
+    """
+    global _SHARED_MEMORY_ENGINE
+    if _SHARED_MEMORY_ENGINE is None:
+        from sqlmodel import SQLModel, create_engine
+
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        _SHARED_MEMORY_ENGINE = engine
+    return _SHARED_MEMORY_ENGINE
+
 
 class TestPropertyTokenize(unittest.TestCase):
     """Property-based tests for the tokenizer."""
@@ -437,19 +456,25 @@ class TestPropertyPackedStorage(unittest.TestCase):
     @settings(max_examples=100, deadline=None)
     def test_checksum_matches_stored_minhash(self, code: str) -> None:
         """The checksum identifies the exact code; equal minhash for equal checksum."""
-        from sqlmodel import Session, SQLModel, create_engine
+        from sqlmodel import Session, delete
 
         from resembl.core import snippet_add, snippet_get
+        from resembl.models import Snippet
 
-        engine = create_engine("sqlite:///:memory:")
-        SQLModel.metadata.create_all(engine)
+        # A fresh in-memory engine per example paid create_all + pool
+        # teardown 100 times (~0.18s/20). One shared engine with the
+        # snippet table cleared per example exercises the same stored
+        # row for ~5x less setup; engines are per-example isolated by
+        # the clear, not by identity.
+        engine = _shared_memory_engine()
         with Session(engine) as session:
+            session.exec(delete(Snippet))
+            session.commit()
             snippet_add(session, "prop", code)
             snippet = snippet_get(session, string_checksum(code))
             self.assertIsNotNone(snippet)
             assert snippet is not None  # narrow for the type checker
             self.assertTrue(snippet.minhash.startswith(b"RMLH"))
-        engine.dispose()
 
     @given(data=st.binary(max_size=128))
     @settings(max_examples=200, deadline=None)

@@ -16,7 +16,6 @@ or, for name-changing threads, overcounts them.
 
 import math
 import threading
-import time
 from types import TracebackType
 
 
@@ -64,6 +63,13 @@ class ReachedLock:
 
     def _record_arrival(self) -> None:
         """Count this thread's arrival once, by ``Thread`` identity."""
+        # Fast path: once the threshold is met _seen stays >= threads
+        # forever (entries are never removed), so repeat arrivals need
+        # neither the guard lock nor set inserts. Contention matters
+        # when many threads pile onto a hot guard lock.
+        if self.all_reached.is_set():
+            self.reached.set()
+            return
         with self._guard:
             self._seen.add(threading.current_thread())
             self.reached.set()
@@ -127,6 +133,8 @@ def wait_with_budget(event: threading.Event, timeout: float, label: str) -> None
     boolean result a caller could ignore: an expired budget raises
     instead of flowing on as though the waited-for work had happened.
     """
-    deadline = time.monotonic() + _valid_timeout(timeout)
-    if not event.wait(max(0.0, deadline - time.monotonic())):
+    # Pass the validated timeout directly: Event.wait uses its own
+    # monotonic deadline, so recomputing one here only burned a clock
+    # read and risked a sub-microsecond-shorter budget.
+    if not event.wait(_valid_timeout(timeout)):
         raise AssertionError(f"{label} did not happen within {timeout:g}s")

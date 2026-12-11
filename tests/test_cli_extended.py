@@ -1277,6 +1277,8 @@ class TestCLIServeLifecycle(BaseCLITest):
         """
         import time
 
+        from resembl.paths import server_port_allowed
+
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
@@ -1290,8 +1292,6 @@ class TestCLIServeLifecycle(BaseCLITest):
                     # it would let the caller assert ``> 0`` over a port
                     # no client may dial. Keep polling until the budget
                     # expires, as the production client loop does.
-                    from resembl.paths import server_port_allowed
-
                     if server_port_allowed(advertised):
                         return advertised
             except OSError:

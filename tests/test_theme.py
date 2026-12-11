@@ -41,9 +41,12 @@ class TestTheme(unittest.TestCase):
 
     def test_score_color_covers_the_whole_scale(self):
         """Every score in 0-100 maps to a color rich knows."""
+        # Hoisted: the literal set was rebuilt on every one of the
+        # 10001 iterations.
+        tier_colors = {"green", "yellow", "red"}
         for hundredths in range(10001):
             score = hundredths / 100
-            self.assertIn(score_color(score), {"green", "yellow", "red"}, f"score {score}")
+            self.assertIn(score_color(score), tier_colors, f"score {score}")
 
     def test_score_color_nonfinite_and_out_of_range(self):
         """Non-finite / out-of-range scores clamp to the nearest tier.
