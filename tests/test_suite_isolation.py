@@ -146,12 +146,17 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             # ambient ISA level, exactly the hole the pin exists to
             # close. ``setup-go`` is only one spelling of driving Go;
             # gate on Go-driving steps (``go test``/``go build``/
-            # ``go vet``/``go run``, ``make service-*``/``make coverage``,
-            # or the setup-go action itself), never on the action.
+            # ``go vet``/``go run``, ``make service-*``/``make coverage``
+            # -- every ``make service-*`` target, bench included: a
+            # ``make service-check``/``service-test-one``-only gate
+            # skipped a workflow whose only Go step was a timed
+            # ``make service-bench`` run, so its figure read as the
+            # shipped level's while the workflow carried no pin at
+            # all -- or the setup-go action itself), never on the
+            # action alone.
             _go_driving = (
                 "actions/setup-go@" in text
-                or "make service-check" in text
-                or "make service-test-one" in text
+                or "make service-" in text
                 or "make coverage" in text
                 or _GO_DRIVING_RE.search(text)
             )
@@ -247,7 +252,7 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             )
             with self.subTest(workflow=workflow.name, needle="go-driving run"):
                 self.assertTrue(
-                    "pytest" in text or "make coverage" in text or "make service-check" in text,
+                    "pytest" in text or "make coverage" in text or "make service-" in text,
                     "pins the ISA level but never drives Go",
                 )
             # (Inline shell assignments were pinned in the single

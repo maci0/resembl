@@ -326,6 +326,21 @@ func optimizationDisabled(gcflags string) bool {
 			}
 			continue
 		}
+		// Separate-word -wb ("-wb false"): the compiler reads
+		// -wb as a boolean, so the next field is its value, not a
+		// separate flag (a trailing "false" is never a package
+		// pattern). gcflagClean allows only the bare valueless
+		// "-wb", so a following value field must fail closed
+		// exactly as "-wb=false" does; judging the bare "-wb"
+		// clean here read a barrier-off build as shipped while
+		// the following "false" was skipped as -wb's value
+		// above -- the same spelling through the glued lane was
+		// already named. A trailing "-wb" with no value field
+		// stays clean (the shipped barrier stays on).
+		if flagName(field) == "-wb" && !strings.Contains(field, "=") &&
+			i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "-") {
+			return true
+		}
 		if !gcflagClean(field) {
 			// "-c" takes its value as the next field ("-c 4"): the
 			// bare flag judged alone would fail closed on a clean
