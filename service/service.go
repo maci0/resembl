@@ -207,6 +207,19 @@ func (m *serviceMetrics) record(path string, status int, seconds float64) {
 	}
 }
 
+// snapshot returns copies of the latency sums and counts for key,
+// taken under mu. Tests (and any future reader outside render) must
+// use it instead of reading the maps directly: record() writes them
+// under mu from handler goroutines, so an unlocked read races with
+// a concurrent record and can observe a partially updated pair.
+func (m *serviceMetrics) snapshot(key [2]string) (sum float64, count int64, recorded bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sum, recorded = m.sums[key]
+	count = m.counts[key]
+	return sum, count, recorded
+}
+
 func (m *serviceMetrics) render() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()

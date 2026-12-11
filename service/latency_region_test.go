@@ -66,14 +66,14 @@ func TestLatencyExcludesBodyDrainCleanup(t *testing.T) {
 		t.Fatalf("status %d, want 204", w.Code)
 	}
 	key := [2]string{"/healthz", "2xx"}
-	sum, ok := s.metrics.sums[key]
+	sum, n, ok := s.metrics.snapshot(key)
 	if !ok {
 		t.Fatal("no /healthz latency recorded: the region vanished instead of being bounded")
 	}
 	if sum >= 10 {
 		t.Fatalf("recorded latency %vs includes post-return drain cleanup, want handler-return capture (<10s)", sum)
 	}
-	if n := s.metrics.counts[key]; n != 1 {
+	if n != 1 {
 		t.Fatalf("/healthz count %d, want 1", n)
 	}
 }
@@ -96,7 +96,7 @@ func TestLatencyStillRecordsHandlerWork(t *testing.T) {
 			t.Fatalf("status %d, want 200", w.Code)
 		}
 	}
-	if n := s.metrics.counts[[2]string{"/v1/find", "2xx"}]; n != 2 {
+	if _, n, _ := s.metrics.snapshot([2]string{"/v1/find", "2xx"}); n != 2 {
 		t.Fatalf("/v1/find count %d, want 2 (recorded, not dropped)", n)
 	}
 }

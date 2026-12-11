@@ -7,6 +7,7 @@ server when ``RESEMBL_TEST_PG_URL`` is set.
 """
 
 import re
+import threading
 import unittest
 
 from sqlalchemy import inspect
@@ -139,6 +140,11 @@ class TestSchemaPortability(unittest.TestCase):
     """
 
     _DDL_CACHE: tuple[dict, tuple] | None = None
+    # Serializes the check-then-build of ``_DDL_CACHE``: two threads
+    # racing the first ``_ddl`` call could both build (harmless equal
+    # values) but one could read the name between the tuple's
+    # construction and its store, seeing a half-populated entry.
+    _DDL_CACHE_LOCK = threading.Lock()
 
     def _ddl(self, dialect):
         from sqlalchemy.dialects import mysql, postgresql, sqlite
@@ -146,18 +152,24 @@ class TestSchemaPortability(unittest.TestCase):
 
         from resembl.models import Collection, LSHBucket, Snippet, SnippetVersion
 
-        if self._DDL_CACHE is None:
-            dialects = {
-                "mysql": mysql.dialect(),
-                "postgresql": postgresql.dialect(),
-                "sqlite": sqlite.dialect(),
-            }
-            tables = tuple(
-                inspect(model).local_table
-                for model in (LSHBucket, Snippet, Collection, SnippetVersion)
-            )
-            type(self)._DDL_CACHE = (dialects, tables)
-        cached = self._DDL_CACHE
+        # Read the name once into a local: a publication on another
+        # thread after this read cannot tear this call's snapshot.
+        cached = type(self)._DDL_CACHE
+        if cached is None:
+            with type(self)._DDL_CACHE_LOCK:
+                cached = type(self)._DDL_CACHE
+                if cached is None:
+                    dialects = {
+                        "mysql": mysql.dialect(),
+                        "postgresql": postgresql.dialect(),
+                        "sqlite": sqlite.dialect(),
+                    }
+                    tables = tuple(
+                        inspect(model).local_table
+                        for model in (LSHBucket, Snippet, Collection, SnippetVersion)
+                    )
+                    cached = (dialects, tables)
+                    type(self)._DDL_CACHE = cached
         assert cached is not None  # populated above
         dialects, tables = cached
         d = dialects[dialect]

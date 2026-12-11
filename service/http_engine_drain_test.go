@@ -6,15 +6,19 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestEngineErrorBodyDrainedForReuse(t *testing.T) {
-	calls := 0
+	// httptest serves each request on its own goroutine, so the
+	// handler-side counter must be atomic: a plain int incremented
+	// there races with the increment for the next request and with
+	// the final read below.
+	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
+		if calls.Add(1) == 1 {
 			w.WriteHeader(http.StatusBadGateway)
 			fmt.Fprint(w, `{"error":"engine unavailable"}`)
 			return
@@ -39,7 +43,7 @@ func TestEngineErrorBodyDrainedForReuse(t *testing.T) {
 	if string(out) != `{"matches":[]}` {
 		t.Fatalf("unexpected output %s", out)
 	}
-	if calls != 2 {
-		t.Fatalf("calls = %d", calls)
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("calls = %d", n)
 	}
 }
