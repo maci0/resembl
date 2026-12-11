@@ -206,20 +206,15 @@ class TestResembl(_SharedEngineDBTest):
         self.assertEqual(uni.name_list, ["unicode"])
 
     def test_find_no_matches(self):
-        """Test that find returns an empty list when no matches are found."""
+        """Find returns no matches for an unmatched or empty query."""
         snippet_add(self.session, "test", "MOV EAX, 1")
-        num, matches = snippet_find_matches(self.session, "JMP 0x42")
-        # Zero matches must come from zero candidates, not from a
-        # candidate set that was scored and then dropped.
-        self.assertEqual(num, 0)
-        self.assertEqual(matches, [])
-
-    def test_empty_query(self):
-        """Test that an empty query returns no matches."""
-        snippet_add(self.session, "test", "MOV EAX, 1")
-        num, matches = snippet_find_matches(self.session, "")
-        self.assertEqual(num, 0)
-        self.assertEqual(matches, [])
+        for query in ("JMP 0x42", ""):
+            with self.subTest(query=query):
+                num, matches = snippet_find_matches(self.session, query)
+                # Zero matches must come from zero candidates, not from a
+                # candidate set that was scored and then dropped.
+                self.assertEqual(num, 0)
+                self.assertEqual(matches, [])
 
     def test_add_empty_snippet(self):
         """Test that adding an empty snippet does nothing."""

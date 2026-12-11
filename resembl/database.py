@@ -467,32 +467,9 @@ def _ensure_constraints_mysql(conn: Connection) -> None:
                     raise
 
 
-def _constraint_names(eng: Engine, table: str) -> set[str]:
-    """Names of constraints *table* already carries, per the live database."""
-    from sqlalchemy import inspect as _inspect
-
-    insp = _inspect(eng)
-    names: set[str] = set()
-    for row in insp.get_check_constraints(table):
-        if row.get("name"):
-            names.add(str(row["name"]))
-    for row in insp.get_foreign_keys(table):
-        if row.get("name"):
-            names.add(str(row["name"]))
-    try:
-        for row in insp.get_unique_constraints(table):
-            if row.get("name"):
-                names.add(str(row["name"]))
-    except Exception:  # pragma: no cover - some dialects lack the call
-        pass
-    return names
-
-
 #: Tables whose named CHECK/FK constraints a pre-constraint database
 #: never received, in parent-before-child order (an FK add validates
 #: against the parent, so the parent's own rebuild/adds land first).
-# Parent before child (collection before snippet) so a foreign key
-# validates against a table that already carries its constraints.
 _CONSTRAINT_TABLES = (
     "lsh_meta",
     "collection",
@@ -586,7 +563,7 @@ def _ensure_constraints_postgresql(eng: Engine) -> None:
     for table_name in _CONSTRAINT_TABLES:
         names: set[str] = set()
         fk_signatures: set[tuple] = set()
-        for row in insp.get_check_constraints(table_name):
+        for row in (*insp.get_check_constraints(table_name), *insp.get_foreign_keys(table_name)):
             if row.get("name"):
                 names.add(str(row["name"]))
         for row in insp.get_foreign_keys(table_name):
