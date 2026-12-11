@@ -38,6 +38,7 @@ import hashlib
 import itertools
 import math
 import struct
+import threading
 from collections.abc import Iterable
 
 import numpy as np
@@ -123,6 +124,41 @@ class MinHash:
         else:
             self.hashvalues = np.ones(num_perm, dtype=np.uint64) * _MAX_HASH
         self._permutations: tuple[np.ndarray, np.ndarray] | None = None
+        # Serializes lazy construction of ``_permutations``: two threads
+        # updating one shared instance concurrently each drew the full
+        # table (last writer won, the rest discarded), and a thread that
+        # lost the race still computed its update from its own copy.
+        self._permutations_lock = threading.Lock()
+
+    def __getstate__(self) -> dict[str, object]:
+        """Return the picklable state, excluding the unpicklable lock.
+
+        The lock is construction machinery, not fingerprint state; a
+        restored instance builds a fresh one in :meth:`__setstate__`.
+        """
+        state = dict(self.__dict__)
+        del state["_permutations_lock"]
+        return state
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        """Restore state from :meth:`__getstate__`, rebuilding the lock."""
+        self.__dict__.update(state)
+        self._permutations_lock = threading.Lock()
+
+    def __deepcopy__(self, memo: dict[int, object]) -> MinHash:
+        """Return a deep copy with a fresh lock (locks cannot be copied)."""
+        clone = MinHash.__new__(MinHash)
+        memo[id(self)] = clone
+        clone.seed = self.seed
+        clone.num_perm = self.num_perm
+        clone.hashvalues = self.hashvalues.copy()
+        clone._permutations = (
+            None
+            if self._permutations is None
+            else (self._permutations[0].copy(), self._permutations[1].copy())
+        )
+        clone._permutations_lock = threading.Lock()
+        return clone
 
     @property
     def permutations(self) -> tuple[np.ndarray, np.ndarray]:
@@ -133,18 +169,20 @@ class MinHash:
         MT19937 stream byte-identical across numpy versions.
         """
         if self._permutations is None:
-            gen = np.random.RandomState(self.seed)
-            table = np.array(
-                [
-                    (
-                        gen.randint(1, _MERSENNE_PRIME, dtype=np.uint64),
-                        gen.randint(0, _MERSENNE_PRIME, dtype=np.uint64),
-                    )
-                    for _ in range(self.num_perm)
-                ],
-                dtype=np.uint64,
-            ).T
-            self._permutations = (table[0], table[1])
+            with self._permutations_lock:
+                if self._permutations is None:  # double-checked: loser re-probes
+                    gen = np.random.RandomState(self.seed)
+                    table = np.array(
+                        [
+                            (
+                                gen.randint(1, _MERSENNE_PRIME, dtype=np.uint64),
+                                gen.randint(0, _MERSENNE_PRIME, dtype=np.uint64),
+                            )
+                            for _ in range(self.num_perm)
+                        ],
+                        dtype=np.uint64,
+                    ).T
+                    self._permutations = (table[0], table[1])
         return self._permutations
 
     def update(self, value: bytes) -> None:
@@ -198,12 +236,20 @@ _QUAD_NODES = 128
 #: once removes a measured ~30-50% from ``optimal_param``.
 _QUAD_NODES_WEIGHTS: tuple[np.ndarray, np.ndarray] | None = None
 
+#: Serializes first-time construction of :data:`_QUAD_NODES_WEIGHTS`: the
+#: ``serve`` process runs one handler thread per request, and concurrent
+#: first finds each built and published their own copy (last writer won,
+#: the rest discarded).  The steady state stays lock-free (one global load).
+_QUAD_NODES_WEIGHTS_LOCK = threading.Lock()
+
 
 def _quad_nodes_weights() -> tuple[np.ndarray, np.ndarray]:
     """Return the cached Gauss-Legendre nodes and weights for :data:`_QUAD_NODES`."""
     global _QUAD_NODES_WEIGHTS
     if _QUAD_NODES_WEIGHTS is None:
-        _QUAD_NODES_WEIGHTS = np.polynomial.legendre.leggauss(_QUAD_NODES)
+        with _QUAD_NODES_WEIGHTS_LOCK:
+            if _QUAD_NODES_WEIGHTS is None:  # double-checked: loser re-probes
+                _QUAD_NODES_WEIGHTS = np.polynomial.legendre.leggauss(_QUAD_NODES)
     return _QUAD_NODES_WEIGHTS
 
 
