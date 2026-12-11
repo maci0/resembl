@@ -33,6 +33,21 @@ Contracts pinned here (all stated exact in the package docstrings and
   (:func:`_find_candidate_jaccards`) already has this pin; the raw
   twin had none, so a chunk-boundary drop/duplicate/reorder or a
   spare lane scored against the wrong row would ship silently.
+- ``minhash_jaccard_batch`` (the NumPy lanes) equals scalar
+  ``minhash_jaccard`` lane-for-lane as raw float64 bits on small-domain
+  blobs at an odd permutation count, with a short final chunk.  Uniform
+  random lanes almost never tie, so every lane would be 0.0 or the 1.0
+  self-match and a float32/reassociated lane would pass; values 0..3
+  force interior counts, and a float32 division is asserted to differ,
+  so the check cannot pass on a cheaper lane form.
+- ``_similarity_estimate`` (the pairwise NumPy lanes behind
+  ``db_calculate_average_similarity`` / ``db_stats``) equals the exact
+  rational mean as raw float64 bits.  The reference sums the integer
+  equality counts per pair and divides once via :class:`Fraction`, so
+  a float lane summing per-pair floats (blocked/pairwise reduction,
+  last bit build-dependent) fails; the naive float mean is asserted
+  to differ on this fixture, and a zero pair plus interior pairs keep
+  the check from collapsing onto endpoints.
 - The server latency figures never render ``inf``: a finite elapsed
   above ~1.8e305 s overflows the seconds-to-milliseconds conversion
   (``resembl.server._health_latency_ms`` / ``_health_latency``), and two
@@ -50,8 +65,10 @@ ordinary ``test_*`` functions.
 
 from __future__ import annotations
 
+import random
 import struct
 import sys
+from fractions import Fraction
 from unittest.mock import patch
 
 _MINHASH_SEED = 1
@@ -205,6 +222,142 @@ def test_raw_find_jaccards_chunk_independent_and_bit_exact() -> None:
             core_module._FIND_RAW_CANDIDATE_CHUNK = original
 
 
+def _packed_lanes(values: list[int]) -> bytes:
+    """Pack integer lanes in the compact ``RMLH`` format the batch reads."""
+    return b"RMLH" + struct.pack(">I", len(values)) + struct.pack(f">{len(values)}I", *values)
+
+
+def test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes() -> None:
+    """Batch Jaccard lanes equal scalar bits where lanes tie.
+
+    Uniform random lanes almost never tie, so every count is 0 (or the
+    full self-match): a float32 or reassociated lane form would still
+    match those endpoints bit-for-bit.  Small-domain lanes (values
+    0..3) force partial ties, so counts land strictly between 0 and
+    ``perm`` at an odd permutation count -- the interior lanes where
+    such a fault changes the float64 bits.  7 blobs at ``chunk_size=3``
+    leaves a short final batch.  Oracle is the scalar
+    ``minhash_jaccard`` path, compared lane-by-lane as raw float64
+    bits, never through a reducing checksum that would hide a lane.
+    """
+    import numpy as np
+
+    from resembl.models import minhash_jaccard, minhash_jaccard_batch
+
+    perm = 97
+    rng = random.Random(11)
+    query_values = [rng.randrange(4) for _ in range(perm)]
+    blobs = [_packed_lanes([rng.randrange(4) for _ in range(perm)]) for _ in range(6)]
+    blobs[0] = _packed_lanes(query_values)
+    # A lane that ties nowhere (every value shifted): the 0.0 endpoint.
+    blobs.append(_packed_lanes([(value % 4 + 1) % 4 for value in query_values]))
+    query = blobs[0]
+    expected = [minhash_jaccard(query, blob) for blob in blobs]
+    assert (
+        expected[0] == 1.0 and expected[-1] == 0.0
+    ), "endpoint lanes missing; check would be vacuous"
+    interior = [value for value in expected if 0.0 < value < 1.0]
+    assert len(interior) >= 5, f"tied lanes gave no interior counts: {expected}"
+    assert len(set(interior)) > 1, f"interior lanes collapsed to one count: {expected}"
+    for index, want in enumerate(expected):
+        count = round(want * perm)
+        assert _float_bits([want]) == _float_bits(
+            [float(Fraction(count, perm))]
+        ), f"lane {index}: scalar reference is not the exact rational count/perm"
+    # Non-vacuity: a float32 lane must differ on at least one lane, or
+    # the bit compare below could not catch a cheaper lane form.
+    float32_lanes = [
+        float(np.float32(count) / np.float32(perm))
+        for count in (round(value * perm) for value in expected)
+    ]
+    assert _float_bits(float32_lanes) != _float_bits(
+        expected
+    ), "float32 lanes already match scalar bits; bit check would be vacuous"
+    batch = minhash_jaccard_batch(query, blobs, chunk_size=3)
+    assert _float_bits(batch) == _float_bits(
+        expected
+    ), "batch jaccard lanes diverged from scalar bits (tied/short-final chunk)"
+
+
+def test_similarity_estimate_lanes_match_exact_rational_mean() -> None:
+    """Pairwise-lane average similarity equals the exact rational mean.
+
+    ``_similarity_estimate`` counts equal lanes over all pairs in
+    NumPy lanes and divides once; the reference sums the same integer
+    counts per pair and divides via :class:`Fraction`, so a float lane
+    summing per-pair floats (a blocked/pairwise float reduction, whose
+    last bit depends on the build) fails at this non-dyadic count.
+    Bit comparison, not a tolerance: the mean is contractually exact.
+    Rows are hand-built lanes at 100 permutations (non-power-of-two, so
+    per-pair values are non-dyadic) with interior and zero pairs, so
+    the fixture needs no corpus.  All rows fit the sample, so the
+    seeded sampling draw never decides which rows are compared.
+    """
+    import json
+
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from resembl.diagnostics import _similarity_estimate
+    from resembl.models import Snippet
+
+    perm = 100
+    rows = [
+        [0] * perm,
+        [1] * perm,
+        [0] * 50 + [1] * 50,
+        [0] * 25 + [1] * 75,
+        [1] * 25 + [0] * 75,
+        [2] * perm,
+        [0] * 10 + [2] * 90,
+        [3] * perm,
+        [0] * 33 + [3] * 67,
+        [1] * 17 + [2] * 83,
+    ]
+    pair_counts = [
+        sum(1 for a, b in zip(rows[i], rows[j], strict=True) if a == b)
+        for i in range(len(rows))
+        for j in range(i + 1, len(rows))
+    ]
+    assert any(
+        0 < count < perm for count in pair_counts
+    ), "no interior pair; exact-mean check would be vacuous"
+    assert any(
+        count == 0 for count in pair_counts
+    ), "no zero pair; the zero lane of the mean is untested"
+    pair_values = [count / perm for count in pair_counts]
+    expected = float(Fraction(sum(pair_counts), perm * len(pair_counts)))
+    assert 0.0 < expected < 1.0, "exact mean is not interior; check would be vacuous"
+    # The reassociated float mean must not already equal the exact
+    # mean over this fixture, or the bit check below could not catch
+    # a float-lane regression.
+    naive = sum(pair_values) / len(pair_values)
+    assert _float_bits([naive]) != _float_bits(
+        [expected]
+    ), "naive float mean already equals the exact mean; bit check would be vacuous"
+
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        for index, values in enumerate(rows):
+            session.add(
+                Snippet(
+                    checksum=f"{index:064d}",
+                    names=json.dumps([f"row_{index}"]),
+                    code=f"MOV EAX, {index}",
+                    minhash=_packed_lanes(values),
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        session.commit()
+        result, sampled = _similarity_estimate(session, sample_size=1000)
+    assert sampled == len(rows), "fixture rows missing from the estimate sample"
+    assert result is not None
+    assert _float_bits([result]) == _float_bits(
+        [expected]
+    ), "similarity lanes diverged from the exact rational mean bits"
+
+
 def test_server_latency_figures_never_render_inf() -> None:
     """Finite-but-huge clock readings never ship an ``inf`` latency.
 
@@ -247,6 +400,8 @@ def test_server_latency_figures_never_render_inf() -> None:
 _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
     test_raw_find_jaccards_chunk_independent_and_bit_exact,
+    test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes,
+    test_similarity_estimate_lanes_match_exact_rational_mean,
     test_server_latency_figures_never_render_inf,
 )
 
