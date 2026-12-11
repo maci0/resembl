@@ -35,7 +35,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from datetime import UTC, tzinfo
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
@@ -1094,7 +1094,7 @@ def _fail(
     *,
     kind: str | None = None,
     hint: str = "",
-) -> None:
+) -> NoReturn:
     """Print one error and exit. ``-o json`` writes the stderr envelope."""
     resolved = kind or ("usage" if code == USAGE_ERROR else "failure")
     _pending_error.set(None)

@@ -24,6 +24,22 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The lint gate passes again end to end. `ty` flagged four diagnostics
+  the configured ignores no longer matched: `_fail` now returns
+  `NoReturn` so the `file.read()` narrowing follows, one fuzzer stub
+  uses its own chunked-response type instead of a bare `BytesIO` with
+  an attached attribute, the MySQL integration query goes through
+  `col(...)` like the production queries, and the benchmark's private
+  numpy import carries a scoped `ty` ignore naming the renamed rule.
+  Ruff gains the simplify subrules the tree already passes
+  (SIM101/107/109/110/112/113/114/116/118/201/202/208/210/211/212/220/
+  221/222/223/300/401/905/910/911), with the still-failing subrules
+  (SIM102/105/115/117) recorded in `pyproject.toml`. Two pre-existing
+  gate failures also clear: Black reformats one pooled-executor
+  signature in `benchmarks/test_generate_data_pool.py`, and Pylint's
+  `superfluous-parens`/`consider-using-with` findings there and in
+  `tests/test_runtime_attestation.py` are fixed in code. Build only.
+
 - The release build (`make dist`) is now pinned end to end: it builds on
   Python 3.15.2 and verifies the pinned setuptools build backend against
   the hashes in `build-constraints.txt` (`uv build --require-hashes`), so

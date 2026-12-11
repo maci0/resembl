@@ -269,11 +269,38 @@ select = [
     # subprocess) say so here instead of in review comments.
     "TID",
     # Simplify subrules the tree already passes (needless bool, Yoda
-    # conditions, if/else-as-ternary) plus type-checking-block import
-    # hygiene that already passes (TC001, TC006).
+    # conditions, if/else-as-ternary, key-simplifications and set-operation
+    # simplifications) plus type-checking-block import hygiene that already
+    # passes (TC001, TC006). SIM102/SIM105/SIM115/SIM117 and TC002/TC003 stay
+    # off: verified non-zero on this tree (collapsible-if,
+    # suppressible-exception, open-file-with-context-handler, multiple-with,
+    # runtime-second-import blocks).
     "SIM103",
     "SIM108",
+    "SIM118",
+    "SIM201",
+    "SIM202",
+    "SIM208",
+    "SIM210",
+    "SIM211",
+    "SIM212",
+    "SIM220",
+    "SIM221",
+    "SIM222",
+    "SIM223",
     "SIM300",
+    "SIM401",
+    "SIM101",
+    "SIM107",
+    "SIM109",
+    "SIM110",
+    "SIM112",
+    "SIM113",
+    "SIM114",
+    "SIM116",
+    "SIM905",
+    "SIM910",
+    "SIM911",
     "TC001",
     "TC006",
 ]
