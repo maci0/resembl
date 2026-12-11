@@ -10,7 +10,8 @@
 //
 // Naming is fail-closed: any recorded setting that makes code run
 // slower than the shipped build (race, address sanitizer, coverage
-// instrumentation, -gcflags -N/-l/-B/…) or on a different
+// instrumentation, -gcflags -N/-l/-B/…, a non-exe -buildmode such as
+// pie) or on a different
 // instruction-set level (GOAMD64/GOARM64 above the shipped default,
 // or any recorded GOEXPERIMENT — the shipped builds record none, so
 // an experiment such as simd is codegen this tree never shipped)
@@ -227,7 +228,12 @@ func optimizationDisabled(gcflags string) bool {
 // recorded -tags value selects different files, so it changes the
 // code that runs too (verified on go1.27.4: the go tool records
 // "-tags" only when a non-empty value is passed, and the shipped
-// builds pass none). Every other setting (-trimpath, -ldflags, CGO,
+// builds pass none). A recorded -buildmode other than the default
+// "exe" (pie, c-archive, …) links a different artifact whose code
+// runs under a different loader/codegen contract, so it is named
+// too (verified on go1.27.4: a default build records "-buildmode"="exe"
+// and -buildmode=pie records "pie"; the shipped builds pass none).
+// Every other setting (-trimpath, -ldflags, CGO,
 // …) leaves codegen unchanged and is ignored.
 func nonShippedReason(key, value string) (string, bool) {
 	switch key {
@@ -265,6 +271,10 @@ func nonShippedReason(key, value string) (string, bool) {
 	case "-tags":
 		if value != "" {
 			return fmt.Sprintf("tagged build (-tags %s)", value), true
+		}
+	case "-buildmode":
+		if value != "exe" {
+			return fmt.Sprintf("link-mode build (-buildmode %s)", value), true
 		}
 	}
 	return "", false

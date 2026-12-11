@@ -501,7 +501,45 @@ class TestBatchConsistency(BaseScalingTest):
         """
         expected = self._seed_stale_fingerprints()
 
-        result = db_reindex(self.session, ngram_size=3, batch_size=10, jobs=2)
+        # Prove the banded branch ran: on a machine where a real pool
+        # cannot spawn, ``db_reindex`` silently redoes every batch
+        # sequentially and this test would compare the sequential path
+        # with itself, passing a regression in the parallel apply path
+        # it exists to catch. An inline counting executor submits the
+        # real ``_reindex_prepare`` work and records every batch.
+        from concurrent.futures import Future
+        from concurrent.futures import ProcessPoolExecutor as _RealExecutor
+
+        class _CountingExecutor(_RealExecutor):
+            """Runs submits inline; records each job exactly once."""
+
+            # pylint: disable=arguments-differ,super-init-not-called,unused-argument
+            def __init__(self, *args, **kwargs):
+                self.submitted: list[object] = []
+
+            def submit(self, fn, *args, **kwargs):
+                self.submitted.append(fn)
+                future: Future = Future()
+                try:
+                    future.set_result(fn(*args, **kwargs))
+                except BaseException as exc:
+                    future.set_exception(exc)
+                return future
+
+            def shutdown(self, wait=True, **kwargs):
+                return None
+
+            # pylint: enable=arguments-differ,super-init-not-called,unused-argument
+
+        counting = _CountingExecutor()
+        with patch(
+            "concurrent.futures.ProcessPoolExecutor",
+            lambda *a, _counting=counting, **k: _counting,
+        ):
+            result = db_reindex(self.session, ngram_size=3, batch_size=10, jobs=2)
+
+        # 30 stale rows at batch_size=10 is 3 batches, each submitted once.
+        self.assertEqual(len(counting.submitted), 3, "parallel path did not submit every batch")
         self.assertEqual(result["num_reindexed"], len(expected))
 
         self.session.expire_all()
@@ -873,6 +911,10 @@ class TestSnippetAddBatch(BaseScalingTest):
         # The 120 existing lookups happen in ~1 chunked IN query, not 120.
         # (+1: the single row-count that the stamp reconciliation needs to
         # decide whether this batch owns the whole fingerprint population.)
+        # Bounded below too: a dead listener (wrong engine/identity) counts
+        # zero selects and satisfies the upper bound vacuously, so an
+        # unproven counter must never read as a passing N+1 gate.
+        self.assertGreater(counts["select"], 0, "SELECT counter never fired; gate is vacuous")
         self.assertLessEqual(counts["select"], 6)
 
     def test_large_batch_chunked_in(self):

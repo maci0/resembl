@@ -2,6 +2,7 @@
 
 import os
 import re
+from typing import ClassVar
 from unittest.mock import patch
 
 from tests.test_cli import BaseCLITest
@@ -17,6 +18,35 @@ _CHECKSUM_RE = re.compile(r'"([0-9a-f]{64})"')
 class TestNoColorOutput(BaseCLITest):
     """Verify that --no-color prevents ANSI/Rich markup in output."""
 
+    #: Env that makes --help emit ANSI without --no-color: FORCE_COLOR
+    #: defeats Rich's pipe detection, so a bare-pipe run (CI defaults:
+    #: no FORCE_COLOR, NO_COLOR/dumb TERM) cannot pass vacuously --
+    #: there the plain help already emits no escapes with or without
+    #: the flag. Scoped to --help, the path ``main()`` pre-scans: the
+    #: Rich consoles behind stats/list/add still leak bold under
+    #: FORCE_COLOR (rich keeps weight escapes with no_color=True), so
+    #: forcing those commands here would fail on a known out-of-scope
+    #: console bug rather than on the pre-scan this gate owns.
+    _FORCING_ENV: ClassVar[dict[str, str]] = {"FORCE_COLOR": "1", "TERM": "xterm-256color"}
+
+    def _run_no_color(self, command: str):
+        """Run *command* with --no-color under forcing env, proven live.
+
+        The paired plain run must emit ANSI somewhere, else the no-color
+        assertion times an empty path. ``run_process`` merges the
+        inherited env, so NO_COLOR is cleared around both runs.
+        """
+        plain = command.removeprefix("--no-color ")
+        with patch.dict(os.environ, self._FORCING_ENV):
+            os.environ.pop("NO_COLOR", None)
+            colored = self.run_process(plain)
+            self.assertEqual(colored.returncode, 0)
+            self.assertTrue(
+                ANSI_ESCAPE_RE.search(colored.stdout) or ANSI_ESCAPE_RE.search(colored.stderr),
+                "control run emitted no ANSI; the --no-color gate would be vacuous",
+            )
+            return self.run_process(command)
+
     def _assert_no_ansi(self, text: str, label: str) -> None:
         """Assert that a string contains no ANSI escape sequences."""
         matches = ANSI_ESCAPE_RE.findall(text)
@@ -24,7 +54,7 @@ class TestNoColorOutput(BaseCLITest):
 
     def test_no_color_help(self) -> None:
         """--help output with --no-color should be escape-free."""
-        result = self.run_command("--no-color --help")
+        result = self._run_no_color("--no-color --help")
         self.assertEqual(result.returncode, 0)
         self.assertIn("Usage", result.stdout)
         self._assert_no_ansi(result.stdout, "stdout")

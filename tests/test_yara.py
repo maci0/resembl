@@ -41,13 +41,24 @@ class TestYaraExport(BaseCLITest):
 
         import resembl.core as core
 
+        with Session(self.engine) as session:
+            snippet_add(session, "test_func", "MOV EAX, 1\nRET")
+            snippet_add(session, "test_func2", "RET")
+
         with tempfile.TemporaryDirectory() as tmpdir:
             out_file = os.path.join(tmpdir, "rules.yara")
             calls = {"n": 0}
 
             def failing_escape(text):
+                # Fail on the second snippet's code escape: by then the
+                # first full rule is already written to the temp file, so
+                # a regression that published the temp (or wrote straight
+                # to the target) leaves a truncated artifact the asserts
+                # below must catch. Failing on the second call overall
+                # fired while the first rule was still being built --
+                # nothing written yet, an empty path timed.
                 calls["n"] += 1
-                if calls["n"] > 1:
+                if text == "RET" and calls["n"] > 2:
                     raise RuntimeError("simulated mid-export failure")
                 return core._yara_string_escape(text)
 
