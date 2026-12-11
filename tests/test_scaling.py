@@ -460,6 +460,73 @@ class TestBatchConsistency(BaseScalingTest):
         self.assertEqual(batch[5].digest().tolist(), batch[0].digest().tolist())
         self.assertNotEqual(batch[5].digest().tolist(), batch[1].digest().tolist())
 
+    def test_batch_digests_match_scalar_at_nondefault_params(self):
+        """Batch lanes equal scalar digests at non-default (ngram, perm, normalize).
+
+        The positional pin above drives ``code_create_minhash_batch`` at
+        its defaults (``ngram_size=3``, ``num_perm=NUM_PERMUTATIONS``,
+        ``normalize=True``).  A batch that hardcoded any of those --
+        shingling at the default width while the caller asked for 2 or
+        5, or normalizing when told not to -- would still pass at the
+        defaults yet fingerprint differently from its scalar twin, and
+        ``reindex`` (which drives the batch form) would silently change
+        existing similarity scores.  Compare every digest lane as
+        integers against ``code_create_minhash`` at the same kwargs,
+        including the empty-code sentinel lane, and require a
+        moved-parameter lane to actually differ from its default-param
+        lane so the comparison cannot pass on inputs the parameter
+        never touches.
+        """
+        codes = [
+            "push ebx; mov eax, dword [esp+0x10]; pop ebx; ret",
+            "",
+            "MOV EAX, 1\nRET",
+            "cpuid; mov ecx, 0x1a; rdtsc; ret",
+            "MOV EAX, 1\nRET",
+        ]
+        param_sets = (
+            {"ngram_size": 2, "num_perm": 64},
+            {"ngram_size": 5, "num_perm": 97, "normalize": False},
+            {"num_perm": 17},
+        )
+        for kwargs in param_sets:
+            with self.subTest(kwargs=kwargs):
+                singles = [code_create_minhash(code, **kwargs) for code in codes]
+                batch = code_create_minhash_batch(codes, **kwargs)
+                self.assertEqual(len(batch), len(singles))
+                for lane, (got, want) in enumerate(zip(batch, singles, strict=True)):
+                    self.assertEqual(
+                        got.digest().tolist(),
+                        want.digest().tolist(),
+                        f"lane={lane} kwargs={kwargs!r}: batch digest diverged from scalar",
+                    )
+                # Positional identity: the duplicate code lands on the
+                # duplicate lane at these params too.
+                self.assertEqual(
+                    batch[4].digest().tolist(),
+                    batch[2].digest().tolist(),
+                    f"kwargs={kwargs!r}: duplicate code not on the duplicate lane",
+                )
+        # Non-vacuity: each moved parameter changes at least one lane
+        # versus its default-param fingerprint, so a batch that ignored
+        # it were compared against scalars built with it would fail.
+        defaults = [code_create_minhash(code) for code in codes]
+        for kwargs in param_sets:
+            with self.subTest(kwargs=kwargs):
+                moved = [code_create_minhash(code, **kwargs) for code in codes]
+                differs = any(
+                    (
+                        got.digest().tolist() != want.digest().tolist()
+                        if len(want) == len(got)
+                        else True
+                    )
+                    for got, want in zip(moved, defaults, strict=True)
+                )
+                self.assertTrue(
+                    differs,
+                    f"kwargs={kwargs!r}: no lane differs from defaults; pin would be vacuous",
+                )
+
     def test_batch_weighted_shingling(self):
         """Weighted insertion must apply in batch mode too (rare instrs)."""
         rare = "cpuid; mov ecx, 0x1a; rdtsc; ret"
