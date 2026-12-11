@@ -248,6 +248,14 @@ class TestThinClientAvgMs(unittest.TestCase):
                     _thin_client_avg_ms(
                         run_elapsed,  # ty: ignore[invalid-argument-type]
                     )
+        # Past the 4300-digit conversion limit the refusal message
+        # itself must not spell the entry: ``{elapsed!r}`` on a huge
+        # negative int raised a bare ``ValueError`` about
+        # ``set_int_max_str_digits`` where every other unmeasurable
+        # timing names RuntimeError (the positive huge-int case above
+        # refuses on magnitude before any spelling).
+        with self.assertRaisesRegex(RuntimeError, "thin-client timing is not measurable"):
+            _thin_client_avg_ms([-(10**5000)])
 
 
 class TestBenchmarkVerdictGuards(unittest.TestCase):
@@ -502,6 +510,12 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         # ty: ignore[invalid-argument-type]: non-int probe
                         corpus_digest(data_dir, bad)
+            # Past the 4300-digit conversion limit the refusal message
+            # itself must not spell the count: ``{num_files!r}`` raised
+            # a bare ``ValueError`` about ``set_int_max_str_digits``
+            # instead of the named refusal.
+            with self.assertRaisesRegex(ValueError, "num_files must be a positive int"):
+                corpus_digest(data_dir, -(10**5000))
 
     def test_timed_json_command_returns_its_own_payload(self):
         """The timed run's payload is its proof, not a later warm repeat's.
@@ -791,6 +805,28 @@ class TestGenerateFilesCountValidation(unittest.TestCase):
                         )
         with tempfile.TemporaryDirectory() as work:
             generate_files(data_dir=os.path.join(work, "data"), num_files=2, jobs=1, seed=-1)
+        # Past the 4300-digit conversion limit the refusal messages
+        # must not spell the count either, and a huge seed (a valid
+        # distinct workload: no floor) must generate deterministically
+        # instead of dying on the ``f"{seed}:{i}"`` decimal spelling.
+        huge_neg = -(10**5000)
+        with tempfile.TemporaryDirectory() as work:
+            with self.assertRaisesRegex(ValueError, "num_files must be at least 1"):
+                generate_files(
+                    data_dir=os.path.join(work, "data"), num_files=huge_neg, jobs=1, seed=0
+                )
+            with self.assertRaisesRegex(ValueError, "jobs must be at least 1"):
+                generate_files(
+                    data_dir=os.path.join(work, "data"), num_files=2, jobs=huge_neg, seed=0
+                )
+            first = os.path.join(work, "first")
+            second = os.path.join(work, "second")
+            third = os.path.join(work, "third")
+            generate_files(data_dir=first, num_files=2, jobs=1, seed=huge_neg)
+            generate_files(data_dir=second, num_files=2, jobs=1, seed=huge_neg)
+            generate_files(data_dir=third, num_files=2, jobs=1, seed=huge_neg + 1)
+            self.assertEqual(corpus_digest(first, 2), corpus_digest(second, 2))
+            self.assertNotEqual(corpus_digest(first, 2), corpus_digest(third, 2))
 
     def test_data_dir_creation_tolerates_a_concurrent_creator(self) -> None:
         """A directory created under us is not a generation failure.

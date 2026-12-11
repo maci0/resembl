@@ -426,7 +426,7 @@ def corpus_digest(data_dir: str, num_files: int) -> str:
     exact-count verdicts.
     """
     if isinstance(num_files, bool) or not isinstance(num_files, int) or num_files < 1:
-        raise ValueError(f"num_files must be a positive int, got {num_files!r}")
+        raise ValueError(f"num_files must be a positive int, got {_named_number(num_files)}")
     digest = hashlib.sha256()
     # Stream each file in bounded chunks instead of ``read()`` + ``join``:
     # a whole-corpus run at 50k files held each file's full bytes plus a

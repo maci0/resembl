@@ -370,7 +370,7 @@ def _thin_client_avg_ms(run_elapsed: list[float]) -> float:
             or (isinstance(elapsed, float) and not _math.isfinite(elapsed))
             or elapsed <= 0
         ):
-            raise RuntimeError(f"thin-client timing is not measurable: {elapsed!r}s")
+            raise RuntimeError(f"thin-client timing is not measurable: {_named_number(elapsed)}s")
     n_runs = len(run_elapsed)
     # The per-run ``%.1f`` list printed beside this mean in ``main``
     # rounds any single run under 0.05 ms to ``0.0`` even when the
@@ -763,7 +763,9 @@ def main() -> None:
             # appended, so a refused run cannot inflate the mean.
             elapsed = time.monotonic() - run_start
             if elapsed <= 0 or not _math.isfinite(elapsed):
-                raise RuntimeError(f"thin client run {run} timing is not measurable: {elapsed!r}s")
+                raise RuntimeError(
+                    f"thin client run {run} timing is not measurable: {_named_number(elapsed)}s"
+                )
             if result.returncode != 0:
                 raise RuntimeError(
                     "thin client exited with "

@@ -34,6 +34,21 @@ class _LockProbeState:
     holds: int = 0
 
 
+def _named_timeout(value) -> str:
+    """Return *value* named for a timeout refusal, spelling-safe.
+
+    ``repr`` on an int past CPython's 4300-digit conversion limit
+    raises a bare ``ValueError`` about ``sys.set_int_max_str_digits``
+    instead of the ``AssertionError`` verdict the caller is raising
+    (``timeout=-(10**5000)``), so a huge int is named by bit length
+    and every other value keeps its ``repr`` -- the same rule as
+    ``benchmarks.benchmark._named_number``.
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 64:
+        return f"<{value.bit_length()}-bit int>"
+    return repr(value)
+
+
 def _valid_timeout(timeout: float) -> float:
     """Return *timeout* clamped to a duration ``Event.wait`` accepts, or raise.
 
@@ -54,7 +69,7 @@ def _valid_timeout(timeout: float) -> float:
     # bool is an int subclass (True==1): Event.wait(True) silently
     # waited one second for a caller bug, so refuse it by name.
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-        raise AssertionError(f"timeout must be a number, got {timeout!r}")
+        raise AssertionError(f"timeout must be a number, got {_named_timeout(timeout)}")
     # Compare before converting: math.isnan/isinf and the :g format
     # convert to float, so a huge int (10**400) raised OverflowError
     # instead of the promised AssertionError, and a huge negative
@@ -63,10 +78,14 @@ def _valid_timeout(timeout: float) -> float:
     if timeout < 0:
         # Formatting a huge int past sys.get_int_max_str_digits()
         # (4300) via ``{timeout!r}`` raises ValueError, masking this
-        # AssertionError (timeout=-(10**5000)); name it by magnitude.
+        # AssertionError (timeout=-(10**5000)); name it by magnitude
+        # via ``_named_timeout`` (``<N-bit int>``).
         if isinstance(timeout, int) and timeout.bit_length() > 64:
-            raise AssertionError("timeout must be non-negative, got a huge negative int")
-        raise AssertionError(f"timeout must be non-negative, got {timeout!r}")
+            raise AssertionError(
+                "timeout must be non-negative, got a huge negative int "
+                f"({_named_timeout(timeout)})"
+            )
+        raise AssertionError(f"timeout must be non-negative, got {_named_timeout(timeout)}")
     if isinstance(timeout, float):
         if math.isnan(timeout):
             raise AssertionError("timeout must not be NaN")

@@ -406,5 +406,27 @@ class TestBenchmarkScaleScript(unittest.TestCase):
         self.assertNotIn("Reindex took", result.stdout)
 
 
+class TestLockProbeTimeoutNaming(unittest.TestCase):
+    """A huge-int timeout refusal names the value without spelling it.
+
+    ``{timeout!r}`` on an int past CPython's 4300-digit conversion
+    limit raised a bare ``ValueError`` about
+    ``set_int_max_str_digits`` instead of the ``AssertionError``
+    verdict every other invalid budget gets: the message formatting
+    itself crashed before the refusal could name the caller bug.
+    """
+
+    def test_huge_negative_timeout_is_named(self):
+        from tests.lock_probe import _valid_timeout
+
+        with self.assertRaisesRegex(AssertionError, "timeout must be non-negative"):
+            _valid_timeout(-(10**5000))
+        # Ordinary values keep their exact spelling, and a huge
+        # positive budget still caps instead of refusing.
+        with self.assertRaisesRegex(AssertionError, "got -1$"):
+            _valid_timeout(-1)
+        self.assertEqual(_valid_timeout(10**5000), 86_400.0)
+
+
 if __name__ == "__main__":
     unittest.main()

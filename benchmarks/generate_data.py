@@ -14,6 +14,22 @@ from collections.abc import Callable
 DEFAULT_NUM_FILES = 1000
 DEFAULT_DATA_DIR = "data"
 
+
+def _named_count(value) -> str:
+    """Return *value* named for a count refusal, spelling-safe.
+
+    ``repr`` on an int past CPython's 4300-digit conversion limit
+    raises a bare ``ValueError`` about ``sys.set_int_max_str_digits``
+    instead of the refusal the caller is raising
+    (``num_files=-(10**5000)``), so a huge int is named by bit length
+    and every other value keeps its ``repr`` -- the same rule as
+    ``benchmarks.benchmark._named_number``.
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 64:
+        return f"<{value.bit_length()}-bit int>"
+    return repr(value)
+
+
 # Threads of this process currently inside ``_data_dir_lock`` for a canonical
 # data directory, keyed by the ``Thread`` object itself.  ``flock`` excludes
 # separate open file descriptions, so a thread re-entering for its own
@@ -421,7 +437,23 @@ def _generate_one(args: tuple[str, int, int, str, int | None]) -> None:
     # the identical stream, so two differently-seeded corpora silently
     # share files shifted by one.  A string seed keeps the pair distinct
     # for every (seed, index), including negative seeds.
-    rng = random.Random(f"{seed}:{i}") if seed is not None else _unseeded_rng()
+    # A seed past CPython's 4300-digit int-to-string limit cannot take
+    # the decimal spelling (``f"{seed}:{i}"`` raises ``ValueError``), so
+    # it keys on its exact bytes instead: sign byte, bit length, and
+    # little-endian magnitude keep distinct (seed, index) pairs distinct
+    # streams without a decimal conversion. Ordinary seeds keep the
+    # decimal key, so their streams -- and seeded corpora -- are
+    # byte-identical to before.
+    if seed is None:
+        rng = _unseeded_rng()
+    elif seed.bit_length() <= 64 and (-seed).bit_length() <= 64:
+        rng = random.Random(f"{seed}:{i}")
+    else:
+        magnitude = abs(seed)
+        seed_key = magnitude.to_bytes((magnitude.bit_length() + 7) // 8, "little")
+        rng = random.Random(
+            (b"\xff" if seed < 0 else b"\x00") + seed_key + b":" + str(i).encode("ascii")
+        )
     _generate_one_rng(rng, name, i, num_files, data_dir)
 
 
@@ -699,9 +731,9 @@ def _generate_files_body(
     # run. Reject every non-int (bool included) by name, like
     # ``tests/lock_probe._valid_timeout`` rejects non-numbers.
     if isinstance(num_files, bool) or not isinstance(num_files, int) or num_files < 1:
-        raise ValueError(f"num_files must be at least 1, got {num_files!r}")
+        raise ValueError(f"num_files must be at least 1, got {_named_count(num_files)}")
     if jobs is not None and (isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1):
-        raise ValueError(f"jobs must be at least 1, got {jobs!r}")
+        raise ValueError(f"jobs must be at least 1, got {_named_count(jobs)}")
     # Strict int seed, like the counts above: ``_generate_one`` stringifies
     # the seed into ``f"{seed}:{i}"`` for ``random.Random``, so a non-int
     # seed silently names a different corpus than its value suggests --
@@ -710,7 +742,7 @@ def _generate_files_body(
     # "True:0", "nan:0") instead of being refused by name. No floor:
     # negative int seeds are distinct named workloads.
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
-        raise ValueError(f"seed must be an int or None, got {seed!r}")
+        raise ValueError(f"seed must be an int or None, got {_named_count(seed)}")
 
     # ``exist_ok`` not exists-then-makedirs: on the unlocked fallback
     # (neither ``fcntl`` nor ``msvcrt``) two generations into one fresh

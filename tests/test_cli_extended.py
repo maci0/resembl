@@ -1547,15 +1547,24 @@ class TestCLIServeLifecycle(BaseCLITest):
         # before converting: bool is an int subclass, and
         # ``math.isfinite`` on a huge int (10**400) raises
         # OverflowError instead of the promised AssertionError shape.
+        # ``repr`` on an int past CPython's 4300-digit conversion limit
+        # raises a bare ``ValueError`` instead of that shape
+        # (``timeout=-(10**5000)``), so a huge int is named by bit
+        # length, as in ``benchmarks.benchmark._named_number``.
+        def _named(value):
+            if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 64:
+                return f"<{value.bit_length()}-bit int>"
+            return repr(value)
+
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-            raise AssertionError(f"port-file wait timeout must be a number, got {timeout!r}")
+            raise AssertionError(f"port-file wait timeout must be a number, got {_named(timeout)}")
         if timeout < 0:
             raise AssertionError(
-                f"port-file wait timeout must be finite and non-negative, got {timeout!r}"
+                f"port-file wait timeout must be finite and non-negative, got {_named(timeout)}"
             )
         if isinstance(timeout, float) and (math.isnan(timeout) or math.isinf(timeout)):
             raise AssertionError(
-                f"port-file wait timeout must be finite and non-negative, got {timeout!r}"
+                f"port-file wait timeout must be finite and non-negative, got {_named(timeout)}"
             )
         # Cap like lock_probe._valid_timeout: a huge finite int/float
         # overflows ``monotonic() + timeout`` (and the ``:g`` verdict).
@@ -1697,6 +1706,13 @@ class TestCLIServeLifecycle(BaseCLITest):
             with open(port_file, "w", encoding="utf-8") as f:
                 f.write("0001024")
             self.assertEqual(self._wait_for_port_file(port_file, timeout=1), 1024)
+            # A huge-int budget refuses by name without spelling the
+            # int: ``{timeout!r}`` past the 4300-digit conversion limit
+            # raised a bare ``ValueError`` instead of this verdict.
+            with self.assertRaisesRegex(
+                AssertionError, "port-file wait timeout must be finite and non-negative"
+            ):
+                self._wait_for_port_file(port_file, timeout=-(10**5000))
 
     def test_lock_probe_huge_timeout_ints_refuse_by_name(self):
         """Huge timeout ints name their refusal, never leak ValueError.
