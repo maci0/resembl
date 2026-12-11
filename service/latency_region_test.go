@@ -213,7 +213,11 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 		t.Fatalf("at-top-bound sum/count = %v/%d, want 30/1", got, n)
 	}
 	atBound.mu.Lock()
-	atBoundTop := atBound.buckets[[3]interface{}{"/v1/find", "2xx", 8}]
+	// Derived from latencyBuckets, not a literal 8: a bound inserted
+	// above 30's predecessor would leave 8 pointing at the old top
+	// lane while the rendered le="30" line below still passed via
+	// cumulative prefix sums, hiding the mis-bucketed sample.
+	atBoundTop := atBound.buckets[[3]interface{}{"/v1/find", "2xx", len(latencyBuckets) - 1}]
 	atBound.mu.Unlock()
 	if atBoundTop != 1 {
 		t.Fatalf("exact top-bound sample in le=30 bucket = %d, want 1", atBoundTop)

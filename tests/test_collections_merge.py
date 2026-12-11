@@ -566,6 +566,17 @@ class TestTimestampNow(unittest.TestCase):
             (-3.0, 5),
             (10**400, 5),
             ("not-a-number", 5),
+            # Count-type guards: a bool is an int subclass (``True``
+            # would read as a one-item count and invent 10.0), a float
+            # count divides fractionally, and a huge-int count
+            # overflows the int-to-float conversion -- each is a
+            # caller bug that must read 0.0 like the other unusable
+            # readings instead of fabricating an average.
+            (10.0, True),
+            (10.0, False),
+            (10.0, 2.0),
+            (10.0, 2.5),
+            (10.0, 10**400),
         ):
             with self.subTest(elapsed=elapsed, count=count):
                 # ty: ignore[invalid-argument-type]: non-numeric probe
