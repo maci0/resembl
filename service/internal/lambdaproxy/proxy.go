@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/aws/aws-lambda-go/events"
 )
@@ -48,7 +49,18 @@ var (
 	contentLengthResponseTooLarge = strconv.Itoa(len(errResponseTooLarge))
 )
 
+// response records one handler invocation's reply. net/http handlers
+// are called on one goroutine, but a handler may itself write from
+// helper goroutines (e.g. fan-out writes drained before returning)
+// and may probe optional interfaces (Flusher) concurrently with a
+// write. mu serializes status/body/Header-map mutation so such a
+// handler cannot tear the recorder under -race or lose the overflow
+// flag; it is held only for the in-memory append, never across
+// handler code (Handle calls ServeHTTP outside mu). Flush is a
+// no-op (headers cannot be sent early in API Gateway), and Unwrap
+// is deliberately absent: there is no underlying writer to flush.
 type response struct {
+	mu          sync.Mutex
 	header      http.Header
 	status      int
 	body        bytes.Buffer
@@ -56,14 +68,39 @@ type response struct {
 	wroteHeader bool
 }
 
+// Header returns the live header map, as net/http requires: handlers
+// mutate it directly between WriteHeader calls, without going through
+// Write. Callers must not retain it past ServeHTTP. Concurrent Header()
+// mutation from helper goroutines (see mu above) is serialized by the
+// handler contract, not by this accessor; snapshot in Handle copies it.
 func (r *response) Header() http.Header { return r.header }
+
+// Flush implements http.Flusher as a no-op so a handler that probes
+// `w.(http.Flusher)` and flushes (retry loops, streaming helpers)
+// does not fall back to a type-assert failure path. It takes mu so
+// it serializes with a concurrent Write: a flush racing a write
+// must not be read as a torn status/body by a later reader. The
+// status latch mirrors WriteHeader(200) semantics.
+func (r *response) Flush() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.wroteHeader {
+		r.wroteHeader = true
+		r.status = http.StatusOK
+	}
+}
+
 func (r *response) WriteHeader(status int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if !r.wroteHeader {
 		r.wroteHeader = true
 		r.status = status
 	}
 }
 func (r *response) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if !r.wroteHeader {
 		r.wroteHeader = true
 		r.status = http.StatusOK
@@ -238,21 +275,37 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	}
 	w := &response{header: make(http.Header)}
 	h.ServeHTTP(w, req)
-	if w.overflow {
-		return bad(http.StatusBadGateway)
-	}
+	// Snapshot under mu: a handler that spawned a writer goroutine
+	// and returned without joining it (a contract violation, but
+	// reachable with fan-out helpers) must not race Handle's reads
+	// of status/body/header here. The snapshot copies the body
+	// bytes and header values so the encoding below never aliases
+	// the recorder's buffer. Latching the default status happens
+	// inside the lock, replacing the old unlocked `if !wroteHeader`.
+	w.mu.Lock()
 	if !w.wroteHeader {
+		w.wroteHeader = true
 		w.status = http.StatusOK
+	}
+	status, overflow := w.status, w.overflow
+	bodyBytes := append([]byte(nil), w.body.Bytes()...)
+	headerCopy := make(http.Header, len(w.header))
+	for k, vs := range w.header {
+		headerCopy[k] = append([]string(nil), vs...)
+	}
+	w.mu.Unlock()
+	if overflow {
+		return bad(http.StatusBadGateway)
 	}
 	// API Gateway carries only 100-599 (the fuzz invariant); a handler
 	// status outside that range (0 from an explicit WriteHeader(0), a
 	// negative, 99, 600+) cannot be forwarded verbatim. Fail closed as
 	// a bad gateway, like an oversized response, instead of emitting a
 	// status no gateway client can parse.
-	if w.status < 100 || w.status > 599 {
+	if status < 100 || status > 599 {
 		return bad(http.StatusBadGateway)
 	}
-	out := events.APIGatewayV2HTTPResponse{StatusCode: w.status, Headers: map[string]string{}}
+	out := events.APIGatewayV2HTTPResponse{StatusCode: status, Headers: map[string]string{}}
 	// A HEAD answer carries no body: the Python server sends the
 	// headers with a Content-Length for the body it did not write,
 	// and net/http does the same on a direct server. The Lambda
@@ -263,10 +316,10 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		out.IsBase64Encoded = true
 	} else {
 		out.Body = string(base64.StdEncoding.AppendEncode(
-			make([]byte, 0, base64.StdEncoding.EncodedLen(w.body.Len())), w.body.Bytes()))
+			make([]byte, 0, base64.StdEncoding.EncodedLen(len(bodyBytes))), bodyBytes))
 		out.IsBase64Encoded = true
 	}
-	for key, values := range w.header {
+	for key, values := range headerCopy {
 		if strings.EqualFold(key, "Set-Cookie") {
 			out.Cookies = append(out.Cookies, values...)
 			continue
@@ -279,8 +332,8 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 			out.Headers[key] = strings.Join(values, ", ")
 		}
 	}
-	if isHead && w.header.Get("Content-Length") == "" {
-		out.Headers["Content-Length"] = strconv.Itoa(w.body.Len())
+	if isHead && headerCopy.Get("Content-Length") == "" {
+		out.Headers["Content-Length"] = strconv.Itoa(len(bodyBytes))
 	}
 	return out, nil
 }

@@ -45,6 +45,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // RaceEnabled reports whether this binary was built with the race
@@ -70,15 +71,19 @@ func Shipped() bool {
 		if info != nil {
 			settings = info.Settings
 		}
-		shippedValue = shippedVerdict(raceEnabled, ok, settings)
+		shippedAtomic.Store(shippedVerdict(raceEnabled, ok, settings))
 	})
-	return shippedValue
+	return shippedAtomic.Load()
 }
 
-var (
-	shippedOnce  sync.Once
-	shippedValue bool
-)
+var shippedOnce sync.Once
+
+// shippedAtomic makes the shipped verdict's publication explicit:
+// sync.Once already synchronizes the write before any Do return, so
+// a plain bool would be race-free for Shipped callers, but the atomic
+// keeps any future unlocked read (a metrics fast path) from
+// reintroducing an unsynchronized read of the verdict.
+var shippedAtomic atomic.Bool
 
 // readBuildInfo shares the one ReadBuildInfo parse between Shipped
 // and String: each had its own sync.Once but both called
@@ -87,17 +92,20 @@ var (
 // after process start, so a single shared read serves both.
 func readBuildInfo() (*debug.BuildInfo, bool) {
 	buildInfoOnce.Do(func() {
-		buildInfoValue, buildInfoOKValue = debug.ReadBuildInfo()
+		v, ok := debug.ReadBuildInfo()
+		buildInfoValue.Store(v)
+		buildInfoOK.Store(ok)
 	})
-	return buildInfoValue, buildInfoOKValue
+	return buildInfoValue.Load(), buildInfoOK.Load()
 }
 
 var (
 	buildInfoOnce sync.Once
-	// info is nil exactly when ok is false, so callers guard on ok
-	// (or nil) before dereferencing Settings/Main.
-	buildInfoValue   *debug.BuildInfo
-	buildInfoOKValue bool
+	// Value is nil exactly when OK is false, so callers guard on ok
+	// (or nil) before dereferencing Settings/Main. Atomics make the
+	// Once publication explicit for any future unlocked read.
+	buildInfoValue atomic.Pointer[debug.BuildInfo]
+	buildInfoOK    atomic.Bool
 )
 
 // shippedVerdict is the single shipped-mode rule: race, unreadable
@@ -129,13 +137,16 @@ func shippedVerdict(race, readable bool, settings []debug.BuildSetting) bool {
 // shipped claim. The line is computed once: build settings do not
 // change after process start, so re-reading them was pure repeat work.
 func String() string {
-	stringOnce.Do(func() { stringValue = buildString() })
-	return stringValue
+	stringOnce.Do(func() { stringAtomic.Store(buildString()) })
+	if v := stringAtomic.Load(); v != nil {
+		return v.(string)
+	}
+	return ""
 }
 
 var (
-	stringOnce  sync.Once
-	stringValue string
+	stringOnce   sync.Once
+	stringAtomic atomic.Value // holds string
 )
 
 func buildString() string {

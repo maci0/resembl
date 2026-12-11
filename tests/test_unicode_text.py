@@ -57,6 +57,19 @@ class BaseDBTest(unittest.TestCase):
     ``create_all`` costs ~3 ms per test versus ~0.5 ms for this cleanup,
     and isolation is unchanged -- every test still starts from empty
     tables (the same pattern as ``tests/test_scaling.py``).
+
+    Thread safety: the shared in-memory engine is safe for concurrent
+    ``Session`` use only because SQLite ``:memory:`` with SQLAlchemy's
+    default ``QueuePool`` would give each connection its own private
+    database -- ``create_engine`` here must therefore keep the default
+    pool for the single-connection case the tests run sequentially.
+    Do not drive these tests from multiple threads against the shared
+    engine without switching to ``StaticPool`` (one shared connection,
+    serialized) or a file database: concurrent sessions on the default
+    pool race ``DELETE`` cleanup in ``tearDown`` against another test's
+    inserts and can observe each other's half-cleaned tables. The
+    sequential unittest runner is the intended model; pytest-xdist
+    workers are separate processes and do not share ``_engine``.
     """
 
     _TABLES_REVERSED: ClassVar[list[str]] = [
