@@ -165,8 +165,18 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
 
     def test_cap_holds_when_threads_publish_together(self):
         """Racing publishers must not push the cache past its bound."""
-        for i in range(scoring._TYPE_FLAGS_MAX - 1):
-            scoring._token_type_flags(getattr(Token.Name, f"Probe{i}"))
+        # Seed one entry short of the cap directly instead of publishing
+        # MAX-1 entries one at a time: each publication copies the whole
+        # snapshot, so the per-entry fill was O(MAX**2) copy work
+        # (~0.16s) to reach a state this test only reads. The seeded
+        # values are exactly what _token_type_flags computes for a novel
+        # Token.Name subtype (a probe matches Name and nothing else),
+        # and the racers below still exercise the locked publish path
+        # against the cap, as does the publication test above.
+        scoring._type_flags = {
+            getattr(Token.Name, f"Probe{i}"): scoring._TT_NAME
+            for i in range(scoring._TYPE_FLAGS_MAX - 1)
+        }
         self.assertEqual(len(scoring._type_flags), scoring._TYPE_FLAGS_MAX - 1)
 
         barrier = threading.Barrier(self._THREADS)
@@ -195,8 +205,13 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
 
     def test_every_racer_still_gets_its_own_answer(self):
         """A publication that finds the cache full must not cost the answer."""
-        for i in range(scoring._TYPE_FLAGS_MAX):
-            scoring._token_type_flags(getattr(Token.Name, f"Filler{i}"))
+        # Seed a full snapshot directly (see the cap test above): the
+        # per-entry publish loop paid O(MAX**2) snapshot copies to reach
+        # the full state, which is the precondition, not the subject.
+        scoring._type_flags = {
+            getattr(Token.Name, f"Filler{i}"): scoring._TT_NAME
+            for i in range(scoring._TYPE_FLAGS_MAX)
+        }
         flags = {}
         for index in range(self._THREADS):
             flags[index] = scoring._token_type_flags(getattr(Token.Name, f"Racer{index}"))

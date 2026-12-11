@@ -451,11 +451,16 @@ class TestAverageSimilarity(BaseDBTest):
                     db_calculate_average_similarity(self.session, sample_size=1000),
                     expected,
                 )
-                from sqlmodel import select as _select
+                # One bulk DELETE for the whole subTest corpus instead of
+                # loading every row and deleting it one by one (an
+                # N-delete round trip per cleanup); expire_all keeps the
+                # session from serving the deleted rows from its identity
+                # map to the next subTest.
+                from sqlalchemy import delete as _delete
 
-                for snippet in list(self.session.exec(_select(Snippet)).all()):
-                    self.session.delete(snippet)
+                self.session.exec(_delete(Snippet))
                 self.session.commit()
+                self.session.expire_all()
 
     def test_avg_similarity_every_lane_matches_scalar_bits_short_batch(self):
         """Every numpy lane matches the scalar int count, short final batch included.

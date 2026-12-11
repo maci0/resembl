@@ -126,8 +126,11 @@ func TestMainDrainsBeforeExit(t *testing.T) {
 		request.Header.Set("Authorization", "Bearer "+pin)
 		response, err := client.Do(request)
 		if err == nil {
+			// Bound the read: the expected body is 15 bytes, and an
+			// unbounded ReadAll on a misbehaving child would buffer
+			// without limit instead of failing the verdict.
 			var body []byte
-			body, err = io.ReadAll(response.Body)
+			body, err = io.ReadAll(io.LimitReader(response.Body, 1<<20))
 			_ = response.Body.Close()
 			if err == nil && (response.StatusCode != http.StatusOK || string(body) != `{"matches":[]}`) {
 				err = fmt.Errorf("query response = %d %s", response.StatusCode, body)

@@ -9,6 +9,7 @@ server when ``RESEMBL_TEST_PG_URL`` is set.
 import re
 import threading
 import unittest
+from typing import ClassVar
 
 from sqlalchemy import inspect
 
@@ -145,6 +146,11 @@ class TestSchemaPortability(unittest.TestCase):
     # values) but one could read the name between the tuple's
     # construction and its store, seeing a half-populated entry.
     _DDL_CACHE_LOCK = threading.Lock()
+    # Compiled ``CREATE TABLE`` strings per dialect name: ``_ddl`` is
+    # called once per test per dialect and recompiled all four tables
+    # each time, so the compiled text (never mutated afterwards) is
+    # cached alongside the dialects/tables it was compiled from.
+    _DDL_TEXT_CACHE: ClassVar[dict[str, tuple[str, ...]]] = {}
 
     def _ddl(self, dialect):
         from sqlalchemy.dialects import mysql, postgresql, sqlite
@@ -171,9 +177,17 @@ class TestSchemaPortability(unittest.TestCase):
                     cached = (dialects, tables)
                     type(self)._DDL_CACHE = cached
         assert cached is not None  # populated above
-        dialects, tables = cached
-        d = dialects[dialect]
-        return tuple(str(CreateTable(table).compile(dialect=d)) for table in tables)
+        # The text cache is checked under the same lock that built the
+        # dialect/table snapshot, so a concurrent first build cannot
+        # publish a half-filled entry another thread then reads.
+        with type(self)._DDL_CACHE_LOCK:
+            text = type(self)._DDL_TEXT_CACHE.get(dialect)
+            if text is None:
+                dialects, tables = cached
+                d = dialects[dialect]
+                text = tuple(str(CreateTable(table).compile(dialect=d)) for table in tables)
+                type(self)._DDL_TEXT_CACHE[dialect] = text
+        return text
 
     def test_mysql_lsh_bucket_has_indexable_string_pk(self):
         ddls = self._ddl("mysql")
@@ -199,16 +213,20 @@ class TestSchemaPortability(unittest.TestCase):
 
     def test_mysql_version_index_bounds_the_text_prefix(self):
         """MySQL can create the timestamp index without changing stored values."""
-        from sqlalchemy.dialects import mysql, postgresql, sqlite
         from sqlalchemy.schema import CreateIndex
 
         from resembl.models import SnippetVersion
 
         index = next(iter(inspect(SnippetVersion).local_table.indexes))
-        ddl = str(CreateIndex(index).compile(dialect=mysql.dialect()))
+        # Reuse the dialect instances the DDL cache already built instead
+        # of constructing fresh ones: dialect() setup is the repeated
+        # work, the compile itself is the same either way.
+        self._ddl("mysql")
+        dialects, _tables = type(self)._DDL_CACHE or ({}, ())
+        ddl = str(CreateIndex(index).compile(dialect=dialects["mysql"]))
         self.assertIn("created_at(32)", ddl)
-        for dialect in (postgresql.dialect(), sqlite.dialect()):
-            ddl = str(CreateIndex(index).compile(dialect=dialect))
+        for name in ("postgresql", "sqlite"):
+            ddl = str(CreateIndex(index).compile(dialect=dialects[name]))
             self.assertIn("snippet_checksum, created_at)", ddl)
 
     def test_mysql_long_columns_are_text(self):
