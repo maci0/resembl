@@ -3665,6 +3665,21 @@ class TestServerObservability(_ServeTestCase):
 
     def test_metrics_expose_requests_latency_and_cache_outcome(self):
         port = self._start_server()
+        # Delta, not presence: the metrics are process-global, so the
+        # /find bucket and count series already exist from earlier tests
+        # in a full-suite run. A substring check passes then even when
+        # this request recorded no duration at all (an unstarted or
+        # pinned clock counts the request but enters no bucket), so the
+        # verdict is on this request's own increment: exactly one new
+        # duration sample, and none filed as latency-unknown.
+        duration_count = 'resembl_server_request_duration_seconds_count{path="/find"}'
+        latency_unknown = "resembl_server_request_latency_unknown_total"
+        _, _, before_body = self._get(port, "/metrics")
+        durations_before = self._series_total(before_body, duration_count)
+        unknown_before = self._series_total(before_body, latency_unknown)
+        cache_misses_before = self._series_total(
+            before_body, 'resembl_server_result_cache_total{result="miss"}'
+        )
         _post_json(port, "/find", {"query": "push ebx\nmov eax, 5\npop ebx\nret"})
         status, content_type, body = self._get(port, "/metrics")
         self.assertEqual(status, 200)
@@ -3677,6 +3692,21 @@ class TestServerObservability(_ServeTestCase):
         self.assertIn('resembl_server_request_duration_seconds_count{path="/find"}', body)
         self.assertIn('resembl_server_result_cache_total{result="miss"}', body)
         self.assertIn("resembl_server_handler_rejected_total", body)
+        self.assertEqual(
+            self._series_total(body, duration_count),
+            durations_before + 1,
+            "this /find request recorded no (or more than one) duration sample",
+        )
+        self.assertEqual(
+            self._series_total(body, latency_unknown),
+            unknown_before,
+            "this /find request was filed as latency-unknown, not measured",
+        )
+        self.assertGreaterEqual(
+            self._series_total(body, 'resembl_server_result_cache_total{result="miss"}'),
+            cache_misses_before + 1,
+            "this /find request recorded no cache miss",
+        )
 
     def test_thread_creation_failure_returns_its_handler_slot(self):
         """An ordinary startup failure still returns the slot to the accept loop."""
@@ -3792,6 +3822,16 @@ class TestServerObservability(_ServeTestCase):
             any("slow request" in line for line in captured.output),
             captured.output,
         )
+        # Both sides of the comparison decide: with the threshold
+        # above any real duration the same request stays quiet. A
+        # threshold-0-only check passes a patch that warns
+        # unconditionally (or compares against the wrong operand),
+        # timing a live request yet never proving the gate ran.
+        with (
+            patch.object(server_mod, "_SLOW_REQUEST_SECONDS", float("inf")),
+            self.assertNoLogs("resembl.server", level="WARNING"),
+        ):
+            _post_json(port, "/find", {"query": "push ebx\nmov eax, 5\npop ebx\nret"})
 
     def test_error_records_carry_the_request_id(self):
         port = self._start_server()
@@ -3931,25 +3971,41 @@ class TestServerObservability(_ServeTestCase):
         verdict — the same refusal ``record_request`` applies to the
         latency histogram.
         """
-        import math
-
-        from resembl.clock import monotonic_now
+        from resembl import server as server_mod
+        from resembl.clock import clock_pinned
         from resembl.server import _health_latency_ms
 
-        now = monotonic_now()
-        # Exact pin, not ``>= 0``: a reading taken at ``now`` has run for
-        # (near) zero ms, so a constant >0 or a negative elapsed both
-        # fail here instead of passing a sign check. 187 ms leaves
-        # generous headroom for a loaded CI host between the two reads
-        # while still refusing a figure unrelated to the elapsed time.
-        latency = _health_latency_ms(now)
-        self.assertTrue(math.isfinite(latency), latency)
-        self.assertGreaterEqual(latency, 0.0)
-        self.assertLess(latency, 187.0, latency)
-        self.assertEqual(_health_latency_ms(now + 60.0), 0.0)
-        self.assertEqual(_health_latency_ms(float("inf")), 0.0)
-        self.assertEqual(_health_latency_ms(float("nan")), 0.0)
-        self.assertEqual(_health_latency_ms(float("-inf")), 0.0)
+        # Scripted clock, not a second real read: ``_health_latency_ms``
+        # subtracts its own ``monotonic_now()``, so the old form --
+        # ``now = monotonic_now()`` then a wall bound on the gap --
+        # judged this test process's scheduling delay, not the
+        # figure: a >187 ms preemption between the two reads failed
+        # an unchanged build on a loaded host, and under a
+        # ``RESEMBL_NOW`` pin both reads are 0.0 so any bound passed
+        # on a dead clock that decides nothing. Pinning the server's
+        # clock seam makes every expected value exact (a constant
+        # >0, a seconds-for-ms figure, or a negative elapsed each
+        # fail), independent of load and of any inherited pin.
+        with patch.object(server_mod, "monotonic_now", return_value=100.0):
+            self.assertEqual(_health_latency_ms(100.0), 0.0)
+            self.assertEqual(_health_latency_ms(160.0), 0.0)
+            self.assertEqual(_health_latency_ms(float("inf")), 0.0)
+            self.assertEqual(_health_latency_ms(float("nan")), 0.0)
+            self.assertEqual(_health_latency_ms(float("-inf")), 0.0)
+        with patch.object(server_mod, "monotonic_now", return_value=100.0015):
+            self.assertEqual(_health_latency_ms(100.0), 1.5)
+        # The real clock path must not be the pinned one: a pinned
+        # reading is 0.0 by construction, so a pass on it would merge
+        # a dead-clock verdict as a measurement. The session conftest
+        # strips an inherited pin, so on the gating runner this holds;
+        # a test that pins the clock itself must not reuse this check.
+        self.assertFalse(clock_pinned(), "RESEMBL_NOW pin makes latency readings decide nothing")
+        # Live-clock smoke: a start 60 s in the future makes the
+        # elapsed negative, so the figure reads 0.0 whatever the host
+        # load -- no wall bound for a loaded runner to flake on.
+        from resembl.clock import monotonic_now
+
+        self.assertEqual(_health_latency_ms(monotonic_now() + 60.0), 0.0)
 
 
 class TestResultCacheCoherence(unittest.TestCase):
