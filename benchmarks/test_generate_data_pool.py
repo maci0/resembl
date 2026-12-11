@@ -38,6 +38,7 @@ from benchmarks.benchmark import (
     require_reindexed_count,
     run_timed_json_command,
 )
+from benchmarks.benchmark_scale import _import_rate_files_per_second
 from benchmarks.generate_data import (
     REGISTERS_8,
     REGISTERS_32,
@@ -78,6 +79,22 @@ def _require_registered(thread: threading.Thread, canonical: str) -> None:
             break
         time.sleep(0.01)
     raise AssertionError(f"{thread.name} never registered {canonical!r} in _held_dirs")
+
+
+class TestImportRateOverflow(unittest.TestCase):
+    """Huge-int inputs refuse as RuntimeError, never OverflowError/0.0.
+
+    ``10**400 / 1.0`` raises OverflowError from the float conversion
+    and ``5 / 10**400`` underflows to ``0.0`` -- printing ``0 files/s``
+    over a timed import, or leaking the bare arithmetic error where
+    every other unmeasurable timing names RuntimeError.
+    """
+
+    def test_huge_int_inputs_are_refused_by_name(self):
+        for num_files, elapsed in ((10**400, 1.0), (5, 10**400)):
+            with self.subTest(num_files=num_files, elapsed=elapsed):
+                with self.assertRaisesRegex(RuntimeError, "import timing is not measurable"):
+                    _import_rate_files_per_second(num_files, elapsed)
 
 
 class TestBenchmarkVerdictGuards(unittest.TestCase):

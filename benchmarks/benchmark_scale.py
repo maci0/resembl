@@ -238,8 +238,18 @@ def _import_rate_files_per_second(num_files: int, elapsed: float) -> float:
     )
     if not (count_measurable and elapsed_measurable):
         raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s")
-    rate = num_files / elapsed
-    if not _math.isfinite(rate):
+    # ``num_files / elapsed`` on huge ints raises OverflowError from
+    # the float conversion (``10**400 / 1.0``) where the quotient
+    # overflows float, and underflows to ``0.0`` where a huge-int
+    # elapsed (``5 / 10**400``) is below the smallest subnormal --
+    # both are clocks/rates float cannot represent, so refuse with
+    # the same RuntimeError instead of leaking OverflowError or
+    # printing ``0 files/s`` over a timed import.
+    try:
+        rate = num_files / elapsed
+    except OverflowError:
+        raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s") from None
+    if not _math.isfinite(rate) or rate <= 0:
         raise RuntimeError(f"import timing is not measurable: elapsed {elapsed!r}s")
     return rate
 
