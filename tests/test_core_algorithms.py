@@ -1094,8 +1094,23 @@ class TestConcurrentMinHashFolds(unittest.TestCase):
                                     ran_lock=ran_lock,
                                     failures=failures,
                                 )
+                                # Daemon workers: the join below bounds
+                                # each worker at 60s and then asserts it
+                                # finished, but a non-daemon worker that
+                                # somehow survives that verdict (a lock
+                                # regression deadlocking the fold) would
+                                # keep folding the shared instance after
+                                # this subtest moved on and block
+                                # interpreter exit indefinitely, turning
+                                # one failed subtest into a hung suite.
+                                # Daemon threads still join normally on
+                                # the happy path above; they only stop
+                                # holding the process hostage on the
+                                # failure path the assert exists for.
                                 threads = [
-                                    threading.Thread(target=_fold, args=(band, shared, barrier))
+                                    threading.Thread(
+                                        target=_fold, args=(band, shared, barrier), daemon=True
+                                    )
                                     for band in bands
                                 ]
                                 for thread in threads:
