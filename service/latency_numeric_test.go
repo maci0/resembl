@@ -120,3 +120,76 @@ func TestNonFiniteAndNegativeLatencyCannotPoisonMetrics(t *testing.T) {
 		t.Fatalf("NaN missing from +Inf bucket:\n%s", out)
 	}
 }
+
+// TestEveryLatencyBucketLaneCumulativeCounts pins every histogram
+// lane, not only the endpoints the boundary tests name: samples
+// exactly on each bound (three on le="0.05", the rest one each --
+// distinct lane counts, so a lane swap cannot hide), plus one above
+// the top bound, must render each le= line at its cumulative count
+// (1, 2, 3, 6, 7, ..., 11, then 12 at +Inf), with _sum bit-equal to
+// the sequential reference sum in
+// record order and _count 12. Bounds 0.01 through 5 were previously
+// never sample-landed: a typo in an interior bound, a mismatched
+// bucket label or a prefix-sum fault at an interior lane passed
+// every test that only probed le=0.001, le=0.005, le=0.5 (via a 0.3
+// sample), le=30 and +Inf. The lanes below are literal reference
+// pairs, not the production tables, so a production typo cannot
+// agree with itself here. The reference sum accumulates the same
+// values in the same order with the same + arithmetic record
+// performs, so the comparison is bit-for-bit (sign bit included),
+// never a tolerance.
+func TestEveryLatencyBucketLaneCumulativeCounts(t *testing.T) {
+	lanes := []struct {
+		bound float64
+		label string
+	}{
+		{0.001, "0.001"}, {0.005, "0.005"}, {0.01, "0.01"}, {0.05, "0.05"},
+		{0.1, "0.1"}, {0.5, "0.5"}, {1, "1"}, {5, "5"}, {30, "30"},
+	}
+	m := &serviceMetrics{
+		requests: make(map[[2]string]int64),
+		buckets:  make(map[[3]interface{}]int64),
+		sums:     make(map[[2]string]float64),
+		counts:   make(map[[2]string]int64),
+	}
+	wantSum := 0.0
+	for i, lane := range lanes {
+		n := int64(1)
+		if i == 3 {
+			n = 3
+		}
+		for k := int64(0); k < n; k++ {
+			m.record("/v1/find", 200, lane.bound)
+			wantSum += lane.bound
+		}
+	}
+	m.record("/v1/find", 200, 31)
+	wantSum += 31
+	out := m.render()
+	var cumulative int64
+	for i, lane := range lanes {
+		n := int64(1)
+		if i == 3 {
+			n = 3
+		}
+		cumulative += n
+		want := `resembl_service_request_duration_seconds_bucket{path="/v1/find",status_class="2xx",le="` + lane.label + `"} ` + strconv.FormatInt(cumulative, 10)
+		if !strings.Contains(out, want) {
+			t.Fatalf("render missing lane %q:\n%s", want, out)
+		}
+	}
+	for _, want := range []string{
+		`resembl_service_request_duration_seconds_bucket{path="/v1/find",status_class="2xx",le="+Inf"} 12`,
+		`resembl_service_request_duration_seconds_count{path="/v1/find",status_class="2xx"} 12`,
+		`resembl_service_request_duration_seconds_sum{path="/v1/find",status_class="2xx"} ` + strconv.FormatFloat(wantSum, 'f', 6, 64),
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("render missing %q:\n%s", want, out)
+		}
+	}
+	sum, n, _ := m.snapshot([2]string{"/v1/find", "2xx"})
+	if n != 12 || math.Float64bits(sum) != math.Float64bits(wantSum) {
+		t.Fatalf("sum bits/count = %v (%x)/%d, want bit-equal %v (%x)/12",
+			sum, math.Float64bits(sum), n, wantSum, math.Float64bits(wantSum))
+	}
+}

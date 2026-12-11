@@ -203,6 +203,96 @@ func TestPinnedBatchMixedRejectionsPreserveOrderAndBytes(t *testing.T) {
 	}
 }
 
+// TestPinnedEngineConcurrentBatchBytesAreDistinctPerQuery pins the
+// banded fan-out under concurrency against the one-thread bytes: the
+// identical-payload concurrent test below proves only call counts, so
+// a batch whose entries were duplicated, reordered or cross-contaminated
+// between handler goroutines (a params map or result entry shared
+// across calls instead of per call) would pass it. Here every query
+// echoes itself, every worker's batch bytes must equal the envelope
+// built independently for that worker's queries, and the backend
+// counts calls per distinct query so a duplicated dispatch beside a
+// dropped one cannot hide behind the total.
+func TestPinnedEngineConcurrentBatchBytesAreDistinctPerQuery(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	var mu sync.Mutex
+	perQuery := make(map[string]int)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		perQuery[body.Query]++
+		mu.Unlock()
+		quoted, _ := json.Marshal(body.Query)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	const workers = 8
+	const rounds = 5
+	var wg sync.WaitGroup
+	for wi := 0; wi < workers; wi++ {
+		wg.Add(1)
+		go func(wi int) {
+			defer wg.Done()
+			prefix := "w" + string(rune('0'+wi)) + "-"
+			queries := []string{prefix + "ret", prefix + "nop", prefix + "xor eax, eax"}
+			entries := make([]json.RawMessage, 0, len(queries))
+			for _, q := range queries {
+				quoted, mErr := json.Marshal(q)
+				if mErr != nil {
+					t.Error(mErr)
+					return
+				}
+				entry, mErr := json.Marshal(map[string]json.RawMessage{"echo": quoted, "query": quoted})
+				if mErr != nil {
+					t.Error(mErr)
+					return
+				}
+				entries = append(entries, entry)
+			}
+			want, mErr := json.Marshal(map[string]any{"results": entries})
+			if mErr != nil {
+				t.Error(mErr)
+				return
+			}
+			for j := 0; j < rounds; j++ {
+				got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":["`+queries[0]+`","`+queries[1]+`","`+queries[2]+`"],"top_n":5}`))
+				if err != nil {
+					t.Errorf("worker %d round %d: %v", wi, j, err)
+					return
+				}
+				if !bytes.Equal(got, want) {
+					t.Errorf("worker %d round %d batch bytes differ:\n got %s\nwant %s", wi, j, got, want)
+					return
+				}
+			}
+		}(wi)
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(perQuery) != workers*3 {
+		t.Fatalf("distinct queries dispatched %d, want %d: %v", len(perQuery), workers*3, perQuery)
+	}
+	for query, n := range perQuery {
+		if n != rounds {
+			t.Fatalf("query %q dispatched %d times, want %d (every job exactly once per round)", query, n, rounds)
+		}
+	}
+}
+
 // TestPinnedEngineConcurrentFindAndBatch pins that one PinnedSQLiteEngine
 // serves concurrent Find/FindBatch calls without corrupting the shared
 // pre-marshalled pin encodings: the Service dispatches handler goroutines
