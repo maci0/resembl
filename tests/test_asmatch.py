@@ -334,6 +334,42 @@ class TestResembl(_SharedEngineDBTest):
                 struct.pack(">d", want), struct.pack(">d", float(Fraction(count, perm)))
             )
 
+    def test_minhash_jaccard_batch_refuses_malformed_in_later_chunk(self):
+        """A malformed lane in chunk 2 refuses verbatim; no scored prefix ships.
+
+        The sole-lane refusal pins drive each bad blob as the only lane
+        (one chunk).  Production chunks at ``chunk_size`` blobs: a fault
+        that scored and kept chunk 1, then raised (or returned the scored
+        prefix) on the bad lane in chunk 2 would pass the sole-lane pins
+        while shipping partial scores.  Genuine lanes fill chunk 1
+        (``chunk_size=2``), the long blob opens chunk 2, and the scalar
+        ``(type, message)`` refusal must match verbatim.  Every candidate
+        before the bad lane is genuine, so the refusal proves the lanes
+        were walked in input order across the chunk boundary, not merely
+        that the bad blob is rejected in isolation.
+        """
+        query = _packed([10, 20, 30, 40])
+        genuine = _packed([10, 99, 99, 99])
+        long_blob = genuine + b"XX"
+
+        def refusal(run):  # type: ignore[no-untyped-def]
+            try:
+                run()
+            except ValueError as exc:
+                return (type(exc).__name__, str(exc))
+            return self.fail("malformed candidate in a later chunk was scored instead of refused")
+
+        candidates = [genuine, genuine, long_blob, genuine]
+        want = refusal(lambda: minhash_jaccard(query, long_blob))
+        got = refusal(lambda: minhash_jaccard_batch(query, candidates, chunk_size=2))
+        self.assertEqual(got, want)
+        # Genuine lanes alone stay bit-exact beside the refusal.
+        batch = minhash_jaccard_batch(query, [genuine, genuine], chunk_size=2)
+        expected = [minhash_jaccard(query, genuine), minhash_jaccard(query, genuine)]
+        self.assertEqual(len(batch), len(expected))
+        for lane_got, lane_want in zip(batch, expected, strict=True):
+            self.assertEqual(struct.pack(">d", lane_got), struct.pack(">d", lane_want))
+
     def test_minhash_jaccard_batch_rejects_non_packed_blob(self):
         """Batch jaccard rejects non-packed blobs instead of deserializing."""
         import pickle

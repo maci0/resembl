@@ -1209,3 +1209,72 @@ func TestPinnedBatchShortBandsMatchScalarFindBytes(t *testing.T) {
 		}
 	}
 }
+
+// TestPinnedBatchEdgeSizesDispatchNoJobs pins the two banded-batch
+// sizes that must never fan out: an empty queries list and a list over
+// maxBatchQueries. The empty batch bytes must equal the scalar
+// reference envelope; the over-cap batch must fail fatal with no
+// bytes -- and neither may dispatch a single backend job. A fan-out
+// that treated len==0 as one short wave (dispatching a phantom job)
+// or let an over-cap list slip into waves would pass the
+// order/every-job-once pins above, which all use in-cap non-empty
+// batches, while silently doing backend work the contract forbids or
+// returning bytes for a refused batch. Counting every backend call
+// is the every-job-once check at n==0.
+func TestPinnedBatchEdgeSizesDispatchNoJobs(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	var callsMu sync.Mutex
+	var calls int
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callsMu.Lock()
+		calls++
+		callsMu.Unlock()
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		quoted, _ := json.Marshal(body.Query)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}"`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	callCount := func() int {
+		callsMu.Lock()
+		defer callsMu.Unlock()
+		return calls
+	}
+	got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":[]}`))
+	if err != nil {
+		t.Fatalf("empty batch: %v", err)
+	}
+	if string(got) != `{"results":[]}` {
+		t.Fatalf("empty batch bytes = %s, want empty results envelope", got)
+	}
+	if n := callCount(); n != 0 {
+		t.Fatalf("empty batch dispatched %d backend jobs, want 0", n)
+	}
+	over := make([]string, maxBatchQueries+1)
+	for i := range over {
+		over[i] = "over-cap"
+	}
+	rawOver, err := json.Marshal(over)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotOver, errOver := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawOver)+`}`))
+	if errOver == nil || len(gotOver) != 0 {
+		t.Fatalf("over-cap batch: bytes=%d err=%v, want 0 bytes and a fatal refusal", len(gotOver), errOver)
+	}
+	if n := callCount(); n != 0 {
+		t.Fatalf("over-cap batch dispatched %d backend jobs, want 0", n)
+	}
+}
