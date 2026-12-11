@@ -45,7 +45,10 @@ _GO_DRIVING_RE = re.compile(r"(?m)(?:^|[\s;&|(])go[ \t]+(?:test|build|vet|run)\b
 # itself passed while its Go steps ran the wider level -- the workflow
 # was checked, no mapping pin was found in the step, and the
 # non-shipped level passed. Matching the shell assignment pins the
-# value exactly where the command is driven. The inline value stops at
+# value exactly where the command is driven. The inline value is a
+# quoted shell word when quoted (``GOEXPERIMENT="simd"``, ``GOAMD64='v3'``
+# -- stopping at the opening quote read those as the shipped empty
+# level while the shell ran the wider value) and otherwise stops at
 # shell separators, quotes, backticks and ``)`` (``GOAMD64=v1)`` in prose,
 # `` `GOAMD64=v1` `` in a comment), and may be bare-empty
 # (``GOEXPERIMENT=`` records no experiment); a trailing comma is a
@@ -53,7 +56,31 @@ _GO_DRIVING_RE = re.compile(r"(?m)(?:^|[\s;&|(])go[ \t]+(?:test|build|vet|run)\b
 # stripped before judging.
 _ISA_VARS = "GOAMD64|GOARM64|GORISCV64|GOPPC64|GOMIPS64|GOEXPERIMENT|GO386|GOMIPS|GOWASM|GOARM"
 _GO_ASSIGN_RE = re.compile(rf"(?m)^(\s*)({_ISA_VARS}):[ \t]*(.+?)[ \t]*$")
-_GO_INLINE_ASSIGN_RE = re.compile(rf"(?<![A-Za-z0-9_])({_ISA_VARS})=([^\s;&|`$\"') ]*)")
+_GO_INLINE_ASSIGN_RE = re.compile(
+    rf"(?<![A-Za-z0-9_])({_ISA_VARS})=(\"[^\"]*\"|'[^']*'|[^\s;&|`$\"') ]*)"
+)
+
+
+def _is_go_driving(text: str) -> bool:
+    """Whether *text* drives a Go build/test/analysis step.
+
+    ``github/codeql-action/`` counts beside setup-go, ``make service-*``
+    / ``make coverage`` and a literal ``go test|build|vet|run``: the
+    CodeQL Go leg compiles service/ with its extractor (codeql.yml
+    names ``'go'`` in its matrix), so a runner exporting a wider level
+    there extracts wider code than ships exactly as a ``go test`` step
+    would test it. Failing closed on a Python-only CodeQL workflow
+    (forced to carry the pins) costs only the pin text.
+    """
+    return bool(
+        "actions/setup-go@" in text
+        or "github/codeql-action/" in text
+        or "make service-" in text
+        or "make coverage" in text
+        or _GO_DRIVING_RE.search(text)
+    )
+
+
 _JOB_SPLIT_RE = re.compile(r"(?m)^  (?=[\w-]+:\s*$)")
 
 # The shipped level of every ISA variable, quote-normalized: a YAML
@@ -154,12 +181,7 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             # shipped level's while the workflow carried no pin at
             # all -- or the setup-go action itself), never on the
             # action alone.
-            _go_driving = (
-                "actions/setup-go@" in text
-                or "make service-" in text
-                or "make coverage" in text
-                or _GO_DRIVING_RE.search(text)
-            )
+            _go_driving = _is_go_driving(text)
             if not _go_driving:
                 continue
             checked += 1
@@ -229,12 +251,7 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             job_chunks = _JOB_SPLIT_RE.split(jobs_text)
             go_chunks = 0
             for chunk in job_chunks:
-                if not (
-                    "actions/setup-go@" in chunk
-                    or "make service-" in chunk
-                    or "make coverage" in chunk
-                    or _GO_DRIVING_RE.search(chunk)
-                ):
+                if not _is_go_driving(chunk):
                     continue
                 go_chunks += 1
                 with self.subTest(workflow=workflow.name, job_pin="per-job shipped level"):
@@ -252,13 +269,55 @@ class TestWorkflowGoIsaPins(unittest.TestCase):
             )
             with self.subTest(workflow=workflow.name, needle="go-driving run"):
                 self.assertTrue(
-                    "pytest" in text or "make coverage" in text or "make service-" in text,
+                    "pytest" in text
+                    or "make coverage" in text
+                    or "make service-" in text
+                    or "github/codeql-action/" in text,
                     "pins the ISA level but never drives Go",
                 )
             # (Inline shell assignments were pinned in the single
             # pass above; a second identical scan here judged the
             # same texts against the same table for nothing.)
         self.assertGreater(checked, 0, "no workflow installs Go")
+
+
+class TestWorkflowGoIsaPinParsing(unittest.TestCase):
+    """Quoted inline ISA assignments and CodeQL Go extraction.
+
+    The inline regex stopped at the opening quote, so
+    ``GOEXPERIMENT="simd" go test`` read as the shipped empty level
+    and ``GOAMD64="v3"`` read as empty (not ``v1``) -- both evaded
+    the pin while the shell ran the wider value. CodeQL's Go leg
+    compiles service/ with its extractor but never matched the
+    Go-driving gate, so its env pin was never required.
+    """
+
+    def test_quoted_inline_assignments_name_their_value(self):
+        cases = {
+            'GOEXPERIMENT="simd" go test ./...': ("GOEXPERIMENT", "simd"),
+            "GOAMD64='v3' go test ./...": ("GOAMD64", "v3"),
+            'GOAMD64="v1" go test ./...': ("GOAMD64", "v1"),
+            'GOWASM="satconv" go vet ./...': ("GOWASM", "satconv"),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                matches = _GO_INLINE_ASSIGN_RE.findall(text)
+                self.assertEqual(len(matches), 1, text)
+                var, value = matches[0]
+                self.assertEqual(var, expected[0])
+                self.assertEqual(_unquote(value), expected[1])
+
+    def test_codeql_go_leg_counts_as_go_driving(self):
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parent.parent / ".github/workflows/codeql.yml"
+        text = path.read_text(encoding="utf-8")
+        self.assertTrue(_is_go_driving(text), "codeql.yml Go leg is not counted as Go-driving")
+        # The matrix carries the Go leg beside Python; the workflow
+        # env already pins the shipped level for both legs.
+        for needle in ("  GOAMD64: v1\n", "  GOARM64: v8.0\n", '  GOEXPERIMENT: ""\n'):
+            self.assertIn(needle, text)
+        self.assertIn("'go'", text)
 
 
 class TestSuiteIsolation(unittest.TestCase):
