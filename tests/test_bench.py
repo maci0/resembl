@@ -5,6 +5,7 @@
 import gc
 import hashlib
 import itertools
+import math
 import os
 import platform
 import sys
@@ -406,7 +407,13 @@ def test_bench_find_matches(benchmark, db_session):
     def _timed_find(session, query, top_n=5):
         outcome = snippet_find_matches(session, query, top_n=top_n)
         _count_missed, _matches = outcome
-        if not _matches or _matches[0][1] != 100.0:
+        # A perfect score is score_hybrid(1.0, 100.0, w), which for
+        # some legal weights lands one ulp below 100 in binary
+        # floating point (w=0.0007: 99.99999999999999; the clamp in
+        # score_hybrid caps only the over-100 side). ``!= 100.0``
+        # would record every round as missed under such a weight, so
+        # accept within the same 1e-9 tolerance benchmarks uses.
+        if not _matches or not math.isclose(_matches[0][1], 100.0, rel_tol=0.0, abs_tol=1e-9):
             _missed_rounds.append((_count_missed, len(_matches)))
         return outcome
 
@@ -433,7 +440,11 @@ def test_bench_find_matches(benchmark, db_session):
     # round's work must reach scoring and return a self-match at 100.
     # The per-round check in ``_timed_find`` above proves that for every
     # round; this pins the last round's full ordering the same way.
-    assert scores[0] == 100.0, "rotated find must return the exact self-match first"
+    # Tolerance, not ``== 100.0``: see ``_timed_find`` on the one-ulp
+    # shortfall a legal jaccard_weight can produce.
+    assert math.isclose(
+        scores[0], 100.0, rel_tol=0.0, abs_tol=1e-9
+    ), "rotated find must return the exact self-match first"
 
 
 # --- Harness self-checks (no timing; run in the plain gate) ---
