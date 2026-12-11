@@ -64,6 +64,12 @@ class TestSuiteIsolation(unittest.TestCase):
                 timeout=300,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            # A skipped shipped test exits 0 having run no work: require
+            # exactly one passed and no skipped, so a skip (e.g. a missing
+            # optional dependency) cannot pass this isolation verdict
+            # without exercising the CLI.  On -q output that is "1 passed".
+            self.assertIn("1 passed", result.stdout, result.stdout + result.stderr)
+            self.assertNotIn("skipped", result.stdout, result.stdout + result.stderr)
             with closing(sqlite3.connect(user_db)) as connection:
                 names = [row[0] for row in connection.execute("SELECT names FROM snippet")]
             self.assertEqual(names, ['["users_own_routine"]'])

@@ -686,12 +686,49 @@ class CiImagePinTests(unittest.TestCase):
         saved: a pytest run that never wrote its --junitxml (crashed
         before the report, wrong path) then hides the per-test times
         the upload exists to keep, and the job still passes.
+
+        Presence checks must pair up: every junitxml the suite writes
+        needs an upload whose ``path:`` names that same file with an
+        error on missing, and every junit upload needs a writer.  A
+        bare ``in`` check passes when the upload points at a stale or
+        differently named file (error never fires, timings never
+        uploaded) or when a second junitxml has no upload at all --
+        a dropped result line read as a pass.
         """
-        for rel in (".github/workflows/tests.yml", ".github/workflows/coverage.yml"):
+        # The coverage workflow runs `make coverage`, whose recipe is
+        # the junitxml writer; pair its upload path with the Makefile.
+        makefile = _cached_text(_ROOT / "Makefile")
+        pairs = {
+            ".github/workflows/tests.yml": (
+                ("junit-test.xml", "junit-test.xml"),
+                ("junit-portability.xml", "junit-portability.xml"),
+            ),
+            ".github/workflows/coverage.yml": (
+                ("build/junit-coverage.xml", "build/junit-coverage.xml"),
+            ),
+        }
+        for rel, pairs_for_file in pairs.items():
             text = _cached_text(_ROOT / rel)
+            writer_text = makefile if rel.endswith("coverage.yml") else text
             with self.subTest(workflow=rel):
                 self.assertNotIn("if-no-files-found: warn", text)
                 self.assertIn("if-no-files-found: error", text)
+                # Every --junitxml writer must be one of the paired
+                # files, and every pair must be written and uploaded.
+                written = re.findall(r"--junitxml=(\S+)", writer_text)
+                self.assertEqual(sorted(written), sorted(p for p, _ in pairs_for_file), writer_text)
+                for written_path, uploaded_path in pairs_for_file:
+                    with self.subTest(junitxml=written_path):
+                        self.assertIn(f"--junitxml={written_path}", writer_text)
+                        self.assertRegex(
+                            text,
+                            rf"(?m)^\s+path: {re.escape(uploaded_path)}\s*$",
+                        )
+                        # The upload block naming this path must carry
+                        # the error setting within its first lines
+                        # (before retention-days / the next step).
+                        block = text.split(f"path: {uploaded_path}", 1)[1]
+                        self.assertIn("if-no-files-found: error", "\n".join(block.splitlines()[:3]))
 
 
 if __name__ == "__main__":

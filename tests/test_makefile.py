@@ -694,9 +694,16 @@ class MakefileShellTests(unittest.TestCase):
             timeout=300,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # Refuse a run with fewer results than cases: every collected
+        # bench test must pass exactly once (6 today), none skipped or
+        # deselected.  A skipped bench test exits 0 having timed
+        # nothing and printed no mode line; a dropped test would
+        # shrink both counts together and pass a count-relative check.
+        self.assertNotIn("skipped", result.stdout, result.stdout)
+        self.assertNotIn("deselected", result.stdout, result.stdout)
         ran = re.search(r"(\d+) passed", result.stdout)
         self.assertIsNotNone(ran, result.stdout)
         assert ran is not None
         modes = re.findall(r"^resembl bench: python \S+; (\S+) ", result.stderr, re.MULTILINE)
-        self.assertGreaterEqual(int(ran.group(1)), 6)
+        self.assertEqual(int(ran.group(1)), 6, result.stdout + result.stderr)
         self.assertEqual(modes, ["benchmark-disable"] * int(ran.group(1)), result.stderr)

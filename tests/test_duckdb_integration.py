@@ -257,7 +257,12 @@ class TestDuckDBIntegration(unittest.TestCase):
         # detected by the byte comparison below.
         with patch("concurrent.futures.ProcessPoolExecutor", make_pool):
             result = db_reindex(self.session, ngram_size=3, batch_size=10, jobs=2)
-        self.assertGreaterEqual(len(submitted), 1, "parallel path never submitted work")
+        # 31 rows at batch_size=10 is 4 batches (10, 10, 10, 1): every
+        # batch -- including the 1-row tail the test exists to guard --
+        # must reach the pool.  A count of >=1 would pass a pool that
+        # dropped the tail and let the sequential retry in db_reindex
+        # hide it, comparing one-thread code with itself.
+        self.assertEqual(len(submitted), 4, "parallel path must submit every batch")
         self.assertEqual(result["num_reindexed"], 31)
         self.session.expire_all()
         stored = dict(self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all())
