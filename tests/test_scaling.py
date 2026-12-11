@@ -219,19 +219,9 @@ class TestMinHashStorage(BaseScalingTest):
         m1 = code_create_minhash("push ebx; mov eax, dword [esp+0x10]; pop ebx; ret")
         m2 = code_create_minhash("push ebx; mov ecx, dword [esp+0x10]; pop ebx; ret")
         m3 = code_create_minhash("cpuid; rdtsc; ret")
-        self.assertAlmostEqual(
-            minhash_jaccard(minhash_pack(m1), minhash_pack(m2)),
-            m1.jaccard(m2),
-            places=6,
-        )
-        self.assertAlmostEqual(
-            minhash_jaccard(minhash_pack(m1), minhash_pack(m3)),
-            m1.jaccard(m3),
-            places=6,
-        )
-        # The packed scalar must also keep the object form's float bits:
-        # ``assertAlmostEqual`` passes a reassociated count one ulp away,
-        # which the exact-output contract forbids.
+        # The packed scalar must keep the object form's float bits:
+        # a tolerance comparison passes a reassociated count one ulp
+        # away, which the exact-output contract forbids.
         for other in (m2, m3):
             expected = other.jaccard(m1)
             got = minhash_jaccard(minhash_pack(m1), minhash_pack(other))

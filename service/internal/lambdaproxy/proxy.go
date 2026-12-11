@@ -115,7 +115,26 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	if err != nil || parsed.IsAbs() || parsed.Host != "" {
 		return bad(http.StatusBadRequest)
 	}
-	if len(event.Body) > maxEncodedBody {
+	if event.IsBase64Encoded {
+		// The size guard counts only the characters the decoder
+		// reads: base64.NewDecoder ignores CR/LF, so a wrapped
+		// encoding of exactly maxBody (newline every 76 chars, or a
+		// trailing newline) is longer than EncodedLen(maxBody) yet
+		// decodes within the limit -- rejecting it on raw length
+		// refused a body at the boundary. A body whose significant
+		// characters exceed EncodedLen(maxBody) cannot decode within
+		// maxBody. The decoded-size verdict still comes from the
+		// drain-check below.
+		significant := 0
+		for i := 0; i < len(event.Body); i++ {
+			if c := event.Body[i]; c != '\r' && c != '\n' {
+				significant++
+			}
+		}
+		if significant > maxEncodedBody {
+			return bad(http.StatusRequestEntityTooLarge)
+		}
+	} else if len(event.Body) > maxEncodedBody {
 		return bad(http.StatusRequestEntityTooLarge)
 	}
 	// The encoded branch streams through a base64 decoder over the
