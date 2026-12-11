@@ -639,11 +639,14 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
                 values = struct.unpack(f">{num_perm}I", row.minhash[8:])
                 payloads.append(values)
             total = 0
+            tied = False
             for left in range(len(payloads)):
                 for right in range(left + 1, len(payloads)):
-                    total += sum(
+                    pair_equal = sum(
                         1 for a, b in zip(payloads[left], payloads[right], strict=True) if a == b
                     )
+                    total += pair_equal
+                    tied = tied or pair_equal == num_perm - 1
             pairs = len(payloads) * (len(payloads) - 1) // 2
             expected = float(Fraction(total, num_perm * pairs))
             # Non-vacuity: tied lanes really occur and the mean is
@@ -651,7 +654,8 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             # would move bits rather than merely round at tidy values.
             self.assertGreater(total, num_perm * pairs // 4)
             self.assertLess(total, num_perm * pairs)
-            self.assertTrue(any(0.0 < value < 1.0 for value in [expected]))
+            self.assertTrue(0.0 < expected < 1.0)
+            self.assertTrue(tied)
             got, compared = _similarity_estimate(session, 100)
             self.assertEqual(compared, len(payloads))
             self.assertIsNotNone(got)
@@ -756,21 +760,20 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
                     )
                 )
             session.commit()
-            total = sum(
-                sum(1 for a, b in zip(left, right, strict=True) if a == b)
-                for i, left in enumerate(survivor_rows)
-                for right in survivor_rows[i + 1 :]
-            )
+            # One pair pass feeds both the total and the interior
+            # non-vacuity check; a second any() pass recounts every lane.
+            total = 0
+            interior_pair = False
+            for i, left in enumerate(survivor_rows):
+                for right in survivor_rows[i + 1 :]:
+                    pair_equal = sum(1 for a, b in zip(left, right, strict=True) if a == b)
+                    total += pair_equal
+                    interior_pair = interior_pair or 0 < pair_equal < num_perm
             pairs = len(survivor_rows) * (len(survivor_rows) - 1) // 2
             expected = float(Fraction(total, num_perm * pairs))
             self.assertTrue(0.0 < expected < 1.0, "mean not interior; bits check vacuous")
             self.assertTrue(
-                any(
-                    0 < sum(1 for a, b in zip(left, right, strict=True) if a == b) < num_perm
-                    for i, left in enumerate(survivor_rows)
-                    for right in survivor_rows[i + 1 :]
-                ),
-                "no interior survivor pair; skipped-lane shift would hide",
+                interior_pair, "no interior survivor pair; skipped-lane shift would hide"
             )
             got, compared = _similarity_estimate(session, 100)
             self.assertEqual(compared, len(survivor_rows))

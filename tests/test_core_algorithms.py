@@ -1059,9 +1059,8 @@ class TestFindCandidateJaccardsChunkAlignment(unittest.TestCase):
                 struct.pack(">d", minhash_jaccard(packed, blobs[key])) for key in expected_keys
             ]
             self.assertEqual(len(expected_keys), 20)
-            expected_values = [struct.unpack(">d", bits)[0] for bits in expected_bits]
             self.assertTrue(
-                any(0.0 < value < 1.0 for value in expected_values),
+                any(0.0 < struct.unpack(">d", bits)[0] < 1.0 for bits in expected_bits),
                 "no interior lane; alignment check would pin only endpoints",
             )
             # pylint: disable-next=protected-access  # chunk size is the knob under test
