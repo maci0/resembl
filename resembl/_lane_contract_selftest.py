@@ -33,6 +33,15 @@ Contracts pinned here (all stated exact in the package docstrings and
   (:func:`_find_candidate_jaccards`) already has this pin; the raw
   twin had none, so a chunk-boundary drop/duplicate/reorder or a
   spare lane scored against the wrong row would ship silently.
+- The server latency figures never render ``inf``: a finite elapsed
+  above ~1.8e305 s overflows the seconds-to-milliseconds conversion
+  (``resembl.server._health_latency_ms`` / ``_health_latency``), and two
+  finite near-max readings overflow a float latency sum
+  (``_ServerMetrics.record_request`` / ``render``).  Both docstrings
+  promise no ``inf`` verdict (JSON cannot represent it; Prometheus
+  would read it as a measurement), so the pins drive the real entry
+  points at those thresholds and keep a normal reading exact beside
+  them, proving the refusal did not flatten real measurements.
 
 Run directly, the module prints one line per check and exits
 non-zero on the first failure; under pytest it is collected as
@@ -43,6 +52,7 @@ from __future__ import annotations
 
 import struct
 import sys
+from unittest.mock import patch
 
 _MINHASH_SEED = 1
 
@@ -195,9 +205,49 @@ def test_raw_find_jaccards_chunk_independent_and_bit_exact() -> None:
             core_module._FIND_RAW_CANDIDATE_CHUNK = original
 
 
+def test_server_latency_figures_never_render_inf() -> None:
+    """Finite-but-huge clock readings never ship an ``inf`` latency.
+
+    ``1e308`` s is finite, so the ``isfinite`` gate passes, but
+    ``1e308 * 1000`` overflows to ``inf`` milliseconds: pre-fix,
+    ``_health_latency_ms`` returned ``inf`` and ``_health_latency``
+    shipped it in the ``/health`` JSON payload, which no standard JSON
+    parser accepts.  Two ``1e308`` readings likewise overflowed the
+    float metrics sum to a rendered ``..._sum ... inf`` line.  A normal
+    reading stays exact beside each refusal, so flattening every
+    figure to the refusal would fail here.
+    """
+    from resembl import server as server_module
+    from resembl.server import _health_latency, _health_latency_ms, _ServerMetrics
+
+    with patch.object(server_module, "monotonic_now", return_value=1e308):
+        assert _health_latency_ms(0.0) == 0.0, "overflowing ms conversion must read 0.0, not inf"
+        assert _health_latency(0.0) is None, "overflowing ms conversion must decide nothing"
+    with patch.object(server_module, "monotonic_now", return_value=100.0015):
+        assert _health_latency_ms(100.0) == 1.5, "normal ms reading must stay exact"
+        assert _health_latency(100.0) == 1.5, "normal ms reading must stay exact"
+
+    metrics = _ServerMetrics()
+    metrics.record_request("/find", 200, 1e308)
+    metrics.record_request("/find", 200, 1e308)
+    body = metrics.render()
+    assert (
+        "duration_seconds_sum" not in body
+    ), "a sum beyond float range must be omitted, never rendered as inf"
+    assert "nan" not in body and " inf" not in body.replace(
+        "+Inf", ""
+    ), "metrics exposition must never carry a poisoned sum"
+    ordinary = _ServerMetrics()
+    ordinary.record_request("/find", 200, 0.1)
+    ordinary.record_request("/find", 200, 0.2)
+    expected_sum = 'resembl_server_request_duration_seconds_sum{path="/find"} 0.300000'
+    assert expected_sum in ordinary.render(), "ordinary readings must still sum exactly"
+
+
 _CHECKS = (
     test_minhash_new_template_lanes_match_fresh_draw,
     test_raw_find_jaccards_chunk_independent_and_bit_exact,
+    test_server_latency_figures_never_render_inf,
 )
 
 

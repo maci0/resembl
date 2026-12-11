@@ -34,6 +34,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from fractions import Fraction
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 
@@ -1287,7 +1288,7 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
         self._lock = threading.Lock()
         self._requests: dict[tuple[str, str], int] = {}
         self._buckets: dict[tuple[str, float], int] = {}
-        self._sum: dict[str, float] = {}
+        self._sum: dict[str, Fraction] = {}
         self._count: dict[str, int] = {}
         self._cache_hits = 0
         self._cache_misses = 0
@@ -1366,7 +1367,17 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
                 self._latency_unknown += 1
                 return
             assert seconds is not None  # narrowed by ``usable``
-            self._sum[label] = self._sum.get(label, 0.0) + seconds
+            # Accumulate in exact rational arithmetic, not binary float:
+            # two finite readings near float max (1e308 + 1e308) overflow a
+            # float sum to ``inf``, which the exposition would render as a
+            # ``..._sum ... inf`` line -- exactly the poisoned verdict the
+            # usable check above promises never to ship.  ``Fraction``
+            # keeps the running total exact for every finite float/int
+            # reading, and ``render`` converts once, saturating an
+            # out-of-float-range total to omission instead of an ``inf``
+            # sum.  Real latencies are milliseconds, so the exact total
+            # stays tiny; this costs one Fraction addition per answer.
+            self._sum[label] = self._sum.get(label, Fraction(0)) + Fraction(seconds)
             self._count[label] = self._count.get(label, 0) + 1
             for bound in _LATENCY_BUCKETS:
                 if seconds <= bound:
@@ -1440,10 +1451,21 @@ class _ServerMetrics:  # pylint: disable=too-many-instance-attributes  # one fie
                 f"resembl_server_request_duration_seconds_bucket"
                 f'{{path="{label}",le="+Inf"}} {total}'
             )
-            lines.append(
-                f'resembl_server_request_duration_seconds_sum{{path="{label}"}} '
-                f"{sums[label]:.6f}"
-            )
+            # Convert the exact total once, here: a total beyond float
+            # range (only reachable from poisoned near-max readings) has
+            # no finite rendering, so the sum series is omitted rather
+            # than rendered as ``inf`` -- a scraper reads a missing sum
+            # as unknown, never as a measurement, and the bucket/count
+            # lines above still name every answered request.
+            try:
+                rendered_sum = f"{float(sums[label]):.6f}"
+            except OverflowError:
+                rendered_sum = None
+            if rendered_sum is not None:
+                lines.append(
+                    f'resembl_server_request_duration_seconds_sum{{path="{label}"}} '
+                    f"{rendered_sum}"
+                )
             lines.append(f'resembl_server_request_duration_seconds_count{{path="{label}"}} {total}')
         hits = cache_hits + cache_misses
         hit_rate = cache_hits / hits if hits else 0.0
@@ -1530,10 +1552,13 @@ def _health_latency(started: float) -> float | None:
         usable = False
     if not usable:
         return None
-    try:
-        return round(elapsed * 1000, 3)
-    except OverflowError:
+    # Same overflow as :func:`_health_latency_ms`: a finite elapsed above
+    # ~1.8e305 s converts to ``inf`` milliseconds, which no JSON parser
+    # accepts and which must never ship as the probe verdict.
+    millis = elapsed * 1000
+    if not math.isfinite(millis):
         return None
+    return round(millis, 3)
 
 
 _METRICS = _ServerMetrics()
