@@ -70,7 +70,14 @@ of a crash:
   that scores only the first chunk, or misaligns the lanes after
   the boundary, passes every one-chunk and single-candidate chunk
   shape above while corrupting every candidate past the first
-  frame a crowded find scores.
+  frame a crowded find scores;
+* a malformed lane *past* the first chunk (genuine lanes fill
+  chunk 1 at ``chunk_size=2``, each malformed variant -- truncated
+  or over-long payload, a header count contradicting the length,
+  bad magic at full length, a sub-header stub -- opens chunk 2):
+  the scalar ``ValueError`` type and message must match verbatim
+  with no scored prefix returned, and the genuine first-chunk
+  lanes alone stay bit-exact beside the refusal.
 """
 
 import os
@@ -281,6 +288,7 @@ def _check_control() -> None:
         _check_odd_width_lanes_fixed()
         _check_tied_lanes_fixed()
         _check_nonpacked_batch_refusal()
+        _check_malformed_batch_past_first_chunk()
         _check_pairwise_average()
         _check_pairwise_sampled()
         _check_multichunk_batch()
@@ -833,6 +841,71 @@ def _check_nonpacked_batch_refusal() -> None:
     assert (
         _DOUBLE_PACK(minhash_jaccard_batch(query, [genuine], chunk_size=1)[0]) == expected_genuine
     ), "genuine lane beside a non-packed refusal diverged from scalar bits"
+
+
+def _check_malformed_batch_past_first_chunk() -> None:
+    """Assert a malformed lane past chunk 1 refuses like scalar, verbatim.
+
+    ``_check_nonpacked_batch_refusal`` judges refusals inside one
+    chunk (alone, mid-chunk at ``chunk_size=3``, short-final at
+    ``chunk_size=1``): a fault that scored and kept its first chunk,
+    then raised a bare reshape error -- or returned the scored
+    prefix -- on a malformed lane in a later chunk would pass
+    those shapes while shipping partial scores on every crowded
+    find past the first frame.  Genuine lanes fill chunk 1
+    (``chunk_size=2``); each malformed variant opens chunk 2.  The
+    scalar ``(type, message)`` must match verbatim for every
+    variant -- truncated and over-long payloads, a header count
+    that contradicts the length, bad magic at full length, a
+    sub-header stub -- and the genuine first-chunk lanes alone
+    must stay bit-exact beside the refusal, so the check cannot
+    pass by refusing everything.
+    """
+
+    def _refusal(run) -> tuple[str, str]:
+        """Return the ``(type, message)`` of the ``ValueError`` *run* raises."""
+        try:
+            run()
+        except ValueError as exc:
+            return (type(exc).__name__, str(exc))
+        raise AssertionError("malformed lane in a later chunk was scored instead of refused")
+
+    def _packed(lanes: list[int]) -> bytes:
+        """Return a packed blob carrying *lanes*."""
+        fmt = ">" + str(len(lanes)) + "I"
+        return MINHASH_MAGIC + struct.pack(">I", len(lanes)) + struct.pack(fmt, *lanes)
+
+    query = _packed([10, 20, 30, 40])
+    genuine = _packed([10, 99, 99, 99])
+    assert genuine != query, "genuine lane must differ from the query; refusal check vacuous"
+    malformed = {
+        "truncated payload": genuine[:-4],
+        "over-long payload": genuine + b"XX",
+        "header count contradicts length": MINHASH_MAGIC + struct.pack(">I", 99) + genuine[8:],
+        "bad magic at full length": b"XXXX" + genuine[4:],
+        "sub-header stub": genuine[:6],
+    }
+    expected_genuine_bits = _DOUBLE_PACK(minhash_jaccard(query, genuine))
+    assert expected_genuine_bits == _DOUBLE_PACK(
+        0.25
+    ), "genuine lane is an endpoint; later-chunk refusal check would be vacuous"
+    for label, bad in malformed.items():
+        # Non-vacuity: the bad lane genuinely differs from a genuine
+        # one and sits past the first chunk (index 2 at chunk_size=2).
+        assert bad != genuine, f"malformed variant {label!r} equals the genuine lane"
+        candidates = [genuine, genuine, bad, genuine]
+        assert len(candidates) // 2 == 2, "fixture has no second chunk; check vacuous"
+        want = _refusal(lambda bad=bad: minhash_jaccard(query, bad))
+        got = _refusal(
+            lambda candidates=candidates: minhash_jaccard_batch(query, candidates, chunk_size=2)
+        )
+        assert got == want, f"malformed later-chunk refusal ({label}): {got!r} != scalar {want!r}"
+    # The genuine first-chunk lanes alone stay bit-exact beside the refusal.
+    first_chunk = minhash_jaccard_batch(query, [genuine, genuine], chunk_size=2)
+    assert [_DOUBLE_PACK(value) for value in first_chunk] == [
+        expected_genuine_bits,
+        expected_genuine_bits,
+    ], "genuine first-chunk lanes beside a later-chunk refusal diverged from scalar bits"
 
 
 def _check_multichunk_batch() -> None:
