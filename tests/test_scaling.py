@@ -2630,7 +2630,17 @@ class TestFingerprintVersion(BaseScalingTest):
 
         try:
             import duckdb_engine  # noqa: F401
-        except ImportError:
+        except ImportError as exc:
+            # Only a genuinely absent package may skip: a present but
+            # broken install (missing native lib, API drift raising
+            # ImportError inside the package) must fail here, not read
+            # as a passing merge gate on a runner whose install broke.
+            if exc.name not in (None, "duckdb_engine"):
+                raise
+            import importlib.util
+
+            if importlib.util.find_spec("duckdb_engine") is not None:
+                raise
             self.skipTest("duckdb-engine not installed")
 
         self._add(5)
