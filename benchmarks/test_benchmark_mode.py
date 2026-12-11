@@ -7,7 +7,10 @@ level's. ``tests/test_bench.py`` names them for the pytest-benchmark
 figures; the bulk scripts (``benchmark.py`` / ``benchmark_scale.py``)
 publish theirs through ``benchmark_mode_line``, so it has to name
 them too — and say the shipped level is undeclared (no
-``-march``/target flag in tree), mirroring ``test_bench.py``.
+``-march``/target flag in tree), mirroring ``test_bench.py``. A
+pinned ``RESEMBL_SEED`` rides along likewise: the timed children
+inherit the environment, so under a seed pin their sampled values
+repeat one fixed stream rather than varying per process.
 """
 
 import platform
@@ -28,6 +31,55 @@ class TestBenchmarkModeLine(unittest.TestCase):
         self.assertIn(f"numpy SIMD runtime {_numpy_simd_extensions()}", line)
         self.assertIn("shipped ISA level undeclared", line)
         self.assertIn("numpy wheel dispatch is runtime", line)
+
+    def test_pinned_seed_named_beside_figures(self) -> None:
+        """A pinned ``RESEMBL_SEED`` rides beside the figures.
+
+        The timed subprocesses inherit this process's environment,
+        and under a seed pin (``resembl.diagnostics.sample_rng``)
+        their sampled values repeat one fixed stream instead of
+        varying per process, so a figure timed there is not the
+        same sampled work an unpinned run times. Mirrors
+        ``tests/test_bench.py``: the pin is read from the variables
+        directly, so an unparseable value still names itself here
+        rather than raising out of the mode line. A blank value
+        counts as unset, as in ``sample_rng``.
+        """
+        import os as _os
+
+        for value, want in (
+            ("123", True),
+            ("not-a-date", True),
+            ("   ", False),
+        ):
+            with self.subTest(value=value):
+                with patch.dict(_os.environ, {"RESEMBL_SEED": value}):
+                    self.assertEqual("RESEMBL_SEED pinned" in benchmark_mode_line(), want)
+        with patch.dict(_os.environ, {}, clear=True):
+            self.assertNotIn("RESEMBL_SEED pinned", benchmark_mode_line())
+
+    def test_absent_database_footprint_refused_not_zero(self) -> None:
+        """An absent database refuses footprint figures, never prints 0.
+
+        ``minhash_bytes_per_snippet`` over a missing path used to
+        ``sqlite3.connect`` it into a stray empty file and crash on
+        the missing table (leaving a poisoned path), while
+        ``benchmark_scale.main`` printed ``db_size_mib``'s missing-
+        file ``0.0`` as ``0.00 MiB`` over an import that landed
+        nothing -- a zero-size figure reading as measured. Both
+        must refuse by name, and the refusal must not create the
+        file it names.
+        """
+        import os as _os
+        import tempfile
+
+        from benchmarks.benchmark_scale import minhash_bytes_per_snippet
+
+        with tempfile.TemporaryDirectory() as work:
+            missing = _os.path.join(work, "absent.db")
+            with self.assertRaisesRegex(RuntimeError, "no database at"):
+                minhash_bytes_per_snippet(missing)
+            self.assertFalse(_os.path.exists(missing))
 
     def test_reshaped_cpu_features_names_unavailable_not_crash(self) -> None:
         """A non-mapping ``__cpu_features__`` degrades to the named fallback.

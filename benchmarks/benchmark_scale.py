@@ -276,8 +276,15 @@ def minhash_bytes_per_snippet(db_path: str) -> float:
     average (one 520 B blob beside one NULL read as 260.0) and an
     all-NULL table made ``SUM`` NULL and crashed the division. With no
     stored blob there is no average, reported as ``0.0`` like an empty
-    table.
+    table. An absent database file refuses by name instead: a plain
+    ``sqlite3.connect`` would create a stray empty file at *db_path*
+    and then fail on the missing table, so the ``0.0`` above could
+    read as a measured empty-table average over a database that was
+    never there (and the stray file would poison a later claim of
+    the same path in ``main``).
     """
+    if not os.path.exists(db_path):
+        raise RuntimeError(f"MinHash footprint is not measurable: no database at {db_path!r}")
     conn = sqlite3.connect(db_path)
     try:
         total, count = conn.execute(
@@ -449,6 +456,12 @@ def main() -> None:
         "(single sample; decides nothing alone)"
     )
     if is_sqlite:
+        # An absent database timed no import: printing ``0.00 MiB``
+        # (the helper's missing-file fallback) would read as a
+        # measured zero-size figure over work that never landed, so
+        # refuse the footprint figures here rather than print them.
+        if not os.path.exists(args.db):
+            raise RuntimeError(f"DB size is not measurable: no database at {args.db!r}")
         print(f"DB size: {db_size_mib(args.db):.2f} MiB")
         print(f"Avg MinHash bytes/snippet: {minhash_bytes_per_snippet(args.db):.1f}")
     else:

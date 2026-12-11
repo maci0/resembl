@@ -157,7 +157,15 @@ def benchmark_mode_line() -> str:
     A pinned ``RESEMBL_NOW`` is named too: the subprocess's own
     ``time_elapsed`` figures then read 0.0 (only the outer wall time
     here stays real), so they must not be compared with an unpinned
-    run's. The arch and numpy's runtime-dispatched SIMD extensions
+    run's. A pinned ``RESEMBL_SEED`` rides along the same way: the
+    timed subprocesses inherit this process's environment, and under
+    a seed pin their sampled values repeat one fixed stream instead
+    of varying per process, so the figure timed sampled work an
+    unpinned run does not repeat. Read both variables directly, not
+    through their parsers: an unparseable pin must name itself here
+    rather than raise and lose the mode line every figure rides on
+    (mirrors ``tests/test_bench.py``). The arch and numpy's
+    runtime-dispatched SIMD extensions
     ride along for the same reason (section 3 of the vector review):
     numpy batch lanes timed on AVX-512 must not read as a figure for
     the shipped level, and no ``-march`` flag in this tree pins one
@@ -182,6 +190,13 @@ def benchmark_mode_line() -> str:
         parts.append(f"gil={'on' if gil_enabled() else 'off'}")
     if os.environ.get(CLOCK_ENV_VAR, "").strip():
         parts.append(f"{CLOCK_ENV_VAR} pinned (subprocess time_elapsed reads 0.0)")
+    # Local import, as in resembl.cli: importing diagnostics at module
+    # scope would pull the ORM stack into every benchmark import for
+    # one env-var name.
+    from resembl.diagnostics import SEED_ENV_VAR
+
+    if os.environ.get(SEED_ENV_VAR, "").strip():
+        parts.append(f"{SEED_ENV_VAR} pinned (sampled stream fixed)")
     return "resembl bench: " + "; ".join(parts)
 
 
