@@ -160,13 +160,20 @@ func validHeader(name, value string) bool {
 	if name == "" {
 		return false
 	}
-	for _, c := range value {
-		if c == 127 || c < 32 && c != 9 {
+	// Byte scan, verbatim verdict: the tests only ask whether a byte
+	// is 127 or below 32 (value) or an ASCII token char (name), so a
+	// rune decode can never change the answer — every byte of a
+	// multi-byte rune is >= 128 and fails both spellings as the rune
+	// did. Scanning bytes also stops the per-rune decode the range
+	// loops paid on every header of every request.
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; c == 127 || c < 32 && c != 9 {
 			return false
 		}
 	}
-	for _, c := range name {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", c)) {
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0) {
 			return false
 		}
 	}

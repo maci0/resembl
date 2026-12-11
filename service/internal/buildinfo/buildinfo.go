@@ -47,11 +47,22 @@ func RaceEnabled() bool {
 // the same verdict String names ("optimized (shipped mode…)"),
 // factored out so a metrics exposition can label its latency series
 // with the mode its samples were timed in, beside the figures a gate
-// or record reads, instead of only in the startup log.
+// or record reads, instead of only in the startup log. The verdict
+// is computed once, like String's: build settings do not change
+// after process start, and a metrics scrape was re-reading them on
+// every exposition.
 func Shipped() bool {
-	info, ok := debug.ReadBuildInfo()
-	return shippedVerdict(raceEnabled, ok, info.Settings)
+	shippedOnce.Do(func() {
+		info, ok := debug.ReadBuildInfo()
+		shippedValue = shippedVerdict(raceEnabled, ok, info.Settings)
+	})
+	return shippedValue
 }
+
+var (
+	shippedOnce  sync.Once
+	shippedValue bool
+)
 
 // shippedVerdict is the single shipped-mode rule: race, unreadable
 // build info, or no recorded settings all deny it; only a clean
