@@ -392,18 +392,19 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
                 ours_b = MinHash(hashvalues=[rng.randrange(1 << 32) for _ in range(num_perm)])
                 overlap = max(1, num_perm // 3)
                 ours_b.hashvalues[:overlap] = ours_a.hashvalues[:overlap]
-                self.assertEqual(
-                    bits(ours_b.jaccard(ours_a)),
-                    bits(minhash_jaccard(minhash_pack(ours_b), minhash_pack(ours_a))),
-                )
-                disjoint = MinHash(
-                    hashvalues=[(int(v) + 1) % (1 << 32) for v in ours_a.digest().tolist()]
-                )
                 # One pack of each unchanged fingerprint serves all three
                 # lane checks: ``jaccard``/``minhash_jaccard`` do not mutate
                 # their inputs, so re-packing per check re-serialized the
                 # same digest for no added coverage.
                 packed_a = minhash_pack(ours_a)
+                packed_b = minhash_pack(ours_b)
+                self.assertEqual(
+                    bits(ours_b.jaccard(ours_a)),
+                    bits(minhash_jaccard(packed_b, packed_a)),
+                )
+                disjoint = MinHash(
+                    hashvalues=[(int(v) + 1) % (1 << 32) for v in ours_a.digest().tolist()]
+                )
                 self.assertEqual(
                     bits(ours_a.jaccard(disjoint)),
                     bits(minhash_jaccard(packed_a, minhash_pack(disjoint))),

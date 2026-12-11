@@ -1400,12 +1400,19 @@ class TestBandedReindexExactness(unittest.TestCase):
                         )
                         expected[checksum] = expected_by_code[code]
                     session.commit()
+                    # Only checksum+code are read below; fetching full
+                    # Snippet rows pulled each row's minhash/names/tags
+                    # through the ORM for nothing.
                     ordered_rows = list(
-                        session.exec(select(Snippet).order_by(Snippet.checksum)).all()
+                        session.exec(
+                            select(Snippet.checksum, Snippet.code).order_by(Snippet.checksum)
+                        ).all()
                     )
-                    seq_codes = [row.code for row in ordered_rows]
+                    seq_codes = [code for _checksum, code in ordered_rows]
                     seq_blobs = _reindex_prepare((seq_codes, 3, 128))
-                    self.assertEqual(seq_blobs, [expected[row.checksum] for row in ordered_rows])
+                    self.assertEqual(
+                        seq_blobs, [expected[checksum] for checksum, _code in ordered_rows]
+                    )
                     counting = InlineCountingExecutor()
                     with patch(
                         "concurrent.futures.ProcessPoolExecutor",

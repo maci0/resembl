@@ -515,75 +515,87 @@ func TestVersionFlagGrammarForms(t *testing.T) {
 	// The plain binary is the shared build: this test judged the
 	// same bytes the shipped-level and plain-mode sides already built.
 	bin := plainServiceBin(t)
-	for _, tc := range []struct {
-		arg      string
-		wantOK   bool
-		wantMode bool
-	}{
-		{"-version=true", true, true},
-		{"--version=true", true, true},
-		{"-version=false", false, false},
-		{"-version=banana", false, false},
-		// A leading -version must not shadow the remaining flags:
-		// `-version=false -listen ...` continues into normal
-		// validation (here: no -resource) instead of dying as an
-		// undefined flag on a version-only probe set.
-		{"-version=false -listen 127.0.0.1:9", false, false},
-	} {
-		out, err := exec.Command(bin, strings.Fields(tc.arg)...).CombinedOutput()
-		if strings.Contains(tc.arg, "-listen") && strings.Contains(string(out), "flag provided but not defined") {
-			t.Fatalf("%s: leading -version shadowed -listen: %s", tc.arg, out)
-		}
-		if tc.wantOK && err != nil {
-			t.Fatalf("%s: %v\n%s", tc.arg, err, out)
-		}
-		if !tc.wantOK && err == nil {
-			t.Fatalf("%s: exit 0, want refusal\n%s", tc.arg, out)
-		}
-		namesMode := strings.Contains(string(out), "resembl-service build: go ")
-		if namesMode != tc.wantMode {
-			t.Fatalf("%s: names mode %v, want %v: %q", tc.arg, namesMode, tc.wantMode, out)
-		}
-		if tc.wantOK && !strings.Contains(string(out), "optimized (shipped mode") {
-			t.Fatalf("%s: plain build does not name shipped mode: %q", tc.arg, out)
-		}
-	}
-	// Mixed forms: a -version token followed by other flags must
-	// still name the mode (true forms) or fall through to the full
-	// flag set (false form), never die in the probe on the second
-	// token (undefined flag, no mode line) -- a figure timed with
-	// `-version=true -listen ...` then carried no verdict. The
-	// false form is judged by its missing-resource refusal: the
-	// full set parsed -listen and validated instead.
-	for _, tc := range []struct {
+	// Probe both grammar tables concurrently (one process per case,
+	// independent args over the shared read-only binary) as the two
+	// version tests above fan out their probes: ten sequential
+	// spawn+exec pairs paid serially for no added coverage. Failures
+	// are collected and reported on the test goroutine after the
+	// joins, never via t.Fatal from a worker.
+	type grammarCase struct {
+		label    string
 		args     []string
 		wantOK   bool
 		wantMode bool
 		wantText string
 		notText  string
-	}{
-		{[]string{"-version=true", "-listen", "127.0.0.1:9"}, true, true, "optimized (shipped mode", "flag provided but not defined"},
-		{[]string{"--version=true", "-listen", "127.0.0.1:9"}, true, true, "optimized (shipped mode", "flag provided but not defined"},
-		{[]string{"-version", "-listen", "127.0.0.1:9"}, true, true, "optimized (shipped mode", "flag provided but not defined"},
-		{[]string{"-version=false", "-listen", "127.0.0.1:9"}, false, false, "-resource is required", "flag provided but not defined"},
-		{[]string{"-version=banana", "-listen", "127.0.0.1:9"}, false, false, "", "optimized (shipped mode"},
-	} {
-		out, err := exec.Command(bin, tc.args...).CombinedOutput()
-		if tc.wantOK && err != nil {
-			t.Fatalf("%v: %v\n%s", tc.args, err, out)
+	}
+	cases := []grammarCase{
+		{"-version=true", []string{"-version=true"}, true, true, "", ""},
+		{"--version=true", []string{"--version=true"}, true, true, "", ""},
+		{"-version=false", []string{"-version=false"}, false, false, "", ""},
+		{"-version=banana", []string{"-version=banana"}, false, false, "", ""},
+		// A leading -version must not shadow the remaining flags:
+		// `-version=false -listen ...` continues into normal
+		// validation (here: no -resource) instead of dying as an
+		// undefined flag on a version-only probe set.
+		{"-version=false -listen 127.0.0.1:9", []string{"-version=false", "-listen", "127.0.0.1:9"}, false, false, "", "flag provided but not defined"},
+		// Mixed forms: a -version token followed by other flags must
+		// still name the mode (true forms) or fall through to the full
+		// flag set (false form), never die in the probe on the second
+		// token (undefined flag, no mode line) -- a figure timed with
+		// `-version=true -listen ...` then carried no verdict. The
+		// false form is judged by its missing-resource refusal: the
+		// full set parsed -listen and validated instead.
+		{"-version=true -listen 127.0.0.1:9", []string{"-version=true", "-listen", "127.0.0.1:9"}, true, true, "optimized (shipped mode", "flag provided but not defined"},
+		{"--version=true -listen 127.0.0.1:9", []string{"--version=true", "-listen", "127.0.0.1:9"}, true, true, "optimized (shipped mode", "flag provided but not defined"},
+		{"-version -listen 127.0.0.1:9", []string{"-version", "-listen", "127.0.0.1:9"}, true, true, "optimized (shipped mode", "flag provided but not defined"},
+		{"-version=false -listen 127.0.0.1:9 (mixed)", []string{"-version=false", "-listen", "127.0.0.1:9"}, false, false, "-resource is required", "flag provided but not defined"},
+		{"-version=banana -listen 127.0.0.1:9", []string{"-version=banana", "-listen", "127.0.0.1:9"}, false, false, "", "optimized (shipped mode"},
+	}
+	var probeMu sync.Mutex
+	probeErrs := make(map[string]error, len(cases))
+	var probeWG sync.WaitGroup
+	for _, tc := range cases {
+		probeWG.Add(1)
+		go func(tc grammarCase) {
+			defer probeWG.Done()
+			out, err := exec.Command(bin, tc.args...).CombinedOutput()
+			text := string(out)
+			var fail error
+			switch {
+			case strings.Contains(tc.label, "-listen") && strings.Contains(text, "flag provided but not defined") && tc.notText == "flag provided but not defined":
+				fail = fmt.Errorf("leading -version shadowed -listen: %s", text)
+			case tc.wantOK && err != nil:
+				fail = fmt.Errorf("%v: %v\n%s", tc.args, err, out)
+			case !tc.wantOK && err == nil:
+				fail = fmt.Errorf("%v: exit 0, want refusal\n%s", tc.args, out)
+			default:
+				namesMode := strings.Contains(text, "resembl-service build: go ")
+				switch {
+				case namesMode != tc.wantMode:
+					fail = fmt.Errorf("%v: names mode %v, want %v: %q", tc.args, namesMode, tc.wantMode, text)
+				case tc.wantOK && tc.wantText == "" && !strings.Contains(text, "optimized (shipped mode"):
+					fail = fmt.Errorf("%v: plain build does not name shipped mode: %q", tc.args, text)
+				case tc.wantText != "" && !strings.Contains(text, tc.wantText):
+					fail = fmt.Errorf("%v: output lacks %q: %q", tc.args, tc.wantText, text)
+				case tc.notText != "" && strings.Contains(text, tc.notText):
+					fail = fmt.Errorf("%v: output carries %q: %q", tc.args, tc.notText, text)
+				}
+			}
+			if fail != nil {
+				probeMu.Lock()
+				probeErrs[tc.label] = fail
+				probeMu.Unlock()
+			}
+		}(tc)
+	}
+	probeWG.Wait()
+	for _, tc := range cases {
+		if fail := probeErrs[tc.label]; fail != nil {
+			t.Fatal(fail)
 		}
-		if !tc.wantOK && err == nil {
-			t.Fatalf("%v: exit 0, want refusal\n%s", tc.args, out)
-		}
-		namesMode := strings.Contains(string(out), "resembl-service build: go ")
-		if namesMode != tc.wantMode {
-			t.Fatalf("%v: names mode %v, want %v: %q", tc.args, namesMode, tc.wantMode, out)
-		}
-		if tc.wantText != "" && !strings.Contains(string(out), tc.wantText) {
-			t.Fatalf("%v: output lacks %q: %q", tc.args, tc.wantText, out)
-		}
-		if tc.notText != "" && strings.Contains(string(out), tc.notText) {
-			t.Fatalf("%v: output carries %q: %q", tc.args, tc.notText, out)
-		}
+	}
+	if len(probeErrs) != 0 {
+		t.Fatalf("grammar probes: %v", probeErrs)
 	}
 }
