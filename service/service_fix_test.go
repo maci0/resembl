@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -309,4 +311,110 @@ func TestCustodyZeroValueRefusedNotPanic(t *testing.T) {
 	if err == nil || release != nil {
 		t.Fatalf("zero-value custody claim: release=%v err=%v, want refusal", release != nil, err)
 	}
+}
+
+// TestAdvanceHintNeverRewinds pins hint monotonicity: a late release
+// of a long-held claim used to Store(start+k) unconditionally,
+// rewinding the round-robin behind arbitrarily many concurrent claims.
+func TestAdvanceHintNeverRewinds(t *testing.T) {
+	c := &FileCustody{directory: t.TempDir(), slots: make([]string, 3)}
+	c.hint.Store(100)
+	c.advanceHint(50)
+	if got := c.hint.Load(); got != 100 {
+		t.Fatalf("hint rewound to %d, want 100", got)
+	}
+	c.advanceHint(101)
+	if got := c.hint.Load(); got != 101 {
+		t.Fatalf("hint = %d, want 101", got)
+	}
+}
+
+func TestConcurrentCustodyClaimReleaseChurn(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewFileCustody(dir, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held atomic.Int64
+	var maxHeld atomic.Int64
+	var wg sync.WaitGroup
+	for w := 0; w < 16; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				rel, err := c.Claim()
+				if err != nil {
+					continue
+				}
+				n := held.Add(1)
+				for {
+					m := maxHeld.Load()
+					if n <= m || maxHeld.CompareAndSwap(m, n) {
+						break
+					}
+				}
+				held.Add(-1)
+				if err := rel(); err != nil {
+					t.Errorf("release: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if got := held.Load(); got != 0 {
+		t.Fatalf("held = %d after churn, want 0", got)
+	}
+	if got := maxHeld.Load(); got > 4 {
+		t.Fatalf("held peak %d exceeds capacity 4 (double claim)", got)
+	}
+	var releases []func() error
+	for i := 0; i < 4; i++ {
+		rel, err := c.Claim()
+		if err != nil {
+			t.Fatalf("post-churn claim %d: %v", i, err)
+		}
+		releases = append(releases, rel)
+	}
+	if _, err := c.Claim(); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("5th claim: %v, want ErrCapacity", err)
+	}
+	for _, rel := range releases {
+		if err := rel(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCustodyConcurrentDoubleRelease(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewFileCustody(dir, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := c.Claim()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = rel() }()
+	}
+	wg.Wait()
+	again, err := c.Claim()
+	if err != nil {
+		t.Fatalf("reclaim after concurrent double release: %v", err)
+	}
+	if _, err := c.Claim(); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("second claim while held: %v, want ErrCapacity", err)
+	}
+	_ = again()
 }

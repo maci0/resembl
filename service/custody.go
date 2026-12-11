@@ -44,8 +44,8 @@ type FileCustody struct {
 	// paid one failed mkdir per occupied slot on every claim, and
 	// under steady load slot-00..k-1 were re-probed for every request
 	// that landed on k. The hint is advanced past each success and
-	// wrapped on release, so a freed slot is re-found within one lap
-	// at most, and a full-custody claim still probes every slot once
+	// never rewound (see advanceHint), so a freed slot is re-found
+	// within one lap at most, and a full-custody claim still probes every slot once
 	// (ErrCapacity only after a full lap of exist failures). It
 	// carries no durability meaning: a hint pointing at an occupied
 	// slot costs one failed mkdir, exactly as the old scan's prefix
@@ -75,6 +75,22 @@ func NewFileCustody(directory string, capacity int) (*FileCustody, error) {
 		f.slots[i] = filepath.Join(directory, fmt.Sprintf("slot-%02d", i))
 	}
 	return f, nil
+}
+
+// advanceHint moves the round-robin hint to at least target, never
+// backwards: concurrent claims advance it with Add. An unconditional
+// Store(start+k) on release rewound the hint to a long-held claim's
+// start after later claims had advanced it, collapsing the spread
+// (all later claims re-scanned from the stale slot). The CAS loop
+// keeps the hint monotonic; losing costs nothing, because the
+// winner already moved it at least as far.
+func (f *FileCustody) advanceHint(target uint64) {
+	for {
+		cur := f.hint.Load()
+		if cur >= target || f.hint.CompareAndSwap(cur, target) {
+			return
+		}
+	}
 }
 
 // syncDir flushes directory entries; Windows directory sync remains best effort.
@@ -163,10 +179,10 @@ func (f *FileCustody) Claim() (func() error, error) {
 			// that a later Claim must see it as occupied (same
 			// retention the sequential scan had); point the hint
 			// past it so the next claim does not re-pay its probe.
-			f.hint.Store(start + k + 1)
+			f.advanceHint(start + k + 1)
 			return nil, err
 		}
-		f.hint.Store(start + k + 1)
+		f.advanceHint(start + k + 1)
 		var once sync.Once
 		var releaseErr error
 		return func() error {
@@ -177,12 +193,13 @@ func (f *FileCustody) Claim() (func() error, error) {
 				}
 				releaseErr = syncDirFile(dirFile, directory)
 				// The freed slot is the only one whose occupancy
-				// just changed; fold the hint back to it so the
-				// next claim finds it on its first probe instead
-				// of after a lap of exist failures. A stale Store
-				// here only costs a later claim one extra lap --
-				// mkdir remains the authority either way.
-				f.hint.Store(start + k)
+				// just changed; advance the hint to it (never
+				// backwards -- advanceHint) so the next claim
+				// finds it within one lap instead of after a lap
+				// of exist failures. mkdir remains the authority
+				// either way; a hint behind the freed slot only
+				// costs that lap.
+				f.advanceHint(start + k)
 			})
 			return releaseErr
 		}, nil
