@@ -228,19 +228,32 @@ def _similarity_estimate(
     if not blobs:
         return None, 0
 
-    # Keep only blobs matching the first blob's permutation count; a
+    # Keep only blobs at the sample's majority permutation count; a
     # well-formed blob at a different count is stale for this sample.
     # ``minhash_ensure_packed`` has already validated every header above,
     # and the compact format's length is exactly ``8 + 4 * num_perm``, so
     # length alone reports the count — the same rejection without
     # re-parsing each header (the find path's ``_candidate_blobs_scorable``
-    # makes the same cut).  The first blob's count still comes from its
-    # header, so a malformed first blob raises exactly as before.
-    num_perm = minhash_num_perm(blobs[0][1])
+    # makes the same cut, against the query's count).  Majority, not
+    # first-lane: with order by checksum a single stale row sorted
+    # first used to set the width and drop every genuine lane beside
+    # it, shipping ``(None, 1)`` over a corpus full of usable pairs.
+    # Ties keep the earliest blob's width, so a sample with no majority
+    # reads exactly as the first-lane cut read.
+    width_counts: dict[int, int] = {}
+    for _checksum, blob in blobs:
+        width_counts[len(blob)] = width_counts.get(len(blob), 0) + 1
+    widest_len = max(width_counts.items(), key=lambda item: item[1])[0]
+    # ``minhash_num_perm`` still validates the kept width's header, so a
+    # blob whose length matches the majority width but whose header
+    # claims another count is refused here exactly as the length cut
+    # below refused it before (``minhash_ensure_packed`` validated each
+    # blob's own header, so this only fires on a hand-built length).
+    num_perm = (widest_len - 8) // 4
     expected_len = 8 + 4 * num_perm
     packed_blobs: list[bytes] = []
     for checksum, blob in blobs:
-        if len(blob) != expected_len:
+        if len(blob) != expected_len or minhash_num_perm(blob) != num_perm:
             logger.warning(
                 "Skipping snippet %s in the similarity sample: "
                 "fingerprint permutation count does not match %d.",

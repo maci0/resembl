@@ -112,6 +112,18 @@ Contracts pinned here (all stated exact in the package docstrings and
   non-dyadic permutation count, so a float32 or reassociated count
   lane fails from a wheel; a float32 division is asserted to differ
   on this fixture, so the check cannot pass on a cheaper lane form.
+- The packed-lane forms at the uint32 extremes (``0`` and
+  ``2**32 - 1`` beside interior lanes, at a non-dyadic count):
+  ``minhash_jaccard_batch`` and ``MinHash.jaccard`` equal scalar
+  ``minhash_jaccard`` as raw float64 bits, a non-packed *query* takes
+  the scalar fallback with the scalar refusal verbatim, and
+  ``_similarity_estimate`` keeps the majority width (a stale first
+  row drops against it), all as
+  raw bits against the exact rational mean.  The tied-lane pins use
+  values 0..3, so a signed-narrowing lane form (``>i4`` for ``>u4``)
+  that folds ``2**32 - 1`` into ``-1`` passes every one of them while
+  corrupting only extreme-lane fingerprints; a stale-first-row fault
+  scores the stale width while the mixed pin (stale last) passes.
 - ``_similarity_estimate`` over a mixed sample (genuine lanes beside
   a corrupt blob and a stale-permutation blob) equals the exact
   rational mean over the genuine lanes only, as raw float64 bits,
@@ -1409,6 +1421,158 @@ def test_batch_refuses_malformed_candidate_in_later_chunk_like_scalar() -> None:
     assert _float_bits(minhash_jaccard_batch(query, [genuine, genuine], chunk_size=2)) == (
         _float_bits([0.25, 0.25])
     ), "genuine first-chunk lanes beside the refusal must stay exact"
+
+
+def test_packed_lane_forms_match_scalar_bits_at_uint32_extremes() -> None:
+    """Packed lane forms equal scalar bits at ``0`` / ``2**32 - 1`` lanes.
+
+    The tied-lane pins build lanes from values 0..3, so a lane form
+    that narrowed the payload to a signed type (``>i4`` for ``>u4``)
+    or renormalized an extreme lane passes every one while
+    corrupting only fingerprints carrying ``2**32 - 1`` -- the empty
+    fingerprint's sentinel lane, beside ``0`` the other boundary.
+    Here query and candidate lanes are drawn from ``{0, 1, MAX-1,
+    MAX}`` at a non-dyadic count (97), compared lane-by-lane as raw
+    float64 bits (sign of zero included) against scalar
+    ``minhash_jaccard`` for both the NumPy batch lanes and the
+    ``MinHash.jaccard`` count lanes, never through a reducing ratio.
+    A non-packed *query* must take the scalar fallback for the whole
+    list with the scalar refusal verbatim (the candidate-side
+    fallback is pinned by the malformed pin; the query gate is a
+    separate branch).  ``_similarity_estimate`` keeps the majority
+    width, so a stale perm-7 row checksummed
+    first must drop against the genuine perm-100 width and the mean
+    must equal the exact rational mean over the genuine lanes only
+    -- the mixed pin puts its stale lane last, where a first-row
+    fault (scoring at the stale width) cannot show.  Non-vacuity:
+    interior lanes exist, the float32 division differs, and scoring
+    the stale row at either width moves the mean.
+    """
+    import json
+
+    import numpy as np
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from resembl.diagnostics import _similarity_estimate
+    from resembl.minhash import MinHash
+    from resembl.models import Snippet
+    from resembl.scoring import minhash_jaccard, minhash_jaccard_batch, minhash_pack
+
+    max_lane = 2**32 - 1
+    domain = [0, 1, max_lane - 1, max_lane]
+    perm = 97
+    rng = random.Random(20261211)
+    query_row = [rng.choice(domain) for _ in range(perm)]
+    rows = [[rng.choice(domain) for _ in range(perm)] for _ in range(6)]
+    rows[0] = list(query_row)
+    rows.append([max_lane if value != max_lane else 0 for value in query_row])
+    blobs = [_packed_lanes(row) for row in rows]
+    query = blobs[0]
+    expected = [minhash_jaccard(query, blob) for blob in blobs]
+    assert expected[0] == 1.0 and expected[-1] == 0.0, "endpoint extremes missing; check vacuous"
+    assert any(0.0 < value < 1.0 for value in expected), f"no interior extreme lane: {expected}"
+    assert len(set(blobs)) == len(blobs), "extreme lane rows collapsed; check would be vacuous"
+    counts = [sum(1 for a, b in zip(query_row, row, strict=True) if a == b) for row in rows]
+    float32_lane = float(np.float32(counts[1]) / np.float32(perm))
+    assert _float_bits([float32_lane]) != _float_bits(
+        [expected[1]]
+    ), "float32 lane already matches scalar bits at the extremes; bit check would be vacuous"
+    batch = minhash_jaccard_batch(query, blobs, chunk_size=3)
+    assert _float_bits(batch) == _float_bits(
+        expected
+    ), "batch lanes diverged from scalar bits at uint32 extremes (short final chunk)"
+    objects = [MinHash(num_perm=perm, seed=_MINHASH_SEED, hashvalues=row) for row in rows]
+    packed_objects = [minhash_pack(obj) for obj in objects]
+    assert packed_objects == blobs, "object packing diverged from hand-built extreme lanes"
+    for index, obj in enumerate(objects):
+        assert _float_bits([objects[0].jaccard(obj)]) == _float_bits(
+            [expected[index]]
+        ), f"lane {index}: object jaccard bits diverged at uint32 extremes"
+    assert _float_bits([objects[0].jaccard(objects[-1])]) == _float_bits(
+        [0.0]
+    ), "zero extreme lane must be +0.0 on the object path"
+
+    def refusal(run: Callable[[], object]) -> tuple[str, str]:
+        try:
+            run()
+        except ValueError as exc:
+            return (type(exc).__name__, str(exc))
+        raise AssertionError("non-packed query was scored instead of refused")
+
+    want = refusal(lambda: minhash_jaccard(b"not-packed", blobs[1]))
+    got = refusal(lambda: minhash_jaccard_batch(b"not-packed", blobs[:2]))
+    assert got == want, f"non-packed query batch refusal {got!r} diverged from scalar {want!r}"
+    assert _float_bits(minhash_jaccard_batch(query, [blobs[1]])) == _float_bits(
+        [expected[1]]
+    ), "genuine lane beside the query refusal must stay exact"
+
+    # Majority width for the pairwise lanes: stale perm-7
+    # lane checksummed first, genuine perm-100 lanes after it.  Rows
+    # sort by checksum in the small-database branch, so the stale row
+    # is first only if checksums put it there -- ``"0" * 64`` below.
+    sim_perm = 100
+    sim_rng = random.Random(11)
+    sim_rows = [[sim_rng.randrange(4) for _ in range(sim_perm)] for _ in range(10)]
+    sim_rows.append([(value % 4 + 1) % 4 for value in sim_rows[0]])
+    pair_counts = [
+        sum(1 for a, b in zip(sim_rows[i], sim_rows[j], strict=True) if a == b)
+        for i in range(len(sim_rows))
+        for j in range(i + 1, len(sim_rows))
+    ]
+    assert any(0 < count < sim_perm for count in pair_counts), "no interior pair; check vacuous"
+    assert any(count == 0 for count in pair_counts), "no zero pair; check vacuous"
+    sim_expected = float(Fraction(sum(pair_counts), sim_perm * len(pair_counts)))
+    naive = sum(count / sim_perm for count in pair_counts) / len(pair_counts)
+    assert _float_bits([naive]) != _float_bits(
+        [sim_expected]
+    ), "naive float mean already equals the exact mean; first-lane check would be vacuous"
+    stale_row = [0] * 7
+    stale_counts = [
+        sum(1 for a, b in zip(row[:7], stale_row, strict=True) if a == b) for row in sim_rows
+    ]
+    with_stale = float(
+        Fraction(
+            sum(pair_counts) + sum(stale_counts),
+            sim_perm * (len(pair_counts) + len(sim_rows)),
+        )
+    )
+    assert _float_bits([with_stale]) != _float_bits(
+        [sim_expected]
+    ), "scoring the stale first lane would not move the mean; drop check would be vacuous"
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            Snippet(
+                checksum="0" * 64,
+                names=json.dumps(["stale-first"]),
+                code="MOV EAX, 253",
+                minhash=_packed_lanes(stale_row),
+                tags="[]",
+                collection=None,
+            )
+        )
+        for index, values in enumerate(sim_rows):
+            session.add(
+                Snippet(
+                    checksum=f"{index + 1:064d}",
+                    names=json.dumps([f"extreme_{index}"]),
+                    code=f"MOV EAX, {index}",
+                    minhash=_packed_lanes(values),
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        session.commit()
+        result, sampled = _similarity_estimate(session, sample_size=1000)
+    assert sampled == len(sim_rows), (
+        f"sampled count {sampled} must name only the genuine lanes ({len(sim_rows)}), "
+        "stale first lane must drop against the majority width"
+    )
+    assert result is not None
+    assert _float_bits([result]) == _float_bits(
+        [sim_expected]
+    ), "first-lane similarity diverged from the genuine-only exact rational mean"
 
 
 def test_optimal_param_lanes_match_scalar_fsum_reference() -> None:
@@ -3208,6 +3372,7 @@ _CHECKS = (
     test_jaccard_batch_lanes_match_scalar_bits_on_tied_lanes,
     test_jaccard_batch_refuses_malformed_candidates_like_scalar,
     test_batch_refuses_malformed_candidate_in_later_chunk_like_scalar,
+    test_packed_lane_forms_match_scalar_bits_at_uint32_extremes,
     test_object_jaccard_lanes_match_scalar_bits,
     test_optimal_param_lanes_match_scalar_fsum_reference,
     test_similarity_estimate_lanes_match_exact_rational_mean,
