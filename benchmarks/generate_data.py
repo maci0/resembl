@@ -37,6 +37,13 @@ TEST_OPS = ["test", "cmp"]
 
 ALL_REGISTERS = REGISTERS_32 + REGISTERS_8
 
+#: Lengths of the fixed register lists, taken once at import.
+#: ``get_random_operand`` runs per operand (the hottest generation call)
+#: and these lists are never mutated in this module, so the import-time
+#: length is the length every call would otherwise recompute with ``len``.
+_LEN_REGISTERS_32 = len(REGISTERS_32)
+_LEN_REGISTERS_8 = len(REGISTERS_8)
+
 #: Arithmetic ops taking no second operand.  A frozenset keeps the
 #: per-instruction membership test off a list built for ``random.choice``
 #: and off the tuple's linear scan on the common (binary) miss.
@@ -72,10 +79,13 @@ def get_random_operand(size: int = 32, rng: random.Random | None = None) -> str:
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
     rand = rng.random()
     if rand < 0.6:  # 60% chance of a register
-        registers = REGISTERS_32 if size == 32 else REGISTERS_8
-        return registers[randbelow(len(registers))]
+        if size == 32:
+            registers, n_registers = REGISTERS_32, _LEN_REGISTERS_32
+        else:
+            registers, n_registers = REGISTERS_8, _LEN_REGISTERS_8
+        return registers[randbelow(n_registers)]
     if rand < 0.9:  # 30% chance of a memory operand
-        base_reg = REGISTERS_32[randbelow(len(REGISTERS_32))]
+        base_reg = REGISTERS_32[randbelow(_LEN_REGISTERS_32)]
         prefix = "dword" if size == 32 else "byte"
         return f"{prefix} [{base_reg}+{4 + randbelow(253):#x}]"
     # 10% chance of an immediate value
@@ -97,14 +107,16 @@ def generate_arithmetic_block(num_instructions: int, rng: random.Random | None =
     lines = ["; --- Arithmetic Block ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
+    operand = get_random_operand
+    n_ops = len(ARITHMETIC_OPS)
     for _ in range(num_instructions):
         # ``choice(seq)`` is ``seq[self._randbelow(len(seq))]``; indexing
         # directly spends the same draw without the call layer.
-        op = ARITHMETIC_OPS[randbelow(len(ARITHMETIC_OPS))]
+        op = ARITHMETIC_OPS[randbelow(n_ops)]
         if op in _UNARY_OPS:
-            append(f"    {op} {get_random_operand(rng=rng)}")
+            append(f"    {op} {operand(rng=rng)}")
         else:
-            append(f"    {op} {get_random_operand(rng=rng)}, {get_random_operand(rng=rng)}")
+            append(f"    {op} {operand(rng=rng)}, {operand(rng=rng)}")
     return lines
 
 
@@ -115,9 +127,11 @@ def generate_bitwise_block(num_instructions: int, rng: random.Random | None = No
     lines = ["; --- Bitwise Block ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
+    operand = get_random_operand
+    n_ops = len(BITWISE_OPS)
     for _ in range(num_instructions):
-        op = BITWISE_OPS[randbelow(len(BITWISE_OPS))]
-        reg = get_random_operand(rng=rng)
+        op = BITWISE_OPS[randbelow(n_ops)]
+        reg = operand(rng=rng)
         # Draw the number unconditionally (as the ``choice([...])`` form
         # did: the list was built, so its element was drawn, on every
         # instruction), then let a coin pick it or ``"cl"``.  The forms
@@ -140,9 +154,11 @@ def generate_stack_block(num_instructions: int, rng: random.Random | None = None
     lines = ["; --- Stack Manipulation ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
+    operand = get_random_operand
+    n_ops = len(STACK_OPS)
     for _ in range(num_instructions):
-        op = STACK_OPS[randbelow(len(STACK_OPS))]
-        append(f"    {op} {get_random_operand(rng=rng)}")
+        op = STACK_OPS[randbelow(n_ops)]
+        append(f"    {op} {operand(rng=rng)}")
     return lines
 
 
@@ -153,9 +169,11 @@ def generate_data_block(num_instructions: int, rng: random.Random | None = None)
     lines = ["; --- Data Movement ---"]
     append = lines.append
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
+    operand = get_random_operand
+    n_ops = len(DATA_OPS)
     for _ in range(num_instructions):
-        op = DATA_OPS[randbelow(len(DATA_OPS))]
-        append(f"    {op} {get_random_operand(rng=rng)}, {get_random_operand(rng=rng)}")
+        op = DATA_OPS[randbelow(n_ops)]
+        append(f"    {op} {operand(rng=rng)}, {operand(rng=rng)}")
     return lines
 
 
@@ -167,8 +185,9 @@ def generate_control_flow_block(
         rng = _module_rng()
     lines = ["; --- Control Flow Block ---"]
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
+    operand = get_random_operand
     op = TEST_OPS[randbelow(len(TEST_OPS))]
-    lines.append(f"    {op} {get_random_operand(rng=rng)}, {get_random_operand(rng=rng)}")
+    lines.append(f"    {op} {operand(rng=rng)}, {operand(rng=rng)}")
     jump_op = CONDITIONAL_JUMPS[randbelow(len(CONDITIONAL_JUMPS))]
     lines.append(f"    {jump_op} .label_{label_id}")
 
@@ -235,6 +254,8 @@ def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, dat
     # ``a + self._randbelow(b - a + 1)``; indexing directly spends the
     # same draws (byte-identical seeded output) without the call layers.
     randbelow = rng._randbelow  # ty: ignore[missing-attribute]  # pylint: disable=protected-access
+    rand = rng.random
+    n_generators = len(_block_generators)
     function_names_sample = [f"generated_func_{randbelow(num_files):04d}" for _ in range(20)]
 
     # --- Build the function body ---
@@ -244,10 +265,10 @@ def _generate_one_rng(rng: random.Random, name: str, i: int, num_files: int, dat
     num_blocks = 3 + randbelow(6)
 
     for j in range(num_blocks):
-        if rng.random() < 0.3:  # 30% chance of a control flow block
+        if rand() < 0.3:  # 30% chance of a control flow block
             extend(generate_control_flow_block(f"{i}_{j}", function_names_sample, rng))
         else:
-            generator = _block_generators[randbelow(len(_block_generators))]
+            generator = _block_generators[randbelow(n_generators)]
             extend(generator(1 + randbelow(3), rng))
         append("")
 
