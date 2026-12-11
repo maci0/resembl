@@ -165,6 +165,18 @@ class _SelectCounts(dict):
             super().clear()
 
 
+#: WITH-scan verbs with their lengths, built once: the scan tried the
+#: same four spellings (and measured ``len(verb)`` three times per
+#: match) at every depth-zero character, rebuilding the tuple and the
+#: lengths per character. Same spellings, same order, same lengths.
+_VERBS_WITH_LENGTHS: tuple[tuple[str, int], ...] = (
+    ("SELECT", 6),
+    ("INSERT", 6),
+    ("UPDATE", 6),
+    ("DELETE", 6),
+)
+
+
 def _statement_is_select(statement: str) -> bool:
     """Return whether *statement* is a SELECT (incl. CTE-led selects).
 
@@ -245,15 +257,17 @@ def _statement_is_select(statement: str) -> bool:
             if idx > 0 and (upper[idx - 1].isalnum() or upper[idx - 1] == "_"):
                 idx += 1
                 continue
-            for verb in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+            for verb, verb_len in _VERBS_WITH_LENGTHS:
                 if upper.startswith(verb, idx):
                     # First verb-like token at depth zero decides:
                     # a glued suffix (``INSERTX``) is not the verb,
                     # so the statement is not a read -- scanning on
                     # to a later SELECT would count the write's
-                    # ``... SELECT`` tail as a read.
-                    glued = idx + len(verb) < len(upper) and (
-                        upper[idx + len(verb)].isalnum() or upper[idx + len(verb)] == "_"
+                    # ``... SELECT`` tail as a read. ``verb_len`` is
+                    # the hoisted ``len(verb)`` and ``end`` the hoisted
+                    # ``len(upper)`` above: same indexes, same verdict.
+                    glued = idx + verb_len < end and (
+                        upper[idx + verb_len].isalnum() or upper[idx + verb_len] == "_"
                     )
                     return verb == "SELECT" and not glued
         idx += 1

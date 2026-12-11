@@ -487,15 +487,20 @@ class CiImagePinTests(unittest.TestCase):
             "service/Dockerfile": _cached_text(_ROOT / "service/Dockerfile"),
             "Makefile": _cached_text(_ROOT / "Makefile"),
         }
+        scan_paths = {
+            "service/Dockerfile": _ROOT / "service/Dockerfile",
+            "Makefile": _ROOT / "Makefile",
+        }
         for workflow in _WORKFLOWS:
             texts[workflow.name] = _cached_text(workflow)
+            scan_paths[workflow.name] = workflow
         # Every spelling a build can carry the level in: ``KEY=value``,
         # a quoted value, and the YAML ``KEY: value`` env form a workflow
         # uses. ``GOARM64`` above the shipped ``v8.0`` is the same fault
         # on ARM (buildinfo names ``v8.5``/``v9`` not-shipped), so it is
         # judged here too, not only the amd64 levels.
         wide_level = _WIDE_LEVEL_RE
-        for name, text in texts.items():
+        for name in texts:
             with self.subTest(file=name):
                 # Full-line comments cannot widen a build (``make``,
                 # ``docker build`` and YAML all ignore them), but the
@@ -506,11 +511,16 @@ class CiImagePinTests(unittest.TestCase):
                 # trailing comments and every code spelling still scan.
                 # Search per line: wide_level has no multiline construct
                 # spanning lines (no ``^``/``$`` anchors, no ``.``), so the
-                # join-then-search verdict is identical per line.
+                # join-then-search verdict is identical per line. Lines
+                # come from ``_cached_lines`` -- the memoized
+                # ``text.splitlines()`` of the same ``_cached_text`` --
+                # instead of re-splitting every file (the Makefile
+                # alone is ~1.2k lines) on each run: same lines, same
+                # order, same first match.
                 widened_match = next(
                     (
                         match
-                        for line in text.splitlines()
+                        for line in _cached_lines(scan_paths[name])
                         if not line.lstrip().startswith("#")
                         if (match := wide_level.search(line))
                     ),
@@ -1298,7 +1308,12 @@ class CiImagePinTests(unittest.TestCase):
             result: set[str] = set()
             for line in _cached_lines(path):
                 stripped = line.strip()
-                if stripped and not line.lstrip().startswith("#"):
+                # ``stripped`` starts with the same first non-whitespace
+                # character ``line.lstrip()`` did (trailing whitespace
+                # cannot move the first character), so the comment
+                # test on it is the old ``lstrip()`` test verbatim --
+                # one strip per line instead of two.
+                if stripped and not stripped.startswith("#"):
                     result.add(stripped)
             return result
 
