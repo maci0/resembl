@@ -265,9 +265,26 @@ class TestReindexWrites(BaseDBTest):
     def test_reindex_twice_reproduces_fingerprints(self):
         for i in range(3):
             snippet_add(self.session, f"proc{i}", f"MOV EAX, {i}")
-        self.assertNotIn("error", db_reindex(self.session, jobs=1))
+        # Corrupt every stored fingerprint first: a reindex that silently
+        # did no work would otherwise pass below, because the state after
+        # run one and the state after run two are the same wrong blobs.
+        # Run one must repair them; only then does run-two-equals-run-one
+        # prove the rebuild reproduces itself.
+        for snippet in self.session.exec(select(Snippet)).all():
+            snippet.minhash = b"\x00" * 10
+        self.session.commit()
+        first_result = db_reindex(self.session, jobs=1)
+        self.assertNotIn("error", first_result)
+        self.assertEqual(first_result["num_reindexed"], 3)
         first = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
-        self.assertNotIn("error", db_reindex(self.session, jobs=1))
+        self.assertTrue(
+            all(blob is not None and len(blob) > 10 for blob in first.values()),
+            "the first reindex left the corrupted fingerprints in place",
+        )
+        self.assertNotIn(b"\x00" * 10, first.values())
+        second_result = db_reindex(self.session, jobs=1)
+        self.assertNotIn("error", second_result)
+        self.assertEqual(second_result["num_reindexed"], 3)
         second = dict(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
         self.assertEqual(second, first)
 

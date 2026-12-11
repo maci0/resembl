@@ -11,6 +11,7 @@ Usage: ``python tests/serve_held_handoff.py serve --stateless``.
 
 import socket
 import socketserver
+import sys
 import time
 
 from resembl import cli
@@ -37,7 +38,19 @@ def _process_request_held(
     # BaseServer.shutdown sets this name-mangled flag; the stdlib exposes no event for it.
     while not getattr(self, "_BaseServer__shutdown_request", False):
         if time.monotonic() > deadline:
-            return
+            # The bound expired with no stop ever requested: the hold did
+            # not do its job, so fail loudly instead of returning normally.
+            # A quiet return here lets the caller proceed exactly as if the
+            # stop had landed in the handoff, so the test passes having
+            # never exercised the held path. socketserver closes the
+            # connection on an exception raised in process_request, which
+            # likewise fails the client read rather than faking a pass.
+            print(
+                "serve_held_handoff: hold expired before any stop was requested",
+                file=sys.stderr,
+                flush=True,
+            )
+            raise TimeoutError("held handoff expired before shutdown was requested")
         time.sleep(_HOLD_POLL_SECONDS)
 
 
