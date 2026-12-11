@@ -1260,23 +1260,61 @@ class TestPropertyShippedIsaPins(unittest.TestCase):
     the level, and a gain measured there is not a gain at the shipped
     level. Pin each Go-driving workflow by literal presence, so a
     dropped or widened pin fails here. ``build.yml`` drives no Go
-    build, so it carries no pin and is not judged.
+    build (``make dist-verify`` is the Python sdist/wheel check), so
+    it carries no pin and is not judged.
+
+    The judged set is detected, not named: a workflow joins it the
+    moment it installs Go (``actions/setup-go@``), extracts Go
+    (``github/codeql-action/`` -- the CodeQL Go leg compiles
+    ``service/``), or runs a Go-driving target (``make service-*``,
+    ``make coverage``, or a literal ``go test|build|vet|run|install|
+    generate``). Naming the four current workflows would pass
+    vacuously for a fifth that drives Go without ever being added to
+    the list, running at whatever level the runner exports.
     """
 
     def test_go_workflows_name_shipped_level_literally(self) -> None:
+        import re
+
         workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        go_driving_re = re.compile(
+            r"(?<![\w-])go\s+(?:test|build|vet|run|install|generate)\b"
+            r"|make\s+(?:-\S+\s+)*service-"
+            r"|make\s+(?:-\S+\s+)*coverage\b"
+        )
         checked = 0
-        for name in ("service.yml", "tests.yml", "coverage.yml", "codeql.yml"):
-            with self.subTest(workflow=name):
-                text = (workflows / name).read_text(encoding="utf-8")
+        judged_names: list[str] = []
+        for workflow in sorted(workflows.iterdir()):
+            if workflow.suffix != ".yml":
+                continue
+            text = workflow.read_text(encoding="utf-8")
+            if not (
+                "actions/setup-go@" in text
+                or "github/codeql-action/" in text
+                or go_driving_re.search(text)
+            ):
+                continue
+            checked += 1
+            judged_names.append(workflow.name)
+            with self.subTest(workflow=workflow.name):
                 self.assertIn(
-                    "GOAMD64: v1", text, f"{name}: shipped GOAMD64 pin dropped or widened"
+                    "GOAMD64: v1",
+                    text,
+                    f"{workflow.name}: shipped GOAMD64 pin dropped or widened",
                 )
                 self.assertIn(
-                    "GOARM64: v8.0", text, f"{name}: shipped GOARM64 pin dropped or widened"
+                    "GOARM64: v8.0",
+                    text,
+                    f"{workflow.name}: shipped GOARM64 pin dropped or widened",
                 )
-                self.assertIn('GOEXPERIMENT: ""', text, f"{name}: shipped GOEXPERIMENT pin dropped")
-                checked += 1
+                self.assertIn(
+                    'GOEXPERIMENT: ""', text, f"{workflow.name}: shipped GOEXPERIMENT pin dropped"
+                )
+        self.assertEqual(
+            sorted(judged_names),
+            ["codeql.yml", "coverage.yml", "service.yml", "tests.yml"],
+            f"judged Go-driving workflows {sorted(judged_names)}; a new one must carry the pins",
+        )
         self.assertEqual(checked, 4, f"judged {checked} workflow pins, want 4")
 
 
