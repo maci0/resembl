@@ -684,6 +684,32 @@ def _check_harness_pins() -> None:
                 f"string/reshaped CPU dicts must name unavailable, got {_got!r} "
                 f"for baseline={_baseline!r} dispatch={_dispatch!r} features={_features!r}"
             )
+    # Empty and tuple shapes name their level instead of degrading:
+    # an empty baseline+dispatch reads "none" (no lanes dispatched, a
+    # figure beside it must not read as a wide level), a tuple names
+    # like a list, and a dispatch entry with no features key is
+    # baseline-only. The benchmarks mirror pins the empty case; this
+    # copy's harness pins did not, so a reshaped-numpy change that
+    # garbled only this copy's mode line passed here.
+    for _baseline, _dispatch, _features, _want in (
+        ([], [], {}, "none"),
+        (("X86_V2",), ("X86_V3",), {"X86_V3": True}, "X86_V2+X86_V3"),
+        (["X86_V2"], ["X86_V3"], {}, "X86_V2"),
+    ):
+        _shaped = types.ModuleType("numpy._core._multiarray_umath")
+        _shaped.__cpu_baseline__ = _baseline  # ty: ignore[missing-attribute]
+        _shaped.__cpu_dispatch__ = _dispatch  # ty: ignore[missing-attribute]
+        _shaped.__cpu_features__ = _features  # ty: ignore[missing-attribute]
+        with _mock.patch.dict(
+            sys.modules,
+            {"numpy._core._multiarray_umath": _shaped},
+            clear=False,
+        ):
+            _got = _numpy_simd_extensions()
+            assert _got == _want, (
+                f"empty/tuple/missing-key CPU dicts must name {_want!r}, got {_got!r} "
+                f"for baseline={_baseline!r} dispatch={_dispatch!r} features={_features!r}"
+            )
     fake = _FakeBenchmark(1)
     with pytest.raises(AssertionError, match="want at least"):
         _check_enabled(fake)

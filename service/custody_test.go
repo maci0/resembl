@@ -392,3 +392,84 @@ func TestPinnedBatchMultiWaveBytesFollowQueryOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestPinnedBatchFirstWaveFatalStopsLaterWaves pins the banded fan-out
+// against the one-thread (serial) order when a fatal error lands in an
+// early wave: the serial loop returns at the fatal query and never
+// dispatches the rest, so the banded form must stop dispatching after
+// the first wave holding a fatal error (first such error in query
+// order, no bytes), exactly as pinned_engine.go documents. The tail-
+// wave fatal pin cannot see a fault here: its fatal sits in the last
+// wave, where every query is already dispatched, so removing the
+// early return after the joined errs (or checking errs only after
+// appending entries) passes it while wave 2+ jobs still run -- waste
+// the serial form never spends, and a side-effecting backend sees
+// queries the one-thread contract says were never sent. Distinct
+// queries span two waves; the fatal is mid-wave-1 with another fatal
+// later in the same wave, so the returned error must be the first in
+// query order, all 16 wave-1 jobs must run exactly once, and no
+// wave-2 query may be dispatched at all.
+func TestPinnedBatchFirstWaveFatalStopsLaterWaves(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	const n = maxBatchFanOut + 2 // one full wave before wave 2, plus a short wave 2
+	queries := make([]string, n)
+	for i := range queries {
+		queries[i] = fmt.Sprintf("q%02d", i)
+	}
+	queries[3] = "boom-first"
+	queries[10] = "boom-second"
+	var mu sync.Mutex
+	perQuery := make(map[string]int)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		perQuery[body.Query]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if body.Query == "boom-first" || body.Query == "boom-second" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"engine exploded on ` + body.Query + `"}`))
+			return
+		}
+		quoted, _ := json.Marshal(body.Query)
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	rawQueries, err := json.Marshal(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":`+string(rawQueries)+`}`))
+	if err == nil || len(got) != 0 {
+		t.Fatalf("first-wave fatal batch: bytes=%s err=%v, want 0 bytes and fatal error", got, err)
+	}
+	if !strings.Contains(err.Error(), "engine exploded on boom-first") {
+		t.Fatalf("fatal error = %v, want the first fatal in query order (boom-first)", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i, q := range queries {
+		want := 0
+		if i < maxBatchFanOut {
+			want = 1 // every wave-1 job runs exactly once, fatal or not
+		}
+		if perQuery[q] != want {
+			t.Fatalf("query %q (index %d) dispatched %d times, want %d: %v", q, i, perQuery[q], want, perQuery)
+		}
+	}
+	if len(perQuery) != maxBatchFanOut {
+		t.Fatalf("distinct queries dispatched %d, want %d (wave 1 only): %v", len(perQuery), maxBatchFanOut, perQuery)
+	}
+}
