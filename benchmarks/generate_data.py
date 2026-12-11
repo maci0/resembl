@@ -144,7 +144,7 @@ _OPERAND_SHAPE = {
 _block_generators: list = []
 
 
-def _operand32(
+def _operand32(  # pylint: disable=dangerous-default-value
     rand: Callable[[], float],
     randbelow: Callable[[int], int],
     registers: list[str] = REGISTERS_32,

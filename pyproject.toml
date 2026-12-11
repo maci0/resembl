@@ -284,10 +284,11 @@ select = [
     # conditions, if/else-as-ternary, key-simplifications and set-operation
     # simplifications) plus type-checking-block import hygiene that already
     # passes (TC001, TC004, TC005, TC006, TC007). SIM102 (nested-if) verified
-    # zero tree-wide; SIM105/SIM115/SIM117 and TC002/TC003 stay off: verified
-    # non-zero on this tree (suppressible-exception,
-    # open-file-with-context-handler, multiple-with, runtime-second-import
-    # blocks).
+    # zero tree-wide; SIM105/SIM115/SIM117 verified zero under resembl/
+    # and held everywhere with per-file carve-outs below for the test,
+    # fuzzer and benchmark harnesses whose nested-with, held-open-file
+    # and suppressible-exception shapes are deliberate. TC002/TC003 stay
+    # off: verified non-zero (runtime-second-import blocks).
     "SIM102",
     "SIM103",
     "SIM108",
@@ -305,6 +306,9 @@ select = [
     "SIM300",
     "SIM401",
     "SIM101",
+    "SIM105",
+    "SIM115",
+    "SIM117",
     "SIM107",
     "SIM109",
     "SIM110",
@@ -329,6 +333,10 @@ select = [
     "PLR5501",
     "PLR1714",
     "PLW1510",
+    # PLR0402 (manual-from-import): verified zero under resembl/,
+    # fuzzers/ and benchmarks/; carved out for tests/** in
+    # per-file-ignores below, whose aliased imports are deliberate.
+    "PLR0402",
     # More Pylint-derived rules verified clean on this tree:
     # min-max-builtin (PLR1730), min-max-union (PLR1733),
     # useless-return (PLR1711), nested-min-max (PLC2403),
@@ -671,6 +679,15 @@ select = [
     "D417",
     "D418",
     "D419",
+    # Verified clean tree-wide by standalone
+    # `ruff check --isolated --select <code>` runs: E101
+    # (mixed spaces/tabs) and D201 (blank line before docstring)
+    # join the E4/D2 lanes above, and the PYI group holds any
+    # future stub file to the stub-shape rules instead of an
+    # unselected tail (PYI001/PYI034/PYI041 were already on).
+    "E101",
+    "D201",
+    "PYI",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -712,9 +729,9 @@ select = [
 # the rest of the S lane (S105/S110/S324) stays on for new test code.
 # S608 in these trees fires only on fixed table names / literal DDL,
 # never on interpolated values.
-"tests/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ARG001", "S101", "S104", "S108", "S310", "S311", "S602", "S603", "S607", "S608"]
-"fuzzers/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ARG001", "S101", "S110", "S311", "S608"]
-"benchmarks/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "S311", "S603"]
+"tests/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ARG001", "PLR0402", "SIM105", "SIM115", "SIM117", "S101", "S104", "S108", "S310", "S311", "S602", "S603", "S607", "S608"]
+"fuzzers/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ARG001", "SIM105", "SIM117", "S101", "S110", "S311", "S608"]
+"benchmarks/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "SIM105", "SIM115", "SIM117", "S311", "S603"]
 # Unannotated test scaffolding (ANN001/ANN002/ANN003/ANN201/ANN202/ANN204,
 # carved out above): 472+43+52 violations today, so the ANN lane is
 # held on resembl/** only; ANN205/ANN206 stay on everywhere (verified
@@ -795,6 +812,12 @@ unused-awaitable = "error"
 unused-ignore-comment = "error"
 unused-type-ignore-comment = "error"
 useless-overload-body = "error"
+# missing-direct-dependency (preview, default ignore): the tree
+# passes it at error severity (verified by a standalone
+# `ty check --error missing-direct-dependency` run), so an
+# undeclared third-party import fails the gate instead of
+# joining an unselected tail.
+missing-direct-dependency = "error"
 
 [tool.pytest.ini_options]
 # --benchmark-disable keeps the microbenchmarks out of the plain gate
