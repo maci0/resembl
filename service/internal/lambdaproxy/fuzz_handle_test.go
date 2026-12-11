@@ -14,7 +14,8 @@ import (
 // fuzzHandler is a bounded stand-in for the wrapped handler: it writes a
 // small fixed response, so the fuzzer spends its budget on the adapter's
 // parsing (path, query string, headers, cookies, base64 body) rather than
-// on a real engine.
+// on a real engine. It exercises an interim 103 before its final
+// 200, the sequence net/http treats as 200 (live-server verified).
 // percentDecode mirrors the decoded path the handler observes: the raw
 // path with percent escapes resolved.
 func percentDecode(raw string) string {
@@ -28,6 +29,7 @@ func fuzzHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Set-Cookie", "a=b")
 		w.Header().Set("X-Echo-Path", r.URL.Path)
+		w.WriteHeader(http.StatusEarlyHints)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
@@ -81,7 +83,7 @@ func FuzzHandle(f *testing.F) {
 		if method == "" && (out.StatusCode != http.StatusBadRequest || dispatched) {
 			t.Fatalf("missing method: status=%d dispatched=%v", out.StatusCode, dispatched)
 		}
-		if out.StatusCode < 100 || out.StatusCode > 599 {
+		if out.StatusCode < 200 || out.StatusCode > 599 {
 			t.Fatalf("Handle returned status %d", out.StatusCode)
 		}
 		// A status below 400 means the handler ran, so its echo of the

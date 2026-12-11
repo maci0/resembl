@@ -73,6 +73,7 @@ type response struct {
 	body        bytes.Buffer
 	overflow    bool
 	wroteHeader bool
+	interim     bool
 	sealed      bool
 }
 
@@ -109,7 +110,11 @@ func (r *response) Header() http.Header {
 func (r *response) Flush() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.wroteHeader {
+	// An interim 1xx does not finalize the response in net/http, so a
+	// Flush after one must not latch the implicit 200 over the final
+	// status the handler writes next. Flush with nothing written at
+	// all still latches 200, mirroring a server's implicit headers.
+	if !r.wroteHeader && !r.interim {
 		r.wroteHeader = true
 		r.status = http.StatusOK
 	}
@@ -118,6 +123,15 @@ func (r *response) Flush() {
 func (r *response) WriteHeader(status int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Interim 1xx (100-199 except 101) does not latch a final status
+	// in net/http: WriteHeader(103) then WriteHeader(201) answers
+	// 201 there. 101 is terminal there, so it latches here and the
+	// range guard in Handle refuses it (API Gateway cannot carry a
+	// protocol switch).
+	if status >= 100 && status <= 199 && status != http.StatusSwitchingProtocols {
+		r.interim = true
+		return
+	}
 	if !r.wroteHeader {
 		r.wroteHeader = true
 		r.status = status
@@ -343,12 +357,15 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	if overflow {
 		return bad(http.StatusBadGateway)
 	}
-	// API Gateway carries only 100-599 (the fuzz invariant); a handler
+	// API Gateway carries only final 200-599 statuses; a handler
 	// status outside that range (0 from an explicit WriteHeader(0), a
-	// negative, 99, 600+) cannot be forwarded verbatim. Fail closed as
-	// a bad gateway, like an oversized response, instead of emitting a
-	// status no gateway client can parse.
-	if status < 100 || status > 599 {
+	// negative, 99, 101, 600+) cannot be forwarded verbatim. Interim
+	// 1xx never reach here as a latched status (WriteHeader ignores
+	// them, as net/http does); 101 latches as terminal in net/http
+	// but a protocol switch cannot be carried, so it fails closed
+	// too. Fail closed as a bad gateway, like an oversized response,
+	// instead of emitting a status no gateway client can parse.
+	if status < 200 || status > 599 {
 		return bad(http.StatusBadGateway)
 	}
 	out := events.APIGatewayV2HTTPResponse{StatusCode: status, Headers: map[string]string{}}

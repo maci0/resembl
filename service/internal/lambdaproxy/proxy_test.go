@@ -299,11 +299,20 @@ func TestMissingEventMethodDoesNotDispatchAsGet(t *testing.T) {
 }
 
 func TestInvalidHandlerStatusRefused(t *testing.T) {
-	// A status outside the 100-599 gateway range must not pass through
-	// verbatim, and an explicit WriteHeader(0) is a written header: the
-	// old status==0 sentinel let a later WriteHeader(201) overwrite it
-	// and forwarded -1/99/999 untouched. Both now answer the 502
-	// envelope; a valid first status is untouched.
+	// A final status outside the 200-599 gateway range must not pass
+	// through verbatim, and an explicit WriteHeader(0) is a written
+	// header: the old status==0 sentinel let a later WriteHeader(201)
+	// overwrite it and forwarded -1/99/999 untouched. Both now answer
+	// the 502 envelope; a valid first status is untouched.
+	//
+	// Interim 1xx statuses (100-199 except 101) are not a final
+	// status in net/http (verified: a server ignores the latch, so
+	// WriteHeader(103) then WriteHeader(201) answers 201, and 103
+	// then a body answers an implicit 200): the recorder must not
+	// latch them either, or an Early Hints handler answers 103 to
+	// the gateway and loses its real status. 101 is terminal in
+	// net/http but unrepresentable through API Gateway, so it fails
+	// closed as 502 like any other out-of-range final status.
 	cases := []struct {
 		name string
 		h    http.HandlerFunc
@@ -318,6 +327,30 @@ func TestInvalidHandlerStatusRefused(t *testing.T) {
 		{"99", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(99) }, http.StatusBadGateway},
 		{"negative", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(-1) }, http.StatusBadGateway},
 		{"600", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(600) }, http.StatusBadGateway},
+		{"101 switching protocols", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(101) }, http.StatusBadGateway},
+		{"103 then 201", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(103)
+			w.WriteHeader(201)
+			w.Write([]byte("x"))
+		}, 201},
+		{"103 then write", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(103)
+			w.Write([]byte("x"))
+		}, http.StatusOK},
+		{"100 then 201", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(100)
+			w.WriteHeader(201)
+			w.Write([]byte("x"))
+		}, 201},
+		{"199 only", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(199) }, http.StatusOK},
+		{"103 flush then 201", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(103)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			w.WriteHeader(201)
+			w.Write([]byte("x"))
+		}, 201},
 		{"valid 201", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(201); w.Write([]byte("x")) }, 201},
 		{"valid 599", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(599) }, 599},
 	}

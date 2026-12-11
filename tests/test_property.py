@@ -362,6 +362,12 @@ class TestPropertyJaccardBatch(unittest.TestCase):
             packed([0, 2**32 - 1, 7, 8]),
         ]
         expected = [minhash_jaccard(query, b) for b in blobs]
+        # Independent lane counts, not just scalar parity: matching
+        # lanes are lane 0 (0), lane 1 (2**32-1), and both 7s, so the
+        # blobs match 4/4, 1/4, 1/4, 0/4, and 3/4 lanes.  Scalar and
+        # batch agreeing on a wrong shared denominator would pass a
+        # parity-only check.
+        self.assertEqual(expected, [1.0, 0.25, 0.25, 0.0, 0.75])
         for chunk_size in (1, 2, 3, 50_000):
             self.assertEqual(
                 minhash_jaccard_batch(query, blobs, chunk_size=chunk_size),
@@ -492,6 +498,10 @@ class TestPropertyJaccardBatch(unittest.TestCase):
             packed([(q0 + 1) % (2**32), (q1 + 1) % (2**32)]),  # none: 0.0
         ]
         expected = [minhash_jaccard(query, b) for b in blobs]
+        # Independent values, not just scalar parity (see the extreme-
+        # hashvalues guard): both lanes, exactly one lane, the other
+        # lane, then neither.
+        self.assertEqual(expected, [1.0, 0.5, 0.5, 0.0])
         for chunk_size in (3, 50_000):
             batch = minhash_jaccard_batch(query, blobs, chunk_size=chunk_size)
             self.assertEqual(len(batch), len(blobs), f"chunk_size={chunk_size}")
@@ -605,7 +615,11 @@ class TestPropertyJaccardBatch(unittest.TestCase):
 
         query = packed([10, 20, 30, 40])
         blobs = [packed([10, 20, 30, 40])]
-        for chunk_size in (0, -1, True, False, 1.5, "2", None):
+        # Integral and non-finite floats included: ``int(chunk_size)``
+        # truncation/round-trip would silently accept 2.0 (and a float
+        # ``range`` step would leak ``TypeError`` for NaN/Inf instead
+        # of the documented ``ValueError``).
+        for chunk_size in (0, -1, True, False, 1.5, 2.0, float("nan"), float("inf"), "2", None):
             with self.subTest(chunk_size=chunk_size):
                 with self.assertRaises(ValueError):
                     minhash_jaccard_batch(query, blobs, chunk_size=cast("Any", chunk_size))
