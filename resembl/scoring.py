@@ -1076,7 +1076,7 @@ def minhash_new(num_perm: int = NUM_PERMUTATIONS) -> MinHash:
     # ``__init__`` sets this lock; a clone built via ``__new__`` needs its
     # own so the lazy-build guard in ``permutations`` never reads a
     # missing attribute (clones start materialized, so it stays uncontended).
-    clone._permutations_lock = threading.Lock()  # pylint: disable=protected-access
+    clone._lock = threading.Lock()  # pylint: disable=protected-access
     return clone
 
 

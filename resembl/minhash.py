@@ -78,7 +78,9 @@ class MinHash:
     permutation count or existing hash values, ``update`` / ``update_batch``,
     ``digest``, ``jaccard`` and ``__len__``.  Permutation arrays are generated
     lazily on first update so deserialized objects (which can only be read,
-    never updated) skip the random-stream work entirely.
+    never updated) skip the random-stream work entirely.  One instance may
+    be shared across threads: folds, digest and jaccard are serialized by
+    the instance lock (the hashing/vector work runs outside it).
     """
 
     def __init__(
@@ -124,11 +126,17 @@ class MinHash:
         else:
             self.hashvalues = np.ones(num_perm, dtype=np.uint64) * _MAX_HASH
         self._permutations: tuple[np.ndarray, np.ndarray] | None = None
-        # Serializes lazy construction of ``_permutations``: two threads
+        # Serializes lazy construction of ``_permutations`` and the
+        # read-modify-write fold in ``update``/``update_batch``: two threads
         # updating one shared instance concurrently each drew the full
-        # table (last writer won, the rest discarded), and a thread that
-        # lost the race still computed its update from its own copy.
-        self._permutations_lock = threading.Lock()
+        # table (last writer won, the rest discarded), and each folded
+        # against its own snapshot of ``hashvalues``, so the last rebind
+        # silently discarded the other's lanes (measured: barrier-synced
+        # 4-thread folds diverged from sequential in ~1/3 of trials).
+        # One lock for both covers the permutation-table publication and
+        # the fold; ``digest``/``jaccard`` take it too so a concurrent
+        # fold cannot hand them a snapshot straddling another update.
+        self._lock = threading.Lock()
 
     def __getstate__(self) -> dict[str, object]:
         """Return the picklable state, excluding the unpicklable lock.
@@ -137,28 +145,34 @@ class MinHash:
         restored instance builds a fresh one in :meth:`__setstate__`.
         """
         state = dict(self.__dict__)
-        del state["_permutations_lock"]
+        # Legacy pickles carry ``_permutations_lock``; drop either spelling.
+        state.pop("_lock", None)
+        state.pop("_permutations_lock", None)
         return state
 
     def __setstate__(self, state: dict[str, object]) -> None:
         """Restore state from :meth:`__getstate__`, rebuilding the lock."""
-        self.__dict__.update(state)
-        self._permutations_lock = threading.Lock()
+        clean = {
+            key: value for key, value in state.items() if key not in ("_lock", "_permutations_lock")
+        }
+        self.__dict__.update(clean)
+        self._lock = threading.Lock()
 
     def __deepcopy__(self, memo: dict[int, object]) -> MinHash:
         """Return a deep copy with a fresh lock (locks cannot be copied)."""
-        clone = MinHash.__new__(MinHash)
-        memo[id(self)] = clone
-        clone.seed = self.seed
-        clone.num_perm = self.num_perm
-        clone.hashvalues = self.hashvalues.copy()
-        clone._permutations = (
-            None
-            if self._permutations is None
-            else (self._permutations[0].copy(), self._permutations[1].copy())
-        )
-        clone._permutations_lock = threading.Lock()
-        return clone
+        with self._lock:
+            clone = MinHash.__new__(MinHash)
+            memo[id(self)] = clone
+            clone.seed = self.seed
+            clone.num_perm = self.num_perm
+            clone.hashvalues = self.hashvalues.copy()
+            clone._permutations = (
+                None
+                if self._permutations is None
+                else (self._permutations[0].copy(), self._permutations[1].copy())
+            )
+            clone._lock = threading.Lock()
+            return clone
 
     @property
     def permutations(self) -> tuple[np.ndarray, np.ndarray]:
@@ -169,7 +183,7 @@ class MinHash:
         MT19937 stream byte-identical across numpy versions.
         """
         if self._permutations is None:
-            with self._permutations_lock:
+            with self._lock:
                 if self._permutations is None:  # double-checked: loser re-probes
                     gen = np.random.RandomState(self.seed)
                     table = np.array(
@@ -190,7 +204,8 @@ class MinHash:
         hv = sha1_hash32(value)
         a, b = self.permutations
         phv = np.bitwise_and((a * hv + b) % _MERSENNE_PRIME, _MAX_HASH)
-        self.hashvalues = np.minimum(phv, self.hashvalues)
+        with self._lock:
+            self.hashvalues = np.minimum(phv, self.hashvalues)
 
     def update_batch(self, values: Iterable[bytes]) -> None:
         """Fold many elements at once; identical result to repeated :meth:`update`.
@@ -198,17 +213,23 @@ class MinHash:
         Folds :data:`_BATCH_PASS` elements per pass.  The minimum is
         associative, so the result does not change, and peak memory is one
         pass's ``(elements, num_perm)`` uint64 array whatever the element count.
+        Each pass's fold is taken under the instance lock, so concurrent
+        folds on one instance compose instead of discarding each other's
+        lanes; the hashing/vector work itself stays outside the lock.
         """
         for chunk in itertools.batched(values, _BATCH_PASS, strict=False):
             a, b = self.permutations
             hv = np.array([sha1_hash32(value) for value in chunk], dtype=np.uint64, ndmin=2).T
             phv = (hv * a + b) % _MERSENNE_PRIME
             phv = np.bitwise_and(phv, _MAX_HASH)
-            self.hashvalues = np.minimum(self.hashvalues, phv.min(axis=0))
+            chunk_min = phv.min(axis=0)
+            with self._lock:
+                self.hashvalues = np.minimum(self.hashvalues, chunk_min)
 
     def digest(self) -> np.ndarray:
         """Return a copy of the internal hash values."""
-        return self.hashvalues.copy()
+        with self._lock:
+            return self.hashvalues.copy()
 
     def jaccard(self, other: MinHash) -> float:
         """Estimated Jaccard similarity: fraction of equal positions."""
@@ -219,10 +240,15 @@ class MinHash:
                 "Cannot compute Jaccard given MinHash with "
                 "different numbers of permutation functions"
             )
-        return float(np.count_nonzero(self.hashvalues == other.hashvalues)) / float(len(self))
+        with self._lock:
+            mine = self.hashvalues
+        with other._lock:  # pylint: disable=protected-access
+            theirs = other.hashvalues
+        return float(np.count_nonzero(mine == theirs)) / float(len(mine))
 
     def __len__(self) -> int:
-        return len(self.hashvalues)
+        with self._lock:
+            return len(self.hashvalues)
 
 
 #: Gauss-Legendre nodes for the banding integrals.  The integrands are
