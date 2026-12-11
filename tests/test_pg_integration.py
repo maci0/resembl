@@ -208,6 +208,98 @@ class TestPostgresIntegration(unittest.TestCase):
         sequential = dict(sequential_rows)
         self.assertEqual(sequential, stored)
 
+        # The sequential half is not its own oracle: it must also match
+        # the dialect-independent recomputation, or a fault shared by
+        # both paths (``_reindex_prepare`` fed the wrong codes) passes
+        # by agreeing with itself.  The SQLite twin in
+        # ``test_scaling`` covers the fewer-batches-than-jobs and
+        # single-batch shapes; PostgreSQL must hold them too, because
+        # only the PG dialect takes the single-commit apply path, so a
+        # shape that never submits here reads as parallel while writing
+        # sequentially.  Re-seed the same stale blobs before each shape
+        # so an unwritten row shows at every shape.
+        self.assertEqual(sequential, expected)
+        for num_rows, batch_size, jobs, expected_submits in (
+            (5, 10, 4, 0),
+            (3, 2, 8, 2),
+        ):
+            with self.subTest(num_rows=num_rows, batch_size=batch_size, jobs=jobs):
+                shape_codes = codes[:num_rows]
+                shape_prepared = [p for p in prepared if p[2] in shape_codes]
+                self.assertEqual(len(shape_prepared), num_rows)
+                _OrmSession.execute(self.session, _text("DELETE FROM snippet"))
+                self.session.commit()
+                _OrmSession.execute(
+                    self.session,
+                    _text(
+                        "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+                        "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
+                    ),
+                    [
+                        {
+                            "checksum": cs,
+                            "names": _json.dumps([name]),
+                            "code": code,
+                            "minhash": minhash_pack(code_create_minhash(code + "\nNOP")),
+                            "tags": "[]",
+                            "collection": None,
+                        }
+                        for cs, name, code, _mh in shape_prepared
+                    ],
+                )
+                self.session.commit()
+
+                # pylint: disable=cell-var-from-loop
+                class _ShapeCountingExecutor:
+                    """Runs each submitted batch in-process, deterministically."""
+
+                    def __init__(self) -> None:
+                        self.submitted: list[int] = []
+
+                    def __enter__(self) -> Self:
+                        return self
+
+                    def __exit__(self, *exc: object) -> None:
+                        return None
+
+                    def submit(self, fn, arg):
+                        self.submitted.append(1)
+                        future: Future = Future()
+                        future.set_result(fn(arg))
+                        return future
+
+                shape_pools: list[_ShapeCountingExecutor] = []
+
+                def make_shape_pool_recording(
+                    *_args: object, **_kwargs: object
+                ) -> _ShapeCountingExecutor:
+                    # ``shape_pools`` is rebound per shape but read here
+                    # only while this shape runs (synchronously, before
+                    # the next rebinding), so the late binding is safe.
+                    pool = _ShapeCountingExecutor()
+                    shape_pools.append(pool)  # noqa: B023
+                    return pool
+
+                # pylint: enable=cell-var-from-loop
+
+                with patch("concurrent.futures.ProcessPoolExecutor", make_shape_pool_recording):
+                    shape_result = db_reindex(
+                        self.session, ngram_size=3, batch_size=batch_size, jobs=jobs
+                    )
+                # ``db_reindex`` only parallels when rows > batch_size:
+                # the single-batch shape must submit nothing and still
+                # heal every row; the 2-batch shape at 8 jobs must submit
+                # both batches (the 1-row tail included).
+                self.assertEqual(sum(len(pool.submitted) for pool in shape_pools), expected_submits)
+                self.assertEqual(shape_result["num_reindexed"], num_rows)
+                self.session.expire_all()
+                shape_rows = self.session.exec(_select(_Snippet.checksum, _Snippet.minhash)).all()
+                self.assertEqual(len(shape_rows), num_rows)
+                self.assertEqual(
+                    dict(shape_rows),
+                    {cs: mh for cs, _n, _code, mh in shape_prepared},
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
