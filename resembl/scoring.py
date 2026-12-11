@@ -886,16 +886,21 @@ def cfg_extract(code: str) -> dict:
             if not remainder:
                 continue
             stripped = remainder
+            # The mnemonic probe below reads the remainder's first word,
+            # not the label's: re-point ``first_word`` at it here instead
+            # of re-splitting the line there (same word either way).
+            first_word = remainder.split(None, 1)[0]
 
         current_block.append(stripped)
 
         # ASCII-fold only: ``str.upper`` maps the long s (U+017F) to S, so
         # U+017F in mnemonic would read as the JS mnemonic and split a block it never
         # terminated.  NASM mnemonics are ASCII.  ``stripped`` is non-empty
-        # (checked above / label remainder), so ``split(None, 1)[0]`` is the
-        # same first word ``split()`` returned as ``words[0]`` without
-        # materializing the whole word list per line.
-        mnemonic = stripped.split(None, 1)[0].translate(_ASCII_UPPER_TABLE)
+        # (checked above / label remainder), so ``first_word`` — already
+        # computed for the label probe, re-pointed at the remainder when a
+        # label was stripped — is the same first word ``split()`` returned
+        # as ``words[0]`` without materializing the whole word list per line.
+        mnemonic = first_word.translate(_ASCII_UPPER_TABLE)
         if mnemonic in BRANCH_INSTRUCTIONS:
             blocks.append(current_block)
             current_block = []

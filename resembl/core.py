@@ -1608,7 +1608,15 @@ def snippet_find_matches(
             if len(scored) >= top_n and _hybrid_upper_bound(jaccard, jaccard_weight) < scored[0][0]:
                 continue
             levenshtein = fuzz.ratio(query_string, snippet.code)
-            hybrid = score_hybrid(jaccard, levenshtein, jaccard_weight)
+            # ``score_hybrid``'s arithmetic verbatim, clamp included: the
+            # weight was validated once above the loop and both scores are
+            # in range by construction (jaccard is a count over
+            # ``num_permutations``; ``fuzz.ratio`` returns [0, 100]), so the
+            # per-candidate re-validation bought nothing on this loop.
+            hybrid = min(
+                100.0,
+                max(0.0, (jaccard * 100 * jaccard_weight) + (levenshtein * (1 - jaccard_weight))),
+            )
             # The negated index makes the heap root the *worst* entry under
             # the final ranking (descending hybrid, ascending index): among
             # candidates tied at the lowest score, the largest index is the
