@@ -510,6 +510,26 @@ func debugSubflagClean(sub string) bool {
 		// rather than reading clean on presence alone.
 		_, ok := intValue(subValue)
 		return hasValue && ok
+	case "simd":
+		// Print-only (verified go1.27.4 `go tool compile -d
+		// help`: "print information about simd analysis and
+		// code transformation"; a `-d=simd` build's code is
+		// identical to a plain build's, while GOEXPERIMENT=simd
+		// is the experiment that enables autovectorization and
+		// is named separately). The compiler reads the value
+		// numerically (verified go1.27.4: "-d=simd=0"/"=1"/"=2"/
+		// "=-1" build and record verbatim, "-d=simd=foo"/"="/"=
+		// true" are rejected as "invalid debug value simd"), so
+		// a numeric level stays clean and any other valued
+		// spelling fails closed rather than reading clean on
+		// the name alone, as gcstart does. Judged here, not in
+		// diagnosticDebugSubflags, so the valued lane cannot
+		// ride the bare-name allow-list.
+		if !hasValue {
+			return true
+		}
+		_, ok := intValue(subValue)
+		return ok
 	}
 	if diagnosticDebugSubflags[subName] {
 		return true
@@ -560,7 +580,6 @@ var diagnosticDebugSubflags = map[string]bool{
 	"pgohash":               true,
 	"reshape":               true,
 	"shapify":               true,
-	"simd":                  true,
 	"slice":                 true,
 	"staticcopy":            true,
 	"syncframes":            true,
