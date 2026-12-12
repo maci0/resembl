@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [8.0.1] - 2026-12-13
+
 ### Fixed
 
 - Preserve forced color in redirected help on Windows and honor `--no-color`.
@@ -2393,7 +2395,8 @@ entry covers the changes a 0.x consumer needs to know about, not the full
 Initial release: content-addressed snippet store, database-backed LSH index,
 and the `resembl find` matching pipeline.
 
-[Unreleased]: https://github.com/maci0/resembl/compare/v8.0.0...HEAD
+[Unreleased]: https://github.com/maci0/resembl/compare/v8.0.1...HEAD
+[8.0.1]: https://github.com/maci0/resembl/compare/v8.0.0...v8.0.1
 [8.0.0]: https://github.com/maci0/resembl/compare/v7.0.1...v8.0.0
 [7.0.1]: https://github.com/maci0/resembl/compare/v7.0.0...v7.0.1
 [7.0.0]: https://github.com/maci0/resembl/compare/v6.0.0...v7.0.0
