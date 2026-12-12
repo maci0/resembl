@@ -3631,7 +3631,11 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
             2,
             "fewer than two genuine blobs; stale-first check would be vacuous",
         )
-        genuine_lanes = [Struct(">100I").unpack_from(blob, 8) for blob in genuine_blobs]
+        # Lane format precompiled once for this width (as at the other
+        # lane-unpack sites): rebuilding ``Struct(">100I")`` per blob
+        # re-parsed the same format string for every blob.
+        genuine_lane_struct = Struct(">100I")
+        genuine_lanes = [genuine_lane_struct.unpack_from(blob, 8) for blob in genuine_blobs]
         genuine_counts = [
             sum(1 for a, b in zip(genuine_lanes[i], genuine_lanes[j], strict=True) if a == b)
             for i in range(len(genuine_lanes))
@@ -4964,17 +4968,6 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                 fp_w, fn_w = w_fp / scale, w_fn / scale
             else:
                 fp_w = fn_w = 0.0
-            s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list]
-            s_neg_list = [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
-            fp_factor = [weight * (threshold / 2.0) for weight in weight_list]
-            fn_factor = [weight * ((1.0 - threshold) / 2.0) for weight in weight_list]
-            inners = {
-                r: (
-                    [1.0 - s_pos**r for s_pos in s_pos_list],
-                    [1.0 - s_neg**r for s_neg in s_neg_list],
-                )
-                for r in range(1, num_perm + 1)
-            }
             # A side whose normalized weight is zero contributes
             # ``fsum(terms) * 0.0``: every term is finite (``s`` in
             # ``[0, 1]``, inners in ``[0, 1]``, factors finite), so
@@ -4986,9 +4979,28 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
             # at either weight: skip those sides too, exactly, rather
             # than re-deriving a zero per candidate.  Both-zero weights
             # then leave ``err == 0.0`` for every candidate and the
-            # first-minimum scan still picks ``(1, 1)``.
+            # first-minimum scan still picks ``(1, 1)``.  The gate is
+            # decided before the sides are built, so a skipped side
+            # builds no ``s``/factor/inner lists it never reads.
             do_fp = fp_w != 0.0 and threshold != 0.0
             do_fn = fn_w != 0.0 and threshold != 1.0
+            s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list] if do_fp else []
+            s_neg_list = (
+                [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
+                if do_fn
+                else []
+            )
+            fp_factor = [weight * (threshold / 2.0) for weight in weight_list] if do_fp else []
+            fn_factor = (
+                [weight * ((1.0 - threshold) / 2.0) for weight in weight_list] if do_fn else []
+            )
+            inners = {
+                r: (
+                    [1.0 - s_pos**r for s_pos in s_pos_list] if do_fp else None,
+                    [1.0 - s_neg**r for s_neg in s_neg_list] if do_fn else None,
+                )
+                for r in range(1, num_perm + 1)
+            }
             best_pair: tuple[int, int] | None = None
             best_err: float | None = None
             for b in range(1, num_perm + 1):
@@ -5236,24 +5248,32 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                 fp_w, fn_w = w_fp / scale, w_fn / scale
             else:
                 fp_w, fn_w = 0.0, 0.0
-            s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list]
-            s_neg_list = [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
-            fp_factor = [weight * (threshold / 2.0) for weight in weight_list]
-            fn_factor = [weight * ((1.0 - threshold) / 2.0) for weight in weight_list]
-            inners = {
-                r: (
-                    [1.0 - s_pos**r for s_pos in s_pos_list],
-                    [1.0 - s_neg**r for s_neg in s_neg_list],
-                )
-                for r in range(1, num_perm + 1)
-            }
             # Zero-contribution sides skipped exactly as in the
             # sibling pin: a zero normalized weight multiplies a
             # finite ``fsum`` by ``0.0``, and at these edges
             # ``threshold == 0`` zeroes every FP factor while
-            # ``threshold == 1`` zeroes every FN factor.
+            # ``threshold == 1`` zeroes every FN factor.  The gate is
+            # decided before the sides are built, so a skipped side
+            # builds no ``s``/factor/inner lists it never reads.
             do_fp = fp_w != 0.0 and threshold != 0.0
             do_fn = fn_w != 0.0 and threshold != 1.0
+            s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list] if do_fp else []
+            s_neg_list = (
+                [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
+                if do_fn
+                else []
+            )
+            fp_factor = [weight * (threshold / 2.0) for weight in weight_list] if do_fp else []
+            fn_factor = (
+                [weight * ((1.0 - threshold) / 2.0) for weight in weight_list] if do_fn else []
+            )
+            inners = {
+                r: (
+                    [1.0 - s_pos**r for s_pos in s_pos_list] if do_fp else None,
+                    [1.0 - s_neg**r for s_neg in s_neg_list] if do_fn else None,
+                )
+                for r in range(1, num_perm + 1)
+            }
             best_pair: tuple[int, int] | None = None
             best_err: float | None = None
             for b in range(1, num_perm + 1):
