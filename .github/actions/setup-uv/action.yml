@@ -158,12 +158,11 @@ runs:
         # the Windows counterpart of curl's `--proto '=https'
         # --proto-redir '=https'`: a redirect to plain HTTP (or anywhere
         # else) fails the step instead of silently downgrading the fetch
-        # the checksum guards. Invoke-WebRequest in PS 5.1 follows
-        # redirects with no scheme guard, so refusing them outright is
-        # the enforceable form. MaximumRetryCountInterval paces the
-        # retries like curl's `--retry 3` instead of hammering astral.sh.
-        $response = Invoke-WebRequest -Uri "https://astral.sh/uv/$env:UV_VERSION/install.ps1" -MaximumRedirection 0 -MaximumRetryCount 3 -MaximumRetryCountInterval 5 -OutFile $installer -UseBasicParsing -PassThru
-        if (-not $response.BaseResponse.ResponseUri.AbsoluteUri.StartsWith('https://')) {
+        # the checksum guards. astral.sh/uv/<v>/install.ps1 answers 301,
+        # so the fetch names the release URL it redirects to.
+        # RetryIntervalSec paces the retries like curl's `--retry 3`.
+        $response = Invoke-WebRequest -Uri "https://releases.astral.sh/github/uv/releases/download/$env:UV_VERSION/uv-installer.ps1" -MaximumRedirection 0 -MaximumRetryCount 3 -RetryIntervalSec 5 -OutFile $installer -UseBasicParsing -PassThru
+        if (-not $response.BaseResponse.RequestMessage.RequestUri.AbsoluteUri.StartsWith('https://')) {
           throw 'uv installer fetch redirected away from https'
         }
         if ((Get-FileHash -Algorithm SHA256 -Path $installer).Hash -ne $env:UV_INSTALLER_SHA256) {

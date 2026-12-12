@@ -1204,9 +1204,12 @@ class CiImagePinTests(unittest.TestCase):
         downgrade to plain HTTP if astral.sh ever redirected, and a transient
         5xx would fail the whole job instead of retrying the pinned download.
         The Windows fetch carries the same guards in PowerShell form:
-        `-MaximumRedirection 0` refuses any redirect (PS 5.1 follows them
-        with no scheme guard) and the response URI is re-checked https
-        before the checksum, mirroring curl's `--proto-redir`.
+        `-MaximumRedirection 0` refuses any redirect and the request URI is
+        re-checked https before the checksum, mirroring curl's
+        `--proto-redir`. astral.sh/uv/<v>/install.ps1 answers 301, so the
+        fetch names the release URL it redirects to; `pwsh` (PowerShell 7)
+        exposes the URI as `RequestMessage.RequestUri` (5.1's
+        `ResponseUri` is null there) and spells the pause `-RetryIntervalSec`.
         """
         text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")
         self.assertIn("--proto '=https'", text, "uv installer curl protocol")
@@ -1217,6 +1220,15 @@ class CiImagePinTests(unittest.TestCase):
         self.assertIn("--retry", text, "uv installer curl retry")
         self.assertIn("-MaximumRedirection 0", text, "Windows uv installer redirect refusal")
         self.assertIn("StartsWith('https://')", text, "Windows uv installer final-URI check")
+        self.assertIn(
+            "https://releases.astral.sh/github/uv/releases/download/$env:UV_VERSION/uv-installer.ps1",
+            text,
+            "Windows uv installer fetches the non-redirecting release URL",
+        )
+        self.assertIn("RequestMessage.RequestUri.AbsoluteUri", text, "pwsh 7 request URI")
+        self.assertIn("-RetryIntervalSec 5", text, "Windows uv installer retry pause")
+        self.assertNotIn("MaximumRetryCountInterval", text, "no such Invoke-WebRequest parameter")
+        self.assertNotIn("ResponseUri", text, "PS 5.1 property is null under pwsh")
 
     def test_uv_installer_hash_is_the_published_one_for_its_version(self) -> None:
         """UV_VERSION and UV_INSTALLER_SHA256 are a pair: bumping one alone breaks every job.
