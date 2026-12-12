@@ -145,6 +145,13 @@ Contracts pinned here (all stated exact in the package docstrings and
   payload, so a short/long blob in a chunk must not be scored
   against the wrong row or reshape-fail with a bare NumPy
   ``ValueError``; the genuine lane beside each refusal stays exact.
+- ``ResemblLSH.query`` wide-banding chunks (``_QUERY_BAND_CHUNK``-wide
+  UNIONs past two seams with a short tail) return exactly the per-band
+  union recomputed from ``band_buckets`` over the stored rows, including
+  a tail-only candidate reachable only past the second seam: the
+  ``band_buckets`` slice pin and the ``insert_batch`` chunk-write pin
+  leave the multi-chunk query seam (band-index rekeying past the seam,
+  a dropped short tail) ungraded from a wheel.
 - ``MinHash.update_batch`` (NumPy lanes, multipass at ``_BATCH_PASS``)
   equals repeated scalar ``update`` lane-for-lane at a short final
   pass, and ``band_buckets`` slices lanes exactly (tail lanes ignored,
@@ -2599,6 +2606,112 @@ def test_band_buckets_slice_lanes_exactly_including_tail() -> None:
             )
 
 
+def test_query_bands_past_chunk_seam_return_exact_candidate_set() -> None:
+    """Wide-banding query lanes match the per-band reference past the seam.
+
+    ``ResemblLSH.query`` folds its bands in ``_QUERY_BAND_CHUNK``-wide
+    queries (a wide banding at threshold 0.1 / 4096 permutations has
+    1018 bands, over two full chunks plus a short tail).  The shipped
+    check pins ``band_buckets`` slicing and ``insert_batch`` chunk
+    writes, but no wheel-level pin drove a multi-chunk *query*: a seam
+    fault that stopped after the first chunk, rekeyed the band index
+    past the seam, or dropped the short tail would ship silently from
+    an installed wheel, hiding candidates only a later band reaches.
+    The reference is the per-band union rebuilt independently from
+    ``band_buckets`` over the stored rows, so a fault on either side
+    moves the comparison.  Fixture bands are distinct per row (so a
+    replayed head chunk cannot pass positionally) and a tail-only
+    candidate shares only bands past the second seam.
+    """
+    import json
+
+    from sqlmodel import Session, SQLModel, create_engine, select
+
+    from resembl.lsh import _QUERY_BAND_CHUNK, ResemblLSH, band_buckets
+    from resembl.models import LSHBucket, Snippet
+
+    threshold, num_perm = 0.1, 4096
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        lsh = ResemblLSH(session, threshold, num_perm)
+        assert (
+            lsh.b > 2 * _QUERY_BAND_CHUNK and lsh.b % _QUERY_BAND_CHUNK
+        ), f"banding {lsh.b} must cross two {_QUERY_BAND_CHUNK}-band seams with a short tail"
+        rng = random.Random(23)
+        lanes = [[rng.randrange(2**32) for _ in range(num_perm)] for _ in range(3)]
+        query_row = lanes[0]
+        # Tail-only candidate: shares only bands after the second seam
+        # (bands 2*400..), differs in every earlier band.
+        seam = 2 * _QUERY_BAND_CHUNK
+        tail_row = [
+            (value ^ 0x5A5A5A5A) if index < seam * lsh.r else value
+            for index, value in enumerate(query_row)
+        ]
+        rows = [*lanes, tail_row]
+        blobs = [_packed_lanes(row) for row in rows]
+        assert len(set(blobs)) == len(
+            blobs
+        ), "query fixture blobs collapsed; check would be vacuous"
+        query_blob = blobs[0]
+        # Insert through the real path, then read the stored rows back
+        # as the independent reference (band, bucket) -> checksums.
+        for index, blob in enumerate(blobs):
+            session.add(
+                Snippet(
+                    checksum=f"q{index}",
+                    names=json.dumps([f"row_{index}"]),
+                    code=f"MOV EAX, {index}",
+                    minhash=blob,
+                    tags="[]",
+                    collection=None,
+                )
+            )
+        session.commit()
+        lsh.insert_batch([(f"q{index}", blob) for index, blob in enumerate(blobs)])
+        session.commit()
+        stored_rows = list(session.exec(select(LSHBucket)).all())
+        assert stored_rows, "no bucket rows stored; query check would be vacuous"
+        want_buckets = band_buckets(query_blob, num_perm, lsh.b, lsh.r)
+        assert len(want_buckets) == lsh.b, "query band count drifted from index banding"
+        wanted_pairs = set(enumerate(want_buckets))
+        expected = sorted(
+            {
+                bucket.checksum
+                for bucket in stored_rows
+                if (bucket.band, bucket.bucket) in wanted_pairs
+            }
+        )
+
+        # Non-vacuity for the planted seam faults: a head-only query
+        # (first chunk), a query stopping at the second seam, and a
+        # dropped short tail must each lose at least the tail
+        # candidate, so the exact compare below cannot pass over them.
+        def _candidates_through(band_limit: int) -> set[str]:
+            wanted = {(band, want_buckets[band]) for band in range(band_limit)}
+            return {
+                bucket.checksum for bucket in stored_rows if (bucket.band, bucket.bucket) in wanted
+            }
+
+        assert "q3" in expected and "q3" not in _candidates_through(
+            _QUERY_BAND_CHUNK
+        ), "tail-only candidate reachable in the head chunk; seam check would be vacuous"
+        assert "q3" not in _candidates_through(
+            seam
+        ), "tail-only candidate reachable before the second seam; seam check would be vacuous"
+        assert _candidates_through(lsh.b) == set(
+            expected
+        ), "per-band reference lost the tail candidate; seam check would be vacuous"
+        got = lsh.query(query_blob)
+        assert got == expected, (
+            "multi-chunk query lanes diverged from the per-band reference "
+            f"(got {got!r}, want {expected!r}, bands={lsh.b}, chunk={_QUERY_BAND_CHUNK})"
+        )
+        # A query sharing no band returns nothing (no spare-lane leak).
+        absent = _packed_lanes([value ^ 0xA5A5A5A5 for value in query_row])
+        assert lsh.query(absent) == [], "absent-band query must return no candidates"
+
+
 def test_verdictless_figures_null_every_poisoned_shape() -> None:
     """Planted faults: every unusable verdict shape ships ``None``.
 
@@ -3809,6 +3922,7 @@ _CHECKS = (
     test_similarity_estimate_mixed_sample_skips_corrupt_and_stale_lanes,
     test_update_batch_multipass_matches_scalar_update_bits,
     test_band_buckets_slice_lanes_exactly_including_tail,
+    test_query_bands_past_chunk_seam_return_exact_candidate_set,
     test_server_latency_figures_never_render_inf,
     test_no_verdict_duration_figures_are_nulled_or_omitted,
     test_text_duration_rows_never_render_non_finite_figures,
