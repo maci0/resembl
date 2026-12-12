@@ -1512,7 +1512,10 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                     acquired.append(locked)
 
             with _data_dir_lock(first):
-                contender = threading.Thread(target=acquire_other)
+                # Daemon, as the flock contenders below: the wedge this
+                # names (distinct dirs serializing) leaves the contender
+                # in its 30s flock poll when the assert fires.
+                contender = threading.Thread(target=acquire_other, daemon=True)
                 contender.start()
                 contender.join(timeout=10)
                 self.assertFalse(contender.is_alive(), "distinct data dir blocked on the holder")
@@ -1534,16 +1537,23 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                 with _data_dir_lock(alias) as locked:
                     blocked.append(locked)
 
-            with _data_dir_lock(first):
-                contender = threading.Thread(target=acquire_alias)
-                contender.start()
-                self.assertTrue(
-                    attempting.wait(timeout=10), "contender never attempted the alias lock"
-                )
-                _require_registered(contender, os.path.realpath(first))
-                self.assertTrue(contender.is_alive(), "symlink alias did not contend")
-                self.assertEqual(blocked, [])
-            contender.join(timeout=10)
+            contender = threading.Thread(target=acquire_alias, daemon=True)
+            try:
+                with _data_dir_lock(first):
+                    contender.start()
+                    self.assertTrue(
+                        attempting.wait(timeout=10), "contender never attempted the alias lock"
+                    )
+                    _require_registered(contender, os.path.realpath(first))
+                    self.assertTrue(contender.is_alive(), "symlink alias did not contend")
+                    self.assertEqual(blocked, [])
+            finally:
+                # Reap on every path: a failure inside the holder block
+                # (a wait/registration assertion) otherwise strands the
+                # non-daemon contender in its flock poll past test
+                # teardown, writing ``blocked`` after the temp dir is
+                # gone and delaying interpreter exit to the 30s bound.
+                contender.join(timeout=10)
             self.assertFalse(contender.is_alive())
             self.assertEqual(blocked, [True])
 
@@ -1583,21 +1593,26 @@ class TestGenerateFilesPooledParity(unittest.TestCase):
                 with _data_dir_lock(poisoned) as locked:
                     entered.append(locked)
 
-            with _data_dir_lock(poisoned) as locked:
-                self.assertTrue(locked)
-                contender = threading.Thread(target=acquire_other)
-                contender.start()
-                self.assertTrue(
-                    attempting.wait(timeout=10), "contender never attempted the recovered lock"
-                )
-                _require_registered(contender, os.path.realpath(poisoned))
-                self.assertTrue(
-                    contender.is_alive(),
-                    "contender entered while the recovered lock was held: "
-                    "the failed attempt left a reentrant registration behind",
-                )
-                self.assertEqual(entered, [])
-            contender.join(timeout=10)
+            contender = threading.Thread(target=acquire_other, daemon=True)
+            try:
+                with _data_dir_lock(poisoned) as locked:
+                    self.assertTrue(locked)
+                    contender.start()
+                    self.assertTrue(
+                        attempting.wait(timeout=10), "contender never attempted the recovered lock"
+                    )
+                    _require_registered(contender, os.path.realpath(poisoned))
+                    self.assertTrue(
+                        contender.is_alive(),
+                        "contender entered while the recovered lock was held: "
+                        "the failed attempt left a reentrant registration behind",
+                    )
+                    self.assertEqual(entered, [])
+            finally:
+                # Reap on every path, as in the alias test above: a
+                # failure inside the holder block strands this contender
+                # in its flock poll past teardown otherwise.
+                contender.join(timeout=10)
             self.assertFalse(contender.is_alive())
             self.assertEqual(entered, [True])
 
