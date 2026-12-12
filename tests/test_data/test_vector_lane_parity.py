@@ -3895,6 +3895,42 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                     )
                     self.assertEqual(_float_bits(jaccards), _float_bits([1.0]))
                     self.assertEqual(keys, [ordered_keys[0]])
+                    # Non-dyadic width shape: at 128 every ``count / 128``
+                    # is exact in float32, so a find-local float32 lane
+                    # (the batch scorer graded at 97 elsewhere does not
+                    # cover a conversion planted in this path) would
+                    # pass the dyadic shape bit-for-bit.  The stored
+                    # codes are permutation-independent, so the same
+                    # rows grade a 97-lane call whose scalar reference
+                    # and float32 guard are derived from the 97 blobs.
+                    blobs97 = _corpus_blobs(picked, normalize=False, ngram_size=3, num_perm=97)
+                    expected97 = [minhash_jaccard(blobs97[0], blob) for blob in blobs97]
+                    self.assertTrue(
+                        any(0.0 < value < 1.0 for value in expected97),
+                        "no interior raw lane at 97; non-dyadic check would be vacuous",
+                    )
+                    self.assertIn(
+                        _float_bits([0.0])[0],
+                        _float_bits(expected97),
+                        "no zero raw lane at 97; signed-zero lane untested",
+                    )
+                    import numpy as np
+
+                    self.assertNotEqual(
+                        [float(np.float32(value)) for value in expected97],
+                        expected97,
+                        "float32 lanes already match scalar bits at 97 on the raw path; "
+                        "the non-dyadic check would not catch a float32 find lane",
+                    )
+                    keys97, jaccards97 = _find_candidate_raw_jaccards(
+                        session, ordered_keys, query, 0.0, 3, 97
+                    )
+                    self.assertEqual(keys97, ordered_keys, "97-lane raw find keys drifted")
+                    self.assertEqual(
+                        _float_bits(jaccards97),
+                        _float_bits(expected97),
+                        "97-lane raw find bits diverged from scalar lanes",
+                    )
                 finally:
                     # pylint: disable-next=protected-access
                     core_module._FIND_RAW_CANDIDATE_CHUNK = original
@@ -4053,6 +4089,67 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                                     "survivors exactly once, in order, drops excluded",
                                 )
                                 self.assertEqual(_float_bits(jaccards), expected_bits)
+                    # Non-dyadic width shape, as in the raw twin: the
+                    # 128 shape cannot see a float32 lane planted in
+                    # this path (every ``count / 128`` is float32-exact
+                    # and the shared batch scorer's own 97 pin does not
+                    # cover a find-local conversion).  Fresh rows carry
+                    # the 97-permutation blobs under checksums the
+                    # 128 rows never use, so the stale-permutation cut
+                    # keeps 97 against a 97 query while the 128 rows
+                    # above stay graded only at their own width.
+                    blobs97 = _corpus_blobs(picked, num_perm=97)
+                    self.assertEqual(
+                        len(set(blobs97)),
+                        len(blobs97),
+                        "picked corpus blobs at 97 are not distinct; check would be vacuous",
+                    )
+                    expected97_by_blob = [minhash_jaccard(blobs97[0], blob) for blob in blobs97]
+                    self.assertTrue(
+                        any(0.0 < value < 1.0 for value in expected97_by_blob),
+                        "no interior expected lane at 97; normalized check would be vacuous",
+                    )
+                    self.assertFalse(
+                        any(value == 0.0 for value in expected97_by_blob),
+                        "a 97 survivor lane scored 0.0; zero-lane coverage belongs to the "
+                        "batch-scorer pin, not this find test -- re-derive together",
+                    )
+                    import numpy as np
+
+                    self.assertNotEqual(
+                        [float(np.float32(value)) for value in expected97_by_blob],
+                        expected97_by_blob,
+                        "float32 lanes already match scalar bits at 97 on the normalized "
+                        "path; the non-dyadic check would not catch a float32 find lane",
+                    )
+                    for index, (name, text, blob) in enumerate(
+                        zip(picked, texts, blobs97, strict=True)
+                    ):
+                        session.add(
+                            Snippet(
+                                checksum=f"9{index:063d}",
+                                names=json.dumps([name]),
+                                code=text,
+                                minhash=blob,
+                                tags="[]",
+                                collection=None,
+                            )
+                        )
+                    session.commit()
+                    keys97 = [f"9{index:063d}" for index in range(len(blobs97))]
+                    got_keys97, got_jaccards97 = _find_candidate_jaccards(
+                        session, keys97, blobs97[0], 97
+                    )
+                    self.assertEqual(
+                        got_keys97,
+                        keys97,
+                        "survivors at 97 exactly once, in order",
+                    )
+                    self.assertEqual(
+                        _float_bits(got_jaccards97),
+                        _float_bits(expected97_by_blob),
+                        "97-lane normalized find bits diverged from scalar lanes",
+                    )
                 finally:
                     core_module._FIND_CANDIDATE_CHUNK = original
                 # pylint: enable=protected-access
