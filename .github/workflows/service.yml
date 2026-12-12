@@ -70,6 +70,20 @@ jobs:
           else
             echo "note: Go cache cold cache (no restore): ${{ steps.setup-go.outputs.cache-primary-key }}"
           fi
+      - name: Name the real-engine tests this job does not run
+        # This job sets no RESEMBL_TEST_ENGINE_URL, so
+        # TestActualWarmEngine and TestRealPinnedEngineWithAuthorityBoundary
+        # t.Skip here; -v names each skip beside the verdict, but a
+        # green service job read alone does not say the two
+        # real-engine tests ran nowhere in this workflow. The
+        # tests.yml/coverage run with Go 1.27+ on PATH proves them
+        # against its own warm engine (tests/test_runtime_attestation.py).
+        # Named before service-check so the line stands even when
+        # the gate fails.
+        run: |
+          echo "note: the Go real-engine tests were skipped in this job (unset RESEMBL_TEST_ENGINE_URL): TestActualWarmEngine, TestRealPinnedEngineWithAuthorityBoundary"
+          echo "note: a tests.yml/coverage run with Go 1.27+ on PATH proves them (tests/test_runtime_attestation.py runs both against its own warm engine)"
+
       - name: Check formatting, vet and test
         run: make service-check
       - name: Upload Go test timings

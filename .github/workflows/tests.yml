@@ -138,6 +138,16 @@ jobs:
       - name: Check formatting with black
         run: uv run --frozen --extra dev black --check .
 
+      - name: Name the microbenchmarks this job does not time
+        # pyproject addopts carries --benchmark-disable, so
+        # tests/test_bench.py runs untimed here and no CI job times
+        # it; without this line a green test job reads as covering
+        # the bench bodies it only ran once each. `make bench`
+        # locally is the timed run. Named before the suite so the
+        # line stands even when the suite fails.
+        run: |
+          echo "note: the microbenchmarks in tests/test_bench.py are disabled in this run (--benchmark-disable in pyproject.toml addopts); make bench runs them locally, no CI job times them"
+
       - name: Run tests
         # --junitxml keeps per-test times (and every skip) as a run artifact,
         # so a slow step or a vanished test is readable after a failed or
@@ -226,6 +236,7 @@ jobs:
           echo "note: the PostgreSQL integration tests were skipped on this OS leg (unset RESEMBL_TEST_PG_URL)"
           echo "note: the MySQL integration tests were skipped on this OS leg (unset RESEMBL_TEST_MYSQL_URL)"
           echo "note: the database suites run on the Linux test job above; this leg covers the portability surface only"
+          echo "note: the microbenchmarks in tests/test_bench.py are disabled in this run (--benchmark-disable in pyproject.toml addopts); make bench runs them locally, no CI job times them"
 
       - name: Run tests
         # Per-test times saved as an artifact, as in the `test` job above:

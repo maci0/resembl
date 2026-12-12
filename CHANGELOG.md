@@ -8,6 +8,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The pytest and Go-service CI jobs now name in their job logs the
+  suites they skip: every `tests.yml`/`coverage.yml` job names the
+  `--benchmark-disable` microbenchmarks it runs untimed (no CI job
+  times `tests/test_bench.py`; `make bench` is local), and the
+  `service.yml` job names the two real-engine Go tests it skips
+  without `RESEMBL_TEST_ENGINE_URL` (a `tests.yml`/`coverage` run
+  with Go proves them). A green job no longer reads as covering
+  work it never ran.
 - `make dist` can no longer report success on a half-built sdist:
   its tar normalization ran `tar | gzip`, and on a shell without
   `pipefail` (dash) a failing `tar` still left a valid, empty

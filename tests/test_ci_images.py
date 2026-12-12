@@ -1078,6 +1078,66 @@ class CiImagePinTests(unittest.TestCase):
         self.assertIn("!startsWith(github.ref, 'refs/tags/v')", text)
         self.assertIn("provenance attestation skipped", text)
 
+    def test_benchmark_disabled_skips_are_named(self) -> None:
+        """Every pytest CI job names the bench bodies it runs untimed.
+
+        `pyproject.toml` addopts carries `--benchmark-disable`, so
+        `tests/test_bench.py` runs once-untimed in every pytest job
+        and no CI job times it (`make bench` is local only). Without
+        a job-log line a green job reads as covering timed bench
+        bodies it never timed. The local Makefile trap names this
+        skip; the CI jobs must name it where the run is read, before
+        the suite so the line stands on red runs too.
+        """
+        note = "the microbenchmarks in tests/test_bench.py are disabled in this run"
+        tests = _cached_text(_ROOT / ".github" / "workflows" / "tests.yml")
+        # Both pytest jobs in tests.yml: the Linux `test` job's own
+        # step and the portability legs' DB-skip step.
+        self.assertEqual(tests.count(note), 2, "tests.yml: both pytest jobs name the bench skip")
+        linux = tests.split("\n  portability:\n", 1)[0]
+        self.assertLess(
+            linux.index("Name the microbenchmarks this job does not time"),
+            linux.index("name: Run tests"),
+            "Linux bench-skip note must precede the test step",
+        )
+        portability = tests.split("\n  portability:\n", 1)[1].split("\n  fuzz:\n", 1)[0]
+        self.assertLess(
+            portability.index(note),
+            portability.index("name: Run tests"),
+            "portability bench-skip note must precede the test step",
+        )
+        coverage = _cached_text(_ROOT / ".github" / "workflows" / "coverage.yml")
+        self.assertEqual(coverage.count(note), 1, "coverage.yml names the bench skip once")
+        self.assertLess(
+            coverage.index("Name the microbenchmarks this job does not time"),
+            coverage.index("name: Run tests and generate coverage report"),
+            "coverage bench-skip note must precede the suite",
+        )
+
+    def test_real_engine_skip_is_named_in_service_job(self) -> None:
+        """The service job names the real-engine tests it cannot run.
+
+        The job sets no `RESEMBL_TEST_ENGINE_URL`, so
+        `TestActualWarmEngine` and
+        `TestRealPinnedEngineWithAuthorityBoundary` t.Skip there;
+        `-v` names each skip, but a green service job read alone
+        does not say they ran nowhere in this workflow. The
+        `tests.yml`/coverage run with Go 1.27+ proves them
+        (`tests/test_runtime_attestation.py`); naming both here,
+        before `service-check`, keeps a green service log from
+        reading as real-engine coverage.
+        """
+        text = _cached_text(_ROOT / ".github" / "workflows" / "service.yml")
+        self.assertIn("Name the real-engine tests this job does not run", text)
+        for name in ("TestActualWarmEngine", "TestRealPinnedEngineWithAuthorityBoundary"):
+            self.assertIn(name, text, f"{name} named in the service-job skip note")
+        self.assertNotIn("RESEMBL_TEST_ENGINE_URL:", text)
+        self.assertLess(
+            text.index("Name the real-engine tests this job does not run"),
+            text.index("name: Check formatting, vet and test"),
+            "real-engine skip note must precede service-check",
+        )
+
     def test_documented_docker_build_pins_the_epoch(self) -> None:
         """The documented `docker build` passes the commit-clock epoch through.
 

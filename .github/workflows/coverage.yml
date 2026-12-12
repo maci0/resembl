@@ -114,6 +114,16 @@ jobs:
       uses: ./.github/actions/uv-sync
       with:
         args: --locked --extra dev
+    - name: Name the microbenchmarks this job does not time
+      # pyproject addopts carries --benchmark-disable (`make
+      # coverage` runs plain pytest), so tests/test_bench.py runs
+      # untimed here and no CI job times it; without this line a
+      # green coverage job reads as covering bench bodies it only
+      # ran once each. Named before the suite so the line stands
+      # even when the suite fails.
+      run: |
+        echo "note: the microbenchmarks in tests/test_bench.py are disabled in this run (--benchmark-disable in pyproject.toml addopts); make bench runs them locally, no CI job times them"
+
     - name: Run tests and generate coverage report
       # The `make coverage` target, not a second copy of its command, so the
       # report Codecov stores and the one a contributor reads locally are the
