@@ -3226,11 +3226,15 @@ class MakefileShellTests(unittest.TestCase):
         env_base["GOFLAGS"] = "-mod=readonly"
         env_base["GOTOOLCHAIN"] = "local"
         env_base["CGO_ENABLED"] = "0"
+        arch = subprocess.check_output(
+            [go, "env", "GOARCH"], cwd=service_dir, env=env_base, text=True
+        ).strip()
+        key, level = {"amd64": ("GOAMD64", "v3"), "arm64": ("GOARM64", "v8.2")}[arch]
         cases = [
             ("plain", [], {}, "optimized (shipped mode"),
             ("race", ["-race"], {"CGO_ENABLED": "1"}, "race-instrumented"),
             ("cover", ["-cover"], {}, "coverage-instrumented"),
-            ("goamd64-v3", [], {"GOAMD64": "v3"}, "instruction-set level GOAMD64=v3"),
+            ("higher-isa", [], {key: level}, f"instruction-set level {key}={level}"),
             # GOEXPERIMENT=simd is a wider/autovectorized codegen level
             # than the shipped GOAMD64=v1/GOARM64=v8.0 defaults: a simd
             # binary must name itself not-shipped, or a bench figure

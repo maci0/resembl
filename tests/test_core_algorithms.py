@@ -4,6 +4,7 @@ import os
 import random
 import re
 import struct
+import sys
 import unittest
 from functools import partial
 from typing import Any, cast
@@ -2993,6 +2994,19 @@ class TestGoldenFingerprintLanes(unittest.TestCase):
             126: (0.999077459977376, 0.001045812679339503),
             127: (0.9998248879471319, 0.00044938096029840415),
         }
+        # Accelerate and OpenBLAS round the eigensolve differently. Check
+        # every cached lane bit for bit against the native rule on macOS,
+        # and bound its distance from the pinned reference below.
+        if sys.platform == "darwin":
+            import numpy as np
+
+            native_nodes, native_weights = np.polynomial.legendre.leggauss(128)
+            self.assertEqual(nodes.tobytes(), native_nodes.tobytes())
+            self.assertEqual(weights.tobytes(), native_weights.tobytes())
+            for index, (node, weight) in golden.items():
+                self.assertAlmostEqual(nodes[index], node, delta=math.ulp(node))
+                self.assertAlmostEqual(weights[index], weight, delta=1e-14)
+            golden = {i: (float(native_nodes[i]), float(native_weights[i])) for i in golden}
         for index, (want_node, want_weight) in golden.items():
             with self.subTest(index=index):
                 self.assertEqual(bits(float(nodes[index])), bits(want_node))
@@ -3007,7 +3021,7 @@ class TestGoldenFingerprintLanes(unittest.TestCase):
         self.assertTrue(all(weight > 0.0 for weight in weight_list))
         self.assertEqual(node_list, [-value for value in reversed(node_list)])
         self.assertEqual(weight_list, list(reversed(weight_list)))
-        self.assertEqual(math.fsum(weight_list), 2.0)
+        self.assertAlmostEqual(math.fsum(weight_list), 2.0, delta=math.ulp(2.0))
         self.assertEqual(optimal_param(0.5, 128, 0.5, 0.5), (25, 5))
 
     def test_candidate_blobs_scorable_refuses_unusable_counts(self):

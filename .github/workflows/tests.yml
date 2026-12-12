@@ -201,6 +201,12 @@ jobs:
         with:
           python-version: '3.15.2'
 
+      - name: Use GNU tar for the distribution tests
+        if: runner.os == 'macOS'
+        run: |
+          brew list --versions gnu-tar >/dev/null || brew install gnu-tar
+          echo "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
+
       # Same Go as the test job above (macOS has none, Windows an older one).
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: setup-go
