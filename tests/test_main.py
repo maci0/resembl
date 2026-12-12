@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable, Collection
+from concurrent.futures import FIRST_COMPLETED, Future
 from contextvars import Context
 from pathlib import Path
 from unittest.mock import patch
@@ -42,12 +44,19 @@ class _ReversedCompletionPool:
     """
 
     def __init__(self) -> None:
-        from collections.abc import Callable
-        from concurrent.futures import Future
-
         self.pending: list[
             tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
         ] = []
+        # Future -> pending slot, maintained at submit: ``wait`` judges
+        # only the in-flight window, so it indexes its entries here in
+        # O(window) instead of rescanning the ever-growing ``pending``
+        # list (and re-deriving a set of it) on every call.
+        self.by_future: dict[
+            Future, tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]]
+        ] = {}
+        # Future -> its index in ``pending`` (submission order), so the
+        # newest waited future is a max over the window, not a rescan.
+        self.slot_of: dict[Future, int] = {}
         self.submitted: list[tuple[str, int, int]] = []
 
     def __enter__(self):
@@ -57,10 +66,11 @@ class _ReversedCompletionPool:
         return None
 
     def submit(self, fn, arg):
-        from concurrent.futures import Future
-
         future: Future = Future()
-        self.pending.append((future, fn, arg))
+        entry = (future, fn, arg)
+        self.slot_of[future] = len(self.pending)
+        self.pending.append(entry)
+        self.by_future[future] = entry
         self.submitted.append(arg)
         return future
 
@@ -69,36 +79,49 @@ def _reversed_completion_wait(
     test: unittest.TestCase,
     pools: list[_ReversedCompletionPool],
     finished: list[str],
-    futures,
+    futures: Collection[Future],
     return_when: str,
 ):
     """Finish the newest in-flight future first; record its file stem.
 
-    ``pending`` never shrinks, and the newest entry is always in
-    ``futures`` (production submits before it waits), so walking it
-    backwards and stopping after ``len(futures)`` matches bounds the
-    scan to the in-flight window instead of every submission so far
-    (a full scan per call is O(n^2) over a 10k-file corpus).
+    ``pending`` never shrinks, but ``by_future`` indexes every entry at
+    submit, so this judges only the in-flight ``futures`` window --
+    O(window) dict lookups with a single ``done()`` per future, instead
+    of rescanning the submissions so far (O(n^2) over a 10k-file
+    corpus) and re-asking ``done()`` three times per entry.  The
+    newest future is the last-submitted one still unfinished: the
+    greatest ``pending`` slot among ``futures``, read off the pool's
+    submission order rather than a second scan.  Production submits
+    before it waits, so every waited future has a slot here.
     """
-    from concurrent.futures import FIRST_COMPLETED
-
     test.assertEqual(return_when, FIRST_COMPLETED)
     test.assertEqual(len(pools), 1)
-    wanted = set(futures)
-    waiting: list[tuple] = []
-    seen: set = set()
-    for entry in reversed(pools[0].pending):
-        if entry[0] in wanted and entry[0] not in seen:
-            waiting.append(entry)
-            seen.add(entry[0])
-            if len(waiting) >= len(futures):
-                break
-    waiting.reverse()
-    future, fn, arg = next(entry for entry in reversed(waiting) if not entry[0].done())
+    pool = pools[0]
+    by_future = pool.by_future
+    slot_of = pool.slot_of
+    done: set[Future] = set()
+    not_done: set[Future] = set()
+    latest: tuple[Future, Callable[[tuple[str, int, int]], object], tuple[str, int, int]] | None = (
+        None
+    )
+    latest_slot = -1
+    for future in futures:
+        entry = by_future[future]
+        if future.done():
+            done.add(future)
+        else:
+            not_done.add(future)
+            slot = slot_of[future]
+            if slot > latest_slot:
+                latest_slot = slot
+                latest = entry
+    assert latest is not None
+    future, fn, arg = latest
     future.set_result(fn(arg))
     finished.append(os.path.basename(arg[0]))
-    done = {entry[0] for entry in waiting if entry[0].done()}
-    return done, {entry[0] for entry in waiting} - done
+    done.add(future)
+    not_done.discard(future)
+    return done, not_done
 
 
 class TestMain(unittest.TestCase):
@@ -491,9 +514,6 @@ class TestParallelImportRejectedFilesKeepOrder(unittest.TestCase):
     """
 
     def test_parallel_import_rejected_files_match_sequential(self) -> None:
-        from collections.abc import Collection
-        from concurrent.futures import Future
-
         from sqlalchemy.orm import Session as _OrmSession
         from sqlmodel import Session as _Session
         from sqlmodel import create_engine as _create_engine
@@ -656,9 +676,6 @@ class TestParallelImportAliasOrderAcrossFlush(unittest.TestCase):
     """
 
     def test_parallel_import_alias_merge_matches_sequential(self) -> None:
-        from collections.abc import Collection
-        from concurrent.futures import Future
-
         from sqlmodel import Session as _Session
         from sqlmodel import create_engine as _create_engine
         from sqlmodel import text as _text

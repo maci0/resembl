@@ -2151,6 +2151,8 @@ class TestBandedImportExactness(unittest.TestCase):
 
             def __init__(self) -> None:
                 self.pending: deque = deque()
+                self.by_future: dict = {}
+                self.slot_of: dict = {}
                 self.submitted: list = []
 
             def __enter__(self) -> Self:
@@ -2161,7 +2163,10 @@ class TestBandedImportExactness(unittest.TestCase):
 
             def submit(self, fn, arg):  # type: ignore[no-untyped-def]
                 future: Future = Future()
-                self.pending.append((future, fn, arg))
+                entry = (future, fn, arg)
+                self.slot_of[future] = len(self.pending)
+                self.pending.append(entry)
+                self.by_future[future] = entry
                 self.submitted.append(arg)
                 return future
 
@@ -2175,29 +2180,32 @@ class TestBandedImportExactness(unittest.TestCase):
         def wait_latest(futures, return_when):  # type: ignore[no-untyped-def]
             self.assertEqual(return_when, FIRST_COMPLETED)
             self.assertEqual(len(pools), 1, "import must open exactly one pool")
-            # ``pending`` never shrinks, and the newest entry is always
-            # in ``futures`` (production submits before it waits), so
-            # walking it backwards and stopping after ``len(futures)``
-            # matches bounds the scan to the in-flight window instead
-            # of every submission so far (a full scan per call is
-            # O(n^2) over a 10k-file corpus, as in ``tests/test_main.py``).
-            wanted = set(futures)
-            waiting = []
-            seen = set()
-            for entry in reversed(pools[0].pending):
-                if entry[0] in wanted and entry[0] not in seen:
-                    waiting.append(entry)
-                    seen.add(entry[0])
-                    if len(waiting) >= len(futures):
-                        break
-            self.assertTrue(waiting, "import waited with nothing in flight")
-            waiting.reverse()
-            entry = next(e for e in reversed(waiting) if not e[0].done())
-            future, fn, arg = entry
+            # ``pending`` never shrinks, but ``by_future`` indexes every
+            # entry at submit, so this judges only the in-flight
+            # ``futures`` window -- O(window) lookups, one ``done()``
+            # per future -- instead of rescanning every submission so
+            # far per call (O(n^2) over a large corpus, as fixed in
+            # ``tests/test_main.py::_reversed_completion_wait``).
+            pool = pools[0]
+            done = set()
+            not_done = set()
+            latest = None
+            latest_slot = -1
+            for fut in futures:
+                if fut.done():
+                    done.add(fut)
+                else:
+                    not_done.add(fut)
+                    if pool.slot_of[fut] > latest_slot:
+                        latest_slot = pool.slot_of[fut]
+                        latest = pool.by_future[fut]
+            self.assertIsNotNone(latest, "import waited with nothing in flight")
+            future, fn, arg = latest
             future.set_result(fn(arg))
             finished.append(_os.path.basename(arg[0]))
-            done = {e[0] for e in waiting if e[0].done()}
-            return done, {e[0] for e in waiting} - done
+            done.add(future)
+            not_done.discard(future)
+            return done, not_done
 
         def snapshot(db_path: str) -> list:
             engine = _create_engine(f"sqlite:///{db_path}")
@@ -2548,6 +2556,47 @@ class TestOptimalParamLaneWinner(unittest.TestCase):
         node_list = nodes.tolist()
         weight_list = weights.tolist()
 
+        # ``(fsum(fp_terms), fsum(fn_terms))`` per ``(threshold,
+        # num_perm, b, r)`` depends only on threshold/num_perm -- the
+        # weights enter after the sums, in ``scalar_best``.  Five of
+        # the ten cases share ``(0.5, 128)`` with different weights, so
+        # the term lists (and their ``fsum``s) are built once per
+        # distinct pair and reused bit-identically: same terms, same
+        # order, same sums -- only the weight application repeats.
+        lane_sums_cache: dict[tuple[float, int], list[tuple[int, int, float, float]]] = {}
+
+        def lane_sums(threshold: float, num_perm: int) -> list[tuple[int, int, float, float]]:
+            key = (threshold, num_perm)
+            cached = lane_sums_cache.get(key)
+            if cached is not None:
+                return cached
+            s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list]
+            s_neg_list = [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
+            fp_factor = [weight * (threshold / 2.0) for weight in weight_list]
+            fn_factor = [weight * ((1.0 - threshold) / 2.0) for weight in weight_list]
+            inners = {
+                r: (
+                    [1.0 - s_pos**r for s_pos in s_pos_list],
+                    [1.0 - s_neg**r for s_neg in s_neg_list],
+                )
+                for r in range(1, num_perm + 1)
+            }
+            # Hoist the node count out of the (b, r) scan: ``len(node_list)``
+            # is loop-invariant, and the range iterator re-derives it per
+            # candidate.  Verbatim hoist -- same terms, same order.
+            n_nodes = len(node_list)
+            lanes: list[tuple[int, int, float, float]] = []
+            for b in range(1, num_perm + 1):
+                for r in range(1, num_perm // b + 1):
+                    fp_inner, fn_inner = inners[r]
+                    fp_terms = [fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(n_nodes)]
+                    fn_terms = [
+                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b)) for i in range(n_nodes)
+                    ]
+                    lanes.append((b, r, math.fsum(fp_terms), math.fsum(fn_terms)))
+            lane_sums_cache[key] = lanes
+            return lanes
+
         def scalar_best(threshold: float, num_perm: int, w_fp: float, w_fn: float):
             # Mirror production's weight normalization: dividing both
             # weights by their maximum is scale-invariant for the argmin
@@ -2561,34 +2610,13 @@ class TestOptimalParamLaneWinner(unittest.TestCase):
             else:
                 w_fp = 0.0
                 w_fn = 0.0
-            s_pos_list = [threshold * (node + 1.0) / 2.0 for node in node_list]
-            s_neg_list = [threshold + (1.0 - threshold) * (node + 1.0) / 2.0 for node in node_list]
-            fp_factor = [weight * (threshold / 2.0) for weight in weight_list]
-            fn_factor = [weight * ((1.0 - threshold) / 2.0) for weight in weight_list]
-            inners = {
-                r: (
-                    [1.0 - s_pos**r for s_pos in s_pos_list],
-                    [1.0 - s_neg**r for s_neg in s_neg_list],
-                )
-                for r in range(1, num_perm + 1)
-            }
             best_pair = None
             best_err = None
-            # Hoist the node count out of the (b, r) scan: ``len(node_list)``
-            # is loop-invariant, and the range iterator re-derives it per
-            # candidate.  Verbatim hoist -- same terms, same order.
-            n_nodes = len(node_list)
-            for b in range(1, num_perm + 1):
-                for r in range(1, num_perm // b + 1):
-                    fp_inner, fn_inner = inners[r]
-                    fp_terms = [fp_factor[i] * (1.0 - fp_inner[i] ** b) for i in range(n_nodes)]
-                    fn_terms = [
-                        fn_factor[i] * (1.0 - (1.0 - fn_inner[i] ** b)) for i in range(n_nodes)
-                    ]
-                    err = math.fsum(fp_terms) * w_fp + math.fsum(fn_terms) * w_fn
-                    if best_err is None or err < best_err:
-                        best_err = err
-                        best_pair = (b, r)
+            for b, r, fp_sum, fn_sum in lane_sums(threshold, num_perm):
+                err = fp_sum * w_fp + fn_sum * w_fn
+                if best_err is None or err < best_err:
+                    best_err = err
+                    best_pair = (b, r)
             assert best_pair is not None
             return best_pair
 
