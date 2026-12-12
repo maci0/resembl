@@ -2145,7 +2145,6 @@ class TestBandedImportExactness(unittest.TestCase):
 
         from resembl import cli as cli_module  # pylint: disable=import-outside-toplevel
         from resembl import database as database_module  # pylint: disable=import-outside-toplevel
-        from resembl.cli import _import_prepare_file  # pylint: disable=import-outside-toplevel
 
         class _LatestFirstPool:
             """Holds work pending; the patched ``wait`` finishes newest first."""
@@ -2262,7 +2261,13 @@ class TestBandedImportExactness(unittest.TestCase):
                 with open(path, "w", encoding="utf-8") as handle:
                     handle.write(body)
                 paths.append(path)
-            prepared = [_import_prepare_file((path, 3, 128)) for path in paths]
+            # Bodies are already in memory: prepare them directly
+            # instead of re-reading + re-lexing every file through
+            # the worker just to learn its checksum (same ngram/perm).
+            prepared = [
+                snippet_prepare(os.path.splitext(os.path.basename(path))[0], body, 3, 128)
+                for path, body in zip(paths, bodies, strict=True)
+            ]
             self.assertTrue(all(item is not None for item in prepared), "fixture rejected")
             checksums = [item[0] for item in prepared if item is not None]
             self.assertEqual(checksums[16], checksums[0], "twin must alias file 0")
@@ -2733,7 +2738,7 @@ class TestInsertBatchChunkExactness(unittest.TestCase):
 
         from resembl.lsh import _INSERT_CHUNK, ResemblLSH, band_buckets, banding_params
         from resembl.minhash import MinHash
-        from resembl.models import LSHBucket, minhash_new
+        from resembl.models import LSHBucket, minhash_new, minhash_unpack
         from resembl.scoring import minhash_pack
 
         bands, rows = banding_params(0.5, 128)
@@ -2788,10 +2793,9 @@ class TestInsertBatchChunkExactness(unittest.TestCase):
             )
             # Query from the tail item must find itself: the tail chunk
             # was written under its real keys, not dropped or re-keyed.
-            tail_minhash = MinHash(num_perm=128, seed=1)
-            for j in range(5):
-                tail_minhash.update(f"chunk-item-{item_count - 1}-{j}".encode())
-            self.assertIn(tail_key, lsh.query(tail_minhash))
+            # Reuse the tail blob already built for ``items`` instead of
+            # re-hashing its five shingles to rebuild the same MinHash.
+            self.assertIn(tail_key, lsh.query(minhash_unpack(items[-1][1])))
         self.assertEqual(judged, 1, f"judged {judged} batches, want 1")
 
 

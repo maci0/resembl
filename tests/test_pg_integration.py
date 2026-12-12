@@ -176,21 +176,25 @@ class TestPostgresIntegration(unittest.TestCase):
             return blob
 
         stale_cache: dict[str, bytes] = {}
+        # Row payloads are loop-invariant across seed_stale() calls
+        # (names/code/checksum fixed per prepared row): precompute the
+        # JSON once per row instead of re-encoding on every re-seed.
+        stale_rows = [
+            {
+                "checksum": cs,
+                "names": _json.dumps([name]),
+                "code": code,
+                "minhash": _stale(stale_cache, cs, mh),
+                "tags": "[]",
+                "collection": None,
+            }
+            for cs, name, code, mh in prepared
+        ]
 
         def seed_stale() -> None:
             _OrmSession.execute(self.session, _text("DELETE FROM snippet"))
             self.session.commit()
-            rows = [
-                {
-                    "checksum": cs,
-                    "names": _json.dumps([name]),
-                    "code": code,
-                    "minhash": _stale(stale_cache, cs, mh),
-                    "tags": "[]",
-                    "collection": None,
-                }
-                for cs, name, code, mh in prepared
-            ]
+            rows = stale_rows
             _OrmSession.execute(
                 self.session,
                 _text(
@@ -318,12 +322,10 @@ class TestPostgresIntegration(unittest.TestCase):
         stale_by_checksum = {
             cs: mh[:8] + bytes([mh[8] ^ 0xFF]) + mh[9:] for cs, _n, _c, mh in prepared
         }
-        _OrmSession.execute(
-            self.session,
-            _text("DELETE FROM snippet"),
-        )
-        self.session.commit()
-        rows = [
+        # Precompute the full insert payload once: the shape loop below
+        # re-inserts prefixes of this same list, so re-encoding names
+        # JSON per shape paid json.dumps per row per shape.
+        stale_rows_all = [
             {
                 "checksum": cs,
                 "names": _json.dumps([name]),
@@ -334,6 +336,12 @@ class TestPostgresIntegration(unittest.TestCase):
             }
             for cs, name, code, _mh in prepared
         ]
+        _OrmSession.execute(
+            self.session,
+            _text("DELETE FROM snippet"),
+        )
+        self.session.commit()
+        rows = stale_rows_all
         _OrmSession.execute(
             self.session,
             _text(
@@ -501,17 +509,7 @@ class TestPostgresIntegration(unittest.TestCase):
                         "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
                         "VALUES (:checksum, :names, :code, :minhash, :tags, :collection)"
                     ),
-                    [
-                        {
-                            "checksum": cs,
-                            "names": _json.dumps([name]),
-                            "code": code,
-                            "minhash": stale_by_checksum[cs],
-                            "tags": "[]",
-                            "collection": None,
-                        }
-                        for cs, name, code, _mh in shape_prepared
-                    ],
+                    stale_rows_all[:num_rows],
                 )
                 self.session.commit()
 

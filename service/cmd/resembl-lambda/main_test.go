@@ -192,18 +192,61 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-func TestBootstrapRuntimeDenyAll(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "bootstrap")
-	build := exec.Command("go", "build", "-o", binary, ".")
-	// Scrub inherited build-mode env (GOAMD64/GOARM64/GO386/GOARM/
-	// GORISCV64/GOPPC64/GOMIPS/GOMIPS64/GOWASM/GOFIPS140/
-	// GOEXPERIMENT/GOFLAGS) so the plain build below is the shipped mode its
-	// assertions name, not whatever the shell exported; then pin
-	// GOFLAGS so -mod/GOTOOLCHAIN are the stated ones.
-	build.Env = append(scrubbedBuildEnv(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build failed: %s", out)
+// plainLambdaBin builds the plain (shipped-mode) bootstrap binary
+// once per test-binary run and hands each caller its own copy: the
+// plain assertions in TestBootstrapRuntimeDenyAll previously rebuilt
+// the identical scrubbed-env binary they judge. Mirrors
+// plainServiceBin in resembl-service tests: build once into a
+// package-level temp dir (not any caller TempDir, which a
+// -count>1 rerun replaces), hardlink per caller (binary only
+// executed, never written in place; cross-device falls back to a
+// copy), and cache/replay a build failure so a broken tree fails
+// each consumer under its own name.
+var (
+	plainLambdaBinOnce sync.Once
+	plainLambdaBinPath string
+	plainLambdaBinErr  error
+)
+
+func plainLambdaBin(t *testing.T) string {
+	t.Helper()
+	plainLambdaBinOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "resembl-lambda-plainbin-")
+		if err != nil {
+			plainLambdaBinErr = err
+			return
+		}
+		bin := filepath.Join(dir, "bootstrap-plain")
+		command := exec.Command("go", "build", "-o", bin, ".")
+		command.Env = append(scrubbedBuildEnv(),
+			"GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
+		if out, err := command.CombinedOutput(); err != nil {
+			plainLambdaBinErr = fmt.Errorf("plain build: %v\n%s", err, out)
+			return
+		}
+		plainLambdaBinPath = bin
+	})
+	if plainLambdaBinErr != nil {
+		t.Fatal(plainLambdaBinErr)
 	}
+	dst := filepath.Join(t.TempDir(), "bootstrap")
+	if err := os.Link(plainLambdaBinPath, dst); err != nil {
+		data, readErr := os.ReadFile(plainLambdaBinPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if writeErr := os.WriteFile(dst, data, 0o755); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+	}
+	return dst
+}
+
+func TestBootstrapRuntimeDenyAll(t *testing.T) {
+	// Shared plain build (see plainLambdaBin): the shipped-mode
+	// assertions below judge the same scrubbed-env plain binary
+	// every plain-side consumer builds, not a second link pass here.
+	binary := plainLambdaBin(t)
 	responses := make(chan events.APIGatewayV2HTTPResponse, 1)
 	var next atomic.Int32
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
