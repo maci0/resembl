@@ -148,7 +148,7 @@ class TestResembl(_SharedEngineDBTest):
         minhash2 = code_create_minhash(code2)
         # Normalization must make these byte-identical, not merely close:
         # a drift to 0.99 would silently change every stored fingerprint.
-        self.assertEqual(minhash1.jaccard(minhash2), 1.0)
+        self.assertEqual(struct.pack(">d", minhash1.jaccard(minhash2)), struct.pack(">d", 1.0))
         self.assertEqual(code_tokenize(code1), code_tokenize(code2))
 
     def test_find_matches(self):
@@ -249,8 +249,15 @@ class TestResembl(_SharedEngineDBTest):
         blobs = [minhash_pack(m1), minhash_pack(m2), minhash_pack(m3)]
         batch = minhash_jaccard_batch(query, blobs)
         per_blob = [minhash_jaccard(query, b) for b in blobs]
-        self.assertEqual(batch, per_blob)
-        self.assertEqual(batch[0], 1.0)  # byte-identical blob is an exact match
+        # Bit compare, not ``==``: ``-0.0 == 0.0`` and a lane one ulp
+        # off its scalar value both pass float equality, so a batch
+        # lane with the wrong sign bit (or a rounded ratio) would
+        # ship under this pin while the scalar bits diverge.
+        self.assertEqual(
+            [struct.pack(">d", value) for value in batch],
+            [struct.pack(">d", value) for value in per_blob],
+        )
+        self.assertEqual(struct.pack(">d", batch[0]), struct.pack(">d", 1.0))  # exact match
         self.assertEqual(minhash_jaccard_batch(query, []), [])
 
     def test_minhash_jaccard_batch_bit_identical_at_odd_perm(self):
@@ -300,7 +307,7 @@ class TestResembl(_SharedEngineDBTest):
         expected = [minhash_jaccard(query, b) for b in blobs]
         # Non-vacuity: interior lanes must exist and carry distinct
         # counts, else the bit compare below pins only 0.0/1.0.
-        self.assertEqual(expected[0], 1.0)
+        self.assertEqual(struct.pack(">d", expected[0]), struct.pack(">d", 1.0))
         interior = [v for v in expected if 0.0 < v < 1.0]
         self.assertGreaterEqual(len(interior), 5, f"tied lanes gave no interior counts: {expected}")
         self.assertGreater(
@@ -362,7 +369,15 @@ class TestResembl(_SharedEngineDBTest):
         ]
         blobs = [_packed(lanes) for lanes in blobs_lanes]
         expected = [minhash_jaccard(query, blob) for blob in blobs]
-        self.assertEqual(expected, [1.0, 0.0, 48 / 97, 0.0])
+        # Bit compare against independently computed lanes: ``==``
+        # cannot tell ``-0.0`` from ``+0.0`` (the zero-match lanes
+        # below), and ``48 / 97`` here is the same binary-float
+        # division the production counter performs -- pin it as its
+        # correctly rounded ``float(Fraction(48, 97))`` bits instead.
+        self.assertEqual(
+            [struct.pack(">d", value) for value in expected],
+            [struct.pack(">d", value) for value in (1.0, 0.0, float(Fraction(48, 97)), 0.0)],
+        )
         batch = minhash_jaccard_batch(query, blobs, chunk_size=3)
         self.assertEqual(len(batch), len(expected))
         fmt = f">{perm}I"
@@ -607,7 +622,12 @@ class TestResembl(_SharedEngineDBTest):
                 self.assertEqual(keys, candidates)
                 if reference is None:
                     reference = jaccards
-                self.assertEqual(jaccards, reference)
+                # Bits, not ``==``: ``-0.0 == 0.0`` hides a signed-zero
+                # lane a chunk-size-dependent form could emit.
+                self.assertEqual(
+                    [struct.pack(">d", value) for value in jaccards],
+                    [struct.pack(">d", value) for value in reference],
+                )
         finally:
             core_module._FIND_CANDIDATE_CHUNK = original
 
@@ -1200,10 +1220,14 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
         self.assertEqual(result["snippet1"]["names"], ["s1"])
         self.assertEqual(result["snippet2"]["names"], ["s2"])
         comp = result["comparison"]
-        self.assertEqual(comp["jaccard_similarity"], 1.0)
-        self.assertEqual(comp["levenshtein_score"], 90.0)
-        self.assertEqual(comp["hybrid_score"], 94.0)
-        self.assertEqual(comp["cfg_similarity"], 1.0)
+        # Bit compares, not ``==``: a one-ulp weighted-sum drift
+        # (``0.4*100 + 0.6*90`` regrouped) still reads 94.0-adjacent
+        # under tolerance-free-looking equality only by accident of
+        # rounding, and ``-0.0`` reads as these exact endpoints.
+        self.assertEqual(struct.pack(">d", comp["jaccard_similarity"]), struct.pack(">d", 1.0))
+        self.assertEqual(struct.pack(">d", comp["levenshtein_score"]), struct.pack(">d", 90.0))
+        self.assertEqual(struct.pack(">d", comp["hybrid_score"]), struct.pack(">d", 94.0))
+        self.assertEqual(struct.pack(">d", comp["cfg_similarity"]), struct.pack(">d", 1.0))
         self.assertEqual(comp["shared_normalized_tokens"], 3)
 
     def test_snippet_list(self):
@@ -1288,8 +1312,9 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
         similarity = db_calculate_average_similarity(self.session)
         # Both normalize to the same token stream, so the sole pair has
         # Jaccard 1.0; a broken pairwise mean would not be caught by a
-        # type-only assertion.
-        self.assertEqual(similarity, 1.0)
+        # type-only assertion. Bits, not ``==`` (``-0.0 == 0.0``).
+        assert similarity is not None
+        self.assertEqual(struct.pack(">d", similarity), struct.pack(">d", 1.0))
 
     def test_random_snippet_rows_returns_the_run_at_the_key(self):
         """A sample is the checksum-ordered run from the first key >= the drawn key, wrapping."""
