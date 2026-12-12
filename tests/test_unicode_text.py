@@ -988,6 +988,96 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             session.close()
             engine.dispose()
 
+    def test_sampled_branch_skips_corrupt_and_stale_rows_inside_sample(self):
+        """Sampled-branch lanes skip corrupt/stale rows inside the sample.
+
+        The sampled pin above stores only genuine rows, and the
+        mixed-sample pins drive the whole-corpus branch
+        (``sample_size=1000``), so no pin puts a corrupt or
+        stale-width row *inside* the sampled run: a fault in the
+        sampled path that scored a corrupt blob's bytes, kept a
+        stale-width row as a spare lane, or backfilled past the
+        sample cap passes both while the shipped ``stats`` figure
+        (``count > sample_size``) drifts.  Here the sample is the
+        contiguous run starting at a corrupt row (wrapping), a
+        stale row sits inside it, and the oracle is the exact
+        rational mean over the surviving sampled rows only, at
+        non-dyadic perm 97, compared as float64 bits.
+        """
+        import struct
+        from fractions import Fraction
+
+        from sqlmodel import Session, SQLModel, create_engine
+
+        import resembl.diagnostics as diagnostics
+        from resembl.diagnostics import _similarity_estimate
+        from resembl.models import Snippet
+
+        def packed(values):
+            return (
+                b"RMLH"
+                + struct.pack(">I", len(values))
+                + b"".join(struct.pack(">I", lane) for lane in values)
+            )
+
+        num_perm = 97
+        sample_size = 5
+        survivors = [
+            [7] * num_perm,
+            [7] * 50 + [8] * 47,
+            [9] * num_perm,
+        ]
+        total = 0
+        interior_pair = False
+        for i, left in enumerate(survivors):
+            for right in survivors[i + 1 :]:
+                equal = sum(1 for a, b in zip(left, right, strict=True) if a == b)
+                total += equal
+                interior_pair = interior_pair or 0 < equal < num_perm
+        pairs = len(survivors) * (len(survivors) - 1) // 2
+        expected = float(Fraction(total, num_perm * pairs))
+        self.assertTrue(interior_pair, "no interior pair; sampled drop check would be vacuous")
+        self.assertTrue(0.0 < expected < 1.0, "mean not interior; bits check vacuous")
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        session = Session(engine)
+        try:
+            # Eight rows, so count (8) > sample_size (5) takes the
+            # sampled branch.  The pinned sample starts at row 2
+            # (corrupt) and wraps: rows 2,3,4,5,6 -- corrupt, stale,
+            # then the three survivors.  Rows 0,1,7 are genuine but
+            # outside the sample and must not be read.
+            stored = [
+                packed([3] * num_perm),
+                packed([4] * num_perm),
+                b"garbage-not-packed",
+                packed([7] * 4),
+                packed(survivors[0]),
+                packed(survivors[1]),
+                packed(survivors[2]),
+                packed([5] * num_perm),
+            ]
+            for index, blob in enumerate(stored):
+                session.add(
+                    Snippet(
+                        checksum=f"{index:064d}",
+                        names=json.dumps([f"sampbad_{index}"]),
+                        code=f"MOV EAX, {index}\nRET",
+                        minhash=blob,
+                        tags="[]",
+                        collection=None,
+                    )
+                )
+            session.commit()
+            with patch.object(diagnostics, "_sample_key", return_value=f"{2:064d}"):
+                got, compared = _similarity_estimate(session, sample_size)
+            self.assertEqual(compared, len(survivors))
+            self.assertIsNotNone(got)
+            self.assertEqual(struct.pack(">d", require_value(got)), struct.pack(">d", expected))
+        finally:
+            session.close()
+            engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()
