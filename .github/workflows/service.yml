@@ -37,8 +37,10 @@ env:
 jobs:
   service:
     # Pinned, not ubuntu-latest: the floating label migrates OS versions
-    # under a green run. Bump deliberately, like a digest pin.
-    runs-on: ubuntu-24.04
+    # under a green run. Bump deliberately, like a digest pin. Not
+    # ubuntu-24.04: the self-hosted runner carries that label and has no
+    # Docker, which this job needs; only GitHub-hosted runners carry 26.04.
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

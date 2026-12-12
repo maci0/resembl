@@ -45,8 +45,10 @@ jobs:
       matrix:
         python-version: ["3.14.10", "3.15.2"]
     # Pinned, not ubuntu-latest: the floating label migrates OS versions
-    # under a green run. Bump deliberately, like a digest pin.
-    runs-on: ubuntu-24.04
+    # under a green run. Bump deliberately, like a digest pin. Not
+    # ubuntu-24.04: the self-hosted runner carries that label and has no
+    # Docker, which this job needs; only GitHub-hosted runners carry 26.04.
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     services:
       postgres:

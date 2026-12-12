@@ -1553,7 +1553,7 @@ class CiImagePinTests(unittest.TestCase):
         The classifiers are the claim indexers and users read; the CI matrix
         is the evidence.  A classifier added without a runner (or a runner
         dropped without removing the classifier) makes support asserted and
-        never tested.  Linux is the `test` job's `ubuntu-24.04`; macOS and
+        never tested.  Linux is the `test` job's `ubuntu-26.04`; macOS and
         Windows are the `portability` job's matrix.
         """
         text = _cached_text(_ROOT / "pyproject.toml")
@@ -1566,7 +1566,7 @@ class CiImagePinTests(unittest.TestCase):
                 self.assertIn(classifier, text)
         self.assertNotIn('"Operating System :: OS Independent"', text)
         workflows = _cached_text(_ROOT / ".github" / "workflows" / "tests.yml")
-        self.assertIn("runs-on: ubuntu-24.04", workflows)
+        self.assertIn("runs-on: ubuntu-26.04", workflows)
         self.assertIn("os: [macos-15, windows-2025]", workflows)
 
     def test_dockerignore_patterns_agree(self) -> None:
@@ -1654,6 +1654,28 @@ class CiImagePinTests(unittest.TestCase):
             2,
             "expected the tests and coverage workflows' pytest/coverage jobs to be checked",
         )
+
+    def test_docker_jobs_run_on_a_github_hosted_only_label(self) -> None:
+        """A job needing Docker never names a label the self-hosted runner carries.
+
+        The repository's self-hosted runner has no Docker by design and
+        registers ``ubuntu-24.04``, so a ``services:`` or ``docker`` job on
+        that label landed there and failed at "Initialize containers".
+        Labels only AND together, so the job names ``ubuntu-26.04``, which
+        only GitHub-hosted runners carry.
+        """
+        docker_jobs = 0
+        for workflow in _WORKFLOWS:
+            text = _cached_text(workflow)
+            for job in _JOB_SPLIT_RE.split(text.split("\njobs:\n", 1)[1]):
+                if "services:" not in job and "docker " not in job:
+                    continue
+                docker_jobs += 1
+                with self.subTest(workflow=workflow.name, job=job.split(":", 1)[0].strip()):
+                    self.assertIn("runs-on: ubuntu-26.04", job)
+                    self.assertNotIn("runs-on: ubuntu-24.04", job)
+        # coverage, tests.yml's test job, and service.yml's image build.
+        self.assertEqual(docker_jobs, 3)
 
     def test_codeql_go_analysis_installs_the_pinned_go(self) -> None:
         """CodeQL's Go extractor runs `go`, so the job installs the pinned patch.
