@@ -1112,7 +1112,9 @@ class MakefileShellTests(unittest.TestCase):
         # dash runs recipes without pipefail, so a piped tar failure
         # left a valid empty gzip that dist then shipped as success.
         self.assertIn('--file "$$sdist.tmp.tar"', text)
-        self.assertIn('gzip -n -9 "$$sdist.tmp.tar" > "$$sdist.tmp"', text)
+        # ``-c``: without it gzip compresses the file in place to
+        # ``.tmp.tar.gz`` and writes nothing, so the sdist shipped empty.
+        self.assertIn('gzip -n -9 -c "$$sdist.tmp.tar" > "$$sdist.tmp"', text)
         self.assertIn("--format=tar --output=$$snap.tar", text)
         self.assertIn("--format=tar --output=$$second.tar", text)
         dist_block = text.split("\ndist:")[1].split("\ndist-verify:")[0]

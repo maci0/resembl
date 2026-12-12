@@ -1124,7 +1124,7 @@ dist: sync  ## Build the sdist and wheel into dist/ reproducibly
 			--owner=0 --group=0 --numeric-owner \
 			--mode='a+rX' \
 			--directory "$$unpack" --file "$$sdist.tmp.tar" "$$root"; \
-		env -u GZIP gzip -n -9 "$$sdist.tmp.tar" > "$$sdist.tmp"; \
+		env -u GZIP gzip -n -9 -c "$$sdist.tmp.tar" > "$$sdist.tmp"; \
 		rm -f "$$sdist.tmp.tar"; \
 		mv "$$sdist.tmp" "$$sdist"; \
 		rm -rf "$$unpack"; \
