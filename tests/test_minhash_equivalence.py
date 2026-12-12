@@ -537,6 +537,129 @@ class TestJaccardMatchesDatasketch(unittest.TestCase):
             judged_chunks, 9, f"judged {judged_chunks} chunk cases, want 9 (table truncated?)"
         )
 
+    def test_plain_form_lanes_match_host_bits(self):
+        """Forced-baseline NumPy lanes keep the host lanes' bits exactly.
+
+        Dispatch is chosen once at import from ``NPY_ENABLE_CPU_FEATURES``;
+        the bit-parity tests above run whatever level the host CPU
+        selects, so a lane that reassociates only at the plain
+        (baseline) level -- or only at the dispatched level -- passes
+        here unseen. This runs the same lane workloads in a child that
+        forces the plain form and compares every lane as float64 bits
+        (sign of zero included) against the scalar packed reference
+        computed in the child. The child prints its enable set so the
+        comparison cannot pass over dispatch it failed to reduce: a
+        machine with no wider form is judged only when the parent
+        proves nothing wider was available to disable.
+        """
+        import os
+        import subprocess
+        import sys
+        import textwrap
+
+        child = textwrap.dedent("""
+            import random
+            import struct
+
+            import numpy as np
+            from numpy._core._multiarray_umath import __cpu_targets_info__
+
+            from resembl.minhash import MinHash
+            from resembl.scoring import (
+                MINHASH_MAGIC,
+                minhash_jaccard,
+                minhash_jaccard_batch,
+            )
+
+            # The plain form is baseline dispatch on every loop this
+            # workload drives; a wide ``current`` here means the force
+            # did not take and the bits below would re-judge the wide
+            # form. ``__cpu_features__`` still reports AVX2/AVX512F
+            # under the force, so the per-loop current target is the
+            # honest guard.
+            reaching = sorted(
+                {
+                    target["current"]
+                    for loop in ("add", "multiply", "equal")
+                    for target in __cpu_targets_info__.get(loop, {}).values()
+                    if not target["current"].startswith("baseline(")
+                }
+            )
+            print(",".join(reaching) or "-")
+
+            def pack(values):
+                return (
+                    MINHASH_MAGIC
+                    + struct.pack(">I", len(values))
+                    + struct.pack(">" + "I" * len(values), *values)
+                )
+
+            def bits(values):
+                return b"".join(struct.pack(">d", value) for value in values)
+
+            rng = random.Random(20261211)
+            judged = 0
+            for num_perm in (3, 7, 127, 128):
+                query = pack([rng.randrange(4) for _ in range(num_perm)])
+                candidates = [
+                    query,
+                    pack([0xFFFFFFFF] * num_perm),
+                    *(pack([rng.randrange(4) for _ in range(num_perm)]) for _ in range(5)),
+                ] + [pack([rng.randrange(4) for _ in range(num_perm)]) for _ in range(3)]
+                expected = [minhash_jaccard(query, blob) for blob in candidates]
+                for chunk_size in (1, 2, 50_000):
+                    batch = minhash_jaccard_batch(query, candidates, chunk_size=chunk_size)
+                    assert len(batch) == len(candidates), (num_perm, chunk_size)
+                    assert bits(batch) == bits(expected), (num_perm, chunk_size, batch, expected)
+                    judged += 1
+                items = [rng.randbytes(rng.randint(0, 40)) for _ in range(5)] + [
+                    b"",
+                    b"\\xff" * 32,
+                ]
+                sequential = MinHash(num_perm=num_perm)
+                batched = MinHash(num_perm=num_perm)
+                for item in items[:2]:
+                    sequential.update(item)
+                batched.update_batch(items[2:])
+                for item in items[:2]:
+                    batched.update(item)
+                for item in items[2:]:
+                    sequential.update(item)
+                batched.update_batch(items[2:])
+                sequential.update(b"tail")
+                batched.update(b"tail")
+                assert (sequential.digest() == batched.digest()).all(), num_perm
+                judged += 1
+            print(f"judged={judged}")
+            """)
+        env = dict(os.environ)
+        env["NPY_ENABLE_CPU_FEATURES"] = "X86_V2"
+        proc = subprocess.run(
+            [sys.executable, "-c", child],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"plain-form child failed:\n{proc.stderr}")
+        lines = proc.stdout.splitlines()
+        self.assertGreaterEqual(
+            len(lines), 2, f"plain-form child output truncated: {proc.stdout!r}"
+        )
+        reaching = [name for name in lines[0].split(",") if name not in ("", "-")]
+        self.assertEqual(
+            reaching,
+            [],
+            f"plain-form child still dispatched {reaching}; "
+            "bit comparison would judge the wide form twice",
+        )
+        self.assertEqual(
+            lines[-1],
+            "judged=16",
+            f"plain-form child judged {lines[-1]!r}, want 16 (table truncated?)",
+        )
+
     def test_mismatch_errors_match_datasketch_messages(self):
         from datasketch import MinHash as DSMinHash
 

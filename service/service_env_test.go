@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -180,6 +182,92 @@ func TestPinnedBatchQueryCountBoundary(t *testing.T) {
 		t.Fatalf("empty batch = %s, %v; want {\"results\":[]}", got, err)
 	}
 	if _, err := engine.FindBatch(context.Background(), json.RawMessage(`{"queries":null}`)); err == nil {
-		t.Fatal("null queries accepted, want rejection (null is not a list)")
+		t.Fatal("null queries accepted, want rejection " +
+			"(null is not a list)")
+	}
+}
+
+// TestPinnedBatchFanOutRunsEachQueryOnce pins the wave fan-out's
+// exactly-once property: every query of every batch size -- empty,
+// one, below/above one wave, exact waves, and a short final wave --
+// reaches the backend exactly once, and the joined envelope carries
+// each entry back in query order. Sizes straddle maxBatchFanOut
+// (16) so a wave restarting one row late, a short final wave
+// dropping its tail, or a reused-wave slot leaking a stale entry
+// all fail here; counts are per query text, so a duplicate dispatch
+// cannot hide behind a correct total.
+func TestPinnedBatchFanOutRunsEachQueryOnce(t *testing.T) {
+	pin := strings.Repeat("b", 64)
+	var mu sync.Mutex
+	seen := map[string]int{}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		defer r.Body.Close()
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("backend decode: %v", err)
+		}
+		mu.Lock()
+		seen[body.Query]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"matches":[]}}`))
+	}))
+	defer backend.Close()
+	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.CloseIdleConnections()
+	if maxBatchFanOut != 16 {
+		t.Fatalf("maxBatchFanOut = %d, want literal 16 (wave sizes below pin it)", maxBatchFanOut)
+	}
+	for _, n := range []int{0, 1, 15, 16, 17, 32, 40} {
+		mu.Lock()
+		seen = map[string]int{}
+		mu.Unlock()
+		queries := make([]string, n)
+		for i := range queries {
+			queries[i] = fmt.Sprintf("q%03d", i)
+		}
+		raw, mErr := json.Marshal(map[string]any{"queries": queries})
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		got, err := engine.FindBatch(context.Background(), raw)
+		if err != nil {
+			t.Fatalf("n=%d: %v", n, err)
+		}
+		mu.Lock()
+		counts := make(map[string]int, len(seen))
+		for k, v := range seen {
+			counts[k] = v
+		}
+		mu.Unlock()
+		if len(counts) != n {
+			t.Fatalf("n=%d: backend saw %d distinct queries, want %d (%v)", n, len(counts), n, counts)
+		}
+		for i, q := range queries {
+			if counts[q] != 1 {
+				t.Fatalf("n=%d query %d (%s): backend calls = %d, want exactly 1", n, i, q, counts[q])
+			}
+		}
+		var envelope struct {
+			Results []struct {
+				Query string `json:"query"`
+			} `json:"results"`
+		}
+		if err := json.Unmarshal(got, &envelope); err != nil {
+			t.Fatalf("n=%d: envelope decode: %v", n, err)
+		}
+		if len(envelope.Results) != n {
+			t.Fatalf("n=%d: envelope entries = %d, want %d", n, len(envelope.Results), n)
+		}
+		for i, q := range queries {
+			if envelope.Results[i].Query != q {
+				t.Fatalf("n=%d entry %d: query = %q, want %q (join must stay in query order)", n, i, envelope.Results[i].Query, q)
+			}
+		}
 	}
 }
