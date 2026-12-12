@@ -534,12 +534,18 @@ class TestPostgresIntegration(unittest.TestCase):
                 shape_flat = [
                     code for pool in shape_pools for band in pool.submitted for code in band
                 ]
-                shape_expected_submission = [
-                    code
-                    for _cs, code in sorted(
-                        zip((p[0] for p in shape_prepared), shape_codes, strict=True)
-                    )
-                ]
+                # A single-batch shape submits nothing (asserted above) and
+                # heals in-process, so its bands are empty, not every row.
+                shape_expected_submission = (
+                    [
+                        code
+                        for _cs, code in sorted(
+                            zip((p[0] for p in shape_prepared), shape_codes, strict=True)
+                        )
+                    ]
+                    if expected_submits
+                    else []
+                )
                 self.assertEqual(
                     shape_flat,
                     shape_expected_submission,
