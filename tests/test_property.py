@@ -8,6 +8,7 @@ bounded by the CI job timeout, not by an in-test deadline.
 """
 
 import hashlib
+import re
 import struct
 import threading
 import unittest
@@ -57,6 +58,16 @@ _SHARED_MEMORY_ENGINE_LOCK = threading.Lock()
 # (it is released before any caller runs a query).  Held across a
 # caller's delete/add/read sequence in the one consumer below.
 _SHARED_MEMORY_USE_LOCK = threading.Lock()
+
+#: Go-driving workflow detector, compiled once at import: a raw
+#: ``re.compile`` per test call paid pattern compilation on every run of
+#: ``test_go_workflows_name_shipped_level_literally`` (the same hoist
+#: ``test_http_api_doc`` already applies to its patterns).
+_GO_DRIVING_RE = re.compile(
+    r"(?<![\w-])go\s+(?:test|build|vet|run|install|generate)\b"
+    r"|make\s+(?:-\S+\s+)*service-"
+    r"|make\s+(?:-\S+\s+)*coverage\b"
+)
 
 
 def _packed(values: list[int]) -> bytes:
@@ -1295,14 +1306,8 @@ class TestPropertyShippedIsaPins(unittest.TestCase):
     """
 
     def test_go_workflows_name_shipped_level_literally(self) -> None:
-        import re
-
         workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-        go_driving_re = re.compile(
-            r"(?<![\w-])go\s+(?:test|build|vet|run|install|generate)\b"
-            r"|make\s+(?:-\S+\s+)*service-"
-            r"|make\s+(?:-\S+\s+)*coverage\b"
-        )
+        go_driving_re = _GO_DRIVING_RE
         checked = 0
         judged_names: list[str] = []
         for workflow in sorted(workflows.iterdir()):

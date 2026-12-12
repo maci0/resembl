@@ -264,6 +264,15 @@ func (e *PinnedSQLiteEngine) FindBatch(ctx context.Context, body json.RawMessage
 	// worst -1 (buf.Len() == cap-2 with a separator due): every
 	// entry length is >= 0, so the comparison still fails closed.
 	var buf bytes.Buffer
+	// Reserve the envelope headroom once: a max batch joins up to
+	// maxBatchQueries entries under the envelope cap, and an unreserved
+	// buffer re-copied its backing array on every doubling (amortized
+	// O(envelope) copies of the joined bytes).  The cap is already
+	// charged per entry below, so reserving it up front changes no
+	// accepted length -- only the allocation pattern.  A small batch
+	// reserves len(head) only; the growth beyond that still pays the
+	// usual doublings, bounded by the same per-entry cap check.
+	buf.Grow(min(maxEngineResponseBytes, len(`{"results":[`)+len(queries)))
 	buf.WriteString(`{"results":[`)
 	// Hoist the cap minus the closing `]}` (2 bytes, loop-invariant)
 	// out of the per-entry join loop: the comparison below is

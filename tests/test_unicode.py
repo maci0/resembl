@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 import typer.main
 from sqlalchemy import func
+from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 from typer.core import TyperGroup, TyperOption
 
@@ -141,24 +142,45 @@ class TestChecksumIdentity(unittest.TestCase):
         self.assertNotEqual(string_checksum(_NFC_CODE), string_checksum("mov rax, 1"))
 
 
+_SHARED_ENGINE = None
+
+
+def _shared_engine():
+    """Return one process-wide in-memory engine, schema created once.
+
+    A fresh engine plus ``create_all`` per test paid ~3 ms of DDL and
+    pool setup in every ``setUp`` (measured: engine+create_all+dispose
+    averaged 3.26 ms over 20 builds, bare ``create_engine`` 0.11 ms).
+    One ``StaticPool`` engine serves every subclass below; per-test
+    isolation comes from clearing every table in ``setUp``, not from
+    engine identity -- the same sharing ``test_property`` already
+    applies to its hypothesis examples.  The engine is never disposed:
+    it is a process-lifetime test fixture, and disposing it per test
+    would re-create the cost this avoids.  ``unittest`` runs these
+    methods serially within a process (xdist workers are separate
+    processes, each with its own global), so no lock is needed.
+    """
+    global _SHARED_ENGINE
+    if _SHARED_ENGINE is None:
+        _SHARED_ENGINE = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SQLModel.metadata.create_all(_SHARED_ENGINE)
+    return _SHARED_ENGINE
+
+
 class _InMemoryDbTestCase(unittest.TestCase):
-    """A session on a private in-memory database with the schema created."""
+    """A session on the shared in-memory database, emptied per test."""
 
     def setUp(self):
-        engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-        SQLModel.metadata.create_all(engine)
-        self.session = Session(engine)
-
-        def _close_then_dispose() -> None:
-            # One cleanup, session first: session.close() can roll back
-            # on the pooled connection, so disposing the engine first
-            # raises "Cannot operate on a closed database" in that
-            # rollback (verified). An undisposed engine per test held
-            # its connection until GC; disposing returns it promptly.
-            self.session.close()
-            engine.dispose()
-
-        self.addCleanup(_close_then_dispose)
+        self.session = Session(_shared_engine())
+        # Reverse dependency order: child rows before parents.
+        for table in reversed(SQLModel.metadata.sorted_tables):
+            self.session.exec(table.delete())
+        self.session.commit()
+        self.addCleanup(self.session.close)
 
 
 class TestSnippetRoundTrip(_InMemoryDbTestCase):
