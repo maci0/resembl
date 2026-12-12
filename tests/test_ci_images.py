@@ -145,7 +145,8 @@ _WIDE_LEVEL_RE = re.compile(
     # (``x86-64-v3_x``) is a widened level plus a suffix, not the
     # baseline spelling, and ``v1``/``v8.0`` shipped values still
     # never reach these arms.
-    r"(?:[a-z0-9_]*native|x86-64-v(?:[2-9]|\d{2,})|armv(?:8(?:\.[1-9])|9))|-(?:mavx2|mavx512f|mfma)(?![\w])"
+    r"(?:[a-z0-9_]*native|x86-64-v(?:[2-9]|\d{2,})|armv(?:8(?:\.[1-9])|9))"
+    r"|-(?:mavx2|mavx512f|mfma)(?![\w])"
     # ``-mavx2``/``-mavx512f``/``-mfma`` and ``armv9`` name a wider ISA
     # than GOAMD64=v1/GOARM64=v8.0 with no ``=`` spelling for the
     # march arm to catch (``-march=armv9-a`` read as shipped, and a
