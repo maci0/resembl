@@ -837,7 +837,10 @@ func New(authority Authorizer, engine Engine, resource string, concurrency int, 
 			return nil, fmt.Errorf("RESEMBL_SEED=%q is not an integer", seed)
 		}
 	}
-	return &Service{authority: authority, engine: engine, resource: resource, slots: make(chan struct{}, concurrency), timeout: timeout, metrics: &serviceMetrics{requests: make(map[[2]string]int64), buckets: make(map[[3]interface{}]int64), sums: make(map[[2]string]float64), sumsNs: make(map[[2]string]int64), counts: make(map[[2]string]int64), started: now(), now: now, pinned: pinned}}, nil
+	// Map capacities match the fixed cardinalities record can touch
+	// (5 labels x status classes / 5x4x9 buckets): pre-sized so the
+	// first requests do not pay growth/rehash churn for a bounded set.
+	return &Service{authority: authority, engine: engine, resource: resource, slots: make(chan struct{}, concurrency), timeout: timeout, metrics: &serviceMetrics{requests: make(map[[2]string]int64, 3200), buckets: make(map[[3]interface{}]int64, 180), sums: make(map[[2]string]float64, 20), sumsNs: make(map[[2]string]int64, 20), counts: make(map[[2]string]int64, 20), started: now(), now: now, pinned: pinned}}, nil
 }
 
 // SetCustody installs an owner-supplied durable capacity store before serving.
