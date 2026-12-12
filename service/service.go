@@ -95,8 +95,8 @@ func safeLogPath(p string) string {
 	// UTF-8 strips here without re-running strings.Map's decode over
 	// the same bytes; invalid UTF-8 alone still takes the Map path so
 	// replacement behaviour is unchanged. The valid-UTF-8 strip is
-	// byte-identical to the Map arm: the Map drops exactly the runes
-	// hasControlRune names and keeps every other rune's encoding, and
+	// byte-identical to the Map arm: the Map drops exactly the control
+	// runes classifyLogPath names and keeps every other rune's encoding, and
 	// on valid UTF-8 those runes are the byte patterns below (C1 =
 	// C2 80..9F, U+2028/9 = E2 80 A8/A9, a continuation byte never
 	// matches a lead-byte pattern), bytes < 0x80 other than the named
@@ -140,9 +140,9 @@ func safeLogPath(p string) string {
 // pass and the hasControlRune pass safeLogPathClean ran separately:
 // decoding with utf8.DecodeRuneInString names validity and the rune
 // at once, and the control test is the same rune predicate the Map
-// arm applies. safeLogPathClean stays on the old two-pass form: it is
-// the adoption predicate for a <=64-byte supplied id, where the extra
-// pass is bounded by the length check its caller already made.
+// arm applies. safeLogPathClean is the one-scan clean arm of this
+// classifier, so the per-request adoption check pays one decode
+// pass, not a validity pass plus a byte scan.
 func classifyLogPath(p string) (clean, valid bool) {
 	valid = true
 	for i := 0; i < len(p); {
@@ -176,27 +176,8 @@ func classifyLogPath(p string) (clean, valid bool) {
 // supplied-request-id adoption check) need not materialize the copy
 // safeLogPath would return for a dirty input just to compare it away.
 func safeLogPathClean(p string) bool {
-	return utf8.ValidString(p) && !hasControlRune(p)
-}
-
-// hasControlRune reports whether p (valid UTF-8) contains a rune
-// safeLogPath strips: below 0x20, 0x7f..0x9f, or U+2028/U+2029. Byte
-// scan: the C1 range 0x80..0x9f is the two-byte sequence C2 80..C2 9F
-// and U+2028/U+2029 are E2 80 A8 / E2 80 A9; on valid UTF-8 those byte
-// checks name exactly the same runes the rune predicate in safeLogPath
-// names (a continuation byte can never match a lead-byte pattern).
-func hasControlRune(p string) bool {
-	for i := 0; i < len(p); i++ {
-		switch c := p[i]; {
-		case c < 0x20 || c == 0x7f:
-			return true
-		case c == 0xc2 && i+1 < len(p) && p[i+1] >= 0x80 && p[i+1] <= 0x9f:
-			return true
-		case c == 0xe2 && i+2 < len(p) && p[i+1] == 0x80 && (p[i+2] == 0xa8 || p[i+2] == 0xa9):
-			return true
-		}
-	}
-	return false
+	clean, _ := classifyLogPath(p)
+	return clean
 }
 
 // latency buckets mirror the Python server's histogram bounds so both
