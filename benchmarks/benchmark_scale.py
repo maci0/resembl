@@ -37,6 +37,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -190,10 +191,13 @@ _health_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 #: the health-decides fallback on every poll would bury the figures
 #: under one warning per retry; naming it once keeps the saved log
 #: honest -- a reader sees the fallback decided nothing here --
-#: without the spam. Import-time construction (single-threaded, as
-#: for ``_health_opener`` above) avoids a check-then-set race between
-#: concurrent first callers racing to print it.
+#: without the spam. Guarded by ``_advertisement_probe_lock``: the
+#: check-then-set in :func:`_note_advertisement_probe_undecided`
+#: raced concurrent first callers (two threads both read ``False``
+#: and both printed), so the flag and its print are one critical
+#: section.
 _advertisement_probe_noted = False  # pylint: disable=invalid-name
+_advertisement_probe_lock = threading.Lock()
 
 
 def _note_advertisement_probe_undecided(lock_path: str) -> None:
@@ -206,15 +210,16 @@ def _note_advertisement_probe_undecided(lock_path: str) -> None:
     lock proof. Printed to stderr once per process, not per poll.
     """
     global _advertisement_probe_noted
-    if _advertisement_probe_noted:
-        return
-    _advertisement_probe_noted = True
-    print(
-        f"resembl bench: advertisement lock probe undecided for {lock_path!r} "
-        "(no locking API on this platform); health alone decides, "
-        "thin-client figure decides nothing on that proof",
-        file=sys.stderr,
-    )
+    with _advertisement_probe_lock:
+        if _advertisement_probe_noted:
+            return
+        _advertisement_probe_noted = True
+        print(
+            f"resembl bench: advertisement lock probe undecided for {lock_path!r} "
+            "(no locking API on this platform); health alone decides, "
+            "thin-client figure decides nothing on that proof",
+            file=sys.stderr,
+        )
 
 
 def _serve_health_ok(
@@ -731,12 +736,17 @@ def main() -> None:
     # name, so two default runs compared different workloads as
     # figure-vs-figure. --seed picks another named workload, still
     # reproducibly.
-    random.seed(args.seed)
+    # A private stream, not ``random.seed`` on the module RNG:
+    # ``seed`` then ``randrange`` is a check-then-act pair on shared
+    # state -- a concurrent default-rng caller drawing between them
+    # changes the pick, so the timed query depends on scheduling
+    # instead of on the seed. Same first draw, same pick.
+    pick_rng = random.Random(args.seed)
     # One ``_randbelow`` draw (``random.choice``/``randrange`` spend
     # the same) mapped through lexicographic order at every size:
     # below 10000 that order is numeric, above it the trie walk
     # replaces the old materialize-and-sort of every corpus name.
-    pick = _lex_kth_generated_index(random.randrange(num_files), num_files)
+    pick = _lex_kth_generated_index(pick_rng.randrange(num_files), num_files)
     query_name = f"generated_func_{pick:04d}.asm"
     # The corpus stem is fixed once the pick is drawn; five call sites
     # below (cold/warm/thin-client/post-reindex proofs) each re-ran

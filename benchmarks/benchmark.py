@@ -731,9 +731,14 @@ def main():
         # identical seeded draw ``random.choice`` over the sorted
         # listing spent -- ``choice`` indexes ``_randbelow(len)`` either
         # way -- without listing and sorting the whole directory.
-        random.seed(0)
+        # A private stream, not ``random.seed(0)`` on the module RNG:
+        # ``seed`` then ``randrange`` is a check-then-act pair on shared
+        # state -- a concurrent default-rng caller (a threaded block
+        # builder) drawing between them changes the pick, so the timed
+        # query depends on scheduling instead of on the seed. Same
+        # first draw, same pick, no shared state.
         query_file_path = os.path.join(
-            data_dir, f"generated_func_{random.randrange(NUM_FILES):04d}.asm"
+            data_dir, f"generated_func_{random.Random(0).randrange(NUM_FILES):04d}.asm"
         )
         # Timed run carries its own JSON proof: an untimed repeat
         # would be a second (warm) run and could pass a timed run
