@@ -26,12 +26,12 @@ from click.testing import CliRunner
 from sqlmodel import Session, SQLModel, create_engine, select
 from typer.main import get_command
 
-from resembl import cli, database
+from resembl import cli
 from resembl.cli import _format_created_at, _zone_get
 from resembl.core import snippet_add
 from resembl.models import Snippet
 from resembl.paths import terminal_text_clean
-from tests import require_value
+from tests import isolated_cli_database, require_value
 
 #: The checkout, for the child interpreter's import path: tests run in scratch directories.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -121,27 +121,16 @@ class BaseCLITest(unittest.TestCase):
         if "--no-color" in args:
             return self.run_process(command, input_data, extra_env)
         env = {"DATABASE_URL": f"sqlite:///{self.db_name}", **(extra_env or {})}
-        with (
-            patch.object(database, "_engine", None),
-            patch.object(cli, "state", cli.State()),
-            patch.object(cli, "_active_session", None),
-        ):
-            try:
-                result = Context().run(
-                    CliRunner().invoke,
-                    cast("Command", self.cli_command),
-                    args,
-                    input=input_data,
-                    env=env,
-                    catch_exceptions=False,
-                )
-                return subprocess.CompletedProcess(
-                    args, result.exit_code, result.stdout, result.stderr
-                )
-            finally:
-                cli._close_active_session()
-                if database._engine is not None:
-                    database._engine.dispose()
+        with isolated_cli_database():
+            result = Context().run(
+                CliRunner().invoke,
+                cast("Command", self.cli_command),
+                args,
+                input=input_data,
+                env=env,
+                catch_exceptions=False,
+            )
+            return subprocess.CompletedProcess(args, result.exit_code, result.stdout, result.stderr)
 
     def run_process(self, command, input_data=None, extra_env=None):
         """Run a fresh interpreter for startup, colour and process lifecycle checks."""
@@ -1064,13 +1053,17 @@ class TestCLIImport(BaseCLITest):
             if pool_patch is not None:
                 pool_patch.start()
             try:
-                with (
-                    patch.object(database, "_engine", None),
-                    patch.object(cli, "state", cli.State()),
-                    patch.object(cli, "_active_session", None),
-                ):
+                with isolated_cli_database():
                     env = {"DATABASE_URL": f"sqlite:///{db_path}"}
-                    args = shlex.split(f"--format json import --force --jobs {jobs} {import_dir}")
+                    args = [
+                        "--format",
+                        "json",
+                        "import",
+                        "--force",
+                        "--jobs",
+                        str(jobs),
+                        import_dir,
+                    ]
                     result = Context().run(
                         CliRunner().invoke,
                         cast("Command", self.cli_command),
@@ -1272,13 +1265,17 @@ class TestCLIImport(BaseCLITest):
             if pool_patch is not None:
                 pool_patch.start()
             try:
-                with (
-                    patch.object(database, "_engine", None),
-                    patch.object(cli, "state", cli.State()),
-                    patch.object(cli, "_active_session", None),
-                ):
+                with isolated_cli_database():
                     env = {"DATABASE_URL": f"sqlite:///{db_path}"}
-                    args = shlex.split(f"--format json import --force --jobs {jobs} {import_dir}")
+                    args = [
+                        "--format",
+                        "json",
+                        "import",
+                        "--force",
+                        "--jobs",
+                        str(jobs),
+                        import_dir,
+                    ]
                     result = Context().run(
                         CliRunner().invoke,
                         cast("Command", self.cli_command),

@@ -3546,6 +3546,20 @@ def main() -> None:
 
         rich_utils.FORCE_TERMINAL = False
         rich_utils.COLOR_SYSTEM = None
+    if sys.platform == "win32" and not sys.stdout.isatty():
+        # Typer creates a separate console for help. Like our own consoles,
+        # a redirected stream must not write styles to the Win32 screen.
+        from functools import partial
+
+        from typer import rich_utils
+
+        original = rich_utils.Console
+        try:
+            setattr(rich_utils, "Console", partial(original, legacy_windows=False))  # noqa: B010
+            app()
+        finally:
+            setattr(rich_utils, "Console", original)  # noqa: B010
+        return
     app()
 
 

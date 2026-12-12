@@ -9,6 +9,27 @@ from collections.abc import Generator
 from typing import Self
 
 
+@contextlib.contextmanager
+def isolated_cli_database() -> Generator[None]:
+    """Release the test database before restoring the outer CLI state."""
+    # pylint: disable=protected-access  # Restore the private session and engine together.
+    from unittest.mock import patch
+
+    from resembl import cli, database
+
+    with (
+        patch.object(database, "_engine", None),
+        patch.object(cli, "state", cli.State()),
+        patch.object(cli, "_active_session", None),
+    ):
+        try:
+            yield
+        finally:
+            cli._close_active_session()
+            if database._engine is not None:
+                database._engine.dispose()
+
+
 def require_value[T](value: T | None) -> T:
     """Assert a lookup found its required test fixture."""
     assert value is not None

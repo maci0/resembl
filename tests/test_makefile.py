@@ -141,6 +141,9 @@ class MakefileShellTests(unittest.TestCase):
             self.skipTest(f"{name} and make are required")
         if pipefail is None:
             pipefail = _shell_pipefail(name)
+        # A Windows path with spaces is split by Make's shell probe.
+        if os.name == "nt":
+            shell = name
         root = _ROOT
         help_result = subprocess.run(
             [make, "help", f"SHELL={shell}"],
@@ -822,8 +825,13 @@ class MakefileShellTests(unittest.TestCase):
         for shape, script in shapes.items():
             with self.subTest(shape=shape), tempfile.TemporaryDirectory() as directory:
                 bin_dir = Path(directory)
-                (bin_dir / "go").write_text(script, encoding="utf-8")
+                (bin_dir / "go").write_text(script, encoding="utf-8", newline="\n")
                 (bin_dir / "go").chmod(0o755)
+                if os.name == "nt":
+                    # shutil.which needs a PATHEXT entry on Windows.
+                    (bin_dir / "go.cmd").write_text(
+                        '@echo off\nsh "%~dp0go" %1 %2 %3 %4\n', encoding="utf-8"
+                    )
                 env = dict(os.environ)
                 env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
                 result = subprocess.run(
@@ -1852,7 +1860,7 @@ class MakefileShellTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             goenv = os.path.join(directory, "goenv")
             env = dict(os.environ)
-            env["GOENV"] = goenv
+            env["GOENV"] = Path(goenv).as_posix()
             for key in ("GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFIPS140"):
                 env.pop(key, None)
             for target, argv_tail in (
@@ -1867,7 +1875,7 @@ class MakefileShellTests(unittest.TestCase):
                     ("GOFIPS140=latest\n", "effective GOFIPS140=latest"),
                 ):
                     with self.subTest(target=target, needle=needle):
-                        Path(goenv).write_text(body, encoding="utf-8")
+                        Path(goenv).write_text(body, encoding="utf-8", newline="\n")
                         result = subprocess.run(
                             [make, target, *argv_tail],
                             cwd=root,
@@ -2106,10 +2114,10 @@ class MakefileShellTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             goenv = os.path.join(directory, "goenv")
             env = dict(os.environ)
-            env["GOENV"] = goenv
+            env["GOENV"] = Path(goenv).as_posix()
             for key in ("GOAMD64", "GOARM64", "GOEXPERIMENT"):
                 env.pop(key, None)
-            Path(goenv).write_text("GOEXPERIMENT=simd\n", encoding="utf-8")
+            Path(goenv).write_text("GOEXPERIMENT=simd\n", encoding="utf-8", newline="\n")
             result = subprocess.run(
                 [make, "service-check"],
                 cwd=root,
@@ -2124,7 +2132,7 @@ class MakefileShellTests(unittest.TestCase):
             self.assertIn("effective GOEXPERIMENT=simd", out)
             self.assertIn("refusing to run different code", out)
             self.assertNotIn("FAIL", out)
-            Path(goenv).write_text("GOFIPS140=latest\n", encoding="utf-8")
+            Path(goenv).write_text("GOFIPS140=latest\n", encoding="utf-8", newline="\n")
             result = subprocess.run(
                 [make, "service-check"],
                 cwd=root,
@@ -2201,7 +2209,7 @@ class MakefileShellTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             goenv = os.path.join(directory, "goenv")
             env = dict(os.environ)
-            env["GOENV"] = goenv
+            env["GOENV"] = Path(goenv).as_posix()
             for key in ("GOAMD64", "GOARM64", "GOEXPERIMENT"):
                 env.pop(key, None)
             argv = [
@@ -2210,7 +2218,7 @@ class MakefileShellTests(unittest.TestCase):
                 "BENCH=BenchmarkServeFind",
                 "BENCHTIME=10x",
             ]
-            Path(goenv).write_text("GOAMD64=v3\n", encoding="utf-8")
+            Path(goenv).write_text("GOAMD64=v3\n", encoding="utf-8", newline="\n")
             result = subprocess.run(
                 argv,
                 cwd=root,
@@ -2225,7 +2233,7 @@ class MakefileShellTests(unittest.TestCase):
             self.assertRegex(result.stdout, _BENCH_SERVE_FIND_RE)
             self.assertIn("optimized (shipped mode", out)
             self.assertNotIn("not the shipped mode", out)
-            Path(goenv).write_text("GOEXPERIMENT=simd\n", encoding="utf-8")
+            Path(goenv).write_text("GOEXPERIMENT=simd\n", encoding="utf-8", newline="\n")
             result = subprocess.run(
                 argv,
                 cwd=root,
@@ -2241,7 +2249,7 @@ class MakefileShellTests(unittest.TestCase):
             self.assertIn("refusing to run different code", out)
             self.assertNotIn("ns/op", out)
 
-            Path(goenv).write_text("GOFIPS140=latest\n", encoding="utf-8")
+            Path(goenv).write_text("GOFIPS140=latest\n", encoding="utf-8", newline="\n")
             result = subprocess.run(
                 argv,
                 cwd=root,

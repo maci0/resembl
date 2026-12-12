@@ -4397,8 +4397,9 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
         from sqlmodel import Session, SQLModel, create_engine
         from typer.main import get_command
 
-        from resembl import cli, database
+        from resembl import cli
         from resembl.cli import _import_prepare_file
+        from tests import isolated_cli_database
 
         files = _corpus_files()
         _assert_corpus_pinned(self, files)
@@ -4531,15 +4532,11 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
             if pool_patch is not None:
                 pool_patch.start()
             try:
-                with (
-                    patch.object(database, "_engine", None),
-                    patch.object(cli, "state", cli.State()),
-                    patch.object(cli, "_active_session", None),
-                ):
+                with isolated_cli_database():
                     result = Context().run(
                         CliRunner().invoke,
                         cast("Command", cli_command),
-                        f"--format json import --force --jobs {jobs} {import_dir}".split(),
+                        ["--format", "json", "import", "--force", "--jobs", str(jobs), import_dir],
                         env={"DATABASE_URL": f"sqlite:///{db_path}"},
                         catch_exceptions=False,
                     )

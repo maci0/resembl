@@ -6,6 +6,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve forced color in redirected help on Windows and honor `--no-color`.
+- Close temporary database handles before cleanup and exercise native build settings in portability tests.
+
 ## [8.0.0] - 2026-12-12
 
 ### Fixed

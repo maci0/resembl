@@ -270,8 +270,8 @@ class TestSnippetWrites(BaseDBTest):
         tmp.close()
         engine = create_engine(f"sqlite:///{tmp.name}")
         SQLModel.metadata.create_all(engine)
-        self.addCleanup(engine.dispose)
         self.addCleanup(os.unlink, tmp.name)
+        self.addCleanup(engine.dispose)
         owner = Session(engine)
         checksum = require_value(snippet_add(owner, "proc", "MOV EAX, 1")).checksum
         owner.close()
