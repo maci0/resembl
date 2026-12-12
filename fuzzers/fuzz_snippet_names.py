@@ -286,16 +286,24 @@ def _run_stored_case(fdp, stored: str, names: list[str]) -> None:
         if previous is not None:
             session.delete(previous)
             session.commit()
-        session.add(
-            Snippet(
-                checksum="fuzz-checksum",
-                code="ret",
-                names=stored,
-                minhash=b"fuzz",
-                tags="[]",
+        # ``ck_snippet_names`` refuses any document but a JSON string
+        # list, and these readers exist for rows that got past it (a
+        # hand-edited file, a database from before the CHECK): place the
+        # row the way such a file holds it, CHECKs off for this INSERT.
+        session.connection().exec_driver_sql("PRAGMA ignore_check_constraints=ON")
+        try:
+            session.add(
+                Snippet(
+                    checksum="fuzz-checksum",
+                    code="ret",
+                    names=stored,
+                    minhash=b"fuzz",
+                    tags="[]",
+                )
             )
-        )
-        session.commit()
+            session.commit()
+        finally:
+            session.connection().exec_driver_sql("PRAGMA ignore_check_constraints=OFF")
         try:
             _check_stored_row(session, fdp, stored, names)
         finally:
