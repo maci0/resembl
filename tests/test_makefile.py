@@ -515,9 +515,16 @@ class MakefileShellTests(unittest.TestCase):
             env.pop("RESEMBL_TEST_PG_URL", None)
             env.pop("RESEMBL_TEST_MYSQL_URL", None)
             real_go = shutil.which("go")
-            sh_dir = str(Path(_which("sh") or "/bin/sh").parent)
+            # sh's own directory can hold go too (merged /usr, a distro
+            # go in /usr/bin), so the absent shape mirrors it minus go.
+            sh_dir = Path(_which("sh") or "/bin/sh").parent
+            no_go_dir = Path(directory) / "sh-dir-without-go"
+            no_go_dir.mkdir()
+            for entry in sh_dir.iterdir():
+                if entry.name not in ("go", "gofmt"):
+                    (no_go_dir / entry.name).symlink_to(entry)
             cases = (
-                ("absent", f"{bin_dir}{os.pathsep}{sh_dir}"),
+                ("absent", f"{bin_dir}{os.pathsep}{no_go_dir}"),
                 ("old", f"{old_dir}{os.pathsep}{env['PATH']}"),
                 ("current", f"{bin_dir}{os.pathsep}{env['PATH']}"),
             )
