@@ -3920,9 +3920,14 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                     )
                     import numpy as np
 
+                    # Bits, not list ``!=``: ``0.0 == -0.0`` would read
+                    # a signed-zero float32 lane as matching while
+                    # claiming the scalars agree, and a NaN lane would
+                    # read as differing -- the raw zero lane above is
+                    # exactly the lane under grade here.
                     self.assertNotEqual(
-                        [float(np.float32(value)) for value in expected97],
-                        expected97,
+                        _float_bits([float(np.float32(value)) for value in expected97]),
+                        _float_bits(expected97),
                         "float32 lanes already match scalar bits at 97 on the raw path; "
                         "the non-dyadic check would not catch a float32 find lane",
                     )
@@ -4120,9 +4125,13 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                     )
                     import numpy as np
 
+                    # Bits, not list ``!=``, as in the raw twin and
+                    # the batch-scorer guard: a signed-zero or NaN
+                    # float32 lane must not read as agreeing (or
+                    # disagreeing) by ``==`` accident.
                     self.assertNotEqual(
-                        [float(np.float32(value)) for value in expected97_by_blob],
-                        expected97_by_blob,
+                        _float_bits([float(np.float32(value)) for value in expected97_by_blob]),
+                        _float_bits(expected97_by_blob),
                         "float32 lanes already match scalar bits at 97 on the normalized "
                         "path; the non-dyadic check would not catch a float32 find lane",
                     )
@@ -4792,18 +4801,26 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                         zip(jaccards, levenshteins, strict=True)
                     )
                 ]
+                # Validated bits (``_bound_bits``), not bare
+                # ``_PACK_LANE``: a bare pack reads two NaN lanes as
+                # agreeing and a bool/int lane as its float twin, so
+                # a fault guard built on it could pass over garbage
+                # lanes instead of failing loudly -- the same reason
+                # the hybrid-bound pin packs through ``_bound_bits``.
                 bound_fault_differs = any(
                     jaccard != 1
-                    and _PACK_LANE(
-                        min(
-                            100.0,
-                            max(
-                                0.0,
-                                (jaccard * 100 * weight) + (100.0 - 100.0 * weight),
-                            ),
-                        )
+                    and _bound_bits(
+                        [
+                            min(
+                                100.0,
+                                max(
+                                    0.0,
+                                    (jaccard * 100 * weight) + (100.0 - 100.0 * weight),
+                                ),
+                            )
+                        ]
                     )
-                    != _PACK_LANE(score_hybrid(jaccard, 100.0, weight))
+                    != _bound_bits([score_hybrid(jaccard, 100.0, weight)])
                     for jaccard in jaccards
                 )
                 self.assertTrue(
@@ -4816,16 +4833,18 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                     not (
                         (jaccard == 1 and levenshtein == 100) or (jaccard == 0 and levenshtein == 0)
                     )
-                    and _PACK_LANE(
-                        min(
-                            100.0,
-                            max(
-                                0.0,
-                                (jaccard * (100 * weight)) + (levenshtein * (1 - weight)),
-                            ),
-                        )
+                    and _bound_bits(
+                        [
+                            min(
+                                100.0,
+                                max(
+                                    0.0,
+                                    (jaccard * (100 * weight)) + (levenshtein * (1 - weight)),
+                                ),
+                            )
+                        ]
                     )
-                    != _PACK_LANE(score_hybrid(jaccard, levenshtein, weight))
+                    != _bound_bits([score_hybrid(jaccard, levenshtein, weight)])
                     for jaccard, levenshtein in zip(jaccards, levenshteins, strict=True)
                 )
                 self.assertTrue(
@@ -4918,17 +4937,19 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                     ]
                     self.assertTrue(
                         any(
-                            _PACK_LANE(
-                                min(
-                                    100.0,
-                                    max(
-                                        0.0,
-                                        (jaccards[_index] * (100 * weight))
-                                        + (levenshteins[_index] * (1 - weight)),
-                                    ),
-                                )
+                            _bound_bits(
+                                [
+                                    min(
+                                        100.0,
+                                        max(
+                                            0.0,
+                                            (jaccards[_index] * (100 * weight))
+                                            + (levenshteins[_index] * (1 - weight)),
+                                        ),
+                                    )
+                                ]
                             )
-                            != _PACK_LANE(value)
+                            != _bound_bits([value])
                             for value, _position, _index in candidate_oracle
                             if not (jaccards[_index] == 1 and levenshteins[_index] == 100)
                             and not (jaccards[_index] == 0 and levenshteins[_index] == 0)
@@ -5343,7 +5364,33 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
             # the sibling pin's reference (scale by the larger weight;
             # both-zero stays zero), re-derived here so this pin
             # grades the edge lanes without sharing the sibling's
-            # interior-case loop.
+            # interior-case loop.  The sibling's domain validation is
+            # mirrored too: without it a NaN threshold makes every
+            # error NaN and the argmin silently keeps ``(1, 1)``, a
+            # threshold past 1 searches outside the probability
+            # domain, and a negative weight inverts the ``max`` scale
+            # into a negative normalized weight -- a second, laxer
+            # oracle than the shipped contract this pin grades.
+            if (
+                isinstance(threshold, bool)
+                or not isinstance(threshold, (int, float))
+                or not math.isfinite(threshold)
+                or not 0.0 <= threshold <= 1.0
+            ):
+                raise ValueError(f"threshold must be in [0.0, 1.0], got {threshold!r}")
+            for label, weight_value in (
+                ("false_positive_weight", w_fp),
+                ("false_negative_weight", w_fn),
+            ):
+                if (
+                    isinstance(weight_value, bool)
+                    or not isinstance(weight_value, (int, float))
+                    or not math.isfinite(weight_value)
+                    or weight_value < 0.0
+                ):
+                    raise ValueError(
+                        f"{label} must be a finite non-negative number, got {weight_value!r}"
+                    )
             scale = max(w_fp, w_fn)
             if scale > 0.0:
                 fp_w, fn_w = w_fp / scale, w_fn / scale
@@ -5522,20 +5569,48 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
             return min(a, b) / max(a, b)
 
         def _scalar_cfg(first: dict, second: dict) -> float:
+            # Mirror the shipped zero-block early returns and its
+            # non-negative validation before the histogram walk: an
+            # unguarded average over (block, edge, cosine) scores two
+            # empty CFGs at (1.0 + 1.0 + 0.0) / 3.0 and an empty CFG
+            # against a one-block CFG at 1.0 / 3.0, where the shipped
+            # function returns 1.0 and 0.0 before any sub-metric; a
+            # negative block size squares into the cosine in the
+            # reference while the shipped function refuses it.
+            counts = (
+                first["num_blocks"],
+                second["num_blocks"],
+                first["num_edges"],
+                second["num_edges"],
+            )
+            for count in counts:
+                if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                    raise ValueError(f"CFG count must be a non-negative integer, got {count!r}")
+            # ``block``/``edge`` still ride the returned tuple for the
+            # regrouped-fault count below; the shipped early returns
+            # fix the score, not the sub-metric components.
+            block = _ratio(first["num_blocks"], second["num_blocks"])
+            edge = _ratio(first["num_edges"], second["num_edges"])
             hist1: dict[int, int] = {}
             for size in first["block_sizes"]:
+                if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+                    raise ValueError(f"block size must be a non-negative integer, got {size!r}")
                 hist1[size] = hist1.get(size, 0) + 1
             hist2: dict[int, int] = {}
             for size in second["block_sizes"]:
+                if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+                    raise ValueError(f"block size must be a non-negative integer, got {size!r}")
                 hist2[size] = hist2.get(size, 0) + 1
+            if first["num_blocks"] == 0 and second["num_blocks"] == 0:
+                return 1.0, (block, edge, 0.0)
+            if first["num_blocks"] == 0 or second["num_blocks"] == 0:
+                return 0.0, (block, edge, 0.0)
             dot = sum(count * hist2[size] for size, count in hist1.items() if size in hist2)
             sq1 = sum(a * a for a in hist1.values())
             sq2 = sum(b * b for b in hist2.values())
             mag1 = math.sqrt(sq1)
             mag2 = math.sqrt(sq2)
             cosine = 0.0 if sq1 == 0 or sq2 == 0 else min(1.0, max(0.0, dot / (mag1 * mag2)))
-            block = _ratio(first["num_blocks"], second["num_blocks"])
-            edge = _ratio(first["num_edges"], second["num_edges"])
             return min(1.0, max(0.0, (block + edge + cosine) / 3.0)), (block, edge, cosine)
 
         interior = 0
