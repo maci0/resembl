@@ -1316,7 +1316,11 @@ func TestPinnedBatchRepeatedQueriesRunEveryJobOnce(t *testing.T) {
 		queries = append(queries, fmt.Sprintf("fill-%02d", i))
 	}
 	queries = append(queries, "pair", "dup")
-	for i := 0; i < maxBatchFanOut-len(queries)+2; i++ {
+	// Fixed tail count, not a bound over len(queries): the growing
+	// slice shrinks a len-based bound every iteration (at entry it
+	// is already maxBatchFanOut-len+2 <= 0), so the old form added
+	// zero tails while reading as filler work.
+	for i := 0; i < 2; i++ {
 		queries = append(queries, fmt.Sprintf("tail-%02d", i))
 	}
 	queries = append(queries, "dup")

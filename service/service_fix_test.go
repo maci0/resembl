@@ -18,6 +18,20 @@ import (
 
 type okEngine struct{}
 
+// TestReadCappedBodyRefusesNegativeCap pins the cap arithmetic:
+// a negative cap would make LimitReader read nothing and report a
+// false EOF (an empty reply reads as success), and cap+1 at
+// MaxInt64 would wrap to a negative limit with the same verdict.
+func TestReadCappedBodyRefusesNegativeCap(t *testing.T) {
+	if _, _, err := readCappedBody(strings.NewReader("x"), -1, -1); err == nil {
+		t.Fatal("negative cap: want refusal, got a complete empty reply")
+	}
+	data, atEOF, err := readCappedBody(strings.NewReader("x"), math.MaxInt, -1)
+	if err != nil || !atEOF || string(data) != "x" {
+		t.Fatalf("max cap: data=%q atEOF=%v err=%v, want the body at EOF", data, atEOF, err)
+	}
+}
+
 func (okEngine) Find(_ context.Context, _ json.RawMessage) (json.RawMessage, error) {
 	return json.RawMessage(`{"matches":[]}`), nil
 }

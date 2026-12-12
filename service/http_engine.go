@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -259,6 +260,14 @@ func (e *LocalEngine) post(ctx context.Context, url string, body json.RawMessage
 // verdict the former ReadAll tail produced on the same truncated
 // framed reader), never folded to a seemingly-complete reply.
 func readCappedBody(r io.Reader, cap int, contentLength int64) (data []byte, atEOF bool, err error) {
+	// cap+1 below is the oversize probe byte: refuse a negative cap
+	// (LimitReader would read nothing and report a false EOF) and
+	// saturate the probe at MaxInt64 instead of wrapping past it
+	// (cap == MaxInt64 would otherwise read 0 bytes as a complete
+	// reply). Both shipped callers pass small positive constants.
+	if cap < 0 {
+		return nil, false, errors.New("invalid engine response")
+	}
 	if contentLength >= 0 && contentLength <= int64(cap) {
 		buf := make([]byte, contentLength)
 		n, readErr := io.ReadFull(r, buf)
@@ -273,7 +282,11 @@ func readCappedBody(r io.Reader, cap int, contentLength int64) (data []byte, atE
 	// Unknown (chunked, -1), over-cap, or zero-length-with-cap:
 	// bounded ReadAll tail, identical verdicts to the former
 	// io.ReadAll(io.LimitReader(r, cap+1)) calls.
-	data, err = io.ReadAll(io.LimitReader(r, int64(cap)+1))
+	limit := int64(cap) + 1
+	if int64(cap) == math.MaxInt64 {
+		limit = math.MaxInt64
+	}
+	data, err = io.ReadAll(io.LimitReader(r, limit))
 	if err != nil {
 		return data, false, err
 	}

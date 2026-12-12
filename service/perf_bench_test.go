@@ -1111,7 +1111,7 @@ func BenchmarkMetricsRecord(b *testing.B) {
 		// was written pins every iteration to its record. The
 		// lock is the measuring tool's own cost here, already
 		// charged to record's lock in the subject.
-		if _, n, _ := s.metrics.snapshot([2]string{"/v1/find", "2xx"}); n != int64(i+1) {
+		if _, n, _ := s.metrics.snapshot([2]string{"/v1/find", "2xx"}); n != int64(i)+1 {
 			b.Fatalf("iteration %d metrics recorded %d samples, want %d (timing a path that skips the record)", i, n, i+1)
 		}
 	}
