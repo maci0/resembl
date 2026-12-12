@@ -5118,8 +5118,8 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
             )
             inners = {
                 r: (
-                    [1.0 - s_pos**r for s_pos in s_pos_list] if do_fp else None,
-                    [1.0 - s_neg**r for s_neg in s_neg_list] if do_fn else None,
+                    [1.0 - s_pos**r for s_pos in s_pos_list] if do_fp else [],
+                    [1.0 - s_neg**r for s_neg in s_neg_list] if do_fn else [],
                 )
                 for r in range(1, num_perm + 1)
             }
@@ -5417,8 +5417,8 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
             )
             inners = {
                 r: (
-                    [1.0 - s_pos**r for s_pos in s_pos_list] if do_fp else None,
-                    [1.0 - s_neg**r for s_neg in s_neg_list] if do_fn else None,
+                    [1.0 - s_pos**r for s_pos in s_pos_list] if do_fp else [],
+                    [1.0 - s_neg**r for s_neg in s_neg_list] if do_fn else [],
                 )
                 for r in range(1, num_perm + 1)
             }
@@ -5568,7 +5568,7 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                 return 0.0
             return min(a, b) / max(a, b)
 
-        def _scalar_cfg(first: dict, second: dict) -> float:
+        def _scalar_cfg(first: dict, second: dict) -> tuple[float, tuple[float, float, float]]:
             # Mirror the shipped zero-block early returns and its
             # non-negative validation before the histogram walk: an
             # unguarded average over (block, edge, cosine) scores two

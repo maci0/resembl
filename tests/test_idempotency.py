@@ -169,19 +169,21 @@ class BaseDBTest(unittest.TestCase):
             # session.get per row (N+1): tags/collection are set on the
             # loaded entities and committed once below.
             wanted = {
-                prepared_row[0]: (tags, col)
-                for prepared_row, (_name, _code, tags, col) in zip(prepared, snippets, strict=True)
-                if prepared_row is not None and (tags or col)
+                prepared_row[0]: (tags, collection)
+                for prepared_row, (_name, _code, tags, collection) in zip(
+                    prepared, snippets, strict=True
+                )
+                if prepared_row is not None and (tags or collection)
             }
             if wanted:
                 for row in src_session.exec(
-                    select(Snippet).where(Snippet.checksum.in_(list(wanted)))
+                    select(Snippet).where(col(Snippet.checksum).in_(list(wanted)))
                 ).all():
-                    tags, col = wanted[row.checksum]
+                    tags, collection = wanted[row.checksum]
                     if tags:
                         row.tags = json.dumps(tags)
-                    if col:
-                        row.collection = col
+                    if collection:
+                        row.collection = collection
             src_session.commit()
         source_engine.dispose()
         return tmp.name

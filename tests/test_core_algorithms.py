@@ -2200,7 +2200,7 @@ class TestBandedImportExactness(unittest.TestCase):
                         latest_slot = pool.slot_of[fut]
                         latest = pool.by_future[fut]
             self.assertIsNotNone(latest, "import waited with nothing in flight")
-            future, fn, arg = latest
+            future, fn, arg = require_value(latest)
             future.set_result(fn(arg))
             finished.append(_os.path.basename(arg[0]))
             done.add(future)

@@ -22,7 +22,7 @@ from unittest.mock import patch
 from sqlalchemy import func
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session as OrmSession
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, SQLModel, col, create_engine, delete, select
 
 from resembl.core import (
     _yara_string_escape,
@@ -972,7 +972,7 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             # exactly +0.0 bits, never -0.0. One bulk DELETE for both
             # rows instead of two session.get fetches to delete them.
             session.exec(
-                Snippet.__table__.delete().where(Snippet.checksum.in_([f"{1:064d}", f"{3:064d}"]))
+                delete(Snippet).where(col(Snippet.checksum).in_([f"{1:064d}", f"{3:064d}"]))
             )
             session.commit()
             zero_got, zero_compared = _similarity_estimate(session, 100)
