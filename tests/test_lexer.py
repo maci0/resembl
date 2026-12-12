@@ -226,6 +226,7 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
         barrier = threading.Barrier(self._THREADS)
         reached = 0
         reached_lock = threading.Lock()
+        publish_errors: list[BaseException] = []
 
         def publish(index: int) -> None:
             nonlocal reached
@@ -236,13 +237,21 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
             # A broken barrier is recorded, not returned through: the
             # wave then never published together, so the cap verdict
             # below must fail instead of passing on fewer racers.
+            # Any publish failure is likewise captured here: unguarded
+            # it dies in this daemon thread (stderr only), the joins
+            # still return, and the length verdict below passes over
+            # survivors -- a broken publish reads as a held cap.
             try:
                 barrier.wait(timeout=60)
             except threading.BrokenBarrierError:
                 return
             with reached_lock:
                 reached += 1
-            scoring._token_type_flags(getattr(Token.Name, f"Racer{index}"))
+            try:
+                scoring._token_type_flags(getattr(Token.Name, f"Racer{index}"))
+            except BaseException as exc:  # surfaced in the main thread
+                with reached_lock:
+                    publish_errors.append(exc)
 
         # Daemon: a racer that outlives its join timeout must not block
         # process exit; the setUp cleanup names it and leaves the
@@ -265,6 +274,7 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
         # not exercise the cap concurrently, so a passing length over
         # the survivors would be a verdict about nobody racing.
         self.assertEqual(reached, self._THREADS, "publish wave broke before every racer arrived")
+        self.assertEqual(publish_errors, [], "publish racer failed; cap verdict unchallenged")
         self.assertLessEqual(len(scoring._type_flags), scoring._TYPE_FLAGS_MAX)
         # The pre-filled entries stay readable: publication copies, it never
         # drops what a snapshot already held.

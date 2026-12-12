@@ -99,8 +99,13 @@ class _SelectCounts(dict):
         # Snapshot a peer before taking our own lock: converting it
         # under our lock would deadlock on ``peer == self`` from two
         # threads (inverted acquisition order) and on ``self == self``.
-        if isinstance(other, _SelectCounts):
-            other = other.copy()
+        # Snapshot a plain-dict peer too: ``dict.__eq__`` reads sizes
+        # then entries unlocked, so a peer mutated concurrently (the
+        # listener or another counter thread) tears the comparison --
+        # ``RuntimeError: dictionary changed size`` on a free-threaded
+        # build, or a verdict straddling an increment under the GIL.
+        if isinstance(other, dict):
+            other = dict(other) if not isinstance(other, _SelectCounts) else other.copy()
         with self._lock:
             return super().__eq__(other)
 
