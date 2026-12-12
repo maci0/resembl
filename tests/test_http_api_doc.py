@@ -54,7 +54,17 @@ class TestHttpApiDoc(unittest.TestCase):
     def test_metrics_section_names_every_labelled_path(self):
         sentence = _METRICS_SENTENCE_RE.search(_section("### `GET /metrics`"))
         assert sentence is not None
-        self.assertEqual(sorted(_FUSED_PATHS_RE.findall(sentence.group(1))), sorted(_METRIC_PATHS))
+        documented_paths = sorted(_FUSED_PATHS_RE.findall(sentence.group(1)))
+        # Vacuity guards, as in the errors test below: an emptied
+        # ``_METRIC_PATHS`` on both sides (or a reworded sentence whose
+        # fused-path group scans nothing) passes the equality having
+        # judged no labelled path -- a case never reaching the work.
+        self.assertTrue(
+            documented_paths,
+            "no labelled paths scanned in the metrics sentence; check would be vacuous",
+        )
+        self.assertTrue(_METRIC_PATHS, "no labelled paths in _METRIC_PATHS; check would be vacuous")
+        self.assertEqual(documented_paths, sorted(_METRIC_PATHS))
 
     def test_errors_table_lists_every_error_status_the_handler_answers(self):
         documented = {int(s) for s in _ERROR_STATUS_RE.findall(_section("## Errors"))}
