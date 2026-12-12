@@ -1236,7 +1236,8 @@ class CiImagePinTests(unittest.TestCase):
         self.assertIn("-MaximumRedirection 0", text, "Windows uv installer redirect refusal")
         self.assertIn("StartsWith('https://')", text, "Windows uv installer final-URI check")
         self.assertIn(
-            "https://releases.astral.sh/github/uv/releases/download/$env:UV_VERSION/uv-installer.ps1",
+            "https://releases.astral.sh/github/uv/releases/download/"
+            "$env:UV_VERSION/uv-installer.ps1",
             text,
             "Windows uv installer fetches the non-redirecting release URL",
         )
