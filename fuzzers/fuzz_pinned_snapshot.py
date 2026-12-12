@@ -54,6 +54,11 @@ with atheris.instrument_imports():
     import resembl.models  # noqa: F401
     from resembl.pinned_snapshot import _snapshot_value, index_digest
 
+#: Snippet row positions (``_build_rows`` order) of ``names`` and
+#: ``tags``, the columns ``ck_snippet_names``/``ck_snippet_tags`` hold
+#: to a JSON string list.
+_STRING_LIST_COLUMNS = (1, 4)
+
 #: Delete-table removing every lowercase hex digit in one C pass.
 _HEX_DELETE = str.maketrans("", "", "0123456789abcdef")
 
@@ -115,8 +120,8 @@ def _blob_value(fdp: atheris.FuzzedDataProvider) -> bytes:
 def _text_value(fdp: atheris.FuzzedDataProvider) -> str:
     """Return one fuzzer-chosen TEXT value (never NULL, per the schema).
 
-    Never empty either: ``ck_snippet_names`` / ``ck_snippet_tags``
-    require ``length(...) > 0``, so an empty draw (``ConsumeBytes(0)``,
+    Never empty either: ``ck_snippet_collection`` and ``ck_snippet_code``
+    refuse an empty value, so an empty draw (``ConsumeBytes(0)``,
     an empty unicode draw, an empty interesting text) would fail at
     INSERT -- a harness crash, not a digest verdict.  SQLite sees a
     string ending at its first NUL (``length`` stops there), so a
@@ -136,19 +141,16 @@ def _text_value(fdp: atheris.FuzzedDataProvider) -> str:
     return text
 
 
-def _nonempty_text_value(fdp: atheris.FuzzedDataProvider) -> str:
-    """Return a TEXT value ``length(...) > 0`` accepts (names/tags columns).
+def _string_list_value(fdp: atheris.FuzzedDataProvider) -> str:
+    """Return a names/tags value the schema accepts: a JSON string list.
 
-    ``ck_snippet_names``/``ck_snippet_tags`` refuse an empty string and
-    every writer stores a non-empty spelling, so an empty draw would
-    fail at INSERT -- a harness crash, not a digest verdict (the
-    ``_code_value`` pattern).  SQLite ``length`` stops at the first
-    NUL, so a NUL-first draw is empty to the constraint too.
+    ``ck_snippet_names``/``ck_snippet_tags`` refuse anything but a JSON
+    array of strings, and every writer stores ``json.dumps([...])``, so
+    a bare fuzzed string would fail at INSERT -- a harness crash, not
+    a digest verdict (the ``_code_value`` pattern).  The fuzzed text
+    rides inside the list.
     """
-    value = _text_value(fdp)
-    if value.split("\x00", 1)[0] == "":
-        return "x" + value
-    return value
+    return json.dumps([_text_value(fdp) for _ in range(fdp.ConsumeIntInRange(0, 2))])
 
 
 def _code_value(fdp: atheris.FuzzedDataProvider) -> str:
@@ -177,10 +179,10 @@ def _build_rows(fdp: atheris.FuzzedDataProvider) -> list[tuple]:
         rows.append(
             (
                 f"checksum-{len(rows)}",
-                _nonempty_text_value(fdp),
+                _string_list_value(fdp),
                 _code_value(fdp),
                 _blob_value(fdp),
-                _nonempty_text_value(fdp),
+                _string_list_value(fdp),
                 # ``ck_snippet_collection_len`` caps collection at 128
                 # countable chars (the declared ``String(128)``); a longer
                 # draw would fail at INSERT -- a harness crash, not a
@@ -268,6 +270,11 @@ def _check_rows(rows: list[tuple]) -> None:
         # a fuzzed text/blob column can already hold "tampered".
         if isinstance(original, (bytes, bytearray)):
             first[column] = b"tampered" if bytes(original) != b"tampered" else b"tampered!"
+        elif column in _STRING_LIST_COLUMNS:
+            # The tamper must stay schema-shaped, or the INSERT refuses
+            # it before the digest is ever asked.
+            tamper = json.dumps(["tampered"])
+            first[column] = tamper if original != tamper else json.dumps(["tampered!"])
         else:
             first[column] = "tampered" if original != "tampered" else "tampered!"
         tampered[0] = tuple(first)
@@ -755,13 +762,15 @@ def _test_digest_locked(fdp: atheris.FuzzedDataProvider) -> None:
         # candidate fails ``ck_app_meta_value`` at INSERT (same
         # harness-crash class as the empty memoryview above), so a
         # non-empty stand-in of the same type is placed instead; the
-        # pure-value lane still encodes the empty value itself.
+        # pure-value lane still encodes the empty value itself.  SQLite
+        # ``length`` of TEXT stops at the first NUL, so a NUL-first str
+        # is empty to the CHECK too and gets an ``x`` head.
+        if isinstance(candidate, str):
+            value = candidate if candidate.split("\x00", 1)[0] else "x" + candidate
+        else:
+            value = candidate or b"x"
         connection.exec_driver_sql(
-            "INSERT INTO app_meta (key, value) VALUES (?, ?)",
-            (
-                "fuzz-key",
-                candidate or type(candidate)(b"x" if isinstance(candidate, bytes) else "x"),
-            ),
+            "INSERT INTO app_meta (key, value) VALUES (?, ?)", ("fuzz-key", value)
         )
         placed = True
     else:  # pragma: no cover - _encoder_value returns only the shapes above
