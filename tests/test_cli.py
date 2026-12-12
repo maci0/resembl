@@ -498,6 +498,19 @@ class TestCLICommands(BaseCLITest):
                 stem = fname[: -len(".asm")]
                 self.assertNotIn(stem.lower(), ("con", "aux"))
                 self.assertFalse(fname.endswith("."), fname)
+            # Each unsafe input lands under its sanitized name, read
+            # back rather than inferred from the loop above: a
+            # sanitizer that dropped ``my:name`` or left ``trailing.``
+            # unstripped while still avoiding ``con``/``aux`` passed
+            # the two checks above having produced the wrong files.
+            contents = {
+                fname: open(os.path.join(export_dir, fname), encoding="utf-8").read()
+                for fname in exported
+            }
+            self.assertEqual(contents.get("_con.asm"), "MOV AL, 1")
+            self.assertEqual(contents.get("_aux.asm"), "MOV BL, 2")
+            self.assertEqual(contents.get("my_name.asm"), "MOV CL, 3")
+            self.assertEqual(contents.get("trailing.asm"), "MOV DL, 4")
 
     def test_export_case_insensitive_name_collision(self):
         """Names differing only by case must not silently overwrite.

@@ -1453,18 +1453,35 @@ class TestSnippetCoreFunctions(_IsolatedDBTest):
         """Pin the reserved-prefix byte verdict exactly.
 
         ``con.<padding>`` truncates to 200 bytes; the reserved-name
-        prefix must reserve its byte before truncating, so the stem
-        stays at 200 total, inside the budget ``snippet_export``
-        relies on for the ``.asm`` suffix and checksum disambiguator.
-        The expected length is pinned exactly so a regression to the
-        old prefix-after-truncate 201-byte stem is visible here, not
-        masked by a ``<=`` check.
+        prefix must reserve its byte *before* truncating, so the
+        prefixed stem still lands exactly on the 200-byte budget
+        ``snippet_export`` relies on for the ``.asm`` suffix and
+        checksum disambiguator -- not 201, over budget. The expected
+        length is pinned exactly (not ``<=``) so a regression to a
+        bare ``f"_{cleaned}"`` prefix -- which let a ``con.`` stem
+        read back 201 bytes past the bound this function promises --
+        fails here, and so does silently shrinking the stem.
         """
         from resembl.core import _EXPORT_STEM_MAX_BYTES, _export_safe_filename
 
         stem = _export_safe_filename("con." + "a" * 300)
         self.assertTrue(stem.startswith("_con."))
         self.assertEqual(len(stem.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
+        # Every reserved stem, short and long, is prefixed and stays
+        # in budget: a regression touching only the short path (or
+        # only one stem) would pass the long ``con.`` case above.
+        for reserved in ("con", "CON", "aux", "prn", "nul", "com1", "COM9", "lpt1", "LPT9"):
+            short = _export_safe_filename(reserved)
+            self.assertTrue(short.startswith("_"), f"{reserved!r} -> {short!r}")
+            # The stripped stem equals the reserved name by design
+            # (``_con``); Windows must not see the bare reserved stem.
+            self.assertEqual(short[1:].lower(), reserved.lower())
+        long_reserved = _export_safe_filename("aux." + "b" * 300)
+        self.assertTrue(long_reserved.startswith("_aux."))
+        self.assertEqual(len(long_reserved.encode("utf-8")), _EXPORT_STEM_MAX_BYTES)
+        # A near-reserved name is not a reserved stem: the prefix is
+        # on the pre-extension stem, so ``confoo`` stays ``confoo``.
+        self.assertEqual(_export_safe_filename("confoo"), "confoo")
 
     def test_safe_filename_truncation_keeps_distinct_names_distinct(self):
         """Two long names sharing a prefix must not overwrite each other."""

@@ -88,6 +88,10 @@ class TestTheme(unittest.TestCase):
     def test_palettes_share_the_same_roles(self):
         """LIGHT and TERMINAL carry the same role keys, all renderable."""
         self.assertEqual(set(LIGHT), set(TERMINAL))
+        # An emptied palette would loop over nothing and pass while
+        # every role renders unstyled: refuse the vacuous case by name.
+        self.assertGreater(len(LIGHT), 0, "LIGHT palette is empty")
+        self.assertGreater(len(TERMINAL), 0, "TERMINAL palette is empty")
         # Check each palette separately: ``{**LIGHT, **TERMINAL}`` keeps
         # only the TERMINAL value for a shared role, so a LIGHT value
         # mutated to a non-hex string passed while claiming renderable.
@@ -98,6 +102,8 @@ class TestTheme(unittest.TestCase):
 
     def test_rich_styles_map_stock_names_onto_terminal_palette(self):
         """RICH_STYLES resolves every stock name to a TERMINAL hex."""
+        # An emptied mapping would loop over nothing and pass.
+        self.assertGreater(len(RICH_STYLES), 0, "RICH_STYLES is empty")
         terminal_hexes = set(TERMINAL.values())
         for style_name, style_value in RICH_STYLES.items():
             hex_part = style_value.replace("bold ", "").strip()

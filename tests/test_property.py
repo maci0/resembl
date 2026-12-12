@@ -116,11 +116,19 @@ class TestPropertyTokenize(unittest.TestCase):
     @given(code=asm_text)
     @settings(max_examples=200, deadline=None)
     def test_tokenize_never_crashes(self, code: str) -> None:
-        """code_tokenize must never raise for any input string."""
+        """code_tokenize must never raise for any input string.
+
+        Tokens must be non-empty strings: an empty-string token
+        passed the old ``isinstance`` loop (and a tokenize of
+        whitespace/comment-only code vacuously looped over ``[]``)
+        while poisoning downstream checksum/MinHash folds that
+        assume every token carries text.
+        """
         result = code_tokenize(code)
         self.assertIsInstance(result, list)
         for token in result:
             self.assertIsInstance(token, str)
+            self.assertTrue(token, f"empty token from {code!r}")
 
     @given(code=asm_text)
     @settings(max_examples=200, deadline=None)
@@ -130,6 +138,7 @@ class TestPropertyTokenize(unittest.TestCase):
         self.assertIsInstance(result, list)
         for token in result:
             self.assertIsInstance(token, str)
+            self.assertTrue(token, f"empty token from {code!r}")
 
 
 class TestPropertyChecksum(unittest.TestCase):
