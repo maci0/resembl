@@ -606,16 +606,22 @@ class TestBatchConsistency(BaseScalingTest):
         """
         from resembl.scoring import minhash_jaccard_batch
 
+        # Cache one Struct per count and one ">d" packer for bits():
+        # packed() runs per blob and bits() per lane over the same
+        # counts, so recompiling the format (and re-parsing ">d")
+        # per call was repeated work for identical bytes.
+        _uint_structs: dict[int, struct.Struct] = {}
+        _pack_double = struct.Struct(">d").pack
+
         def packed(values):
-            # One ``len(values)`` read and one ``Struct`` per call: the
-            # per-call format string rebuilt the same ``>NuI`` shape the
-            # ``>I`` arm already needed, so the count is read once and
-            # the values arm reuses that Struct object verbatim.
             count = len(values)
-            return b"RMLH" + struct.pack(">I", count) + struct.Struct(f">{count}I").pack(*values)
+            lanes = _uint_structs.get(count)
+            if lanes is None:
+                lanes = _uint_structs[count] = struct.Struct(f">{count}I")
+            return b"RMLH" + struct.pack(">I", count) + lanes.pack(*values)
 
         def bits(values):
-            return [struct.pack(">d", v) for v in values]
+            return [_pack_double(v) for v in values]
 
         rng = random.Random(20261211)
         for perm in (3, 100, NUM_PERMUTATIONS):
@@ -662,14 +668,17 @@ class TestBatchConsistency(BaseScalingTest):
 
         from resembl.scoring import minhash_jaccard_batch
 
+        # One ">d" packer shared by bits(): bits() runs per lane, so
+        # re-parsing ">d" through the module function per lane was
+        # repeated work for identical bytes.
+        _pack_double = struct.Struct(">d").pack
+
         def packed(values):
-            # One ``len(values)`` read and one ``Struct`` per call, as in
-            # ``test_jaccard_batch_bit_identical_to_scalar``: same bytes.
             count = len(values)
             return b"RMLH" + struct.pack(">I", count) + struct.Struct(f">{count}I").pack(*values)
 
         def bits(values):
-            return [struct.pack(">d", v) for v in values]
+            return [_pack_double(v) for v in values]
 
         perm = 99
         rng = random.Random(20261211)
