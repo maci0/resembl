@@ -56,3 +56,40 @@ func TestStringConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestPublishedLineAndVerdictAgree pins that the published (line,
+// shipped) pair can never tear: the line claiming "optimized
+// (shipped mode" must be observed only beside Shipped()==true, and
+// a line naming any not-shipped reason only beside false. Before
+// the single atomic.Pointer snapshot, computeBuildMode stored the
+// line and verdict in two separate atomics, so a concurrent pair of
+// readers sampling in opposite orders (Shipped-then-String on one
+// goroutine, String-then-Shipped on another) could observe the
+// shipped verdict beside the empty/unreachable line -- crediting a
+// figure shipped while naming no mode at all.
+func TestPublishedLineAndVerdictAgree(t *testing.T) {
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func(reverse bool) {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				var line string
+				var shipped bool
+				if reverse {
+					shipped = Shipped()
+					line = String()
+				} else {
+					line = String()
+					shipped = Shipped()
+				}
+				claimsShipped := strings.Contains(line, "optimized (shipped mode")
+				if claimsShipped != shipped {
+					t.Errorf("torn publication: line=%q shipped=%v (reverse=%v)", line, shipped, reverse)
+					return
+				}
+			}
+		}(i%2 == 0)
+	}
+	wg.Wait()
+}

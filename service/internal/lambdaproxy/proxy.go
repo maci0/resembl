@@ -563,6 +563,16 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 		w.live = nil
 	}
 	status, overflow := w.status, w.overflow
+	// Snapshot the recorder-owned header map for the post-seal loop
+	// below, under this same hold: w.header is written only by
+	// snapLiveLocked under mu, and after sealing no recorder path
+	// writes it again -- but reading it (and its value slices)
+	// unlocked after Unlock relied on that seal alone, with no
+	// synchronization edge to a concurrent reader of the same map.
+	// The clone here is the one post-seal read under mu; the loop
+	// below then ranges a Handle-owned map no other goroutine
+	// can reach.
+	headerSnapshot := w.header.Clone()
 	// No body snapshot copy: the recorder is sealed above and local
 	// to this invocation (never retained or aliased by the caller),
 	// so encoding may read w.body directly under mu. The copy the
@@ -577,13 +587,10 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	bodyLen := w.body.Len()
 	w.mu.Unlock()
 	// Overflow and invalid-status refusals below answer bad()
-	// without reading any header, so headers are read only after
-	// both guards, outside mu on the sealed recorder-owned map,
-	// which no retained clone can reach. No snapshot copy is made:
-	// copying every value into a headerCopy and then cloning
-	// Set-Cookie out of it again paid two allocations per header
-	// for the copy that was dropped; the only copy that escapes
-	// is Set-Cookie into out.Cookies below.
+	// without reading any header, so headers are consumed only
+	// after both guards, from headerSnapshot -- the clone taken
+	// under mu at seal above, which no retained map can reach.
+	// Set-Cookie still copies out of it into out.Cookies below.
 	if overflow {
 		return bad(http.StatusBadGateway)
 	}
@@ -642,12 +649,12 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// paid a case-insensitive compare per header for a verdict
 	// nobody consumed.
 	hasContentLength := false
-	for key, values := range w.header {
+	for key, values := range headerSnapshot {
 		// Exact match first: Header.Set stores "Set-Cookie" canonically,
 		// so the common key needs no fold; EqualFold still catches a
 		// handler that wrote the map key directly in another case.
 		// Append copies the values, so out.Cookies never aliases
-		// w.header's slices, which a caller mutating a returned cookie
+		// headerSnapshot's slices, which a caller mutating a returned cookie
 		// slice would otherwise corrupt for a concurrent reader of the
 		// same response. First byte first: only 'C' keys can be
 		// Content-Length and only 'S' keys Set-Cookie, so most

@@ -237,3 +237,30 @@ func TestResponseFlushAfterInterimDoesNotMerge(t *testing.T) {
 		}
 	}
 }
+
+// TestSealedHeaderSnapshotConcurrentReaders pins that concurrent
+// Handle calls sharing one handler do not tear the sealed header
+// snapshot: each invocation clones its recorder-owned map under mu
+// at seal, so the post-seal header loop ranges a Handle-owned map.
+func TestSealedHeaderSnapshotConcurrentReaders(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Line", "early")
+		w.Header().Add("Set-Cookie", "a=b")
+		_, _ = w.Write([]byte("x"))
+	})
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				out, err := Handle(context.Background(), h, event(http.MethodGet, "/x"))
+				if err != nil || out.StatusCode != http.StatusOK || out.Headers["X-Line"] != "early" || len(out.Cookies) != 1 {
+					t.Errorf("status=%d headers=%v cookies=%v err=%v", out.StatusCode, out.Headers, out.Cookies, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}

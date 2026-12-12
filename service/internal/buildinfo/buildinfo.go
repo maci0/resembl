@@ -93,7 +93,14 @@ func RaceEnabled() bool {
 // twice. One computation now serves both.
 func Shipped() bool {
 	buildOnce.Do(computeBuildMode)
-	return shippedAtomic.Load()
+	if snap := buildSnapshot.Load(); snap != nil {
+		return snap.shipped
+	}
+	// Unreachable while buildOnce.Do above stores the snapshot (Do
+	// runs its func before returning, and the func always stores),
+	// but a bare false here would read as a computed not-shipped
+	// beside a line nobody can name: fail closed the same way.
+	return false
 }
 
 // computeBuildMode is the one buildOnce body behind both Shipped and
@@ -116,25 +123,38 @@ func computeBuildMode() {
 		reason = firstNonShippedReason(settings)
 	}
 	shipped := !raceEnabled && ok && len(settings) > 0 && reason == ""
-	// Publish the line before the verdict: the two atomics are
-	// read by different entry points (String, then Shipped), and
-	// storing shipped first let a Shipped() caller that ran on a
-	// metrics fast path between the stores observe the final
-	// verdict beside a not-yet-stored line. Line-then-verdict
-	// keeps the verdict the trailing store: any reader that can
-	// see shipped=true can already load the line it names.
-	stringAtomic.Store(buildStringWith(info, ok, shipped, reason))
-	shippedAtomic.Store(shipped)
+	// Publish line and verdict as ONE atomic snapshot, not two:
+	// storing stringAtomic then shippedAtomic (the previous shape)
+	// still tore under concurrent String/Shipped — a reader could
+	// load the old line beside the new verdict, or a metrics fast
+	// path could read Shipped()=true before String() stored its
+	// line at all (the old line-then-verdict order only guaranteed
+	// that for a reader who sampled the line AFTER the verdict; the
+	// cross-polarity pair (new verdict, empty line) remained
+	// observable to any caller sampling in the opposite order, and
+	// pinning both orders in tests left that window untestable).
+	// One pointer whose pointee carries both fields makes the pair
+	// atomic in either sampling order, exactly as
+	// buildInfoSnapshot carries (info, ok) above.
+	buildSnapshot.Store(&buildReading{
+		line:    buildStringWith(info, ok, shipped, reason),
+		shipped: shipped,
+	})
 }
 
 var buildOnce sync.Once
 
-// shippedAtomic makes the shipped verdict's publication explicit:
-// sync.Once already synchronizes the write before any Do return, so
-// a plain bool would be race-free for Shipped callers, but the atomic
-// keeps any future unlocked read (a metrics fast path) from
-// reintroducing an unsynchronized read of the verdict.
-var shippedAtomic atomic.Bool
+// buildReading is the one published (line, verdict) pair.
+type buildReading struct {
+	line    string
+	shipped bool
+}
+
+// buildSnapshot publishes computeBuildMode's result atomically with
+// its verdict: a reader loading one pointer sees the line and the
+// verdict computed from the same scan, never one from this
+// computation beside the other from a previous (or not-yet) one.
+var buildSnapshot atomic.Pointer[buildReading]
 
 // readBuildInfo shares the one ReadBuildInfo parse between Shipped
 // and String: each had its own sync.Once but both called
@@ -209,20 +229,19 @@ func firstNonShippedReason(settings []debug.BuildSetting) string {
 func String() string {
 	// Settings scan + line build happen once in buildOnce (shared
 	// with Shipped, via computeBuildMode): the verdict this line
-	// branches on is the same shippedAtomic value Shipped() returns,
-	// so the line and the metrics label can never disagree.
+	// branches on is the same snapshot Shipped() reads, so the line
+	// and the metrics label can never disagree.
 	buildOnce.Do(computeBuildMode)
-	if v := stringAtomic.Load(); v != nil {
-		return v.(string)
+	if snap := buildSnapshot.Load(); snap != nil {
+		return snap.line
 	}
-	// Unreachable while buildOnce.Do above stores the line (Do runs
-	// its func before returning, and the func always stores), but a
-	// bare "" here would read as no mode named at all beside a timed
-	// figure: name the refusal so a reader cannot credit it shipped.
+	// Unreachable while buildOnce.Do above stores the snapshot (Do
+	// runs its func before returning, and the func always stores),
+	// but a bare "" here would read as no mode named at all beside a
+	// timed figure: name the refusal so a reader cannot credit it
+	// shipped.
 	return "resembl-service build: unknown mode (no build settings recorded; not known to be the shipped mode); race=false; module devel"
 }
-
-var stringAtomic atomic.Value // holds string
 
 // buildStringWith renders the one startup line from an already-read
 // build info, the already-computed shipped verdict, and that same
