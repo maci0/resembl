@@ -1019,7 +1019,7 @@ class CiImagePinTests(unittest.TestCase):
         and without a named outcome a cache that stopped hitting
         reads as an ordinary green setup step -- the same invisible
         miss the uv cache note above exists to prevent. Each of the
-        four setup-go jobs (tests x2, coverage, service) carries an
+        five setup-go jobs (tests x2, coverage, service, CodeQL Go) carries an
         ``id: setup-go`` and a note step reading its cache-hit,
         cache-primary-key and cache-matched-key outputs: exact hit,
         prefix restore, or cold, with the key that decided it.
@@ -1048,7 +1048,7 @@ class CiImagePinTests(unittest.TestCase):
                 self.assertIn("Go cache prefix restore", text)
                 self.assertIn("Go cache cold cache", text)
             found += setups
-        self.assertEqual(found, 4, "expected tests x2, coverage and service setup-go steps")
+        self.assertEqual(found, 5, "expected tests x2, coverage, service and codeql setup-go steps")
 
     def test_fork_pull_request_skip_is_named(self) -> None:
         """The release-drafter job names a fork-PR skip it would otherwise hide.
@@ -1653,6 +1653,22 @@ class CiImagePinTests(unittest.TestCase):
             2,
             "expected the tests and coverage workflows' pytest/coverage jobs to be checked",
         )
+
+    def test_codeql_go_analysis_installs_the_pinned_go(self) -> None:
+        """CodeQL's Go extractor runs `go`, so the job installs the pinned patch.
+
+        Without setup-go it used whatever Go the runner carried, and a
+        runner with none failed the analysis ("exec: go: executable file
+        not found").
+        """
+        service = _cached_text(_ROOT / ".github" / "workflows" / "service.yml")
+        pinned = _GO_PINNED_RE.search(service)
+        assert pinned is not None
+        codeql = _cached_text(_ROOT / ".github" / "workflows" / "codeql.yml")
+        self.assertIn("actions/setup-go@", codeql)
+        self.assertIn(f"go-version: '{pinned.group(1)}'", codeql)
+        self.assertIn("if: matrix.language == 'go'", codeql)
+        self.assertLess(codeql.index("actions/setup-go@"), codeql.index("codeql-action/init@"))
 
     def test_a_dockerfile_go_patch_must_be_the_one_service_yml_pins(self) -> None:
         """Another patch or another minor in the Dockerfile image is a disagreement."""
