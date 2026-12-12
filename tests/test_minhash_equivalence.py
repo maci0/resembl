@@ -181,9 +181,15 @@ class TestDigestsMatchDatasketch(unittest.TestCase):
                     with errors_lock:
                         errors.append(exc)
 
+            # Daemon workers: a wedged fold fails the bounded join +
+            # assertFalse below, but a non-daemon worker would then
+            # block interpreter exit forever, turning the failure into
+            # a hung suite (bounded join alone does not fix exit).
             threads = [
                 threading.Thread(
-                    target=fold, args=(batch, shared, barrier, failures, failures_lock, ran)
+                    target=fold,
+                    args=(batch, shared, barrier, failures, failures_lock, ran),
+                    daemon=True,
                 )
                 for batch in batches
             ]
