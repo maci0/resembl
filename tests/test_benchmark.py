@@ -24,6 +24,7 @@ import unittest
 import unittest.mock
 
 from benchmarks.benchmark import REPO_ROOT, benchmark_mode_line
+from tests import process_stop, serve_stop_flags
 
 BENCHMARK_SCRIPT = os.path.join(REPO_ROOT, "benchmarks", "benchmark.py")
 
@@ -570,6 +571,7 @@ class TestBenchmarkScaleScript(unittest.TestCase):
                 env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                **serve_stop_flags(),
             )
             try:
                 import time as _time
@@ -620,7 +622,7 @@ class TestBenchmarkScaleScript(unittest.TestCase):
                     "our own freshly published serve must pass",
                 )
             finally:
-                foreign.terminate()
+                process_stop(foreign)
                 try:
                     foreign.wait(timeout=15)
                 except subprocess.TimeoutExpired:
