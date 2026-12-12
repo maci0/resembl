@@ -89,6 +89,7 @@ from .scoring import (
     MAX_NUM_PERM,
     MINHASH_MAGIC,
     NUM_PERMUTATIONS,
+    _lexed_pass,
     _pre4_checksum_lexed,  # private: same lexed stream
     cfg_extract,
     cfg_similarity,
@@ -884,7 +885,9 @@ def snippet_tag_remove(
     )
 
 
-def _snippet_lex_tokens(code: str) -> tuple[str, list[str], list, str] | None:
+def _snippet_lex_tokens(
+    code: str, *, keep_raw: bool = False
+) -> tuple[str, list[str], list | None, str] | None:
     """Lex *code* once; return ``(checksum, tokens, raw_token_stream, normalized_code)``.
 
     The raw stream is kept so a caller that also needs the pre-4.0.0
@@ -904,13 +907,25 @@ def _snippet_lex_tokens(code: str) -> tuple[str, list[str], list, str] | None:
     # ``c.strip()`` is empty iff ``c.isspace()`` for every code point).
     if not normalized_code or normalized_code.isspace():
         return None
-    # Materialize the token stream: it is consumed twice (once for the
-    # normalized checksum string, once for the MinHash tokens), and the fused
-    # pass derives both from one iteration instead of two.
-    tokens = list(get_lexer().get_tokens(normalized_code))
-    token_list, normalized = code_tokenize_normalize_lexed(tokens)
+    # The fused pass derives the checksum string and the MinHash tokens
+    # from one iteration of the lexer stream, so callers that never read
+    # the raw stream (every path but merge validation) pay no materialized
+    # list copy.  Merge validation passes ``keep_raw=True`` and replays
+    # the retained stream for its pre-4.0.0 checksum instead.
+    if keep_raw:
+        tokens = list(get_lexer().get_tokens(normalized_code))
+        token_list, normalized = code_tokenize_normalize_lexed(tokens)
+        raw_stream: list | None = tokens
+    else:
+        token_list, normalized = _lexed_pass(
+            get_lexer().get_tokens(normalized_code),
+            True,
+            want_tokens=True,
+            want_normalized=True,
+        )
+        raw_stream = None
     checksum = hashlib.sha256(normalized.encode("utf-8", errors="surrogatepass")).hexdigest()
-    return checksum, token_list, tokens, normalized_code
+    return checksum, token_list, raw_stream, normalized_code
 
 
 def snippet_lex(code: str) -> tuple[str, list[str]] | None:
@@ -4719,10 +4734,11 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
             # The checksum is the key every later add dedups on, so a row
             # keyed by another code's checksum would capture that code.  The
             # key 4.0.0 left on older rows is valid and is moved to today's.
-            lexed = _snippet_lex_tokens(source_snippet.code or "")
+            lexed = _snippet_lex_tokens(source_snippet.code or "", keep_raw=True)
             if lexed is None or (
                 source_snippet.checksum != lexed[0]
-                and source_snippet.checksum != _pre4_checksum_lexed(lexed[2])
+                # ``keep_raw=True`` above: the raw stream is present here.
+                and (lexed[2] is None or source_snippet.checksum != _pre4_checksum_lexed(lexed[2]))
             ):
                 logger.warning(
                     "Skipping source snippet %s: the checksum is not its code's.",
