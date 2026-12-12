@@ -12,7 +12,9 @@ independent scalar ``math.fsum`` reference over the cached nodes --
 including the subnormal-weight scaling and the near-tie flip -- and
 worker-band sizing must cap at the CPUs this process may run on
 (affinity), never the machine-wide count, over the real corpus
-length, and the pairwise average-similarity lanes must land on the
+length, the CFG similarity lanes must keep the scalar
+``(block + edge + cosine) / 3`` rounding bit-for-bit on corpus CFGs,
+and the pairwise average-similarity lanes must land on the
 exact rational
 mean, the ``--no-normalization`` (raw-token) find lanes must land
 on the same bits as scalar ``minhash_jaccard`` over raw-token
@@ -84,6 +86,8 @@ from resembl.models import (
 from resembl.scoring import (
     MINHASH_SEED,
     _shingle_weight_tokens,
+    cfg_extract,
+    cfg_similarity,
     code_create_minhash_batch,
     minhash_from_tokens,
     minhash_new,
@@ -5462,6 +5466,112 @@ class TestVectorLaneParityOnCorpus(_SwapSerializedTestCase):
                         want,
                         "banding_params diverged from the scalar winner at the edge",
                     )
+
+    def test_cfg_similarity_lanes_match_scalar_bits_on_corpus(self):
+        """CFG lanes keep the scalar final-sum rounding, bit for bit.
+
+        ``cfg_similarity`` reduces three float sub-lanes -- the block
+        and edge min/max ratios and the block-size histogram cosine --
+        into one score as ``(block + edge + cosine) / 3.0`` clamped to
+        ``[0.0, 1.0]``.  The sibling pins elsewhere assert only lanes
+        where that sum is exact or clamped (identical CFGs at 1.0,
+        one-empty at 0.0, ``1.0 / 30.0``, ``1.0 / 3.0``, ``2.0 / 3.0``),
+        so a regrouped final sum -- ``(block + cosine + edge)`` or
+        ``* (1.0 / 3.0)`` in place of ``/ 3.0`` -- keeps every one of
+        those lanes while moving interior lanes by an ulp.  This
+        drives the shipped function over corpus-derived CFGs (the
+        same ``files[::61]`` picks every other pin here uses) and
+        compares every lane as raw float64 bits against an
+        independent scalar reference that copies the shipped term
+        order and the ``min``/``max`` zero cases verbatim -- never
+        through a tolerance, and never through the formatted
+        ``%.2f`` compare-table rendering, which quantizes the lanes
+        and would hide exactly this drift.
+
+        Non-vacuity: the fixture must contain interior lanes (strictly
+        between 0.0 and 1.0, so no clamp can hide a regrouping) whose
+        regrouped bits differ from the scalar bits -- counted below
+        by re-evaluating the planted regrouping inline.  A corpus
+        whose CFGs all score at the endpoints, or whose lanes happen
+        to round identically under both orders, fails here instead
+        of passing over a form it cannot grade.  The shipped lanes
+        are also asserted bit-symmetric (``cfg(a, b)`` vs
+        ``cfg(b, a)``): the exact-arithmetic formula is symmetric,
+        and both orders round through the same integer ratios and
+        integer dot products, so asymmetry is drift, not rounding.
+        """
+        files = _corpus_files()
+        _assert_corpus_pinned(self, files)
+        picked = files[::61]
+        texts = [_read(name) for name in picked]
+        self.assertGreaterEqual(
+            len(texts), 4, "fewer than four corpus picks; CFG parity would be vacuous"
+        )
+        cfgs = [cfg_extract(text) for text in texts]
+        self.assertEqual(
+            len({(cfg["num_blocks"], cfg["num_edges"], tuple(cfg["block_sizes"])) for cfg in cfgs}),
+            len(cfgs),
+            "picked corpus CFGs are not distinct; parity would be vacuous",
+        )
+
+        def _ratio(a: int, b: int) -> float:
+            if a == 0 and b == 0:
+                return 1.0
+            if a == 0 or b == 0:
+                return 0.0
+            return min(a, b) / max(a, b)
+
+        def _scalar_cfg(first: dict, second: dict) -> float:
+            hist1: dict[int, int] = {}
+            for size in first["block_sizes"]:
+                hist1[size] = hist1.get(size, 0) + 1
+            hist2: dict[int, int] = {}
+            for size in second["block_sizes"]:
+                hist2[size] = hist2.get(size, 0) + 1
+            dot = sum(count * hist2[size] for size, count in hist1.items() if size in hist2)
+            sq1 = sum(a * a for a in hist1.values())
+            sq2 = sum(b * b for b in hist2.values())
+            mag1 = math.sqrt(sq1)
+            mag2 = math.sqrt(sq2)
+            cosine = 0.0 if sq1 == 0 or sq2 == 0 else min(1.0, max(0.0, dot / (mag1 * mag2)))
+            block = _ratio(first["num_blocks"], second["num_blocks"])
+            edge = _ratio(first["num_edges"], second["num_edges"])
+            return min(1.0, max(0.0, (block + edge + cosine) / 3.0)), (block, edge, cosine)
+
+        interior = 0
+        regroup_sensitive = 0
+        for i, first in enumerate(cfgs):
+            for j, second in enumerate(cfgs):
+                if i == j:
+                    continue
+                with self.subTest(first=picked[i], second=picked[j]):
+                    want, (block, edge, cosine) = _scalar_cfg(first, second)
+                    got = cfg_similarity(first, second)
+                    self.assertEqual(
+                        _float_bits([got]),
+                        _float_bits([want]),
+                        f"CFG lanes ({picked[i]}, {picked[j]}) diverged from scalar bits",
+                    )
+                    reverse = cfg_similarity(second, first)
+                    self.assertEqual(
+                        _float_bits([reverse]),
+                        _float_bits([got]),
+                        f"CFG lanes ({picked[j]}, {picked[i]}) are not bit-symmetric",
+                    )
+                    if 0.0 < want < 1.0:
+                        interior += 1
+                        regrouped = min(1.0, max(0.0, (block + cosine + edge) * (1.0 / 3.0)))
+                        if _float_bits([regrouped]) != _float_bits([want]):
+                            regroup_sensitive += 1
+        self.assertGreater(
+            interior, 0, "no interior corpus CFG lane; endpoint lanes cannot grade rounding"
+        )
+        self.assertGreater(
+            regroup_sensitive,
+            0,
+            "no interior corpus CFG lane moves under a regrouped final sum; "
+            "parity would be vacuous",
+        )
 
 
 if __name__ == "__main__":
