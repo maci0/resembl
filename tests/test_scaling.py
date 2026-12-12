@@ -3836,6 +3836,26 @@ class TestBenchmarkWorkload(BaseScalingTest):
             "benchmark must refuse a timed count unequal to n_runs: "
             "an amortized figure over fewer units than it names decides nothing",
         )
+        # The count check alone passes a benchmark that refuses short
+        # lists yet averages a truncated prefix: ``_thin_client_avg_ms``
+        # averages whatever list it is handed, and ``run_elapsed[:1]``
+        # would print a one-run mean under the ``n_runs`` name with
+        # every pin above still green. Pin the figure's input: the
+        # helper must receive the whole per-run list, exactly once,
+        # after the count refusal.
+        count_at = benchmark_source.find("if len(run_elapsed) != n_runs:")
+        avg_at = benchmark_source.find("_thin_client_avg_ms(run_elapsed)", count_at)
+        self.assertEqual(
+            benchmark_source.count("_thin_client_avg_ms(run_elapsed)"),
+            1,
+            "benchmark must average the full per-run list exactly once",
+        )
+        self.assertGreater(avg_at, count_at, "mean only after count refusal")
+        self.assertIn(
+            "avg_ms = _thin_client_avg_ms(run_elapsed)",
+            benchmark_source,
+            "printed figure must be helper over full per-run list",
+        )
         self.assertEqual(
             benchmark_source.count("warmup = subprocess.run("),
             1,

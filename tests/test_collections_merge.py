@@ -651,7 +651,7 @@ class TestTimestampNow(unittest.TestCase):
         # pinned so a future switch to decimal division is a visible
         # behavior change, not a silent drift in printed averages.
         self.assertEqual(avg_time_per_item(5e-324, 2), 0.0)
-        for elapsed, count in (
+        _bad_readings = (
             (10.0, 0),
             (10.0, -2),
             (float("nan"), 5),
@@ -671,11 +671,20 @@ class TestTimestampNow(unittest.TestCase):
             (10.0, 2.0),
             (10.0, 2.5),
             (10.0, 10**400),
-        ):
+        )
+        # Judge every unusable reading, not an emptied table: a loop
+        # over zero cases passes with every guard dropped, printing
+        # no verdict over the NaN/negative/bool readings this gate
+        # exists to refuse.
+        judged = 0
+        for elapsed, count in _bad_readings:
+            judged += 1
             with self.subTest(elapsed=elapsed, count=count):
                 # ty: ignore[invalid-argument-type]: non-numeric probe
                 result = avg_time_per_item(elapsed, count)
                 self.assertIsNone(result)
+        self.assertEqual(judged, len(_bad_readings))
+        self.assertGreater(judged, 0, "no unusable reading judged: table truncated?")
 
 
 class TestDBMerge(BaseDBTest):

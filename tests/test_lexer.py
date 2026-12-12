@@ -296,6 +296,12 @@ class TestTokenTypeFlagsConcurrency(unittest.TestCase):
         flags = {}
         for index in range(self._THREADS):
             flags[index] = scoring._token_type_flags(getattr(Token.Name, f"Racer{index}"))
+        # Judge every racer, not whatever the dict happened to hold:
+        # iterating ``flags`` alone passes vacuously if the loop above
+        # ever stops filling it (a renamed range, a shrunken
+        # ``_THREADS``), so a full-cache misclassification that only
+        # some racers hit would read as a pass over zero verdicts.
+        self.assertEqual(len(flags), self._THREADS, "every racer must produce an answer")
         for index, value in flags.items():
             self.assertEqual(value, scoring._TT_NAME, f"racer{index} was misclassified")
 
