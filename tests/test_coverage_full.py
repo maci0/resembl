@@ -454,6 +454,57 @@ class TestBatchMinhashEdgeCases(BaseDBTest):
         )
 
 
+class TestUsableBandCount(BaseDBTest):
+    """``_usable_band_count`` mirrors ``ResemblLSH`` refusals exactly.
+
+    ``db_verify`` reads stored ``(threshold, num_perm)`` through this
+    guard instead of constructing the index: an int result must be
+    the banding's ``b`` only where ``ResemblLSH.__init__`` accepts
+    (threshold in range, ``num_perm >= 2``, ``b >= 2``), and ``None``
+    exactly where it refuses.  A drifted bound (``b >= 1``, an
+    inclusive/exclusive threshold edge, or ``num_perm < 3``) reports
+    a usable index where ``find`` would refuse to build one.
+    """
+
+    def test_usable_band_count_matches_resembl_lsh_acceptance(self):
+        """Guard equals the index constructor's verdict, integer for integer."""
+        from resembl.core import _usable_band_count
+        from resembl.lsh import ResemblLSH
+
+        cases = (
+            (0.5, 128),
+            (0.5, 2),
+            (0.5, 3),
+            (0.0, 128),
+            (1.0, 128),
+            (0.99, 128),
+            (0.01, 128),
+            (0.5, 1),
+            (0.5, 0),
+            (-0.1, 128),
+            (1.1, 128),
+            (float("nan"), 128),
+            (float("inf"), 128),
+            (float("-inf"), 128),
+        )
+        judged = 0
+        for threshold, num_perm in cases:
+            judged += 1
+            with self.subTest(threshold=threshold, num_perm=num_perm):
+                got = _usable_band_count(threshold, num_perm)
+                try:
+                    accepted = ResemblLSH(self.session, threshold, num_perm)
+                except ValueError:
+                    self.assertIsNone(got)
+                else:
+                    self.assertEqual(got, accepted.b)
+                    self.assertIsNotNone(got)
+                    self.assertGreaterEqual(require_value(got), 2)
+                if got is not None:
+                    self.assertEqual(got, banding_params(threshold, num_perm)[0])
+        self.assertEqual(judged, len(cases), f"judged {judged} cases, want {len(cases)}")
+
+
 class TestFindMatchesEmpty(BaseDBTest):
     """snippet_find_matches edge cases."""
 
