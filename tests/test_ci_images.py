@@ -68,8 +68,22 @@ _WIDE_LEVEL_RE = re.compile(
     # a recorded level buildinfo names not-shipped (``parseLevel``
     # requires end-of-string after the digits), so ``_`` where ``\b``
     # needs a non-word char must not read it as the shipped pin.
-    r"GOAMD64\s*[:=]=?\s*[\"']?(?:[&*][\w-]+[ \t]*)?\[?[ \t]*v(?!1(?:\.0+)?(?![\w.]))\d+(?:\.\d+)?"
-    r"|GOARM64\s*[:=]=?\s*[\"']?(?:[&*][\w-]+[ \t]*)?\[?[ \t]*v(?!8(?:\.0+)?(?![\w.]))\d+(?:\.\d+)?"
+    # Case-insensitive ``v`` prefix and zero-padded components judge
+    # by numeric value, as buildinfo's ``parseLevel`` does (verified
+    # go1.27.4: ``GOAMD64=V2``/``V3`` parse as majors 2/3 and differ
+    # from shipped ``v1``; ``V1``/``v01``/``v1.00`` parse shipped and
+    # must not fire). The shipped spellings are therefore spelled
+    # out below as exact numeric values -- ``0*1`` / ``0*8`` majors
+    # with an all-zero minor -- instead of a single literal digit,
+    # and any ``,extension`` suffix (``GOARM64=v8.0,lse``/``,crypto``,
+    # which buildinfo names not-shipped) fires by failing the
+    # shipped lookahead wherever it follows the base level.
+    r"GOAMD64\s*[:=]=?\s*[\"']?(?:[&*][\w-]+[ \t]*)?\[?[ \t]*[vV]"
+    r"(?!0*1(?:\.0+)?(?![\w.,]))\d+(?:\.\d+)?"
+    r"|GOAMD64\s*[:=]=?\s*[\"']?(?:[&*][\w-]+[ \t]*)?\[?[ \t]*[vV]0*1(?:\.0+)?,"
+    r"|GOARM64\s*[:=]=?\s*[\"']?(?:[&*][\w-]+[ \t]*)?\[?[ \t]*[vV]"
+    r"(?!0*8(?:\.0+)?(?![\w.,]))\d+(?:\.\d+)?"
+    r"|GOARM64\s*[:=]=?\s*[\"']?(?:[&*][\w-]+[ \t]*)?\[?[ \t]*[vV]0*8(?:\.0+)?,"
     # YAML block scalars and anchors/aliases name a value without a
     # literal ``KEY: v<N>`` on one line (``GOAMD64: |`` then ``v3`` on
     # the next line, ``GOAMD64: &lvl v3``, ``GOEXPERIMENT: *lvl``):
@@ -118,7 +132,7 @@ _WIDE_LEVEL_RE = re.compile(
     # covers the spaced compiler-flag spellings a Makefile variable or
     # shell word can carry the native march in.  ``-march=x86-64-v1``
     # is the shipped baseline spelling and must not fire.
-    r"|(?:march|mcpu|target-cpu)\s*=\s*[\"']?"
+    r"|(?:march|mcpu|target-cpu|target_cpu)\s*=\s*[\"']?"
     # ``x86-64-v<N>`` with N>1, any digit count: a single-digit
     # ``v[2-9]`` followed by ``\b`` let ``v10`` pass as the baseline
     # (the word boundary after ``v1``), the same hole the GOAMD64
@@ -131,7 +145,13 @@ _WIDE_LEVEL_RE = re.compile(
     # (``x86-64-v3_x``) is a widened level plus a suffix, not the
     # baseline spelling, and ``v1``/``v8.0`` shipped values still
     # never reach these arms.
-    r"(?:[a-z0-9_]*native|x86-64-v(?:[2-9]|\d{2,})|armv8(?:\.[1-9]))"
+    r"(?:[a-z0-9_]*native|x86-64-v(?:[2-9]|\d{2,})|armv(?:8(?:\.[1-9])|9))|-(?:mavx2|mavx512f|mfma)(?![\w])"
+    # ``-mavx2``/``-mavx512f``/``-mfma`` and ``armv9`` name a wider ISA
+    # than GOAMD64=v1/GOARM64=v8.0 with no ``=`` spelling for the
+    # march arm to catch (``-march=armv9-a`` read as shipped, and a
+    # bare ``-mavx2`` in CGO flags likewise). ``armv8`` alone is the
+    # GOARM64 baseline's arch spelling and must not fire; only
+    # ``armv8.<nonzero>`` and ``armv9`` widen it.
 )
 _RESOLVING_RUN_RE = re.compile(r"uv run\b[^`\n]*--locked\b")
 # Compiled once at import instead of re-parsed per call, like the patterns
@@ -671,6 +691,24 @@ class CiImagePinTests(unittest.TestCase):
             "GOAMD64: |\n",
             "GOAMD64: >\n",
             "GOEXPERIMENT: |\n",
+            # Uppercase ``V`` prefix and extension suffixes judge by
+            # buildinfo's numeric parse, not the literal ``v<N>``
+            # spelling: ``GOAMD64=V3`` reads as major 3 (``V1`` reads
+            # shipped, pinned below), and ``GOARM64=v8.0,lse`` names
+            # the shipped base level plus an extension buildinfo
+            # names not-shipped -- both read as shipped while the
+            # literal arms above missed the ``V``/comma entirely.
+            "GOAMD64=V3\n",
+            "GOAMD64=V2\n",
+            "GOARM64=v8.0,lse\n",
+            "GOARM64=v8.0,crypto\n",
+            # ``armv9`` and bare AVX/FMA flags widen the ISA with no
+            # ``=`` for the march arm to catch; ``target_cpu`` is the
+            # underscore spelling of the ``target-cpu`` flag.
+            "-march=armv9-a\n",
+            "-mavx2\n",
+            "-mfma\n",
+            "target_cpu=native\n",
         ):
             stripped_widened = widened.strip()
             with self.subTest(widened=stripped_widened):
@@ -684,6 +722,19 @@ class CiImagePinTests(unittest.TestCase):
             "GOARM64=v8\n",
             "-march=x86-64-v1\n",
             "GOEXPERIMENT=\n",
+            # Shipped-equivalent spellings judge shipped by numeric
+            # value (buildinfo ``parseLevel``): uppercase ``V1``/``V01``,
+            # zero-padded ``v01``/``v1.00``/``v08.0``/``v8.00`` are the
+            # same codegen as ``v1``/``v8.0``, so the widened arms
+            # above must not fire on them.
+            "GOAMD64=V1\n",
+            "GOAMD64=V01\n",
+            "GOAMD64=v01\n",
+            "GOAMD64=v1.00\n",
+            "GOARM64=V8.0\n",
+            "GOARM64=v08.0\n",
+            "GOARM64=v8.00\n",
+            "-march=armv8-a\n",
             "GOEXPERIMENT= GOFLAGS=-mod=readonly go build ./...\n",
             "GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build ./...\n",
         ):
