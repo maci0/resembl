@@ -105,10 +105,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
                     "AND CONSTRAINT_TYPE = 'CHECK'"
                 ),
-                "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key CHECK (length(key) > 0)",
+                "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key CHECK (length(`key`) > 0)",
                 (
                     "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key_len "
-                    "CHECK (length(key) <= 64)"
+                    "CHECK (length(`key`) <= 64)"
                 ),
                 "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_value CHECK (length(value) > 0)",
                 (
@@ -137,28 +137,18 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 ),
                 (_SNIPPET_CODE_ALTER),
                 (
-                    "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_collection "
-                    "CHECK (collection IS NULL OR length(collection) > 0)"
-                ),
-                (
-                    "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_collection_len "
-                    "CHECK (collection IS NULL OR length(collection) <= 128)"
-                ),
-                (
                     "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_minhash "
                     "CHECK (octet_length(minhash) > 0)"
                 ),
                 (
                     "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_names CHECK "
-                    "(JSON_VALID(names) AND JSON_TYPE(names) = 'ARRAY' AND "
-                    "(SELECT COUNT(*) FROM JSON_TABLE(names, '$[*]' COLUMNS "
-                    "(kt JSON PATH '$')) jt WHERE JSON_TYPE(jt.kt) <> 'STRING') = 0)"
+                    "(JSON_VALID(names) AND JSON_SCHEMA_VALID("
+                    '\'{"type":"array","items":{"type":"string"}}\', names))'
                 ),
                 (
                     "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_tags CHECK "
-                    "(JSON_VALID(tags) AND JSON_TYPE(tags) = 'ARRAY' AND "
-                    "(SELECT COUNT(*) FROM JSON_TABLE(tags, '$[*]' COLUMNS "
-                    "(kt JSON PATH '$')) jt WHERE JSON_TYPE(jt.kt) <> 'STRING') = 0)"
+                    "(JSON_VALID(tags) AND JSON_SCHEMA_VALID("
+                    '\'{"type":"array","items":{"type":"string"}}\', tags))'
                 ),
                 (
                     "ALTER TABLE snippet ADD CONSTRAINT fk_snippet_collection "
@@ -292,10 +282,10 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
                 "AND CONSTRAINT_TYPE = 'CHECK'"
             ),
-            "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key CHECK (length(key) > 0)",
+            "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key CHECK (length(`key`) > 0)",
             (
                 "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_key_len "
-                "CHECK (length(key) <= 64)"
+                "CHECK (length(`key`) <= 64)"
             ),
             "ALTER TABLE app_meta ADD CONSTRAINT ck_app_meta_value CHECK (length(value) > 0)",
             (
@@ -315,28 +305,18 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
             ),
             _SNIPPET_CODE_ALTER,
             (
-                "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_collection "
-                "CHECK (collection IS NULL OR length(collection) > 0)"
-            ),
-            (
-                "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_collection_len "
-                "CHECK (collection IS NULL OR length(collection) <= 128)"
-            ),
-            (
                 "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_minhash "
                 "CHECK (octet_length(minhash) > 0)"
             ),
             (
                 "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_names CHECK "
-                "(JSON_VALID(names) AND JSON_TYPE(names) = 'ARRAY' AND "
-                "(SELECT COUNT(*) FROM JSON_TABLE(names, '$[*]' COLUMNS "
-                "(kt JSON PATH '$')) jt WHERE JSON_TYPE(jt.kt) <> 'STRING') = 0)"
+                "(JSON_VALID(names) AND JSON_SCHEMA_VALID("
+                '\'{"type":"array","items":{"type":"string"}}\', names))'
             ),
             (
                 "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_tags CHECK "
-                "(JSON_VALID(tags) AND JSON_TYPE(tags) = 'ARRAY' AND "
-                "(SELECT COUNT(*) FROM JSON_TABLE(tags, '$[*]' COLUMNS "
-                "(kt JSON PATH '$')) jt WHERE JSON_TYPE(jt.kt) <> 'STRING') = 0)"
+                "(JSON_VALID(tags) AND JSON_SCHEMA_VALID("
+                '\'{"type":"array","items":{"type":"string"}}\', tags))'
             ),
             (
                 "ALTER TABLE snippet ADD CONSTRAINT fk_snippet_collection "

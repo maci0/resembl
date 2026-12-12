@@ -20,6 +20,7 @@ from sqlalchemy import (
     Text,
     event,
 )
+from sqlalchemy.sql.compiler import DDLCompiler
 from sqlmodel import Field, Session, SQLModel, col, select
 
 # Re-exported for external backward compatibility only
@@ -172,6 +173,16 @@ def name_list_parse(value: str) -> list[str]:
 _JSON_LIST_CHECK_WIDTH = 64
 
 
+def _is_mysql(compiler: DDLCompiler) -> bool:
+    """CHECK creation rule: the DDL compiler targets MySQL or MariaDB."""
+    return compiler.dialect.name in ("mysql", "mariadb")
+
+
+def _not_mysql(compiler: DDLCompiler) -> bool:
+    """CHECK creation rule: the DDL compiler targets neither MySQL nor MariaDB."""
+    return not _is_mysql(compiler)
+
+
 def _json_string_list_checks(column: str, base_name: str) -> tuple[CheckConstraint, ...]:
     """Dialect CHECKs requiring *column* to hold a JSON array of strings.
 
@@ -198,13 +209,14 @@ def _json_string_list_checks(column: str, base_name: str) -> tuple[CheckConstrai
       snippet are hand-typed handfuls) and which bounds the CHECK's
       per-write cost.
     - PostgreSQL: ``jsonb_typeof`` needs a parseable ``jsonb``; the
-      ``@?`` jsonpath existence test answers "every element is a
-      string" (``$[*] is string``) without raising on a non-array once
-      the type test has established one.  Malformed JSON errors the
-      cast — still a rejected row, just noisier.
-    - MySQL/MariaDB: ``JSON_VALID`` gate, ``JSON_TYPE``, then a
-      ``JSON_TABLE`` cardinality test that every element is a string
-      (``JSON_TYPE`` of an extracted element is ``'STRING'``).
+      negated ``@?`` jsonpath existence test answers "no element is a
+      non-string" (``$[*] ? (@.type() != "string")``) without raising
+      on a non-array once the type test has established one.
+      Malformed JSON errors the cast — still a rejected row, just
+      noisier.
+    - MySQL/MariaDB: ``JSON_VALID`` gate, then ``JSON_SCHEMA_VALID``
+      against an array-of-strings schema.  MySQL bans subqueries in
+      CHECKs, so no ``JSON_TABLE`` element scan.
     - DuckDB: ``json_valid`` + ``json_type`` array test only.  DuckDB
       CHECKs cannot carry the per-index probes either (its
       ``json_type`` on an element errors on scalars rather than
@@ -239,16 +251,15 @@ def _json_string_list_checks(column: str, base_name: str) -> tuple[CheckConstrai
         ),
         CheckConstraint(
             f"jsonb_typeof({column}::jsonb) = 'array' "
-            f"AND ({column}::jsonb) @? '$[*] is string'",
+            f"AND NOT (({column}::jsonb) @? '$[*] ? (@.type() != \"string\")')",
             name=base_name,
             _create_rule=lambda b: b.dialect.name == "postgresql",
         ),
         CheckConstraint(
-            f"JSON_VALID({column}) AND JSON_TYPE({column}) = 'ARRAY' "  # noqa: S608 -- literals only
-            f"AND (SELECT COUNT(*) FROM JSON_TABLE({column}, '$[*]' COLUMNS "
-            f"(kt JSON PATH '$')) jt WHERE JSON_TYPE(jt.kt) <> 'STRING') = 0",
+            f"JSON_VALID({column}) AND JSON_SCHEMA_VALID("
+            f'\'{{"type":"array","items":{{"type":"string"}}}}\', {column})',
             name=base_name,
-            _create_rule=lambda b: b.dialect.name in ("mysql", "mariadb"),
+            _create_rule=_is_mysql,
         ),
         CheckConstraint(
             f"json_valid({column}) AND json_type({column}) = 'ARRAY'",
@@ -585,13 +596,19 @@ class Snippet(SQLModel, table=True):
         # never matches a real collection), so a row carrying it would
         # read as ungrouped in the `IS NOT NULL` counts while answering
         # no collection query. Reject it at the write; NULL passes
-        # because the comparison is UNKNOWN, not false.
+        # because the comparison is UNKNOWN, not false. MySQL refuses a
+        # CHECK on a column its ON DELETE SET NULL FK uses (error 3823);
+        # there the FK alone holds both rules, since a non-NULL value must
+        # be a `collection.name`, which `ck_collection_name*` bound.
         CheckConstraint(
             "collection IS NULL OR length(collection) <= 128",
             name="ck_snippet_collection_len",
+            _create_rule=_not_mysql,
         ),
         CheckConstraint(
-            "collection IS NULL OR length(collection) > 0", name="ck_snippet_collection"
+            "collection IS NULL OR length(collection) > 0",
+            name="ck_snippet_collection",
+            _create_rule=_not_mysql,
         ),
     )
 
@@ -922,10 +939,13 @@ class AppMeta(SQLModel, table=True):
     __table_args__ = (
         # Stamp keys are the module's own constants; an empty key can
         # only be a corrupt or hand-edited row, unreachable by the
-        # `IN` lookup that reads the stamps back.
-        CheckConstraint("length(key) > 0", name="ck_app_meta_key"),
+        # `IN` lookup that reads the stamps back. KEY is reserved in
+        # MySQL/MariaDB, so their variant quotes it (`_check_applies`).
+        CheckConstraint("length(key) > 0", name="ck_app_meta_key", _create_rule=_not_mysql),
+        CheckConstraint("length(`key`) > 0", name="ck_app_meta_key", _create_rule=_is_mysql),
         # SQLite ignores VARCHAR(64); see `ck_collection_name_len`.
-        CheckConstraint("length(key) <= 64", name="ck_app_meta_key_len"),
+        CheckConstraint("length(key) <= 64", name="ck_app_meta_key_len", _create_rule=_not_mysql),
+        CheckConstraint("length(`key`) <= 64", name="ck_app_meta_key_len", _create_rule=_is_mysql),
         # `_stamp_set` always writes `str(int)`; an empty value can only be
         # a corrupt row, and `_stamp_get`/`fingerprint_stamps_get` read it
         # back as unset (int('') fails) — so a stamp that looks present but

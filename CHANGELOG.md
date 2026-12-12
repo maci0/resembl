@@ -251,7 +251,9 @@ project follows [Semantic Versioning](https://semver.org/).
   `max_age_days` probe in `tests/test_backup.py` now carries the
   scoped `ty: ignore` the other non-numeric probes use.
 - A snippet row whose `collection` is the empty string is now refused
-  at the write (`ck_snippet_collection`): grouping is NULL or a
+  at the write (`ck_snippet_collection`; on MySQL, which refuses a CHECK
+  on a foreign-key column with a referential action, the collection
+  foreign key enforces it): grouping is NULL or a
   collection name, and `''` matched neither state, so such a row
   counted as grouped while answering no collection query. Existing
   databases gain the constraint on the next `db_create`/`serve`
