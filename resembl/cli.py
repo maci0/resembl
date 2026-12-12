@@ -211,6 +211,12 @@ def _bind_err_console(target: Console) -> Console:
 
 # Mutable, not a constant: pylint's const-rgx would demand UPPER_CASE for the literal.
 _hooks_installed = False  # pylint: disable=invalid-name
+#: Serializes :func:`_install_hooks`: its check-then-act ran unsynchronized,
+#: so two threads importing/embedding at once could both pass the flag
+#: check and wrap the exit/click hooks twice -- the second wrap captures
+#: the first wrapper as its ``original``, so one JSON-mode error writes the
+#: envelope twice.  The flag is only read and written under this lock.
+_hooks_lock = threading.Lock()
 
 
 def _install_exit_hook() -> None:
@@ -263,11 +269,12 @@ def _install_click_error_hook() -> None:
 def _install_hooks() -> None:
     """Install the JSON error hooks once per process."""
     global _hooks_installed
-    if _hooks_installed:
-        return
-    _install_exit_hook()
-    _install_click_error_hook()
-    _hooks_installed = True
+    with _hooks_lock:
+        if _hooks_installed:
+            return
+        _install_exit_hook()
+        _install_click_error_hook()
+        _hooks_installed = True
 
 
 err_console = _bind_err_console(err_console)
@@ -357,6 +364,28 @@ def _close_active_session() -> None:
         _active_session = None
     if session is not None:
         session.close()
+
+
+def _bind_active_session(session: Session) -> None:
+    """Publish *session* as the tracked active session, atomically.
+
+    The rebind sites assigned :data:`_active_session` outside
+    :data:`_active_session_lock`, leaving two windows the lock was added
+    to close still open: a closer running between a rebind's
+    ``_close_active_session()`` and its assignment saw ``None`` and
+    returned, then the assignment published a session no closer had
+    claimed -- and a closer running just after the assignment claimed
+    and closed the just-published session while ``state.session`` still
+    referenced it for the command about to run.  Publishing under the
+    same lock makes claim-and-publish one critical section: a closer
+    either runs strictly before (sees the old session or ``None``) or
+    strictly after (the rebind is complete; closing then is an exit-time
+    close, never a mid-command one, because the rebind caller holds no
+    lock across the command).
+    """
+    global _active_session
+    with _active_session_lock:
+        _active_session = session
 
 
 atexit.register(_close_active_session)
@@ -1856,7 +1885,6 @@ def _db_open() -> None:
 
     Exits 1 with the URL (password masked) when the database cannot be opened.
     """
-    global _active_session
     try:
         db_create()
     except SQLAlchemyError as e:
@@ -1868,7 +1896,7 @@ def _db_open() -> None:
         raise typer.Exit(code=1) from e
     _close_active_session()
     state.session = Session(get_engine())
-    _active_session = state.session
+    _bind_active_session(state.session)
 
 
 @app.command("schema")
@@ -3011,9 +3039,8 @@ def restore(
         raise typer.Exit(code=1) from e
     # db_restore closed the old session/engine and rebuilt them; rebind
     # state.session so the atexit closer does not touch a dead session.
-    global _active_session
     state.session = Session(get_engine())
-    _active_session = state.session
+    _bind_active_session(state.session)
     if state.format in ("json", "csv"):
         _echo_format(result)
     else:
