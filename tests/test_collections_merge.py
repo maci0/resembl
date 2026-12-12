@@ -1720,7 +1720,12 @@ class TestCountingSelectsFreeze(unittest.TestCase):
                                 # finish, bounded small; a locked path
                                 # stays blocked on counts_lock.
                                 blocked = not finished.wait(0.01)
-                        held.clear()
+                            # Clear inside the lock window: clearing after
+                            # the with-block released counts_lock lets a
+                            # just-unblocked locked probe complete and
+                            # observe held unset, so finished_while_held
+                            # never records a finish that began while held.
+                            held.clear()
                         self.assertTrue(
                             reached,
                             f"{name} probe never started under counts_lock; verdict unchallenged",
