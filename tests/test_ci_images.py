@@ -1197,6 +1197,21 @@ class CiImagePinTests(unittest.TestCase):
         self.assertIn("uv run --frozen --extra dev python", text, "sbom.yml validation step")
         self.assertNotIn("uv run --frozen python", text, "sbom.yml validation omits --extra dev")
 
+    def test_no_if_condition_reads_secrets(self) -> None:
+        """GitHub rejects a workflow whose ``if:`` reads the ``secrets`` context.
+
+        The whole file then fails to load ("workflow file issue"), so
+        none of its jobs run; coverage.yml's skipped-upload note did this
+        on every push. A secret's presence reaches a condition through
+        ``env`` instead.
+        """
+        for workflow in _WORKFLOWS:
+            for number, line in enumerate(_cached_text(workflow).splitlines(), 1):
+                with self.subTest(workflow=workflow.name, line=number):
+                    stripped = line.strip()
+                    if stripped.startswith(("if:", "- if:")):
+                        self.assertNotIn("secrets.", stripped)
+
     def test_uv_installer_is_https_only_and_retried(self) -> None:
         """The uv installer fetch refuses non-HTTPS and retries transient failures.
 
