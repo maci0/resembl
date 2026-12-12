@@ -592,7 +592,11 @@ class TestResembl(_SharedEngineDBTest):
         )
         query = "mov eax, 999\npush ebx\ncall 0x3e7\nadd eax, ebx\nret"
         packed = minhash_pack(code_create_minhash(query))
-        candidates = [s.checksum for s in snippet_list(self.session)]
+        # Checksums only, in checksum order: snippet_list would rebuild
+        # full Snippet objects (names parsed) just to drop all but the key.
+        candidates = list(
+            self.session.exec(select(Snippet.checksum).order_by(Snippet.checksum)).all()
+        )
 
         original = core_module._FIND_CANDIDATE_CHUNK
         try:
@@ -644,11 +648,17 @@ class TestResembl(_SharedEngineDBTest):
         )
         query = codes[0]
         packed = minhash_pack(code_create_minhash(query))
-        # Column-narrowed fetch: only checksum + the packed fingerprint
-        # are read below, so full-entity hydration was over-fetch here too.
-        rows = list(self.session.exec(select(Snippet.checksum, Snippet.minhash)).all())
-        # snippet_list order is the order the chunked path must preserve.
-        candidates = [s.checksum for s in snippet_list(self.session)]
+        # Column-narrowed fetch in checksum order (the snippet_list
+        # order the chunked path must preserve): only checksum + the
+        # packed fingerprint are read below, so a second
+        # snippet_list() scan re-fetched the same 60 rows to rebuild
+        # the candidate list this fetch already carries.
+        rows = list(
+            self.session.exec(
+                select(Snippet.checksum, Snippet.minhash).order_by(Snippet.checksum)
+            ).all()
+        )
+        candidates = [key for key, _blob in rows]
         by_key = dict(rows)
         expected = [minhash_jaccard(packed, by_key[key]) for key in candidates]
         self.assertEqual(len(expected), len(candidates))

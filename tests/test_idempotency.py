@@ -165,14 +165,23 @@ class BaseDBTest(unittest.TestCase):
                 snippet_prepare(name, code) for name, code, _tags, _col in snippets
             ]
             snippet_add_batch(src_session, [p for p in prepared if p is not None])
-            for prepared_row, (_name, _code, tags, col) in zip(prepared, snippets, strict=True):
-                if prepared_row is None:
-                    continue
-                row = require_value(src_session.get(Snippet, prepared_row[0]))
-                if tags:
-                    row.tags = json.dumps(tags)
-                if col:
-                    row.collection = col
+            # One IN fetch for every row this fixture tags, instead of a
+            # session.get per row (N+1): tags/collection are set on the
+            # loaded entities and committed once below.
+            wanted = {
+                prepared_row[0]: (tags, col)
+                for prepared_row, (_name, _code, tags, col) in zip(prepared, snippets, strict=True)
+                if prepared_row is not None and (tags or col)
+            }
+            if wanted:
+                for row in src_session.exec(
+                    select(Snippet).where(Snippet.checksum.in_(list(wanted)))
+                ).all():
+                    tags, col = wanted[row.checksum]
+                    if tags:
+                        row.tags = json.dumps(tags)
+                    if col:
+                        row.collection = col
             src_session.commit()
         source_engine.dispose()
         return tmp.name

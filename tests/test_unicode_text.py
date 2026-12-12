@@ -674,12 +674,8 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             # and the wrapper (never the historical 1.0, which read as
             # measured perfect similarity over zero pairs).
             # Second return is the usable snippet count (0 pairs).
-            session.delete(rows[1])
-            session.delete(rows[2])
-            session.delete(rows[3])
-            session.delete(rows[4])
-            session.delete(rows[5])
-            session.delete(rows[6])
+            for row in rows[1:]:
+                session.delete(row)
             session.commit()
             # COUNT(*) in the database instead of fetching every
             # remaining Snippet row (code + minhash columns included)
@@ -973,9 +969,11 @@ class TestSimilarityEstimateVectorLanes(unittest.TestCase):
             self.assertIsNotNone(got)
             self.assertEqual(struct.pack(">d", require_value(got)), struct.pack(">d", expected))
             # Signed-zero lane: a disjoint two-row corpus means
-            # exactly +0.0 bits, never -0.0.
-            session.delete(session.get(Snippet, f"{1:064d}"))
-            session.delete(session.get(Snippet, f"{3:064d}"))
+            # exactly +0.0 bits, never -0.0. One bulk DELETE for both
+            # rows instead of two session.get fetches to delete them.
+            session.exec(
+                Snippet.__table__.delete().where(Snippet.checksum.in_([f"{1:064d}", f"{3:064d}"]))
+            )
             session.commit()
             zero_got, zero_compared = _similarity_estimate(session, 100)
             self.assertEqual(zero_compared, 2)
