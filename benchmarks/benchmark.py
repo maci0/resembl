@@ -12,6 +12,7 @@ import math
 import os
 import platform
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,21 @@ NUM_FILES = 1000
 # subprocess, and a relative path makes the run depend on where the caller
 # happened to be, failing with an import error rather than saying so.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+#: Token separator for ``_split_cpu_features``, compiled once: that helper
+#: runs twice per ``benchmark_mode_line`` call, and a raw-string
+#: ``re.split`` re-walks the re cache to the same pattern every call.
+_CPU_FEATURE_SPLIT_RE = re.compile(r"[^A-Za-z0-9_]+")
+
+#: Spelling of ``resembl.diagnostics.SEED_ENV_VAR``, named literally here
+#: instead of importing that module per ``benchmark_mode_line`` call:
+#: ``resembl.diagnostics`` pulls the SQLAlchemy/sqlmodel stack (~0.35 s,
+#: measured), so importing it for one string constant made printing the
+#: mode line pay a full ORM import in this import-light script. The
+#: literal is pinned against the source constant by
+#: ``benchmarks/test_benchmark_mode.py`` so a rename there fails loudly
+#: instead of silently desyncing this copy.
+_SEED_ENV_VAR = "RESEMBL_SEED"
 
 
 def interpreter_mode_args() -> list[str]:
@@ -167,9 +183,7 @@ def _split_cpu_features(value: str) -> list[str]:
     each token separately; a value with nothing tokenizable names
     nothing, exactly as an unset knob does.
     """
-    import re as _re
-
-    return [name for name in _re.split(r"[^A-Za-z0-9_]+", value) if name]
+    return [name for name in _CPU_FEATURE_SPLIT_RE.split(value) if name]
 
 
 def benchmark_mode_line() -> str:
@@ -218,13 +232,11 @@ def benchmark_mode_line() -> str:
         parts.append(f"gil={'on' if gil_enabled() else 'off'}")
     if os.environ.get(CLOCK_ENV_VAR, "").strip():
         parts.append(f"{CLOCK_ENV_VAR} pinned (subprocess time_elapsed reads 0.0)")
-    # Local import, as in resembl.cli: importing diagnostics at module
-    # scope would pull the ORM stack into every benchmark import for
-    # one env-var name.
-    from resembl.diagnostics import SEED_ENV_VAR
-
-    if os.environ.get(SEED_ENV_VAR, "").strip():
-        parts.append(f"{SEED_ENV_VAR} pinned (sampled stream fixed)")
+    # ``_SEED_ENV_VAR`` names ``resembl.diagnostics.SEED_ENV_VAR``
+    # literally (see its note): importing diagnostics here pulled the
+    # ORM stack into every mode-line print for one constant.
+    if os.environ.get(_SEED_ENV_VAR, "").strip():
+        parts.append(f"{_SEED_ENV_VAR} pinned (sampled stream fixed)")
     return "resembl bench: " + "; ".join(parts)
 
 

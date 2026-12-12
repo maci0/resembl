@@ -32,6 +32,10 @@ from pathlib import Path
 #: Declared Go test entry points, by line scan over the ASCII source.
 _GO_TEST_RE = re.compile(r"^func (Test\w+|Benchmark\w+|Fuzz\w+)\s*\(", re.MULTILINE)
 _GO_BUILD_TAG_RE = re.compile(r"^//go:build\s+(.+)$", re.MULTILINE)
+#: Compiled once, like the patterns above: a raw-string ``re.findall``
+#: re-walked the re cache on every tagged file / test below.
+_GO_CROSS_TARGET_RE = re.compile(r'"(\w+) (\w+)"')
+_TAG_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
 
 #: GOOS values the cross-compile vet loop in ``service-check`` must keep
 #: naming. A tagged test file for one of these GOOSes is typechecked
@@ -153,10 +157,10 @@ class GoCollectionGuardTests(unittest.TestCase):
         # a negated token (``!windows``) admits the complement, which
         # the host listing above already covers where it applies.
         makefile = (root / "Makefile").read_text(encoding="utf-8")
-        cross_targets = re.findall(r'"(\w+) (\w+)"', makefile)
+        cross_targets = _GO_CROSS_TARGET_RE.findall(makefile)
         vetted_goos = {goos for goos, _arch in cross_targets if goos in _CROSS_GOOS}
         for name, tag in sorted(tagged.items()):
-            tokens = set(re.findall(r"[A-Za-z0-9_]+", tag))
+            tokens = set(_TAG_TOKEN_RE.findall(tag))
             admitted = {goos for goos in _CROSS_GOOS if goos in tokens}
             if "unix" in tokens:
                 admitted.add("darwin")
@@ -183,13 +187,13 @@ class GoCollectionGuardTests(unittest.TestCase):
         yet passed the guard. Tokenized admission names no covered
         GOOS for it, so the verdict above refuses it.
         """
-        tokens = set(re.findall(r"[A-Za-z0-9_]+", "json"))
+        tokens = set(_TAG_TOKEN_RE.findall("json"))
         admitted = {goos for goos in _CROSS_GOOS if goos in tokens}
         self.assertEqual(admitted, set(), "json must not tokenize as the js GOOS")
         # Real tags still tokenize to their GOOS.
-        win_tokens = set(re.findall(r"[A-Za-z0-9_]+", "windows"))
+        win_tokens = set(_TAG_TOKEN_RE.findall("windows"))
         self.assertEqual({g for g in _CROSS_GOOS if g in win_tokens}, {"windows"})
-        multi = set(re.findall(r"[A-Za-z0-9_]+", "unix || windows || js || wasip1"))
+        multi = set(_TAG_TOKEN_RE.findall("unix || windows || js || wasip1"))
         self.assertIn("unix", multi)
 
 

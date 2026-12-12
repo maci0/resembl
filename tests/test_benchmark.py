@@ -588,7 +588,8 @@ class TestAdvertisementProbeFailClosed(unittest.TestCase):
     def test_unopenable_sidecar_fallback_is_named_without_fcntl(self):
         """Without fcntl the fallback prints that it decides nothing, once.
 
-        Simulated by blocking the ``fcntl`` import: the missing-sidecar
+        Simulated by clearing the module's ``fcntl`` binding (``None`` is
+        the no-fcntl marker resolved at import): the missing-sidecar
         probe then falls back to health-decides, and the stderr note
         must name that undecided state exactly once however often the
         poll loop re-probes.
@@ -598,23 +599,12 @@ class TestAdvertisementProbeFailClosed(unittest.TestCase):
         import benchmarks.benchmark_scale as scale_mod
 
         saved = scale_mod._advertisement_probe_noted
+        saved_fcntl = scale_mod.fcntl
         scale_mod._advertisement_probe_noted = False
-        real_import = (
-            __builtins__["__import__"]
-            if isinstance(__builtins__, dict)
-            else __builtins__.__import__
-        )
-
-        def fake_import(name, *a, **kw):
-            if name == "fcntl":
-                raise ImportError("blocked for test")
-            return real_import(name, *a, **kw)
+        scale_mod.fcntl = None
 
         try:
-            with (
-                unittest.mock.patch("builtins.__import__", fake_import),
-                unittest.mock.patch("sys.stderr", new=_io.StringIO()) as err,
-            ):
+            with unittest.mock.patch("sys.stderr", new=_io.StringIO()) as err:
                 with tempfile.TemporaryDirectory() as work:
                     missing = os.path.join(work, "absent.lock")
                     self.assertTrue(scale_mod._advertisement_held(missing))
@@ -623,6 +613,7 @@ class TestAdvertisementProbeFailClosed(unittest.TestCase):
             self.assertEqual(noted.count("decides nothing on that proof"), 1, noted)
         finally:
             scale_mod._advertisement_probe_noted = saved
+            scale_mod.fcntl = saved_fcntl
 
 
 if __name__ == "__main__":

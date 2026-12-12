@@ -29,6 +29,7 @@ Optional flags:
 """
 
 import argparse
+import errno
 import json
 import math as _math
 import os
@@ -40,6 +41,16 @@ import sys
 import threading
 import time
 import urllib.request
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows has no fcntl
+    fcntl = None  # type: ignore[assignment]
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX has no msvcrt
+    msvcrt = None  # type: ignore[assignment]
 
 # pylint: disable=consider-using-with  # a benchmark keeps a temp directory, a
 # database file or a served child process open for the whole measurement
@@ -345,9 +356,9 @@ def _advertisement_held(lock_path: str) -> bool:
         # holds it where fcntl can prove that (serve opens it with
         # ``O_CREAT`` before flocking). Without fcntl there is no
         # such proof on this platform, so health decides as before.
-        try:
-            import fcntl  # pylint: disable=import-outside-toplevel
-        except ImportError:
+        # ``fcntl``/``errno`` were imported per probe (up to ~120 polls):
+        # resolved once at module import instead (see module header).
+        if fcntl is None:
             _note_advertisement_probe_undecided(lock_path)
             return True
         return False
@@ -360,30 +371,20 @@ def _advertisement_held(lock_path: str) -> bool:
         # which the old unconditional ``True`` allowed silently.
         # Without fcntl there is no proof either way, so health
         # decides -- named, never silent.
-        try:
-            import fcntl  # pylint: disable=import-outside-toplevel
-        except ImportError:
+        if fcntl is None:
             _note_advertisement_probe_undecided(lock_path)
             return True
         return False
     try:
-        try:
-            import fcntl
-
+        if fcntl is not None:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as exc:
                 # EWOULDBLOCK (== EAGAIN): a live publisher holds it.
                 # Any other refusal is unprobeable, so health decides.
-                import errno
-
                 return exc.errno in (errno.EWOULDBLOCK, errno.EACCES)
             return False  # we took it: nobody held it
-        except ImportError:
-            pass
-        try:
-            import msvcrt
-
+        if msvcrt is not None:
             try:
                 msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             except OSError:
@@ -393,10 +394,9 @@ def _advertisement_held(lock_path: str) -> bool:
                 _note_advertisement_probe_undecided(lock_path)
                 return True
             return False
-        except ImportError:
-            # No locking API: serve runs unlocked, health decides.
-            _note_advertisement_probe_undecided(lock_path)
-            return True
+        # No locking API: serve runs unlocked, health decides.
+        _note_advertisement_probe_undecided(lock_path)
+        return True
     finally:
         os.close(fd)
 

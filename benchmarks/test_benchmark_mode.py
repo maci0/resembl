@@ -19,11 +19,23 @@ import types
 import unittest
 from unittest.mock import patch
 
-from benchmarks.benchmark import _numpy_simd_extensions, benchmark_mode_line
+from benchmarks.benchmark import _SEED_ENV_VAR, _numpy_simd_extensions, benchmark_mode_line
 
 
 class TestBenchmarkModeLine(unittest.TestCase):
     """The mode line carries arch, SIMD extensions and the level caveat."""
+
+    def test_seed_env_var_literal_matches_diagnostics(self) -> None:
+        """The literal copy names the same variable the source defines.
+
+        ``benchmarks.benchmark`` names ``SEED_ENV_VAR`` literally instead
+        of importing ``resembl.diagnostics`` (which pulls the ORM stack
+        into every mode-line print); this pin fails if the source
+        constant is ever renamed, so the copy cannot silently desync.
+        """
+        from resembl.diagnostics import SEED_ENV_VAR
+
+        self.assertEqual(_SEED_ENV_VAR, SEED_ENV_VAR)
 
     def test_line_names_arch_and_numpy_simd_level(self) -> None:
         line = benchmark_mode_line()
