@@ -793,68 +793,70 @@ class MakefileShellTests(unittest.TestCase):
         the warm engine is live for the whole block, so a skip here
         means the Go half verified nothing.
         """
-        make = _which("make")
-        if make is None or _which("go") is None:
-            self.skipTest("make and go are required")
+        go = _which("go")
+        if go is None:
+            self.skipTest("go is required")
         root = _ROOT
         shapes = {
             "all-skip": (
-                "#!/bin/sh\n"
-                'if [ "$1" = "version" ]; then echo "go version go1.27.4 linux/amd64"; exit 0; fi\n'
-                # Attestation reads effective GOEXPERIMENT before `go test`:
-                # answer empty (shipped) so the skip-shape is the verdict.
-                'case " $* " in *" env GOEXPERIMENT "*) exit 0;;\n'
-                ' *" env GOFIPS140 "*) echo off; exit 0;; esac\n'
-                'echo "=== RUN   TestActualWarmEngine"\n'
-                'echo "--- SKIP: TestActualWarmEngine (0.00s)"\n'
-                'echo "=== RUN   TestRealPinnedEngineWithAuthorityBoundary"\n'
-                'echo "--- SKIP: TestRealPinnedEngineWithAuthorityBoundary (0.00s)"\n'
-                'echo "PASS"\n'
-                "exit 0\n"
+                "=== RUN   TestActualWarmEngine\n"
+                "--- SKIP: TestActualWarmEngine (0.00s)\n"
+                "=== RUN   TestRealPinnedEngineWithAuthorityBoundary\n"
+                "--- SKIP: TestRealPinnedEngineWithAuthorityBoundary (0.00s)\n"
+                "PASS"
             ),
-            "no-tests": (
-                "#!/bin/sh\n"
-                'if [ "$1" = "version" ]; then echo "go version go1.27.4 linux/amd64"; exit 0; fi\n'
-                'case " $* " in *" env GOEXPERIMENT "*) exit 0;;\n'
-                ' *" env GOFIPS140 "*) echo off; exit 0;; esac\n'
-                'echo "testing: warning: no tests to run"\n'
-                'echo "PASS"\n'
-                "exit 0\n"
-            ),
+            "no-tests": "testing: warning: no tests to run\nPASS",
         }
-        for shape, script in shapes.items():
-            with self.subTest(shape=shape), tempfile.TemporaryDirectory() as directory:
-                bin_dir = Path(directory)
-                (bin_dir / "go").write_text(script, encoding="utf-8", newline="\n")
-                (bin_dir / "go").chmod(0o755)
-                if os.name == "nt":
-                    # shutil.which needs a PATHEXT entry on Windows.
-                    (bin_dir / "go.cmd").write_text(
-                        '@echo off\nsh "%~dp0go" %1 %2 %3 %4\n', encoding="utf-8"
+        with tempfile.TemporaryDirectory() as directory:
+            # A native executable works with Windows process lookup too.
+            # A batch file would interpret the test name regexp as a pipe.
+            bin_dir = Path(directory)
+            source = bin_dir / "fixture.go"
+            source.write_text(
+                """package main
+import "os"
+func main() {
+    switch os.Args[1] {
+    case "version":
+        os.Stdout.WriteString("go version go1.27.4 linux/amd64")
+    case "-C":
+        if os.Args[3] == "test" {
+            os.Stdout.WriteString(os.Getenv("TEST_GO_OUTPUT"))
+        }
+    }
+}
+""",
+                encoding="utf-8",
+            )
+            executable = bin_dir / ("go.exe" if os.name == "nt" else "go")
+            subprocess.run([go, "build", "-o", executable, source], check=True, timeout=120)
+            for shape, output in shapes.items():
+                with self.subTest(shape=shape):
+                    env = dict(os.environ)
+                    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+                    env["TEST_GO_OUTPUT"] = output
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            "-m",
+                            "pytest",
+                            (
+                                "tests/test_runtime_attestation.py::"
+                                "test_real_warm_engine_with_runtime_manifest"
+                            ),
+                            "-q",
+                        ],
+                        cwd=root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=300,
                     )
-                env = dict(os.environ)
-                env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
-                result = subprocess.run(
-                    [
-                        sys.executable,
-                        "-m",
-                        "pytest",
-                        (
-                            "tests/test_runtime_attestation.py::"
-                            "test_real_warm_engine_with_runtime_manifest"
-                        ),
-                        "-q",
-                    ],
-                    cwd=root,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=300,
-                )
-                out = result.stdout + result.stderr
-                self.assertNotEqual(result.returncode, 0, out)
-                self.assertIn("1 failed", out)
+                    out = result.stdout + result.stderr
+                    self.assertNotEqual(result.returncode, 0, out)
+                    self.assertIn("1 failed", out)
+                    self.assertIn("go test must pass TestActualWarmEngine", out)
 
     def test_check_names_python_version_skip(self) -> None:
         """`make check` on Python 3.14 names the 3.15 leg it did not run.

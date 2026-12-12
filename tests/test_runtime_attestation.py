@@ -346,7 +346,7 @@ def test_real_warm_engine_with_runtime_manifest(tmp_path, monkeypatch) -> None:
         go_tests = ("TestActualWarmEngine", "TestRealPinnedEngineWithAuthorityBoundary")
         pattern = "^(" + "|".join(go_tests) + ")$"
         result = subprocess.run(
-            ["go", "-C", "service", "test", "-v", "-run", pattern, "-count=1"],
+            [go, "-C", "service", "test", "-v", "-run", pattern, "-count=1"],
             capture_output=True,
             text=True,
             check=False,
