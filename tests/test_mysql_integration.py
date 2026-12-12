@@ -126,6 +126,7 @@ class TestMySQLIntegration(unittest.TestCase):
         prepared = [snippet_prepare(f"f{i}", code, 3) for i, code in enumerate(codes)]
         items = [p for p in prepared if p]
         self.assertEqual(len(items), 50)
+        snippet_add_batch(self.session, items)
         # One batched fetch instead of a get_by_checksum per row (N+1):
         # all 50 checksums in a single IN query, then mutate via the
         # identity map so the commit below flushes every stale blob.
