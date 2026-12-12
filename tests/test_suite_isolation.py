@@ -50,10 +50,29 @@ _FAILED_RE = re.compile(r"(?:^|\s)([0-9]+) failed(?:\s|,|$)")
 # stops at whitespace, so ``go -C service test`` still names ``test``
 # as the subcommand while ``xgo``/``my-go`` stay unmatched (the
 # leading boundary is unchanged).
+# The toolchain word is not only the bare ``go``: a Windows runner
+# invokes ``go.exe`` (``C:\Go\bin\go.exe test``, ``.\go.exe build``
+# -- the backslash is a word boundary alongside ``/``), a channel
+# build invokes ``go1.27``/``go1.27.4``/``gotip``, and the compiler
+# itself is invoked as ``go tool compile``/``asm``/``link`` (verified
+# go1.27.4: ``GOAMD64=v3 go tool compile`` emits different object
+# code than ``v1``, so it compiles at the ambient level exactly as
+# ``go build`` does). ``go fix`` likewise loads and type-checks the
+# packages (and compiles a ``-fixtool`` program) at the ambient
+# level. Requiring the literal word ``go`` plus one of the six
+# subcommands read every one of those spellings as not driving Go,
+# so a workflow using it carried no pin check while it compiled at
+# the ambient level -- a verdict that passes a wider-level build as
+# shipped. The versioned forms require the dotted digits, so prose
+# like ``go1 text`` or ``go1.28x test`` stays unmatched, as do the
+# non-compiling subcommands (``doc``/``list``/``env``/``version``).
 _GO_DRIVING_RE = re.compile(
-    r"(?m)(?:^|[\s;&|(/\"'])(?:go[\"']?[ \t]+|[\"']go[\"'])[ \t]*"
+    r"(?m)(?:^|[\s;&|(/\"'\\])"
+    r"(?:(?:go(?:\.exe|1\.\d+(?:\.\d+)?)?|gotip)[\"']?[ \t]+"
+    r"|[\"'](?:go(?:\.exe|1\.\d+(?:\.\d+)?)?|gotip)[\"'])[ \t]*"
     r"(?:-C(?:[ \t]+[^\s;&|]+|=[^\s;&|]*|[^\s;&|]+)[ \t]*)?"
-    r"(?:test|build|vet|run|install|generate)\b"
+    r"(?:(?:test|build|vet|run|install|generate|fix)\b"
+    r"|tool[ \t]+(?:compile|asm|link)\b)"
 )
 # ``make`` with flags between the command word and the service
 # target (``make -C service service-check``, ``make -f Makefile
@@ -248,7 +267,7 @@ def _isa_level_is_shipped(var: str, value: str) -> bool:
         # shipped level here too (V2 still parses as major 2 and
         # is refused; GOARM64=V8.0 is rejected by the toolchain
         # outright, so no recorded build carries it).
-        if not (value.startswith("v") or value.startswith("V")):
+        if not value.startswith(("v", "V")):
             return False
         major, dot, minor = value[1:].partition(".")
         if not (major.isascii() and major.isdigit()):
@@ -823,6 +842,54 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(_is_go_driving(text), text)
 
+    def test_versioned_and_tool_go_spellings_count_as_go_driving(self):
+        """``go.exe``/``go1.27``/``gotip``/``go tool compile`` drive Go.
+
+        A Windows runner invokes ``go.exe`` (``C:\\Go\\bin\\go.exe
+        test``, ``.\\go.exe build``), a channel build invokes
+        ``go1.27``/``go1.27.4``/``gotip``, ``go tool
+        compile``/``asm``/``link`` is the compiler/assembler/linker
+        itself (verified go1.27.4: ``GOAMD64=v3 go tool compile``
+        emits different object code than ``v1``), and ``go fix``
+        loads and type-checks the packages at the ambient level.
+        Requiring the literal word ``go`` plus a bare subcommand
+        read every one as not driving, so a workflow using it
+        carried no pin check while it compiled at the ambient
+        level. The dotted digits are required, so ``go1 text`` and
+        ``go1.28x test`` stay unmatched, as do the non-compiling
+        ``go tool pprof``/``go tool cover`` and ``xgo``/``my-go``.
+        Planted fault: dropping any alternative below makes its
+        case read not-driving and this test fails.
+        """
+        for text in (
+            "run: go.exe test ./...",
+            r"run: C:\Go\bin\go.exe test ./...",
+            r"run: .\go.exe build ./...",
+            "run: go1.27 test ./...",
+            "run: go1.27.4 build ./...",
+            "run: /opt/go/bin/go1.27 test ./...",
+            "run: gotip test ./...",
+            "run: go tool compile x.go",
+            "run: go tool asm x.s",
+            "run: go tool link x.o",
+            "run: go -C service tool compile x.go",
+            "run: go fix ./...",
+            "run: go -C service fix ./...",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(_is_go_driving(text), text)
+        for text in (
+            "run: go1 text",
+            "run: go1.28x test ./...",
+            "run: gotipx test ./...",
+            "run: go tool pprof x.prof",
+            "run: go tool cover x.out",
+            "run: xgo test ./...",
+            "run: my-go test ./...",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_is_go_driving(text), text)
+
     def test_make_directory_and_file_flags_count_as_go_driving(self):
         """``make -C/-f/--directory/--file service-*`` drives Go.
 
@@ -1011,7 +1078,7 @@ class TestWorkflowGoIsaPinParsing(unittest.TestCase):
                 # The flow token stops at the comma even inside
                 # quotes, so the judged fragment is never the
                 # shipped prefix either: it must refuse outright.
-                self.assertNotEqual(judged, expected[1].split(",")[0], text)
+                self.assertNotEqual(judged, expected[1].split(",", maxsplit=1)[0], text)
                 self.assertFalse(_isa_level_is_shipped(var, judged), text)
 
 
