@@ -1199,6 +1199,47 @@ def _check_harness_pins() -> None:
     assert (
         _r is not None and "--benchmark-skip is active" in _r
     ), f"-k bench_ --benchmark-skip must refuse, got {_r!r}"
+    # A bench selection spelled with neither bench substring nor a
+    # timed ask still skips its bench tests green under
+    # ``--benchmark-skip``: ``pytest tests/ -k tokenize
+    # --benchmark-skip`` selected the bench tokenize tests (the
+    # keyword carries no "bench"), skipped both, and exited 0.
+    # The configure-time name scans see no bench selection there;
+    # collection passes ``bench_selected`` from the selected
+    # items, and that evidence alone must refuse the skip.
+    _r = _conftest_refusal(
+        _FakeConfig(  # ty: ignore[invalid-argument-type]: config double
+            ["pytest", "tests/", "-k", "tokenize", "--benchmark-skip"],
+            {
+                "benchmark_enable": False,
+                "benchmark_disable": False,
+                "benchmark_skip": True,
+                "benchmark_only": False,
+                "dist": "no",
+            },
+        ),
+        bench_selected=True,
+    )
+    assert (
+        _r is not None and "--benchmark-skip is active" in _r
+    ), f"selected bench test under --benchmark-skip must refuse, got {_r!r}"
+    # The same selection without the collection evidence keeps
+    # the old name-scan verdict (no refusal), and a non-bench
+    # selection never carries the evidence, so neither shape
+    # refuses a run that reaches no bench test.
+    _r = _conftest_refusal(
+        _FakeConfig(  # ty: ignore[invalid-argument-type]: config double
+            ["pytest", "tests/", "-k", "tokenize", "--benchmark-skip"],
+            {
+                "benchmark_enable": False,
+                "benchmark_disable": False,
+                "benchmark_skip": True,
+                "benchmark_only": False,
+                "dist": "no",
+            },
+        )
+    )
+    assert _r is None, f"name-scan-only -k tokenize skip must not refuse, got {_r!r}"
     # A reshaped stats chain (no ``.stats``/``.data``) has zero
     # rounds behind it and must refuse by name, not raise a bare
     # AttributeError that reads as a harness crash beside a figure

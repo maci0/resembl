@@ -30,7 +30,7 @@ _DATABASE_VARIABLES = ("RESEMBL_DATABASE_URL", "DATABASE_URL")
 _PIN_VARIABLES = ("RESEMBL_NOW", "RESEMBL_SEED")
 
 
-def _benchmark_refusal(config: pytest.Config) -> str | None:
+def _benchmark_refusal(config: pytest.Config, bench_selected: bool = False) -> str | None:
     """Name why a ``test_bench.py`` invocation times nothing, else ``None``.
 
     The parsed options, never the flag text: ``-o addopts=`` (and
@@ -141,7 +141,17 @@ def _benchmark_refusal(config: pytest.Config) -> str | None:
             if "bench" in _expr:
                 bench_flagged = True
                 break
-    if not bench_named and not bench_flagged and not timed_ask:
+    # ``bench_selected`` is the collection's own evidence (see
+    # ``pytest_collection_modifyitems``): a ``-k tokenize`` or a
+    # plain ``tests/`` run selects bench tests with neither bench
+    # substring nor a timed ask in the invocation, so the name
+    # scans above see no bench selection at all -- yet an active
+    # skip still skips every selected bench test and exits 0, and
+    # a timed ask under xdist still disables them untimed. The
+    # collection passes True only when a selected item really is
+    # a ``test_bench.py`` test, so a non-bench run carrying
+    # ``--benchmark-skip`` (or xdist) still passes here.
+    if not bench_named and not bench_flagged and not timed_ask and not bench_selected:
         return None
     if skip_active:
         return (
@@ -216,6 +226,39 @@ def _benchmark_refusal(config: pytest.Config) -> str | None:
             "exits green); drop xdist to time"
         )
     return None
+
+
+def _is_bench_item(item) -> bool:
+    """Report whether a collected item is a ``test_bench.py`` test."""
+    path = getattr(item, "path", None)
+    if path is not None:
+        return str(path).replace("\\", "/").endswith("/tests/test_bench.py") or str(path).replace(
+            "\\", "/"
+        ).endswith("tests/test_bench.py")
+    nodeid = str(getattr(item, "nodeid", "")).split("::", 1)[0].replace("\\", "/")
+    return nodeid.endswith("tests/test_bench.py")
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list) -> None:
+    """Refuse a selected bench test that would run timed-nothing.
+
+    The configure-time refusal reads the invocation text, which
+    cannot see a bench selection spelled without either bench
+    substring and without a timed ask (``-k tokenize``, a plain
+    ``tests/`` directory, a glob): ``pytest tests/ -k tokenize
+    --benchmark-skip`` skipped the selected bench tests and
+    exited 0 -- fewer results than cases under a green verdict.
+    Collection knows the selected items exactly, so re-ask
+    :func:`_benchmark_refusal` with ``bench_selected`` set from
+    the items themselves. The plain gate (``--benchmark-disable``
+    from addopts, no timed ask, no skip) asks for no figure and
+    still passes, as does any run selecting no bench test.
+    """
+    if not any(_is_bench_item(item) for item in items):
+        return
+    refusal = _benchmark_refusal(config, bench_selected=True)
+    if refusal is not None:
+        raise pytest.UsageError(f"benchmark run refused: {refusal}")
 
 
 def pytest_configure(config: pytest.Config) -> None:
