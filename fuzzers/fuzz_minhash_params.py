@@ -849,15 +849,19 @@ def test_one_input(data):
     # wraparound before the modulus) and compare every lane as an
     # integer, over the same multipass items plus the empty fold,
     # whose sentinel must stay all-max.
-    assert lane_scalar.digest().tolist() == _independent_oracle_digest(
-        lane_items, _LANE_PERM
-    ), "scalar fold lanes diverge from the independent integer oracle"
-    assert lane_batch.digest().tolist() == _independent_oracle_digest(
-        lane_items, _LANE_PERM
-    ), "batch fold lanes diverge from the independent integer oracle"
+    # One oracle derivation serves both folds: the items and width are
+    # identical, so recomputing it only re-ran the pure-Python fold
+    # (~0.9 s) without testing a second fault.
+    oracle_digest = _independent_oracle_digest(lane_items, _LANE_PERM)
+    scalar_digest = lane_scalar.digest().tolist()
     assert (
-        _independent_oracle_digest([], _LANE_PERM) == [_ORACLE_MASK] * _LANE_PERM
-    ), "empty-fold oracle lost the all-max sentinel"
+        scalar_digest == oracle_digest
+    ), "scalar fold lanes diverge from the independent integer oracle"
+    assert (
+        lane_batch.digest().tolist() == oracle_digest
+    ), "batch fold lanes diverge from the independent integer oracle"
+    # The empty fold's all-max sentinel is pinned by ``empty_batch``
+    # below; an oracle call over no items would only redraw the tables.
     empty_batch = MinHash(num_perm=_LANE_PERM, seed=MINHASH_SEED)
     empty_batch.update_batch([])
     assert (
@@ -870,7 +874,7 @@ def test_one_input(data):
     # ``lane_scalar`` is that fresh oracle (``seed=1 == MINHASH_SEED``)
     # already folded over every item above, so hand its digest over
     # instead of re-folding the same items scalar-wise here.
-    _check_template_lanes(lane_items, _LANE_PERM, lane_scalar.digest().tolist())
+    _check_template_lanes(lane_items, _LANE_PERM, scalar_digest)
 
     # Concurrent bands on one shared instance over the fuzzed items:
     # split at fuzz-drawn offsets into a multipass band, a short band
