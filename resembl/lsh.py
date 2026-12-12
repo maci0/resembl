@@ -839,6 +839,7 @@ def fingerprint_stamps_reconcile(
     ngram_size: int,
     num_perm: int,
     fresh_database: bool,
+    commit: bool = True,
 ) -> None:
     """Reconcile the fingerprint stamps after a *partial* fingerprint write.
 
@@ -853,6 +854,12 @@ def fingerprint_stamps_reconcile(
     flip, a single ``add`` re-declared the old population current, so its
     snippets stopped sharing LSH buckets with any query and became
     permanently invisible until a manual ``reindex --force``.
+
+    With ``commit=False`` the stamp writes join the caller's transaction
+    (the snippet rows they describe commit or roll back atomically with
+    them): committing the rows first leaves a crash window in which a
+    mixed population still carries the old stamp and ``find`` never
+    heals it.
     """
 
     # One batched read for the three stamps (see ``fingerprint_stamps_get``):
@@ -891,7 +898,7 @@ def fingerprint_stamps_reconcile(
         # else: stamp absent with pre-existing rows (legacy database, or a
         # merge cleared it) — leave it absent; publishing a value here would
         # vouch for rows this write never saw.
-    if changed:
+    if changed and commit:
         session.commit()
 
 

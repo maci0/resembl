@@ -488,17 +488,18 @@ def _ensure_constraints_mysql(conn: Connection) -> None:
     from sqlalchemy.exc import DBAPIError as _DBAPIError
 
     for table_name in _CONSTRAINT_TABLES:
+        mysql_constraints = _named_constraints(table_name, conn.dialect.name)
         existing_checks = (
             _mysql_check_names(conn, table_name)
-            if any(c.name and str(c.name).startswith("ck_") for c in _named_constraints(table_name))
+            if any(c.name and str(c.name).startswith("ck_") for c in mysql_constraints)
             else set()
         )
         existing_fks = (
             _mysql_fk_names(conn, table_name)
-            if any(isinstance(c, ForeignKeyConstraint) for c in _named_constraints(table_name))
+            if any(isinstance(c, ForeignKeyConstraint) for c in mysql_constraints)
             else set()
         )
-        for constraint in _named_constraints(table_name):
+        for constraint in mysql_constraints:
             if str(constraint.name) in existing_checks:
                 continue
             if isinstance(constraint, ForeignKeyConstraint):
@@ -529,15 +530,33 @@ _CONSTRAINT_TABLES = (
 )
 
 
-def _named_constraints(table_name: str) -> list[CheckConstraint | ForeignKeyConstraint]:
-    """The model's named CHECK/FK constraints for *table_name*, sorted by name."""
+def _named_constraints(
+    table_name: str, dialect_name: str | None = None
+) -> list[CheckConstraint | ForeignKeyConstraint]:
+    """The model's named CHECK/FK constraints for *table_name*, sorted by name.
+
+    With *dialect_name* given, CHECK variants gated to other dialects
+    (the per-dialect JSON-list spellings on ``snippet``) drop out, so
+    a PG/MySQL migration adds its own spelling instead of the first
+    variant sharing the name.  Without it every variant is returned
+    (the sqlite rebuild derives its DDL from the model table, whose
+    creation rules pick the variant at CREATE time).
+    """
     from sqlalchemy import CheckConstraint, ForeignKeyConstraint
+
+    from .models import _check_applies
 
     return sorted(
         (
             c
             for c in SQLModel.metadata.tables[table_name].constraints
-            if c.name and isinstance(c, (CheckConstraint, ForeignKeyConstraint))
+            if c.name
+            and isinstance(c, (CheckConstraint, ForeignKeyConstraint))
+            and (
+                dialect_name is None
+                or not isinstance(c, CheckConstraint)
+                or _check_applies(c, dialect_name)
+            )
         ),
         key=lambda c: str(c.name),
     )
@@ -628,7 +647,7 @@ def _ensure_constraints_postgresql(eng: Engine) -> None:
                         str(options.get("ondelete") or "").upper(),
                     )
                 )
-        for constraint in _named_constraints(table_name):
+        for constraint in _named_constraints(table_name, eng.dialect.name):
             if str(constraint.name) in names:
                 continue
             if (

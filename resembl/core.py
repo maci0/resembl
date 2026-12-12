@@ -1383,6 +1383,15 @@ def _snippet_add_batch_locked(
             index_threshold = lsh_index_add_batch(
                 session, [(s.checksum, s.minhash) for s in new_snippets], commit=False
             )
+            # Stamps reconcile in this transaction too (see ``snippet_add``):
+            # the batch rows and the population they describe are one commit.
+            fingerprint_stamps_reconcile(
+                session,
+                ngram_size=ngram_size,
+                num_perm=num_perm,
+                fresh_database=fresh_database,
+                commit=False,
+            )
             session.commit()
         except IntegrityError:
             # Concurrent batch committed the same checksums first; converge
@@ -1401,13 +1410,6 @@ def _snippet_add_batch_locked(
             )
         if index_threshold is not None:
             lsh_pickle_cache_remove(index_threshold)
-        if new_snippets:
-            fingerprint_stamps_reconcile(
-                session,
-                ngram_size=ngram_size,
-                num_perm=num_perm,
-                fresh_database=fresh_database,
-            )
 
     # A pinned or poisoned clock reading decides nothing: ship ``None``
     # at the producer (see ``clock.usable_elapsed``), not a 0.0/negative/
@@ -1507,10 +1509,20 @@ def _snippet_add_locked(
         )
         session.add(new_snippet)
         # Keep the DB-backed LSH index in sync, in the snippet row's transaction:
-        # see ``snippet_add_batch`` for why the two must commit together.
+        # see ``snippet_add_batch`` for why the two must commit together.  The
+        # fingerprint stamps reconcile in that same transaction for the same
+        # reason: a crash between the row commit and the stamp clear left a
+        # mixed population stamped clean, so ``find`` never healed it.
         try:
             index_threshold = lsh_index_add(
                 session, new_snippet.checksum, new_snippet.minhash, commit=False
+            )
+            fingerprint_stamps_reconcile(
+                session,
+                ngram_size=ngram_size,
+                num_perm=num_perm,
+                fresh_database=fresh_database,
+                commit=False,
             )
             session.commit()
         except IntegrityError:
@@ -1535,12 +1547,6 @@ def _snippet_add_locked(
         if index_threshold is not None:
             lsh_pickle_cache_remove(index_threshold)
         session.refresh(new_snippet)
-        fingerprint_stamps_reconcile(
-            session,
-            ngram_size=ngram_size,
-            num_perm=num_perm,
-            fresh_database=fresh_database,
-        )
         return new_snippet
 
 

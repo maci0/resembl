@@ -250,6 +250,49 @@ class TestFingerprintStampsDirect(unittest.TestCase):
         )
 
 
+class TestStampsCommitWithSnippet(unittest.TestCase):
+    """A fingerprint stamp never vouches for rows uncommitted with it.
+
+    ``snippet_add`` reconciles the population stamps inside the new
+    row's transaction: a crash between the row commit and a separate
+    stamp commit left a mixed-format population stamped clean, so
+    ``find`` never healed it.  The reconcile failing must roll the
+    row (and its buckets) back with it.
+    """
+
+    def test_stamp_failure_rolls_back_new_snippet_and_keeps_old_stamp(self):
+        from unittest.mock import patch
+
+        from sqlmodel import Session, SQLModel
+
+        from resembl.core import snippet_add
+        from resembl.database import create_db_engine
+        from resembl.lsh import fingerprint_stamps_get
+        from resembl.models import Snippet
+
+        engine = create_db_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            snippet_add(session, "seed", "mov eax, 1\nret")
+            self.assertEqual(fingerprint_stamps_get(session).ngram, 3)
+            with patch(
+                "resembl.core.fingerprint_stamps_reconcile",
+                side_effect=RuntimeError("crash mid-reconcile"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    snippet_add(session, "foreign", "push ebx\npop ebx\nret", ngram_size=5)
+            session.rollback()
+            self.assertIsNone(Snippet.get_by_name(session, "foreign"))
+            self.assertEqual(fingerprint_stamps_get(session).ngram, 3)
+            # A clean foreign-format add still clears the stamp in the
+            # same commit as its row (the reconcile joining the
+            # transaction does not neuter it).
+            snippet_add(session, "foreign", "push ebx\npop ebx\nret", ngram_size=5)
+            self.assertIsNotNone(Snippet.get_by_name(session, "foreign"))
+            self.assertIsNone(fingerprint_stamps_get(session).ngram)
+        engine.dispose()
+
+
 class TestNameListParseAndEscape(unittest.TestCase):
     """``name_list_parse``/``name_json_escape`` round-trip and corrupt cases."""
 

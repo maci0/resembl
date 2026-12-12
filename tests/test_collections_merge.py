@@ -215,6 +215,71 @@ class BaseDBTest(unittest.TestCase):
         return tmp.name
 
 
+def _create_legacy_source_db(rows) -> str:
+    """A source database whose ``snippet`` table predates the JSON CHECKs.
+
+    Corrupt ``names``/``tags`` rows (``test_merge_skips_corrupt_metadata_rows``)
+    can no longer be written through the current schema --
+    ``ck_snippet_names``/``ck_snippet_tags`` reject them at the
+    write -- so they are planted in a legacy-shaped table (the only
+    ``length(...) > 0`` rule) exactly as a pre-constraint database
+    would carry them.  Merge must still skip them, destination
+    CHECKs notwithstanding.
+    """
+    import sqlite3
+
+    tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    tmp.close()
+    conn = sqlite3.connect(tmp.name)
+    try:
+        conn.execute(
+            "CREATE TABLE snippet (checksum VARCHAR(64) NOT NULL PRIMARY KEY, "
+            "names TEXT NOT NULL, code TEXT NOT NULL, minhash BLOB NOT NULL, "
+            "tags TEXT NOT NULL, collection VARCHAR(128))"
+        )
+        # Merge/search read the sibling tables too; an empty legacy
+        # shape for each keeps the helper a drop-in source database.
+        conn.execute(
+            "CREATE TABLE collection (name VARCHAR(128) NOT NULL PRIMARY KEY, "
+            "description TEXT NOT NULL, created_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE snippetversion (id INTEGER NOT NULL PRIMARY KEY, "
+            "snippet_checksum VARCHAR(64) NOT NULL, code TEXT NOT NULL, "
+            "minhash BLOB NOT NULL, created_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE lsh_bucket (band INTEGER NOT NULL, bucket VARCHAR(640) NOT NULL, "
+            "checksum VARCHAR(64) NOT NULL, PRIMARY KEY (band, bucket, checksum))"
+        )
+        conn.execute(
+            "CREATE TABLE lsh_meta (id INTEGER NOT NULL PRIMARY KEY, "
+            "threshold FLOAT NOT NULL, num_perm INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE app_meta (key VARCHAR(64) NOT NULL PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        conn.executemany(
+            "INSERT INTO snippet (checksum, names, code, minhash, tags, collection) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    row["checksum"],
+                    row["names"],
+                    row["code"],
+                    row["minhash"],
+                    row.get("tags", "[]"),
+                    row.get("collection"),
+                )
+                for row in rows
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return tmp.name
+
+
 def _seed_current_stamps(session: Session) -> None:
     """Stamp *session*'s database as current-format, ngram 3, 128 perms.
 
@@ -380,24 +445,58 @@ class TestSearch(BaseDBTest):
         """Corrupt aliases neither crash readers nor consume a verified result slot."""
         good = snippet_add(self.session, "healthy", "RET")
         # Non-empty fingerprint: empty blobs are rejected by ck_snippet_minhash.
-        # Empty names text is likewise rejected (ck_snippet_names), so it is
-        # not a storable corrupt value here; the remaining malformed JSON
-        # shapes still exercise the readers.
-        corrupt = Snippet(checksum="0" * 64, code="bad", names="[]", minhash=b"x")
-        self.session.add(corrupt)
-        for stored in ("null", '"needle"', '["needle", 1]', "[" * 2000 + "]" * 2000):
-            with self.subTest(stored=stored[:40]):
-                corrupt.names = stored
-                self.session.commit()
-                with self.assertRaises(ValueError):
-                    _ = corrupt.name_list
-                from resembl.core import snippet_name_add
+        # Malformed names text is likewise rejected at the write on the
+        # current schema (ck_snippet_names requires a JSON string list),
+        # so this test runs against a legacy-shaped database (the
+        # pre-CHECK table) — the corrupt shapes model rows written
+        # before the CHECK existed, and every reader must still skip
+        # them instead of crashing.
+        import os as _os
 
-                with self.assertRaises(ValueError):
-                    snippet_name_add(self.session, corrupt.checksum, "new-alias")
-                self.assertIsNone(Snippet.get_by_name(self.session, "needle"))
-                self.assertEqual(snippet_search_by_name(self.session, "", limit=1), [good])
-                self.assertEqual(corrupt.names, stored)
+        legacy_path = _create_legacy_source_db(
+            [
+                {
+                    "checksum": "f" * 64,
+                    "names": '["healthy"]',
+                    "code": "RET",
+                    "minhash": b"x",
+                    "tags": "[]",
+                },
+                {"checksum": "0" * 64, "names": "[]", "code": "bad", "minhash": b"x", "tags": "[]"},
+            ]
+        )
+        legacy_engine = create_engine(f"sqlite:///{legacy_path}")
+        # The good row above already carries the healthy snippet verbatim;
+        # drop the duplicate the main session's add created by pointing
+        # the searches at the legacy session from here on.
+        legacy_session = Session(legacy_engine)
+        corrupt = legacy_session.get(Snippet, "0" * 64)
+        assert corrupt is not None
+        good = legacy_session.get(Snippet, "f" * 64)
+        assert good is not None
+        try:
+            for stored in ("null", '"needle"', '["needle", 1]', "[" * 2000 + "]" * 2000):
+                with self.subTest(stored=stored[:40]):
+                    OrmSession.execute(
+                        legacy_session,
+                        text("UPDATE snippet SET names = :n WHERE checksum = :c"),
+                        {"n": stored, "c": corrupt.checksum},
+                    )
+                    legacy_session.commit()
+                    legacy_session.refresh(corrupt)
+                    with self.assertRaises(ValueError):
+                        _ = corrupt.name_list
+                    from resembl.core import snippet_name_add
+
+                    with self.assertRaises(ValueError):
+                        snippet_name_add(legacy_session, corrupt.checksum, "new-alias")
+                    self.assertIsNone(Snippet.get_by_name(legacy_session, "needle"))
+                    self.assertEqual(snippet_search_by_name(legacy_session, "", limit=1), [good])
+                    self.assertEqual(corrupt.names, stored)
+        finally:
+            legacy_session.close()
+            legacy_engine.dispose()
+            _os.unlink(legacy_path)
 
 
 class TestTimestampNormalize(unittest.TestCase):
@@ -1254,7 +1353,7 @@ class TestDBMergeFailure(unittest.TestCase):
         # raises RecursionError, which is not a ValueError: the merge
         # must skip that row like any other corrupt metadata row.
         nested_names["names"] = "[" * 200000 + "]" * 200000
-        source_path = self._create_raw_source_db([good, bad_names, bad_tags, nested_names])
+        source_path = _create_legacy_source_db([good, bad_names, bad_tags, nested_names])
 
         # A local row sharing the corrupt-names checksum exercises the
         # existing-row branch of the merge as well as the new-row one.

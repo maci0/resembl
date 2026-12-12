@@ -148,8 +148,18 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                     "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_minhash "
                     "CHECK (octet_length(minhash) > 0)"
                 ),
-                "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_names CHECK (length(names) > 0)",
-                "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_tags CHECK (length(tags) > 0)",
+                (
+                    "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_names CHECK "
+                    "(JSON_VALID(names) AND JSON_TYPE(names) = 'ARRAY' AND "
+                    "(SELECT COUNT(*) FROM JSON_TABLE(names, '$[*]' COLUMNS "
+                    "(kt JSON PATH '$')) jt WHERE JSON_TYPE(jt.kt) <> 'STRING') = 0)"
+                ),
+                (
+                    "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_tags CHECK "
+                    "(JSON_VALID(tags) AND JSON_TYPE(tags) = 'ARRAY' AND "
+                    "(SELECT COUNT(*) FROM JSON_TABLE(tags, '$[*]' COLUMNS "
+                    "(kt JSON PATH '$')) jt WHERE JSON_TYPE(jt.kt) <> 'STRING') = 0)"
+                ),
                 (
                     "ALTER TABLE snippet ADD CONSTRAINT fk_snippet_collection "
                     "FOREIGN KEY (collection) REFERENCES collection (name) ON DELETE SET NULL"
@@ -316,8 +326,18 @@ class TestEnsureIndexesOnMySQL(unittest.TestCase):
                 "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_minhash "
                 "CHECK (octet_length(minhash) > 0)"
             ),
-            "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_names CHECK (length(names) > 0)",
-            "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_tags CHECK (length(tags) > 0)",
+            (
+                "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_names CHECK "
+                "(JSON_VALID(names) AND JSON_TYPE(names) = 'ARRAY' AND "
+                "(SELECT COUNT(*) FROM JSON_TABLE(names, '$[*]' COLUMNS "
+                "(kt JSON PATH '$')) jt WHERE JSON_TYPE(jt.kt) <> 'STRING') = 0)"
+            ),
+            (
+                "ALTER TABLE snippet ADD CONSTRAINT ck_snippet_tags CHECK "
+                "(JSON_VALID(tags) AND JSON_TYPE(tags) = 'ARRAY' AND "
+                "(SELECT COUNT(*) FROM JSON_TABLE(tags, '$[*]' COLUMNS "
+                "(kt JSON PATH '$')) jt WHERE JSON_TYPE(jt.kt) <> 'STRING') = 0)"
+            ),
             (
                 "ALTER TABLE snippet ADD CONSTRAINT fk_snippet_collection "
                 "FOREIGN KEY (collection) REFERENCES collection (name) ON DELETE SET NULL"
@@ -590,6 +610,71 @@ class TestLSHBucketChecks(unittest.TestCase):
             self.assertEqual(
                 judged, 2, f"judged {judged} corrupt bucket rows, want 2 (table truncated?)"
             )
+        engine.dispose()
+
+
+class TestSnippetListChecks(unittest.TestCase):
+    """``snippet.names``/``tags`` JSON-list shape is a database invariant.
+
+    Every reader decodes both columns as JSON string lists
+    (``_name_list_decode`` raises otherwise), so a stored non-list or
+    non-string-element value crashed every later read of that row while
+    the neighbouring empty-string rule was enforced.  The CHECKs now
+    require a valid JSON array of strings at the write.
+    """
+
+    def test_non_string_list_names_and_tags_are_rejected(self):
+        from sqlalchemy.exc import IntegrityError
+        from sqlmodel import Session, SQLModel, select
+
+        from resembl.database import create_db_engine
+        from resembl.models import Snippet
+
+        engine = create_db_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            # Valid shapes (including the empty list) still store.
+            session.add(
+                Snippet(
+                    checksum="a" * 64,
+                    names='["one", "two"]',
+                    code="ret",
+                    minhash=b"x",
+                    tags="[]",
+                )
+            )
+            session.add(
+                Snippet(checksum="b" * 64, names="[]", code="ret", minhash=b"x", tags='["t"]')
+            )
+            session.commit()
+            judged = 0
+            for field, bad in (
+                ("names", "not-json"),
+                ("names", ""),
+                ("names", '{"a": 1}'),
+                ("names", "[1]"),
+                ("names", '["ok", 2]'),
+                ("names", "[null]"),
+                ("tags", "oops"),
+                ("tags", '["ok", null]'),
+            ):
+                judged += 1
+                kwargs = {
+                    "checksum": "c" * 64,
+                    "names": "[]",
+                    "code": "ret",
+                    "minhash": b"x",
+                    "tags": "[]",
+                }
+                kwargs[field] = bad
+                session.add(Snippet(**kwargs))
+                with self.assertRaises(IntegrityError, msg=f"{field}={bad!r}"):
+                    session.commit()
+                session.rollback()
+            self.assertEqual(
+                judged, 8, f"judged {judged} corrupt list values, want 8 (table truncated?)"
+            )
+            self.assertEqual(len(session.exec(select(Snippet.checksum)).all()), 2)
         engine.dispose()
 
 

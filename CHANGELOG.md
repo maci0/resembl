@@ -8,6 +8,21 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `snippet.names` and `snippet.tags` are now enforced as JSON string
+  lists at the database level (`ck_snippet_names`/`ck_snippet_tags`
+  require a valid JSON array of strings on every backend). Previously a
+  hand-edited or buggy row could store non-JSON text that passed the
+  old non-empty check and then crashed every later read of that row.
+  A database carrying such a row now refuses the constraint migration
+  loudly instead of silently blessing it; remove or repair the corrupt
+  row (its `names`/`tags` must be a JSON string list) and re-run.
+- Adding a snippet now publishes its fingerprint-population stamps in
+  the same transaction as the snippet row and its LSH buckets. A crash
+  between the row commit and the separate stamp commit could leave a
+  mixed-format population stamped clean, so `find` never healed it and
+  foreign-format snippets stayed invisible until a manual
+  `reindex --force`.
+
 - The pytest and Go-service CI jobs now name in their job logs the
   suites they skip: every `tests.yml`/`coverage.yml` job names the
   `--benchmark-disable` microbenchmarks it runs untimed (no CI job

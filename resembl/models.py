@@ -162,6 +162,130 @@ def name_list_parse(value: str) -> list[str]:
         return []
 
 
+#: Element-probe width of the SQLite JSON-list CHECK (see
+#: ``_json_string_list_checks``).  SQLite CHECKs ban subqueries, so the
+#: all-elements-are-strings test probes fixed indexes; a list longer
+#: than this fails the CHECKs length bound instead.  No writer
+#: approaches it: aliases/tags per snippet are hand-typed handfuls
+#: (``snippet_name_add`` appends one at a time), and every stored list
+#: in the test suite is far shorter.
+_JSON_LIST_CHECK_WIDTH = 64
+
+
+def _json_string_list_checks(column: str, base_name: str) -> tuple[CheckConstraint, ...]:
+    """Dialect CHECKs requiring *column* to hold a JSON array of strings.
+
+    ``names``/``tags`` are contractually JSON string lists: every
+    reader decodes them as such (``_name_list_decode`` raises on
+    anything else) and every writer in ``resembl.core`` stores
+    ``json.dumps([...])``.  The previous checks required only non-empty
+    text, so a hand-edited or buggy row stored ``'not-json'`` and
+    crashed every later read/update of that row while the empty-string
+    rule next to it was enforced.  Each dialect spells "valid JSON
+    array whose elements are all strings" differently, and each
+    spelling is guarded so malformed JSON fails the CHECK (row
+    rejected) instead of erroring mid-statement:
+
+    - SQLite: ``CASE WHEN json_valid(...)`` guards per-index
+      ``json_type`` probes.  SQLite bans subqueries in CHECKs (so no
+      ``json_each`` scan), and a bare ``json_type`` on malformed JSON
+      errors instead of failing the CHECK — the ``CASE`` makes
+      malformed input take the ELSE branch (rejected) without ever
+      evaluating the probes.  The probes run to a fixed width
+      (``_JSON_LIST_CHECK_WIDTH``): a list longer than the width
+      fails the ``json_array_length`` bound rather than being
+      element-checked, which no writer approaches (aliases/tags per
+      snippet are hand-typed handfuls) and which bounds the CHECK's
+      per-write cost.
+    - PostgreSQL: ``jsonb_typeof`` needs a parseable ``jsonb``; the
+      ``@?`` jsonpath existence test answers "every element is a
+      string" (``$[*] is string``) without raising on a non-array once
+      the type test has established one.  Malformed JSON errors the
+      cast — still a rejected row, just noisier.
+    - MySQL/MariaDB: ``JSON_VALID`` gate, ``JSON_TYPE``, then a
+      ``JSON_TABLE`` cardinality test that every element is a string
+      (``JSON_TYPE`` of an extracted element is ``'STRING'``).
+    - DuckDB: ``json_valid`` + ``json_type`` array test only.  DuckDB
+      CHECKs cannot carry the per-index probes either (its
+      ``json_type`` on an element errors on scalars rather than
+      returning a type), and array-shape is the half corrupt rows
+      actually violated; the element-type half stays
+      application-enforced there, consistent with DuckDB having no
+      FKs at all (see ``_register_fk_on_delete``).
+
+    One constraint name per column per dialect (``ck_snippet_names``
+    stays the established name): only one variant is created per
+    table (``_create_rule`` gates emission), so names never collide
+    in a live schema, and the SQLite migration probe
+    (``database._ensure_constraints_sqlite``) finds the name in the
+    rebuilt table's DDL either way.  The migration helpers in
+    ``resembl.database`` select the variant for their own dialect via
+    :func:`_check_applies`.
+    """
+    width = _JSON_LIST_CHECK_WIDTH
+    probes = " AND ".join(
+        f"(json_type({column},'$[{i}]') IS NULL OR json_type({column},'$[{i}]') = 'text')"
+        for i in range(width)
+    )
+    sqlite_expr = (
+        f"CASE WHEN json_valid({column}) AND json_type({column}) = 'array' "
+        f"AND json_array_length({column}) <= {width} THEN ({probes}) ELSE 0 END"
+    )
+    return (
+        CheckConstraint(
+            sqlite_expr,
+            name=base_name,
+            _create_rule=lambda b: b.dialect.name == "sqlite",
+        ),
+        CheckConstraint(
+            f"jsonb_typeof({column}::jsonb) = 'array' "
+            f"AND ({column}::jsonb) @? '$[*] is string'",
+            name=base_name,
+            _create_rule=lambda b: b.dialect.name == "postgresql",
+        ),
+        CheckConstraint(
+            f"JSON_VALID({column}) AND JSON_TYPE({column}) = 'ARRAY' "  # noqa: S608 -- literals only
+            f"AND (SELECT COUNT(*) FROM JSON_TABLE({column}, '$[*]' COLUMNS "
+            f"(kt JSON PATH '$')) jt WHERE JSON_TYPE(jt.kt) <> 'STRING') = 0",
+            name=base_name,
+            _create_rule=lambda b: b.dialect.name in ("mysql", "mariadb"),
+        ),
+        CheckConstraint(
+            f"json_valid({column}) AND json_type({column}) = 'ARRAY'",
+            name=base_name,
+            _create_rule=lambda b: b.dialect.name == "duckdb",
+        ),
+    )
+
+
+def _check_applies(constraint: CheckConstraint, dialect_name: str) -> bool:
+    """Return whether *constraint*'s creation rule admits *dialect_name*.
+
+    The rule is a ``bind.dialect.name`` probe (see
+    ``_json_string_list_checks``); evaluating it against a stand-in
+    bind keeps the question in one place for the migration helpers
+    that must pick their dialect's variant by name.  Constraints with
+    no rule apply everywhere.
+    """
+    rule = getattr(constraint, "_create_rule", None)
+    if rule is None:
+        return True
+
+    class _Dialect:
+        """Dialect-name carrier for ``_check_applies``."""
+
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    class _Bind:
+        """Stand-in bind carrying only the dialect name the rule reads."""
+
+        def __init__(self, name: str) -> None:
+            self.dialect = _Dialect(name)
+
+    return bool(rule(_Bind(dialect_name)))
+
+
 def _fk_constraints_stripped(table: Table) -> list[ForeignKeyConstraint]:
     """Detach *table*'s FK constraints (and their column links) for DuckDB.
 
@@ -438,12 +562,14 @@ class Snippet(SQLModel, table=True):
             "'\n', ''), '\r', '')) > 0",
             name="ck_snippet_code",
         ),
-        # Empty stored list text is unreachable: writers always store a
-        # JSON list ('[]' for anonymous/tagless rows). '' decodes as a
-        # JSON error in every reader instead of an empty list. Transient
-        # listing objects set names from stored rows and tags to '[]'.
-        CheckConstraint("length(names) > 0", name="ck_snippet_names"),
-        CheckConstraint("length(tags) > 0", name="ck_snippet_tags"),
+        # Stored list text must decode as a JSON string list — every
+        # reader raises on anything else, so a shape violation here
+        # would crash later reads instead of failing this write.  The
+        # checks subsume the old non-empty rule ('' is not valid JSON).
+        # Transient (never-flushed) listing objects set names from
+        # stored rows and tags to '[]', so they never meet these.
+        *_json_string_list_checks("names", "ck_snippet_names"),
+        *_json_string_list_checks("tags", "ck_snippet_tags"),
         # Empty fingerprint is unreachable by writers (snippet_prepare
         # packs a real MinHash; merge recomputes corrupt ones). A stored
         # empty blob only fails later as a corrupt-fingerprint skip.
