@@ -267,8 +267,15 @@ func levelInStmt(stmt ast.Stmt, candidates map[string]bool) bool {
 			if !ok || i >= len(s.Rhs) {
 				continue
 			}
+			// A later assignment overwrites the candidate: keep it
+			// only while this RHS still carries the level value.
+			// `lvl := benchLevel(); lvl = "x"; b.Log(lvl)` emits the
+			// constant, never the level, so the stale candidate
+			// must not credit the log that follows.
 			if rhsNamesLevel(s.Rhs[i]) || exprIsCandidate(s.Rhs[i], candidates) {
 				candidates[id.Name] = true
+			} else if id.Name != "_" {
+				candidates[id.Name] = false
 			}
 		}
 		return false
@@ -290,6 +297,8 @@ func levelInStmt(stmt ast.Stmt, candidates map[string]bool) bool {
 			for i, name := range vs.Names {
 				if i < len(vs.Values) && (rhsNamesLevel(vs.Values[i]) || exprIsCandidate(vs.Values[i], candidates)) {
 					candidates[name.Name] = true
+				} else if name.Name != "_" {
+					candidates[name.Name] = false
 				}
 			}
 		}
@@ -448,6 +457,14 @@ func sinksInBlock(body *ast.BlockStmt, inTimed, unconditional bool, param string
 		if endsIteration(stmt) {
 			return false
 		}
+		// A conditional continue before any sink skips every
+		// sink below it on the iterations it fires: nothing
+		// after it in this block proves those iterations. A
+		// continue after an earned sink is safe: that iteration
+		// already did the work the sink proves.
+		if inTimed && stmtMayContinue(stmt, 0) {
+			return false
+		}
 	}
 	return false
 }
@@ -473,6 +490,148 @@ func isTimedRange(loop *ast.RangeStmt, param string) bool {
 	if sel, ok := loop.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "N" {
 		if id, ok := sel.X.(*ast.Ident); ok && id.Name == param {
 			return true
+		}
+	}
+	return false
+}
+
+// timedLoopEarlyExit reports whether a timed-loop body can leave
+// before finishing b.N iterations: a break of the timed loop, a
+// return, or a goto at any nesting depth. A bare break after the
+// sink still ends the loop after one iteration, so the figure
+// divides that one call by b.N; a conditional early exit ends it
+// on whichever iteration fires. A continue after the sink is
+// safe; one before the sink is judged by sinksInBlock. Labelled
+// breaks to an outer loop do not end the timed loop; unlabelled
+// breaks inside a nested loop/switch/select end only that
+// construct. label is the timed loop label (empty when unlabelled).
+func timedLoopEarlyExit(body *ast.BlockStmt, label string) bool {
+	return earlyExitInBlock(body, 0, label)
+}
+
+func earlyExitInBlock(body *ast.BlockStmt, depth int, label string) bool {
+	if body == nil {
+		return false
+	}
+	for _, stmt := range body.List {
+		if earlyExitInStmt(stmt, depth, label) {
+			return true
+		}
+	}
+	return false
+}
+
+func earlyExitInStmt(stmt ast.Stmt, depth int, label string) bool {
+	switch s := stmt.(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.BranchStmt:
+		if s.Tok == token.GOTO {
+			return true
+		}
+		return s.Tok == token.BREAK && depth == 0 && (s.Label == nil || (label != "" && s.Label.Name == label))
+	case *ast.LabeledStmt:
+		return earlyExitInStmt(s.Stmt, depth, s.Label.Name)
+	case *ast.BlockStmt:
+		return earlyExitInBlock(s, depth, label)
+	case *ast.IfStmt:
+		return (s.Body != nil && earlyExitInBlock(s.Body, depth, label)) ||
+			(s.Else != nil && earlyExitInStmt(s.Else, depth, label))
+	case *ast.ForStmt:
+		return earlyExitInBlock(s.Body, depth+1, label)
+	case *ast.RangeStmt:
+		return earlyExitInBlock(s.Body, depth+1, label)
+	case *ast.SwitchStmt:
+		for _, c := range s.Body.List {
+			if cs, ok := c.(*ast.CaseClause); ok && earlyExitInList(cs.Body, depth+1, label) {
+				return true
+			}
+		}
+		return false
+	case *ast.TypeSwitchStmt:
+		return s.Body != nil && earlyExitInBlock(s.Body, depth+1, label)
+	case *ast.SelectStmt:
+		for _, c := range s.Body.List {
+			if cs, ok := c.(*ast.CommClause); ok && earlyExitInList(cs.Body, depth+1, label) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func earlyExitInList(list []ast.Stmt, depth int, label string) bool {
+	for _, stmt := range list {
+		if earlyExitInStmt(stmt, depth, label) {
+			return true
+		}
+	}
+	return false
+}
+
+// stmtMayContinue reports whether executing stmt can reach a
+// continue of the enclosing timed loop (depth 0). A conditional
+// continue counts: iterations where it fires never reach a sink
+// below it.
+func stmtMayContinueList(list []ast.Stmt, depth int) bool {
+	for _, stmt := range list {
+		if stmtMayContinue(stmt, depth) {
+			return true
+		}
+		if endsIteration(stmt) {
+			return false
+		}
+	}
+	return false
+}
+
+func stmtMayContinue(stmt ast.Stmt, depth int) bool {
+	switch s := stmt.(type) {
+	case *ast.BranchStmt:
+		return s.Tok == token.CONTINUE && depth == 0
+	case *ast.LabeledStmt:
+		return stmtMayContinue(s.Stmt, depth)
+	case *ast.BlockStmt:
+		return stmtMayContinueBlock(s, depth)
+	case *ast.IfStmt:
+		return (s.Body != nil && stmtMayContinueBlock(s.Body, depth)) || (s.Else != nil && stmtMayContinue(s.Else, depth))
+	case *ast.ForStmt:
+		return stmtMayContinueBlock(s.Body, depth+1)
+	case *ast.RangeStmt:
+		return stmtMayContinueBlock(s.Body, depth+1)
+	case *ast.SwitchStmt:
+		for _, c := range s.Body.List {
+			if cs, ok := c.(*ast.CaseClause); ok && stmtMayContinueList(cs.Body, depth+1) {
+				return true
+			}
+		}
+		return false
+	case *ast.TypeSwitchStmt:
+		return s.Body != nil && stmtMayContinueBlock(s.Body, depth+1)
+	case *ast.SelectStmt:
+		for _, c := range s.Body.List {
+			if cs, ok := c.(*ast.CommClause); ok && stmtMayContinueList(cs.Body, depth+1) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func stmtMayContinueBlock(body *ast.BlockStmt, depth int) bool {
+	if body == nil {
+		return false
+	}
+	for _, stmt := range body.List {
+		if stmtMayContinue(stmt, depth) {
+			return true
+		}
+		if endsIteration(stmt) {
+			return false
 		}
 	}
 	return false
@@ -586,6 +745,20 @@ func exprHasReceiverReset(assign *ast.AssignStmt, param string) bool {
 	return false
 }
 
+func timedLoopLabelledEarlyExit(labelled *ast.LabeledStmt) bool {
+	name := labelled.Label.Name
+	var body *ast.BlockStmt
+	switch loop := labelled.Stmt.(type) {
+	case *ast.ForStmt:
+		body = loop.Body
+	case *ast.RangeStmt:
+		body = loop.Body
+	default:
+		return false
+	}
+	return earlyExitInBlock(body, 0, name)
+}
+
 // sinksInStmt reports whether a statement sinks inside the timed loop
 // (inTimed) unconditionally (unconditional), descending through
 // blocks and statements. A nested loop replaces the timed
@@ -596,6 +769,15 @@ func exprHasReceiverReset(assign *ast.AssignStmt, param string) bool {
 // their targets before later statements are judged, so a
 // pre-loop `raw := f()` never enters the set.
 func sinksInStmt(stmt ast.Stmt, inTimed, unconditional bool, param string, seenCallVar map[string]bool) bool {
+	if labelled, ok := stmt.(*ast.LabeledStmt); ok {
+		// A labelled timed loop credits only if no break targets
+		// its label; sinksInStmt on the loop itself passes "" so
+		// a `break timed` would slip past timedLoopEarlyExit.
+		if timedLoopLabelledEarlyExit(labelled) {
+			return false
+		}
+		return sinksInStmt(labelled.Stmt, inTimed, unconditional, param, seenCallVar)
+	}
 	switch s := stmt.(type) {
 	case *ast.ForStmt:
 		timed := isTimedFor(s, param)
@@ -611,14 +793,15 @@ func sinksInStmt(stmt ast.Stmt, inTimed, unconditional bool, param string, seenC
 				bodyUncond = true
 			}
 		}
-		// Init runs once before the loop, never per iteration:
-		// nothing sunk there keeps a timed call observable, so
-		// it never credits. Post runs after every iteration.
+		// Init never sinks (runs once). Post never sinks either:
+		// isTimedFor already refuses a sink post, and a post sink
+		// of any other shape proves only the post, not the body.
 		_ = s.Init
-		if sinksInBlock(s.Body, timed, bodyUncond, param, inner) {
-			return true
+		_ = s.Post
+		if timed && timedLoopEarlyExit(s.Body, "") {
+			return false
 		}
-		return timed && s.Post != nil && sinksInStmt(s.Post, true, bodyUncond, param, inner)
+		return timed && sinksInBlock(s.Body, timed, bodyUncond, param, inner)
 	case *ast.RangeStmt:
 		timed := isTimedRange(s, param)
 		inner := map[string]bool(nil)
@@ -628,6 +811,9 @@ func sinksInStmt(stmt ast.Stmt, inTimed, unconditional bool, param string, seenC
 			if !inTimed {
 				bodyUncond = true
 			}
+		}
+		if timed && timedLoopEarlyExit(s.Body, "") {
+			return false
 		}
 		return sinksInBlock(s.Body, timed, bodyUncond, param, inner)
 	case *ast.BlockStmt:
@@ -702,16 +888,62 @@ func isTimedFor(loop *ast.ForStmt, param string) bool {
 	if loop == nil || loop.Cond == nil || param == "" {
 		return false
 	}
-	timed := false
-	ast.Inspect(loop.Cond, func(c ast.Node) bool {
-		if sel, ok := c.(*ast.SelectorExpr); ok && sel.Sel.Name == "N" {
-			if id, ok := sel.X.(*ast.Ident); ok && id.Name == param {
-				timed = true
+	// Only the tight shapes the shipped benches use credit:
+	// `i < b.N` (optionally swapped `b.N > i`) with an init that
+	// does not already sink or short-circuit and a post that is an
+	// increment, not a sink. The old "condition merely mentions
+	// b.N anywhere" test credited `i < b.N && false` (never runs),
+	// `false && i < b.N`, a sink in the for-init, and a post-statement
+	// sink that ran once per iteration but after the body it was
+	// meant to prove — each timing no work (or one call) under the
+	// bench name.
+	if sPostHasSink(loop) {
+		return false
+	}
+	cond := loop.Cond
+	// Unparenthesised binary comparison only.
+	for {
+		if paren, ok := cond.(*ast.ParenExpr); ok {
+			cond = paren.X
+			continue
+		}
+		break
+	}
+	bin, ok := cond.(*ast.BinaryExpr)
+	if !ok {
+		return false
+	}
+	switch bin.Op {
+	case token.LSS, token.GTR:
+	default:
+		return false
+	}
+	// One side is exactly b.N; the other names no b.N and no
+	// constant-false conjunct (binary shape already excludes &&).
+	return isBNSel(bin.X, param) != isBNSel(bin.Y, param)
+}
+
+func isBNSel(expr ast.Expr, param string) bool {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "N" {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Name == param
+}
+
+func sPostHasSink(loop *ast.ForStmt) bool {
+	if loop == nil || loop.Post == nil {
+		return false
+	}
+	if assign, ok := loop.Post.(*ast.AssignStmt); ok {
+		for _, lhs := range assign.Lhs {
+			if id, ok := lhs.(*ast.Ident); ok && (id.Name == "benchSink" || id.Name == "benchSinkBytes") {
+				return true
 			}
 		}
-		return !timed
-	})
-	return timed
+	}
+	return false
 }
 
 // hasCallRHS reports whether any right-hand side of an assignment is
@@ -1459,6 +1691,14 @@ func TestBenchScanRejectsConstantAndDiscardedSinks(t *testing.T) {
 		{"sink-before-call-var", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ benchSinkBytes = raw; raw := f() } }"},
 		{"for-init-sink", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for benchSink = f(); i<b.N; i++{ noop() } }"},
 		{"any-calls-load", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ if other.calls.Load() == 0 { noop() } } }"},
+		{"cond-continue-skip", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ if true { continue }; benchSink = f() } }"},
+		{"break-after-sink", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ benchSink = f(); break } }"},
+		{"return-after-sink", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ benchSink = f(); return } }"},
+		{"cond-break-early", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N;i++{ benchSink = f(); if true { break } } }"},
+		{"labelled-break-sink", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); timed: for i:=0;i<b.N;i++{ benchSink = f(); break timed } }"},
+		{"dead-cond-loop", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N && false;i++{ benchSink = f() } }"},
+		{"dead-cond-loop-swapped", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;false && i<b.N;i++{ benchSink = f() } }"},
+		{"post-sink-only", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N; benchSink = f() { noop() } }"},
 	}
 	for _, tc := range cases {
 		fset := token.NewFileSet()
@@ -1491,6 +1731,8 @@ func TestBenchScanRejectsConstantAndDiscardedSinks(t *testing.T) {
 		{"unused-var-level", "package p\nfunc BenchmarkX(b *testing.B){ lvl := benchLevel(); _ = lvl; for i:=0;i<b.N;i++{ benchSink = f() } }"},
 		{"conditional-svc", "package p\nfunc BenchmarkX(b *testing.B){ if false { benchSvcLog(b) }; for i:=0;i<b.N;i++{ benchSink = f() } }"},
 		{"after-return-level", "package p\nfunc BenchmarkX(b *testing.B){ return; b.Log(benchLevel()); for i:=0;i<b.N;i++{ benchSink = f() } }"},
+		{"level-overwritten", "package p\nfunc BenchmarkX(b *testing.B){ lvl := benchLevel(); lvl = \"x\"; b.Log(lvl); b.ResetTimer(); for i:=0;i<b.N;i++{ benchSink = f() } }"},
+		{"level-then-const-assign", "package p\nfunc BenchmarkX(b *testing.B){ lvl := benchLevel(); lvl = f(); b.Log(lvl); b.ResetTimer(); for i:=0;i<b.N;i++{ benchSink = f() } }"},
 	}
 	for _, tc := range levelCases {
 		fset := token.NewFileSet()
@@ -1526,6 +1768,7 @@ func TestBenchScanRejectsConstantAndDiscardedSinks(t *testing.T) {
 		{"reset-conditional", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); if false { b.ResetTimer() }; for i:=0;i<b.N;i++{ benchSink = f() } }"},
 		{"reset-after-return", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); return; b.ResetTimer(); for i:=0;i<b.N;i++{ benchSink = f() } }"},
 		{"reset-only-second-loop", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); for i:=0;i<b.N;i++{ benchSink = f() }; b.ResetTimer(); for j:=0;j<b.N;j++{ benchSink = f() } }"},
+		{"reset-dead-cond-loop", "package p\nfunc BenchmarkX(b *testing.B){ b.Log(1); b.ResetTimer(); for i:=0;i<b.N && false;i++{ benchSink = f() } }"},
 	}
 	for _, tc := range timerCases {
 		fset := token.NewFileSet()
