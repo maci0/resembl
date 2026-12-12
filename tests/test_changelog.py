@@ -134,8 +134,34 @@ def _major_of(version: str) -> tuple[int, str]:
 
 
 def audited_break_notes_read(text: str) -> str:
-    """Return the changelog notes owning the audited behavior changes."""
-    return next(body for version, _, body in parse_sections(text) if version == "5.0.0")
+    """Return the changelog notes owning the audited behavior changes.
+
+    Locates the ``## [5.0.0] - `` heading and slices to the next
+    ``## `` heading instead of ``parse_sections`` over the whole
+    (~190 KiB) changelog: the output is the same section body, but
+    the caller no longer pays a full split + per-section calendar
+    validation + join for a body it then discards all but one of.
+    A missing heading raises ``ValueError`` (from ``index``), so the
+    verdict never passes vacuously.
+    """
+    marker = "## [5.0.0] - "
+    start = text.index(marker) + len(marker)
+    # Skip to the end of the heading line, then take the body up to
+    # the next release heading (or end of text), matching
+    # ``parse_sections``' body (everything after the heading line,
+    # joined over ``splitlines()`` -- so a trailing newline at end
+    # of text is not part of the body there either).
+    line_end = text.index("\n", start)
+    rest = text[line_end + 1 :]
+    end = rest.find("\n## ")
+    if end != -1:
+        # The separator newline before the next heading belongs to
+        # the join in ``parse_sections`` (the blank line between
+        # sections), so the body ends just before it.
+        return rest[:end]
+    # Last section in the text: ``splitlines()`` drops a final
+    # newline, so mirror that instead of keeping it.
+    return rest.removesuffix("\n")
 
 
 def breaking_major_violations(sections: list[tuple[str, str, str]]) -> list[str]:
