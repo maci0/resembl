@@ -388,7 +388,7 @@ project follows [Semantic Versioning](https://semver.org/).
   actions and its checker cannot see same-transaction child deletes),
   so the application's explicit same-transaction cleanup is the
   enforcement there. SQLite/PostgreSQL/MySQL still emit the cascades.
-- The macOS GNU Make install is version-pinned (`make@4.4`) in CI's
+- The macOS GNU Make install is held to the GNU Make 4.4 series in CI's
   setup-uv action and in the contributor docs, instead of floating to
   whatever Homebrew serves that day, and the Windows uv installer fetch
   refuses redirects outright (the PowerShell counterpart of curl's

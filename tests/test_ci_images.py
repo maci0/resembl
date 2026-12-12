@@ -1264,24 +1264,27 @@ class CiImagePinTests(unittest.TestCase):
         self.assertIn("hashFiles('uv.lock', 'build-constraints.txt')", text)
 
     def test_macos_gnu_make_is_version_pinned(self) -> None:
-        """The macOS GNU Make install names a versioned Homebrew formula.
+        """The macOS GNU Make install refuses any series but the pinned one.
 
         A bare `brew install make` floats to whatever Homebrew serves
         that day, so the macOS portability leg could run on a GNU Make
-        no review named -- the same floating-toolchain defect every
-        other pin in this file exists to refuse. `make@4.4` names the
-        series deliberately; bump it like the other toolchain pins.
+        no review named. Homebrew has no versioned formula (`make@4.4`
+        does not exist, and installing it failed every macOS leg), so
+        the step installs `make` and fails unless `gmake --version`
+        names the 4.4 series; bump it like the other toolchain pins.
         """
         text = _cached_text(_ROOT / ".github" / "actions" / "setup-uv" / "action.yml")
-        self.assertIn("brew install make@4.4", text, "macOS GNU Make formula pin")
-        self.assertNotIn("brew install make\n", text, "macOS GNU Make floats to latest")
-        self.assertIn("brew --prefix make@4.4", text, "macOS GNU Make prefix matches the pin")
+        self.assertNotIn("make@", text, "Homebrew has no versioned make formula")
+        self.assertIn('GNU_MAKE_SERIES: "4.4"', text, "macOS GNU Make series pin")
+        self.assertIn('"GNU Make $GNU_MAKE_SERIES"|"GNU Make $GNU_MAKE_SERIES."*', text)
+        self.assertIn("brew --prefix make)/libexec/gnubin", text, "macOS GNU Make on PATH")
         # The contributor docs teach the same install a clean macOS
-        # checkout copies: a bare formula there floats the local gate
-        # the same way it floated CI.
+        # checkout copies, and name the series CI holds it to.
         for doc in ("CONTRIBUTING.md", "AGENTS.md"):
             with self.subTest(doc=doc):
-                self.assertIn("make@4.4", _cached_text(_ROOT / doc), f"{doc} GNU Make pin")
+                doc_text = _cached_text(_ROOT / doc)
+                self.assertNotIn("make@", doc_text, f"{doc} names a nonexistent formula")
+                self.assertIn("GNU Make 4.4", doc_text, f"{doc} GNU Make series")
 
     def test_contributor_docs_use_frozen_uv_run(self) -> None:
         """README/CONTRIBUTING teach the flag make and CI run: `--frozen`, not `--locked`.

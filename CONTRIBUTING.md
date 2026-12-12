@@ -23,7 +23,7 @@ Install:
 - Git
 - Python 3.15.2 for normal development (Python 3.14+ remains supported for consumers)
 - uv 0.12.13 or newer; CI installs uv 0.13.10. `pyproject.toml` sets the minimum under `required-version`, so an older uv fails at the first uv command rather than after rewriting `uv.lock`.
-- GNU Make, which drives the commands below (`make install`, `make check`, `make fuzz`). Every Makefile target prints the `uv` command it wraps, and setup and the full gate have make-free equivalents (Part 2, step 4), so nothing here is only reachable through `make`. On macOS, install Homebrew `make@4.4` and prepend `$(brew --prefix make@4.4)/libexec/gnubin` to `PATH`; the system's old Make ignores recipe shell flags. Windows has no `make` by default: run the commands under the make-free equivalents, or install `make` (Chocolatey, WSL, or `winget install GnuWin32.Make`).
+- GNU Make, which drives the commands below (`make install`, `make check`, `make fuzz`). Every Makefile target prints the `uv` command it wraps, and setup and the full gate have make-free equivalents (Part 2, step 4), so nothing here is only reachable through `make`. On macOS, install Homebrew `make` (GNU Make 4.4, the series CI checks) and prepend `$(brew --prefix make)/libexec/gnubin` to `PATH`; the system's old Make ignores recipe shell flags. Windows has no `make` by default: run the commands under the make-free equivalents, or install `make` (Chocolatey, WSL, or `winget install GnuWin32.Make`).
 - Go 1.27 or newer, only for a change under `service/` (`make service-check`): the version is `service/go.mod`'s, CI installs 1.27.4, and the Makefile names it up front instead of letting `go` refuse go.mod mid-run. A Python-only change never needs it.
 
 ### One-Time Setup

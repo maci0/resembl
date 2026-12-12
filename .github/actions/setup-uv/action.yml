@@ -34,14 +34,20 @@ runs:
     - name: Select current GNU Make on macOS
       if: runner.os == 'macOS'
       shell: bash
-      # Pinned to a versioned formula: a bare `brew install make` floats to
-      # whatever Homebrew serves that day, so a macOS portability leg could
-      # run on a GNU Make no review named (and a future formula bump could
-      # break every macOS recipe at once). `make@4.4` is the last 4.x
-      # series; bump it deliberately, like the other toolchain pins.
+      # Homebrew has no versioned make formula, so `brew install make`
+      # floats to whatever it serves that day; the series check refuses a
+      # GNU Make no review named instead of running every macOS recipe on
+      # it. Bump GNU_MAKE_SERIES deliberately, like the other toolchain pins.
+      env:
+        GNU_MAKE_SERIES: "4.4"
       run: |
-        HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install make@4.4
-        echo "$(brew --prefix make@4.4)/libexec/gnubin" >> "$GITHUB_PATH"
+        HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install make
+        version=$("$(brew --prefix make)/bin/gmake" --version | head -n 1)
+        case "$version" in
+          "GNU Make $GNU_MAKE_SERIES"|"GNU Make $GNU_MAKE_SERIES."*) ;;
+          *) echo "::error::Homebrew make is '$version', not the pinned GNU Make $GNU_MAKE_SERIES series"; exit 1 ;;
+        esac
+        echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
 
     # uv's cache root is platform-specific: the XDG roots on Linux,
     # ~/Library/Caches/uv on macOS, %LOCALAPPDATA%\uv on Windows.  One step
