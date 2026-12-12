@@ -9,7 +9,9 @@ work, and a missing figure fails instead of passing silently.
 
 # pylint: disable=protected-access  # tests exercise the benchmark health probe
 # pylint: disable=consider-using-with  # a foreign serve is kept open for the test body
+# pylint: disable=invalid-name  # BaseHTTPRequestHandler dispatches do_GET/do_POST by name
 
+import json
 import math
 import os
 import re
@@ -238,6 +240,110 @@ class TestBenchmarkScript(unittest.TestCase):
 class TestBenchmarkScaleScript(unittest.TestCase):
     """``benchmarks/benchmark_scale.py`` at a few files."""
 
+    def test_a_foreign_serve_is_not_timed_as_the_cli_find(self):
+        """A serve already running for the same database must not be timed.
+
+        ``resembl find`` delegates to any reachable ``serve`` advertising
+        the same db_url in the cache dir it inherits, so a developer's
+        serve for the (default-named) scale database would otherwise
+        answer the benchmark's cold/warm CLI finds from its warm
+        in-memory index: fast figures under the in-process headings,
+        over work the timed process never did. The scale script must
+        time its finds in a fresh cache dir holding no port file, so
+        the planted sentinel below (a perfect self-match for any
+        query, counting every hit) sees zero requests while the run
+        still prints real in-process figures.
+        """
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from resembl.paths import server_port_path
+
+        hits: list[str] = []
+
+        class Sentinel(BaseHTTPRequestHandler):
+            """Perfect self-match for any query; records every request."""
+
+            def log_message(
+                self,
+                format,  # noqa: A002  # stdlib signature; keep test output clean
+                *args,
+            ):
+                pass
+
+            def do_GET(self):
+                hits.append(self.path)
+                body = json.dumps({"generation": 1}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                hits.append(self.path)
+                length = int(self.headers.get("Content-Length") or 0)
+                request = json.loads(self.rfile.read(length) or b"{}")
+                match = re.search(r"generated_func_\d+", str(request.get("query", "")))
+                stem = match.group(0) if match else "generated_func_0000"
+                payload = {
+                    "lsh_candidates": 1,
+                    "matches": [{"checksum": "sentinel", "names": [stem], "score": 100.0}],
+                }
+                body = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Sentinel)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        with tempfile.TemporaryDirectory() as work:
+            scale_db = os.path.join(work, "scale.db")
+            db_url = f"sqlite:///{scale_db}"
+            inherited_cache = os.path.join(work, "inherited-cache")
+            os.makedirs(inherited_cache)
+            # Plant the advertisement a developer's serve for this
+            # exact database would have published in the inherited dir.
+            with open(server_port_path(db_url, inherited_cache), "w", encoding="utf-8") as handle:
+                handle.write(f"{server.server_address[1]}\n")
+            env = {
+                **os.environ,
+                "PYTHONPATH": REPO_ROOT,
+                "RESEMBL_CACHE_DIR": inherited_cache,
+            }
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(REPO_ROOT, "benchmarks", "benchmark_scale.py"),
+                    "--num-files",
+                    "5",
+                    "--data-dir",
+                    os.path.join(work, "data"),
+                    "--db",
+                    scale_db,
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+                env=env,
+                cwd=REPO_ROOT,
+                timeout=300,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for pattern, label in _SCALE_TIMING_RES:
+                _timing_seconds(pattern, result.stdout, label)
+            self.assertEqual(
+                hits,
+                [],
+                "the timed CLI finds delegated to the foreign serve instead "
+                "of running the labelled in-process path",
+            )
+
     def test_scale_run_leaves_the_exported_database_alone(self):
         with tempfile.TemporaryDirectory() as work:
             decoy = os.path.join(work, "user.db")
@@ -373,18 +479,19 @@ class TestBenchmarkScaleScript(unittest.TestCase):
 
     def test_a_dead_serve_stops_the_run_instead_of_timing_the_client(self):
         """Planted fault for the thin-client measurement: serve dies at
-        startup (cache dir is a file, so its port file cannot be written),
-        so every client run would fail fast. Old code averaged those
-        failures into a warm-find figure and printed Done; the run must
-        refuse before printing one."""
+        startup (a malformed ``RESEMBL_SERVE_TOKEN`` is refused before
+        it publishes its port file), so every client run would fail
+        fast. Old code averaged those failures into a warm-find figure
+        and printed Done; the run must refuse before printing one.
+        The fault is planted through the token, not the cache dir:
+        the scale script times its CLI finds in a fresh cache dir of
+        its own (see ``test_a_foreign_serve_is_not_timed_as_the_cli_find``),
+        so an inherited bad cache dir no longer reaches its serve."""
         with tempfile.TemporaryDirectory() as work:
-            cache_file = os.path.join(work, "cache")
-            with open(cache_file, "w", encoding="utf-8") as handle:
-                handle.write("not a directory")
             env = {
                 **os.environ,
                 "PYTHONPATH": REPO_ROOT,
-                "RESEMBL_CACHE_DIR": cache_file,
+                "RESEMBL_SERVE_TOKEN": "weak",
             }
             result = subprocess.run(
                 [

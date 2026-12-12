@@ -690,7 +690,16 @@ def main():
         data_dir = os.path.join(work, "data")
         db_url = f"sqlite:///{os.path.join(work, 'benchmark.db')}"
         # Every variable resembl reads: an exported RESEMBL_DATABASE_URL outranks DATABASE_URL.
-        extra_env = dict.fromkeys(DB_URL_ENV_VARS, db_url)
+        # RESEMBL_CACHE_DIR names a fresh directory: ``find`` silently
+        # delegates to any reachable ``serve`` advertising this db_url
+        # in the inherited cache dir, so an inherited (developer) cache
+        # would time that server's warm path under the cold in-process
+        # heading. A fresh dir holds no port file, so the timed find
+        # always runs the labelled path.
+        extra_env = {
+            **dict.fromkeys(DB_URL_ENV_VARS, db_url),
+            "RESEMBL_CACHE_DIR": os.path.join(work, "cache"),
+        }
 
         # Name the workload beside the figures: backend and seed are
         # fixed here (sqlite, seed 0), so a saved figure cannot be

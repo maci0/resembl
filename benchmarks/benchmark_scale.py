@@ -38,6 +38,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -627,7 +628,20 @@ def main() -> None:
     is_sqlite = args.db_url is None
     db_url = args.db_url or f"sqlite:///{args.db}"
     # Every variable resembl reads: an exported RESEMBL_DATABASE_URL outranks DATABASE_URL.
-    env = dict.fromkeys(DB_URL_ENV_VARS, db_url)
+    # RESEMBL_CACHE_DIR names a fresh directory for this run: ``find``
+    # silently delegates to any reachable ``serve`` advertising this
+    # db_url in the inherited cache dir, so a developer's serve for the
+    # same (often default-named) database would time its warm path
+    # under the cold/warm in-process headings. A fresh dir holds no
+    # port file until this run's own thin-client serve publishes one
+    # there (proven by the port-file identity check below), so the
+    # timed CLI finds always run the labelled path. Cleaned up with
+    # the corpus/db at the end (and on the claim-failure path below).
+    cache_dir = tempfile.mkdtemp(prefix="resembl-benchmark-cache-")
+    env = {
+        **dict.fromkeys(DB_URL_ENV_VARS, db_url),
+        "RESEMBL_CACHE_DIR": cache_dir,
+    }
 
     # The run deletes what it creates when it ends, so it must not adopt
     # something that was already there. Claim both paths atomically
@@ -668,6 +682,7 @@ def main() -> None:
                     os.remove(path)
             except OSError:
                 pass
+        shutil.rmtree(cache_dir, ignore_errors=True)
         raise
 
     print(benchmark_mode_line())
@@ -806,8 +821,6 @@ def main() -> None:
     # file' -- an orphan diagnosis with the actual error thrown away.
     # The file is unlinked on every exit path below; the child holds
     # its own fd, so unlinking before join is safe on POSIX.
-    import tempfile
-
     serve_err = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     serve_proc = subprocess.Popen(
         [*_CLI_ARGV_PREFIX, "--quiet", "serve"],
@@ -823,9 +836,13 @@ def main() -> None:
         # used unchanged below.
         import socket
 
-        from resembl.paths import cache_dir_get, server_port_allowed, server_port_path
+        from resembl.paths import server_port_allowed, server_port_path
 
-        port_file = server_port_path(db_url, cache_dir_get())
+        # The fresh per-run cache dir, not the parent's inherited one:
+        # the child serve publishes there (``serve_env`` carries it),
+        # and the parent's ``cache_dir_get()`` would name a port file
+        # in a different directory the child never writes.
+        port_file = server_port_path(db_url, cache_dir)
         # Identity (dev, ino) of any stale advertisement before our
         # child publishes: ``serve`` replaces it by rename (new inode),
         # so a survivor still answering on the recycled port keeps the
@@ -1087,6 +1104,9 @@ def main() -> None:
             os.remove(args.db)
         if os.path.exists(args.data_dir):
             shutil.rmtree(args.data_dir)
+    # The fresh cache dir is never the user's: remove it even with
+    # --keep, which keeps only the named corpus/db for inspection.
+    shutil.rmtree(cache_dir, ignore_errors=True)
     print("Done.")
 
 
