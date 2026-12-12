@@ -3861,9 +3861,18 @@ class TestBenchmarkWorkload(BaseScalingTest):
             1,
             "benchmark must run exactly one untimed warm-up before the timed loop",
         )
+        # Pin the order against the count this test just read by
+        # regex, not the literal ``n_runs = 5``: the literal made a
+        # legitimate count change (5 -> 7) fail here with a misleading
+        # order verdict (``find`` returns -1, and ``warmup < -1`` is
+        # false for the wrong reason), and it would pass a warm-up
+        # moved after a *different* literal assignment. The regex
+        # match position is the declaration this test proved.
+        n_runs_decl = _N_RUNS_RE.search(benchmark_source)
+        assert n_runs_decl is not None  # len == 1 checked above
         self.assertLess(
             benchmark_source.find("warmup = subprocess.run("),
-            benchmark_source.find("n_runs = 5"),
+            n_runs_decl.start(),
             "warm-up must precede the timed loop it warms",
         )
 

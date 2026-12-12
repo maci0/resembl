@@ -361,6 +361,14 @@ func TestFiniteLatencyAboveTopBucketStillSums(t *testing.T) {
 	// The line prefix is fixed for every label: build it once instead
 	// of re-concatenating the same constant per label. Same bytes.
 	const bucketPrefix = `resembl_service_request_duration_seconds_bucket{path="/v1/find",status_class="2xx",le="`
+	// Refuse an empty label table: the loop below is the only proof
+	// an above-top sample leaked into no finite bucket, so zero
+	// iterations would pass the gate over no cases (a truncated
+	// latencyBuckets would shrink the labels with it). Pin the
+	// case count, derived from latencyBuckets, not a literal.
+	if len(latencyBucketLabels) == 0 || len(latencyBucketLabels) != len(latencyBuckets) {
+		t.Fatalf("latency bucket labels = %d, want one per bound (%d): leak loop would run over fewer cases than buckets", len(latencyBucketLabels), len(latencyBuckets))
+	}
 	for _, label := range latencyBucketLabels {
 		wantLine := bucketPrefix + label + `"} 0`
 		if !strings.Contains(aboveTopOut, wantLine) {
