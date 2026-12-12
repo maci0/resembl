@@ -69,13 +69,19 @@ type Service struct {
 	// per-service logger instead of swapping the process-global
 	// log.SetOutput, which races any other goroutine still logging
 	// through the standard logger and captures unrelated tests' lines.
-	logger *log.Logger
+	// An atomic pointer so injection stays race-safe even if a test
+	// (or a future caller) installs it while handlers are logging:
+	// a plain *log.Logger field would race logf's read and could
+	// tear the pointer.
+	logger atomic.Pointer[log.Logger]
 }
 
 func (s *Service) logf(format string, args ...any) {
-	if s != nil && s.logger != nil {
-		s.logger.Printf(format, args...)
-		return
+	if s != nil {
+		if logger := s.logger.Load(); logger != nil {
+			logger.Printf(format, args...)
+			return
+		}
 	}
 	log.Printf(format, args...)
 }
@@ -365,10 +371,12 @@ type serviceMetrics struct {
 	// ever see recordDuration never touch it.
 	floatRem map[[2]string]float64
 	counts   map[[2]string]int64
-	// now is the clock read by render and Service.now. Set once at
-	// construction (or by a test before the first request) and never
-	// mutated afterwards: reader goroutines resolve it without mu, so
-	// a later write would race them and could tear the func value.
+	// now is the clock read by render and Service.now. Resolved
+	// under mu (clockSnapshot) and written only at construction or
+	// through setClock under the same mu, so the two-word func
+	// value can never tear against a concurrent handler read.
+	// (A test that re-pins before the first request writes the
+	// field directly, before any reader goroutine exists.)
 	started time.Time
 	now     func() time.Time
 	busy    int64
@@ -571,7 +579,7 @@ func (m *serviceMetrics) render() string {
 	// render would deadlock on the non-reentrant mutex, and a slow
 	// clock would stall every recording handler). started is immutable
 	// after construction, so the subtraction needs no lock either.
-	nowFn := m.now
+	nowFn := m.clockSnapshot()
 	if nowFn == nil {
 		nowFn = time.Now
 	}
@@ -1596,14 +1604,40 @@ func requestIDFromContext(ctx context.Context) string {
 	return ""
 }
 
+// clockSnapshot returns the metrics clock under mu, so a re-pin
+// through setClock can never tear the two-word func value against
+// a handler read. The func itself is invoked by the caller after
+// Unlock: running caller-supplied code under mu could deadlock on
+// re-entry and would stall every recording handler behind a slow
+// clock, the same reason render resolves its clock before locking
+// for the rest of its work.
+func (m *serviceMetrics) clockSnapshot() func() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.now
+}
+
 func (s *Service) now() time.Time {
 	if s == nil {
 		return time.Now()
 	}
-	if s.metrics != nil && s.metrics.now != nil {
-		return s.metrics.now()
+	if s.metrics != nil {
+		if nowFn := s.metrics.clockSnapshot(); nowFn != nil {
+			return nowFn()
+		}
 	}
 	return time.Now()
+}
+
+// setClock re-pins the metrics clock under mu -- the same lock
+// clockSnapshot reads it under, so the two-word func value is never
+// torn against a reader. Tests that re-pin before the first request
+// (latency_region) still write the field directly, before any
+// handler goroutine can read it; production never re-pins after New.
+func (m *serviceMetrics) setClock(now func() time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.now = now
 }
 
 // requestIDContext carries one request id for engine hops. ServeHTTP wraps

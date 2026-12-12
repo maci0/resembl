@@ -58,7 +58,7 @@ func TestEngineErrorsCannotForgeLogRecords(t *testing.T) {
 	// through the standard logger (and captures unrelated tests' lines),
 	// while handler.logger is read-only after construction, so this
 	// capture is scoped to exactly this handler's goroutines.
-	handler.logger = log.New(&captured, "", 0)
+	handler.logger.Store(log.New(&captured, "", 0))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/find", strings.NewReader(`{"query":"ret"}`)))
 	if response.Code != http.StatusServiceUnavailable {
