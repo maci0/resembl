@@ -4485,25 +4485,25 @@ def db_merge(session: Session, source_db_path: str, *, _merge_retry_seen: bool =
         # imported collection); new names are added to the snapshot as they
         # are created so duplicates stay impossible without re-querying.
         local_collections = {name_normalize(col.name): col for col in Collection.get_all(session)}
-        for col in source_session.exec(select(Collection).order_by(Collection.name)).yield_per(
-            1000
-        ):
+        for source_col in source_session.exec(
+            select(Collection).order_by(Collection.name)
+        ).yield_per(1000):
             # The name is the collection's primary key on both sides, so the
             # comparison has to be on the form both stores: a source row whose
             # name arrived in a different composition would otherwise miss the
             # local row and be inserted as a second collection under a name
             # that is the same to any reader.
-            merged_name = name_normalize(col.name)
+            merged_name = name_normalize(source_col.name)
             if merged_name not in local_collections:
                 new_col = Collection(
                     name=merged_name,
-                    description=col.description,
+                    description=source_col.description,
                     # A source row with no readable timestamp (a NULL column in
                     # a hand-built or older database) still has to land in a
                     # NOT NULL column, and leaving it empty would sort it
                     # ahead of every real collection.  The import moment is
                     # the only instant this tool can honestly record.
-                    created_at=timestamp_normalize(col.created_at) or timestamp_now(),
+                    created_at=timestamp_normalize(source_col.created_at) or timestamp_now(),
                 )
                 session.add(new_col)
                 local_collections[merged_name] = new_col

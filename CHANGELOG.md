@@ -6,6 +6,10 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- CI installs uv 0.13.15; the dev extra moves to ruff 0.17.7 and ty 1.4.0.
+
 ## [8.0.1] - 2026-12-13
 
 ### Fixed

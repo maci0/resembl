@@ -253,9 +253,9 @@ def _cached_lines(path: Path) -> list[str]:
 #: pair, so the tuple names both in file order; bumping one platform's pair
 #: without the other leaves the two runners on different uv releases.
 _UV_INSTALLER = (
-    "0.13.10",
-    "51781aafe6950cc659f79873e1bdca55fbb9da6e0ef650bf98093a0f0aaaf453",
-    "5b8e12d392c80cd6ccf0f758b71fa82fe6f5e0dead5871dc94e96afc44876269",
+    "0.13.15",
+    "5a0906a450d34d1fe2a5436538ca85129d0bd906a358aad064e0a4936ea4c277",
+    "ab1a3b4b52f2dd7637847cfab4e04f8d83b3b9f300e343dca89b69e1d67263ee",
 )
 
 #: The files that name the Go version, by path relative to the repository root.
