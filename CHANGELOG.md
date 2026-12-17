@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [8.1.0] - 2026-12-17
+
 ### Changed
 
 - CI installs uv 0.13.15; the dev extra moves to ruff 0.17.7 and ty 1.4.0.
@@ -2399,7 +2401,8 @@ entry covers the changes a 0.x consumer needs to know about, not the full
 Initial release: content-addressed snippet store, database-backed LSH index,
 and the `resembl find` matching pipeline.
 
-[Unreleased]: https://github.com/maci0/resembl/compare/v8.0.1...HEAD
+[Unreleased]: https://github.com/maci0/resembl/compare/v8.1.0...HEAD
+[8.1.0]: https://github.com/maci0/resembl/compare/v8.0.1...v8.1.0
 [8.0.1]: https://github.com/maci0/resembl/compare/v8.0.0...v8.0.1
 [8.0.0]: https://github.com/maci0/resembl/compare/v7.0.1...v8.0.0
 [7.0.1]: https://github.com/maci0/resembl/compare/v7.0.0...v7.0.1
