@@ -76,7 +76,7 @@ autolabeler:
   - label: 'patch'
     title:
       - '/^fix(\(.+\))?:/'
-change-template: '- $TITLE @$AUTHOR (#$NUMBER)'
+change-template: '- $CHANGE_TITLE $CHANGE_AUTHORS ($CHANGE_REFERENCE)'
 template: |
   ## Changes
 
