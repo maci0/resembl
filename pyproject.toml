@@ -114,7 +114,7 @@ resembl-find = "resembl.find_client:main"
 # is a floor, not an exact pin, because Dependabot's `uv` ecosystem brings its
 # own uv release to regenerate uv.lock and an exact pin fails that run before
 # it starts.  An older uv still fails at the first command.
-required-version = ">=0.12.13"
+required-version = ">=0.14.0"
 
 [build-system]
 # Pinned exactly, not floored: the sdist and the wheel are the release

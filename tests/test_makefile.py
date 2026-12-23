@@ -711,7 +711,7 @@ class MakefileShellTests(unittest.TestCase):
                 check=False,
             )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("needs uv 0.12.13", result.stdout + result.stderr)
+        self.assertIn("needs uv 0.14.0", result.stdout + result.stderr)
         self.assertNotIn("not found", result.stdout + result.stderr)
 
     def test_fuzz_names_missing_uv(self) -> None:
@@ -732,7 +732,7 @@ class MakefileShellTests(unittest.TestCase):
                 check=False,
             )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("needs uv 0.12.13", result.stdout + result.stderr)
+        self.assertIn("needs uv 0.14.0", result.stdout + result.stderr)
         self.assertNotIn("command not found", result.stdout + result.stderr)
 
     @unittest.skipIf(os.name == "nt", "the fake go is a POSIX shell script")
@@ -919,7 +919,7 @@ func main() {
                         check=False,
                     )
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("needs uv 0.12.13", result.stdout + result.stderr)
+                self.assertIn("needs uv 0.14.0", result.stdout + result.stderr)
                 self.assertIn("https://docs.astral.sh/uv/", result.stdout + result.stderr)
                 self.assertNotIn("command not found", result.stdout + result.stderr)
 
@@ -2843,7 +2843,7 @@ func main() {
             )
         out = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, out)
-        self.assertIn("needs uv 0.12.13", out)
+        self.assertIn("needs uv 0.14.0", out)
         self.assertNotIn("does not parse", out)
         self.assertNotIn("uv: not found", out)
 

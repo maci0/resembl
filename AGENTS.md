@@ -7,7 +7,7 @@ disagree, the commands here are the ones that are exercised.
 ## Environment
 
 Defaults to Python 3.15.2; Python 3.14+ remains supported. Requires uv
-0.12.13 or newer; CI installs uv 0.13.15.
+0.14.0 or newer; CI installs uv 0.14.0.
 On macOS, install Homebrew `make` (GNU Make 4.4, the series CI checks) and prepend `$(brew --prefix make)/libexec/gnubin`
 to `PATH`; Apple's old Make ignores the recipe shell flags. CI does this too.
 `pyproject.toml` sets the floor under `[tool.uv] required-version` (a floor,

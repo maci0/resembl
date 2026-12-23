@@ -64,9 +64,9 @@ runs:
         path: |
           ~/.cache/uv
           ~/.local/share/uv
-        key: uv-0.13.15-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}
+        key: uv-0.14.0-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}
         restore-keys: |
-          uv-0.13.15-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
+          uv-0.14.0-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
 
     - name: Restore the uv cache (macos)
       id: cache-macos
@@ -75,9 +75,9 @@ runs:
       with:
         path: |
           ~/Library/Caches/uv
-        key: uv-0.13.15-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}
+        key: uv-0.14.0-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}
         restore-keys: |
-          uv-0.13.15-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
+          uv-0.14.0-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
 
     - name: Restore the uv cache (windows)
       id: cache-windows
@@ -85,9 +85,9 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~\AppData\Local\uv
-        key: uv-0.13.15-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}
+        key: uv-0.14.0-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}
         restore-keys: |
-          uv-0.13.15-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
+          uv-0.14.0-${{ runner.os }}-${{ inputs.python-version || 'default' }}-
 
     # Name the cache outcome and its key in the job log: `actions/cache`
     # logs a hit/miss, but a restore-keys prefix hit (partial) or a key
@@ -102,7 +102,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        key="uv-0.13.15-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}"
+        key="uv-0.14.0-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}"
         if [ "${{ steps.cache-linux.outputs.cache-hit }}" = "true" ] || [ "${{ steps.cache-macos.outputs.cache-hit }}" = "true" ]; then
           echo "note: uv cache exact key hit: $key"
         elif [ "${{ steps.cache-linux.outputs.cache-matched-key }}" != "" ] || [ "${{ steps.cache-macos.outputs.cache-matched-key }}" != "" ]; then
@@ -120,8 +120,8 @@ runs:
       # a mutable URL, and pinning only the version in the URL does not stop a
       # compromised mirror from serving different bytes for the same version.
       env:
-        UV_VERSION: "0.13.15"
-        UV_INSTALLER_SHA256: "5a0906a450d34d1fe2a5436538ca85129d0bd906a358aad064e0a4936ea4c277"
+        UV_VERSION: "0.14.0"
+        UV_INSTALLER_SHA256: "1cf969be5fcc047c827961e3d01261692caa370a456a3c422cdb1e8baed247f3"
         UV_PYTHON_REQUESTED: ${{ inputs.python-version }}
       run: |
         set -euo pipefail
@@ -141,7 +141,7 @@ runs:
       if: runner.os == 'Windows'
       shell: pwsh
       run: |
-        $key = "uv-0.13.15-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}"
+        $key = "uv-0.14.0-${{ runner.os }}-${{ inputs.python-version || 'default' }}-${{ hashFiles('uv.lock', 'build-constraints.txt') }}"
         if ("${{ steps.cache-windows.outputs.cache-hit }}" -eq "true") {
           Write-Output "note: uv cache exact key hit: $key"
         } elseif ("${{ steps.cache-windows.outputs.cache-matched-key }}" -ne "") {
@@ -154,8 +154,8 @@ runs:
       if: runner.os == 'Windows'
       shell: pwsh
       env:
-        UV_VERSION: "0.13.15"
-        UV_INSTALLER_SHA256: "ab1a3b4b52f2dd7637847cfab4e04f8d83b3b9f300e343dca89b69e1d67263ee"
+        UV_VERSION: "0.14.0"
+        UV_INSTALLER_SHA256: "e4ab7a4097f3b735d0b4bf472ef1887a25a383c5b244d966f090ac35530b1535"
         UV_PYTHON_REQUESTED: ${{ inputs.python-version }}
         UV_UNMANAGED_INSTALL: ${{ runner.temp }}\resembl-uv
       run: |

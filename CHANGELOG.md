@@ -6,6 +6,10 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The minimum uv is 0.14.0 (was 0.12.13), and CI installs 0.14.0.
+
 ## [8.1.0] - 2026-12-17
 
 ### Changed
