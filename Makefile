@@ -125,7 +125,7 @@ SKIP_NOTES = if [ -z "$${RESEMBL_TEST_PG_URL:-}" ]; then \
 # Version drift is left to uv itself: required-version already fails the
 # first uv call loudly.
 UV_CHECK = if ! command -v uv >/dev/null 2>&1; then \
-		echo "make $(or $(MAKECMDGOALS),test) needs uv 0.12.13 or newer (see pyproject.toml [tool.uv] required-version)."; \
+		echo "make $(or $(MAKECMDGOALS),test) needs uv 0.14.0 or newer (see pyproject.toml [tool.uv] required-version)."; \
 		echo "Install uv from https://docs.astral.sh/uv/getting-started/installation/ and re-run 'make install'."; \
 		exit 1; \
 	fi
@@ -349,7 +349,7 @@ help:  ## Show this help
 
 sync:  ## Sync .venv to uv.lock (fails on lock drift; retries a failed download)
 	@if ! command -v uv >/dev/null 2>&1; then \
-		echo "make $(or $(MAKECMDGOALS),sync) needs uv 0.12.13 or newer (see pyproject.toml [tool.uv] required-version)."; \
+		echo "make $(or $(MAKECMDGOALS),sync) needs uv 0.14.0 or newer (see pyproject.toml [tool.uv] required-version)."; \
 		echo "Install uv from https://docs.astral.sh/uv/getting-started/installation/ and re-run 'make install'."; \
 		exit 1; \
 	fi
@@ -408,7 +408,7 @@ hygiene:  ## Check the file hygiene the pre-commit hooks enforce (trailing white
 		echo "nothing to check and the target would pass vacuously."; exit 1; \
 	fi; \
 	if ! command -v uv >/dev/null 2>&1; then \
-		echo "make hygiene needs uv 0.12.13 or newer (see pyproject.toml [tool.uv] required-version)."; \
+		echo "make hygiene needs uv 0.14.0 or newer (see pyproject.toml [tool.uv] required-version)."; \
 		echo "Install uv from https://docs.astral.sh/uv/getting-started/installation/ and re-run 'make install'."; \
 		exit 1; \
 	fi; \

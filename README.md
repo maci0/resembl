@@ -21,7 +21,7 @@ Use it to:
 
 ### 1. Installation
 
-This project is managed with [uv](https://github.com/astral-sh/uv) (0.12.13 or newer). From the root of a checkout:
+This project is managed with [uv](https://github.com/astral-sh/uv) (0.14.0 or newer). From the root of a checkout:
 
 ```bash
 # Create .venv from the pinned interpreter (.python-version) and the
