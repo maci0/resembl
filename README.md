@@ -192,7 +192,7 @@ Requiring an entire band to match reduces accidental collisions (false positives
 The LSH step can also return snippets that are not similar to the query. The second step ranks the candidates by a hybrid score.
 
 - **Jaccard similarity.** Each candidate's MinHash is compared to the query's MinHash to estimate structural (set-level) similarity. When a query falls in a crowded band, all candidate fingerprints are loaded into one numpy array and compared in a single C-level (SIMD) pass, instead of a Python loop over the candidates.
-- **Levenshtein similarity.** The `rapidfuzz` library calculates a similarity score based on edit distance between the original query and the full code of each candidate snippet. The hybrid score cannot exceed `jaccard × 100 × w + 100 × (1 − w)`, so candidates that provably cannot beat the current top-N skip the Levenshtein call.
+- **Levenshtein similarity.** `rapidfuzz.fuzz.ratio` calculates a similarity score based on edit distance between the original query and the full code of each candidate snippet. The hybrid score cannot exceed `jaccard × 100 × w + 100 × (1 − w)`, so candidates that provably cannot beat the current top-N skip the Levenshtein call.
 - **Hybrid score.** The two scores are combined into one score from 0 to 100: `hybrid = (jaccard × 100 × w) + (levenshtein × (1 − w))`, where `w` is the `jaccard_weight` config setting (default 0.4).
 - **Ranking.** Candidates are sorted by hybrid score, and `find` prints the top results.
 
@@ -222,7 +222,7 @@ The similarity of two MinHash signatures is a good estimate of the Jaccard simil
 
 `rapidfuzz` is a C++ library of string similarity algorithms. `resembl` uses it to compare the query with the candidates that the LSH index returned.
 
-The algorithm is a variation of the **Levenshtein distance**, which is the number of edits (insertions, deletions, or substitutions) needed to change one string into another. From that distance `rapidfuzz` calculates a normalized similarity ratio from 0 to 100, where 100 is a perfect match.
+The score that resembl calls Levenshtein is `rapidfuzz.fuzz.ratio`, the normalized **Indel similarity**. The Indel distance is the number of insertions and deletions needed to change one string into another. Unlike the Levenshtein distance, it has no substitution: replacing a character counts as one deletion and one insertion. `rapidfuzz` normalizes the distance to a similarity from 0 to 100, where 100 is a perfect match.
 
 ### Control-flow graph (CFG) similarity
 
@@ -390,7 +390,7 @@ the optimization.
   renders the values with quote doubling and `FROM_HEX`; it is the injection boundary for user
   text.  Measured on this machine at 100k snippets: import 30 s
   (3.3k files/s, within ~20% of SQLite), reindex 11 s (on par), warm find ~1.2 s (interpreter-bound;
-  ms when `serve`d).  The one-time LSH index build remains ~4× slower than SQLite at 100k
+  ms when `serve`d).  The one-time LSH index build takes ~4.6× as long as on SQLite at 100k
   (~64 s vs ~14 s; DuckDB's row-insert model is slower at 2.5M point inserts than its bulk
   paths), so cold-start latency favors SQLite; steady-state query and import throughput favor
   DuckDB's columnar engine.  `benchmark_scale.py --db-url duckdb:///x.db` measures any backend.

@@ -10,11 +10,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 - The minimum uv is 0.14.0 (was 0.12.13), and CI installs 0.14.0.
 - The `verify` warnings and issues (also in its JSON output and in the return
-  value of `db_verify`) use a semicolon where they had a dash. Update a script
-  that compares the full text.
+  value of `db_verify`) use a semicolon where they had a dash, and so does the
+  log warning for a backup directory on the live database's filesystem. Update a
+  script that compares the full text.
 - The help of `import`, `find-batch`, `verify` and `collection show` is shorter,
   and the README, the contributor guide and the Go service README are rewritten
   in plain language.
+- The README describes the text score as what the code computes, the normalized
+  Indel similarity of `rapidfuzz.fuzz.ratio`. The name `levenshtein` in the API
+  and the output is unchanged.
 
 ## [8.1.0] - 2026-12-17
 

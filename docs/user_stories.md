@@ -242,11 +242,11 @@ Last reviewed: 2026-12-11.
 
 ---
 
-### Title: Clean the database and cache
+### Title: Clean the database
 
 **As a** database maintainer (Chris),
-**I want to** use the `clean` command to remove dangling cache files and optimize the database,
-**so that I can** ensure the tool is running efficiently.
+**I want to** use the `clean` command to drop the LSH index and vacuum the database,
+**so that I can** reclaim unused space and start from a fresh index.
 
 **Acceptance Criteria:**
 - `resembl clean` removes the LSH index (buckets and metadata). Legacy pickle cache files are removed by the next index write, not by `clean`.
