@@ -1,6 +1,6 @@
 # User stories and personas
 
-This document outlines the features of the `resembl` CLI from a user's perspective.
+The features of the `resembl` CLI, written as user stories.
 
 Each story's acceptance criteria are the requirement: a criterion that no
 command or test can check is a defect in the criterion, not a loose goal. Keep
@@ -14,27 +14,27 @@ Last reviewed: 2026-12-11.
 
 ### Persona 1: Alex, the Reverse Engineer
 
-*   **Role:** A reverse engineer at a cybersecurity firm, focused on understanding how malware works.
-*   **Motivation:** Alex needs to quickly identify known functions and code patterns in a large volume of disassembled code. The goal is to speed up the analysis process and to focus on the novel aspects of a new malware sample.
-*   **Key Needs:**
+*   Role: A reverse engineer at a cybersecurity firm, focused on understanding how malware works.
+*   Motivation: Alex needs to quickly identify known functions and code patterns in a large volume of disassembled code. The goal is faster analysis, with more time for what is new in a malware sample.
+*   Key needs:
     *   A fast and accurate way to search for similar code snippets.
     *   The ability to build and maintain a personal database of known functions.
     *   The ability to easily share findings with the team.
 
 ### Persona 2: Ben, the Security Researcher
 
-*   **Role:** A security researcher at a large tech company, responsible for finding and fixing vulnerabilities in the company's software.
-*   **Motivation:** Ben needs to identify code reuse and to track the propagation of vulnerable code across the company's codebase. The goal is to ensure that all instances of a vulnerability are found and patched.
-*   **Key Needs:**
+*   Role: A security researcher at a large tech company, responsible for finding and fixing vulnerabilities in the company's software.
+*   Motivation: Ben needs to identify code reuse and to track the propagation of vulnerable code across the company's codebase. The goal is to ensure that all instances of a vulnerability are found and patched.
+*   Key needs:
     *   A reliable way to compare two snippets of code and to quantify their similarity.
     *   The ability to script and automate the process of comparing large numbers of snippets.
     *   The ability to integrate the tool into a larger vulnerability management workflow.
 
 ### Persona 3: Chris, the Database Maintainer
 
-*   **Role:** A senior engineer on a team that uses `resembl` as a shared resource.
-*   **Motivation:** Chris is responsible for the health and quality of the team's shared snippet database. The goal is to ensure that the database is well-organized, up-to-date, and free of errors.
-*   **Key Needs:**
+*   Role: A senior engineer on a team that uses `resembl` as a shared resource.
+*   Motivation: Chris is responsible for the health and quality of the team's shared snippet database. The goal is to ensure that the database is well-organized, up-to-date, and free of errors.
+*   Key needs:
     *   Tools for bulk-importing and exporting snippets.
     *   The ability to easily manage snippet names and to remove obsolete or incorrect entries.
     *   The ability to monitor the health of the database and to perform maintenance tasks like re-indexing.
@@ -190,9 +190,8 @@ Last reviewed: 2026-12-11.
 **Acceptance Criteria:**
 - `resembl compare <checksum1> <checksum2>` displays a side-by-side comparison.
 - The comparison includes Jaccard similarity, Levenshtein score, hybrid score, CFG similarity, and shared token count.
-- The hybrid score is set in the brand accent; the component metrics it is
-  computed from are left uncolored, so the one number worth reading stands
-  out and the rest stay comparable.
+- The hybrid score is printed in the brand accent color; the metrics it is
+  computed from are left uncolored.
 - The user can disable colored output with the `--no-color` flag.
 - The output can be formatted as JSON with the global option before the
   subcommand: `resembl --format json compare <checksum1> <checksum2>`.
@@ -214,7 +213,7 @@ Last reviewed: 2026-12-11.
 
 ---
 
-### Title: Tag snippets for cross-cutting concerns
+### Title: Tag snippets with attributes
 
 **As a** security researcher (Ben),
 **I want to** use the `tag` command to add tags to snippets,
@@ -407,7 +406,7 @@ host's `TZ` moved under me.
 
 **As a** database maintainer (Chris),
 **I want to** use the `backup` and `verify-backup` commands to write and check a consistent, restorable copy of the database,
-**so that** a restore point is verified, not assumed.
+**so that** I know a restore point works before I need it.
 
 **Acceptance Criteria:**
 - `resembl backup <directory>` writes a single-file copy of the default SQLite database into `<directory>`, pruned to the newest `--keep` backups (default 7), and copies the live `config.toml` verbatim beside it as `<backup-stem>.config.toml` with its SHA-256 recorded in the manifest as `config_sha256` (`null` when no config file existed). When `RESEMBL_RUNTIME_MANIFEST` is set, the runtime manifest is copied verbatim to `<backup-stem>.runtime-manifest.json` (mode `0600`) with its SHA-256 recorded as `runtime_sha256`; `verify-backup` cross-checks that sidecar when it is present.
@@ -441,6 +440,6 @@ host's `TZ` moved under me.
 - `resembl find --query "MOV EAX, EBX"` returns that snippet among the results.
 - Each result includes a similarity score.
 
-Color carries two roles (`resembl/theme.py`): table titles and panel borders
-wear the brand green, and errors, warnings and the `find` score tiers use the
+Color has two roles (`resembl/theme.py`): table titles and panel borders
+are the brand green, and errors, warnings and the `find` score tiers use the
 shared Relumea role palette. No-color modes and machine output stay plain.

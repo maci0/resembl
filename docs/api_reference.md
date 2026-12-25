@@ -25,8 +25,8 @@ Additional helpers (`snippet_search_by_name`, `snippet_name_add`,
 Snippet code, names and tags are stored in Unicode Normalization Form C, and
 every checksum, fingerprint and query is taken over that same form. The same
 string can reach resembl in two compositions (`café` as one code point, or
-`café` as a base letter plus a combining acute), which are the same text to a
-reader and different values to `str`; macOS hands back the second spelling for
+`café` as a base letter plus a combining acute). A reader sees the same text,
+but `str` sees different values, and macOS returns the second spelling for
 any filename containing an accent. Without one form applied at ingestion those
 spellings are stored as two snippets that no query can tell apart.
 

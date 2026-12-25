@@ -1,7 +1,7 @@
-# Tutorial: Finding Known Functions in a Firmware Dump
+# Tutorial: finding known functions in a firmware dump
 
-This tutorial walks through a real-world workflow: importing a library of known
-functions, analyzing a firmware dump, and generating detection rules.
+In this tutorial you import a library of known functions, search it with code
+from a firmware dump, and generate detection rules.
 
 ## Prerequisites
 
@@ -49,7 +49,7 @@ resembl collection show crypto
 
 ## Step 3: Tag Important Snippets
 
-Use tags for cross-cutting concerns:
+Use tags for attributes that apply across collections:
 
 ```bash
 resembl tag add abc123 "vulnerable"
@@ -58,7 +58,7 @@ resembl tag add abc123 "CVE-2024-1234"
 
 ## Step 4: Analyze a New Firmware Dump
 
-Now, when you encounter a new binary, extract the disassembly and search:
+When you get a new binary, extract the disassembly and search:
 
 ```bash
 # Search for similar functions (multi-line --query keeps NASM semantics)
@@ -106,13 +106,13 @@ re-imported) without carrying retired snippets along.
 
 resembl normalizes registers from multiple architectures:
 
-- **x86/x64:** `eax`, `rbx`, `r15d` → `REG`
-- **ARM/ARM64:** `r0`, `x19`, `w0`, `sp`/`lr`, `s1`, `d0` → `REG`
-- **MIPS:** in an instruction, `$t0`, `$ra`, and `$f1` split into `$` plus a name that becomes `REG` (`mov $t0, $ra` gives `MOV $ REG $ REG`). The `$` stays a literal token, and a name that RISC-V does not share keeps its spelling (`mov $a0, $t9` gives `MOV $ REG $ T9`). A bare `$t0` on its own lexes as a single `REG` token, with no `$`.
-- **RISC-V:** `a0`, `s1`, `t3`, `fa7` → `REG`
+- x86/x64: `eax`, `rbx`, `r15d` → `REG`
+- ARM/ARM64: `r0`, `x19`, `w0`, `sp`/`lr`, `s1`, `d0` → `REG`
+- MIPS: in an instruction, `$t0`, `$ra`, and `$f1` split into `$` plus a name that becomes `REG` (`mov $t0, $ra` gives `MOV $ REG $ REG`). The `$` stays a literal token, and a name that RISC-V does not share keeps its spelling (`mov $a0, $t9` gives `MOV $ REG $ T9`). A bare `$t0` on its own lexes as a single `REG` token, with no `$`.
+- RISC-V: `a0`, `s1`, `t3`, `fa7` → `REG`
 
-This means two builds for one architecture that differ only in register
-allocation score as similar. It does not make an ARM and an x86 build of the
+Two builds for one architecture that differ only in register allocation
+therefore score as similar. It does not make an ARM and an x86 build of the
 same function similar: their mnemonics and operands differ (ARM `#`
 immediates are dropped, and bare `fp` lexes as `FP`, not `REG`).
 Register normalization alone does not bridge that difference: `add eax, ebx`
@@ -147,4 +147,4 @@ export RESEMBL_DATABASE_URL="postgresql+pg8000://user:password@db-host:5432/rese
 resembl import ./shared_samples/
 ```
 
-All team members point to the same database for a unified library.
+Every team member sets the same URL and uses the same library.

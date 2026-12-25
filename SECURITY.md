@@ -90,7 +90,7 @@ relies on, not configuration options.
 
 - **`resembl serve` stays on loopback.** It binds `127.0.0.1` by default and
   answers every request that reaches the port. Passing `--host` with a
-  non-loopback address is refused unless `--allow-unauthenticated` or a
+  non-loopback address is refused unless `--allow-unauthenticated` or
   a `RESEMBL_SERVE_ALLOW_UNAUTHENTICATED` value that is not blank and not `0`/`false`/`no`/`off` (case-insensitive) is given; with either it binds and publishes an unauthenticated read of
   the whole snippet corpus to that network, printing a warning that does
   not stop the bind. Do not put it behind a reverse proxy that does not
@@ -191,7 +191,7 @@ relies on, not configuration options.
   to start. `RESEMBL_NOW` without an offset is UTC, never host local zone
   (`5d2aaa3`). `RESEMBL_SEED` is parsed as decimal only, and `MinHash`
   rejects `2**32` permutations (`9aeab2b`, `1f210e7`). A malformed or
-  readable `config.toml` fails `serve` and every CLI command startup instead of
+  unreadable `config.toml` fails `serve` and every CLI command startup instead of
   the server silently binding with built-in defaults (`_find_defaults_load`
   in `resembl/server.py` via `_read_config_dict` in `resembl/config.py`,
   `ConfigError`, and the CLI callback's `_read_config_dict` gate);

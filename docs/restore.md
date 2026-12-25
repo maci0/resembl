@@ -4,9 +4,9 @@
 
 | State | Location | Backed up? | Rebuildable? |
 | --- | --- | --- | --- |
-| Snippet corpus (`snippet`, `collection`, `snippetversion` tables) | SQLite file named by `RESEMBL_DATABASE_URL` / `DATABASE_URL`, default `assembly.db`, or, on a DuckDB backend, the `duckdb:///file.db` file | Yes (SQLite): `resembl backup DIR` (online backup API, single file). DuckDB and other non-SQLite backends: use the backend's own tooling (see below); `resembl backup` refuses non-SQLite URLs | No, this *is* the corpus. `export` to `.asm` files is a second, human-readable copy |
+| Snippet corpus (`snippet`, `collection`, `snippetversion` tables) | SQLite file named by `RESEMBL_DATABASE_URL` / `DATABASE_URL`, default `assembly.db`, or, on a DuckDB backend, the `duckdb:///file.db` file | Yes (SQLite): `resembl backup DIR` (online backup API, single file). DuckDB and other non-SQLite backends: use the backend's own tooling (see below); `resembl backup` refuses non-SQLite URLs | No, this is the corpus. `export` to `.asm` files is a second, human-readable copy |
 | LSH index (`lsh_bucket`, `lsh_meta`) + fingerprint stamps (`app_meta`) | Same file as the corpus (SQLite or DuckDB) | Yes (SQLite): included in the backup copy; DuckDB/server backends copy with the corpus via the backend's own tooling | Yes: `reindex` / next `find` rebuilds from snippet code + fingerprints |
-| Config (`config.toml`) | `~/.config/resembl/` (or `$RESEMBL_CONFIG_DIR`) | Yes (SQLite): copied verbatim to `<backup-stem>.config.toml` beside `assembly-<stamp>.db`, SHA-256 in the manifest as `config_sha256`, cross-checked by `verify-backup` | Regenerable: defaults are sane; when no config existed at backup time the manifest records `config_sha256: null` and no sidecar is written |
+| Config (`config.toml`) | `~/.config/resembl/` (or `$RESEMBL_CONFIG_DIR`) | Yes (SQLite): copied verbatim to `<backup-stem>.config.toml` beside `assembly-<stamp>.db`, SHA-256 in the manifest as `config_sha256`, cross-checked by `verify-backup` | Regenerable: defaults apply; when no config existed at backup time the manifest records `config_sha256: null` and no sidecar is written |
 | Legacy pickle cache, port file | `~/.cache/resembl/` | **No** | Yes: cache, never loaded; port file rewritten by `serve` |
 | Export files + export manifest | Export directory chosen at `export` time (`DIRECTORY/.resembl-export.json`) | **No** (the export itself is the copy) | Yes: re-export from restored corpus; manifest rewritten by next `export` |
 | Runtime manifest (`RESEMBL_RUNTIME_MANIFEST`) | Path named by `RESEMBL_RUNTIME_MANIFEST`, required by `serve` for `/find-pinned` | Yes (SQLite): copied verbatim to `<backup-stem>.runtime-manifest.json` beside `assembly-<stamp>.db`, SHA-256 in the manifest as `runtime_sha256`, cross-checked by `verify-backup` | Regenerable only by regenerating hashes of interpreter + loaded modules; copy + SHA-256 (`artifact_sha256`) with backup set, write-protected; a writable manifest can attest tampered code |
@@ -35,9 +35,8 @@ loudly when `BACKUP_DIR` is unset or shares the live database's volume, when the
 when the published copy fails verification, so a cron job that never
 ran is visible instead of a silent gap in the restore points.
 
-A backup that has never been restored is a hypothesis: run a restore drill
-at least quarterly with `make backup-drill BACKUP_DIR=<off-host-dir>`:
-it copies the newest verified backup under `.scratch/` in the checkout, `verify-backup`
+Restore a backup in a drill before you rely on it. Run the drill at least
+quarterly with `make backup-drill BACKUP_DIR=<off-host-dir>`: it copies the newest verified backup under `.scratch/` in the checkout, `verify-backup`
 proves it there, and records (date, backup filename, verify result) in
 `<off-host-dir>/.restore-drill.log` beside the backup directory.
 `make backup-restore-drill BACKUP_DIR=<off-host-dir>` proves the full
@@ -62,6 +61,7 @@ readable before 2.0). See [custom databases](custom_database.md).  For PostgreSQ
 scratch-copy-then-open pattern.  A drill that only ever ran against SQLite
 proves nothing about those backends; record the backend-specific drill
 result in the same `.restore-drill.log` so the gap is visible.
+
 ## RPO / RTO
 
 - **RPO** = time since the last *verified* backup. No backup job runs
@@ -102,9 +102,9 @@ resembl restore backups/assembly-<stamp>.db --force
 # ...or to a non-default path:
 resembl restore backups/assembly-<stamp>.db --dest "$DB" --force
 # Record the drill (date, backup filename, verify result) so the next
-# operator knows restore was last proven; without that record the backup
-# is a hypothesis. Re-run this restore at least quarterly and after any
-# change to the database URL, backend, or backup tooling.
+# operator knows when the restore was last proven. Re-run this restore at
+# least quarterly and after any change to the database URL, backend, or
+# backup tooling.
 ```
 
 Restore copies through an exclusively created private temporary file in the
@@ -145,10 +145,9 @@ Keep `keep` high enough (default 7) that the pre-corruption copy survives.
 
 ## Verifying backups periodically
 
-A backup never restored is a hypothesis. Schedule (``db_backup`` now
-re-verifies the published backup against its manifest and refuses to
-report a copy that fails, so a *new* backup is only reported once it has
-verified):
+Schedule these checks. (`db_backup` re-verifies the published backup against
+its manifest and refuses to report a copy that fails, so a *new* backup is
+only reported once it has verified.)
 
 ```bash
 resembl verify-backup backups/assembly-<newest>.db   # exit 1 = unrestorable
@@ -171,15 +170,15 @@ copy fails verification or its manifest could not be written
 the backup directory shares a volume with the live database
 (`shared_volume: true`, see Failure-domain notes below); treat
 any non-zero exit, or `verified: false`, as "no backup was taken" and
-do not proceed:
+do not proceed.
 
 ## Deletion paths
 
-`resembl rm`, `collection delete`, and `clean` now take a verified
+`resembl rm`, `collection delete`, and `clean` take a verified
 pre-delete backup with `db_backup_for_delete` (SQLite only; on other
-backends the ``ValueError`` names the backend and the deletion is
-refused). They are destructive with no soft-delete window, so the
-backup is the soft-delete window: only proceed when it verifies.
+backends the `ValueError` names the backend and the deletion is
+refused). These commands have no soft-delete window, so the backup is the
+only way back: proceed only when it verifies.
 `resembl merge` takes the same pre-merge backup, since a merge rewrites
 names, tags, collections, and fingerprint stamps in place and a bad
 source can corrupt the corpus as surely as a delete can:

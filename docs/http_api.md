@@ -5,8 +5,8 @@ a warm engine and LSH index, and scores listings a caller sends. `resembl find`
 and `resembl find-batch` use it automatically when it is running; the
 endpoints are documented here so other clients can use the same server.
 
-A database server has no authentication: it is a single-user local tool, not a
-service. It binds `127.0.0.1` by default. A non-loopback `--host` is refused
+A database server has no authentication, because it is a single-user local tool.
+It binds `127.0.0.1` by default. A non-loopback `--host` is refused
 unless `--allow-unauthenticated` is given, in which case it prints a warning
 and proceeds. Any process that can reach the port can read the whole snippet
 corpus. Do not expose the port; only use `--allow-unauthenticated` behind a
@@ -219,8 +219,8 @@ request, not from the database, so a caller can rank its own corpus.
 | `jaccard_floor` | number | `0.0` to `1.0`, default `0.0` |
 
 The text ratio's CPU is proportional to the product of the two texts' lengths,
-and its handler thread goes on after the caller gives up, so the work is bounded
-and not only the 8 MiB body. A text over 256 KiB (`resembl.server.MAX_SCORE_TEXT_BYTES`)
+and its handler thread goes on after the caller gives up, so the server bounds
+the work as well as the 8 MiB body. A text over 256 KiB (`resembl.server.MAX_SCORE_TEXT_BYTES`)
 answers `400` naming it (`source`, or `candidates[i]` by request position). A
 request whose `source` UTF-8 bytes times its candidates' total UTF-8 bytes is over
 2^36 (`resembl.server.MAX_SCORE_WORK`, one pair at the text bound) answers `400`
@@ -359,7 +359,7 @@ A database that cannot be reached answers `503` with
 `{"status": "degraded", "mode": "database", "database": "unavailable", "error": "OperationalError",
 "uptime_seconds": ...}`: `error` is the exception's *type*, never its message,
 which carries SQL and file paths. A failed probe is a normal answer, not an
-incident, so it is logged at WARNING once per poll rather than raising a
+incident, so the server logs it at WARNING once per poll and raises no
 traceback.
 
 When `RESEMBL_NOW` pins the clock, every duration reads `0.0` by
@@ -424,7 +424,7 @@ which the server cannot watch for external writers. `X-Content-Type-Options`,
 `X-Frame-Options`, and `Content-Security-Policy` are set so a browser pointed
 at the port cannot reinterpret a response as a page.
 
-## Logging and the investigative path
+## Logging and request ids
 
 Every record the server makes leads with a correlation id. A request that
 carries its own `X-Request-Id` (the Go query service adopts the client's id
@@ -441,11 +441,10 @@ gets a fresh id and counts under `other` in metrics.
 
 At the default level the server records two things: a `500`, with its
 traceback, and a request slower than a second. A served find is ~1.4 ms, so
-the slow-request WARNING is the signal that the warm process has stopped
-being warm; it names the id, the verb, the path, the status and the elapsed
-time.
+a slow-request WARNING is the signal that the process is no longer warm. It
+names the id, the verb, the path, the status and the elapsed time.
 
-The signals connect through that one id. A metric anomaly on
+The id connects the logs and the metrics. A metric anomaly on
 `resembl_server_requests_total` or on `resembl_server_request_duration_seconds`
 names a path and a status; the access line at DEBUG names the id, the peer,
 the status and the latency for the individual request; and the id is echoed
@@ -456,9 +455,8 @@ A failed `/find-batch` query is also counted on
 `200` and would otherwise be invisible to anything reading status codes.
 
 Started with `-v` (`resembl serve -v`) it also records every request at
-DEBUG: peer address, request line, status and latency. That is the fuller
-trail a served query leaves, so it is the first thing to raise when
-investigating a suspected scrape. The request line is request-controlled, so
+DEBUG: peer address, request line, status and latency. Turn it on first when
+you investigate a suspected scrape. The caller controls the request line, so
 control characters are stripped from the rendered record: a raw one lets a
 crafted path write a second, forged log line.
 

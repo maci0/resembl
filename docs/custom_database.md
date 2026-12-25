@@ -33,7 +33,7 @@ The schema is portable: string primary keys carry explicit lengths and long
 text columns use `TEXT`, so `SQLModel.metadata.create_all` emits valid DDL on
 all of the above (pinned by `tests/test_pg_dialect.py`).
 
-## The Key Principle: SQLModel Metadata
+## How the tables are registered
 
 Importing `resembl.models`, including a single name from it, registers all six table classes with `SQLModel.metadata`: `snippet`, `collection`, `snippetversion`, `lsh_bucket`, `lsh_meta` and `app_meta`.
 
@@ -101,19 +101,19 @@ with Session(my_custom_engine) as session:
 
 ## Scaling to Millions of Snippets and Beyond
 
-A search uses indexed LSH bucket lookups with cached banding parameters, then fetches and scores the candidates in chunks. Query work grows with the candidate count: a crowded bucket can admit many snippets, so this is not a constant-time guarantee. In the recorded benchmark datasets, warm `find` latency stayed under a second from 5k to 500k snippets (the query itself was ~1.4 ms in-process; the rest was interpreter startup). Per-snippet import preparation (lexing + fingerprint) measured ~80 µs/snippet, with MinHash permutations cloned from a cached template instead of regenerated. The recorded timings per dataset and backend are maintained in the [README's Performance at Scale](../README.md#performance-at-scale) section.
+A search uses indexed LSH bucket lookups with cached banding parameters, then fetches and scores the candidates in chunks. Query work grows with the candidate count, and a crowded bucket can admit many snippets, so query time is not constant. In the recorded benchmark datasets, warm `find` latency stayed under a second from 5k to 500k snippets (the query itself was ~1.4 ms in-process; the rest was interpreter startup). Per-snippet import preparation (lexing + fingerprint) measured ~80 µs/snippet, with MinHash permutations cloned from a cached template instead of regenerated. The recorded timings per dataset and backend are in the [README's Performance at scale](../README.md#performance-at-scale) section.
 
 What the code already supports:
 
-- **PostgreSQL out of the box:** set `RESEMBL_DATABASE_URL=postgresql+pg8000://user:pass@host/db`; the LSH index SQL is dialect-aware (`INSERT OR IGNORE` on SQLite, `ON CONFLICT DO NOTHING` on PostgreSQL, `INSERT IGNORE` on MySQL/MariaDB), and the `reindex` that precedes a rebuild keeps a single final commit on PostgreSQL (the index build itself commits per band chunk on every backend, to bound memory and the SQLite WAL).
-- **Bounded-memory bulk import:** `import --jobs N` prepares files in a process pool and flushes in chunks, expunging the session identity map after each chunk.
-- **Parallel, crash-safe reindex** (`reindex --jobs`), with the old index cleared up front so an interrupted run can never serve stale results.
-- **Incremental index maintenance:** `add` / `import` / `merge` / `rm` update only the affected bucket rows; no full rebuild after single changes.
+- **PostgreSQL works without extra setup.** Set `RESEMBL_DATABASE_URL=postgresql+pg8000://user:pass@host/db`. The LSH index SQL is dialect-aware (`INSERT OR IGNORE` on SQLite, `ON CONFLICT DO NOTHING` on PostgreSQL, `INSERT IGNORE` on MySQL/MariaDB), and the `reindex` that precedes a rebuild keeps a single final commit on PostgreSQL (the index build itself commits per band chunk on every backend, to bound memory and the SQLite WAL).
+- **Bulk import uses bounded memory.** `import --jobs N` prepares files in a process pool and flushes in chunks, expunging the session identity map after each chunk.
+- **Reindex is parallel and crash-safe** (`reindex --jobs`). It clears the old index first, so an interrupted run can never serve stale results.
+- **Index maintenance is incremental.** `add` / `import` / `merge` / `rm` update only the affected bucket rows, so a single change needs no full rebuild.
 
-Guidance for the next order of magnitude (billions of snippets), not implemented in this repository, but the seams are in place:
+The following is guidance for billions of snippets. This repository does not implement it, but the code is structured to allow it:
 
-- **PostgreSQL with table partitioning:** partition `snippet` (e.g. by `checksum` hash) and `lsh_bucket` (by `band`).  The band column already leads the primary key, so per-band bucket partitions make inserts append-friendly and queries partition-prune to one band.
-- **Distributed index build:** the build is a pure function over `(checksum, minhash)`; shard the keyset ranges across workers/machines and stream sorted band rows to the database (the band-major insertion in `lsh_index_build` is exactly the pattern a partitioned load would use).
-- **Smaller fingerprints:** 128 permutations cost 520 bytes each; a 64-permutation configuration halves storage and band count (14 bands vs 25) at the cost of noisier Jaccard estimates; tune `num_permutations` per dataset.
-- **Streaming/replication:** for a read-heavy service, run the store on PostgreSQL with replication and point the CLI at a read replica; the index is maintained by the writer and replicated with the table.
-- **Memory is the constraint on one box, not throughput:** the same single-machine numbers extend roughly linearly to ~1M snippets; past that, the database file, import time, and reindex time grow with the data, so the distributed/partitioned setup above is the intended path.
+- **PostgreSQL with table partitioning.** Partition `snippet` (e.g. by `checksum` hash) and `lsh_bucket` (by `band`).  The band column already leads the primary key, so per-band bucket partitions make inserts append-friendly and queries partition-prune to one band.
+- **Distributed index build.** The build is a pure function over `(checksum, minhash)`; shard the keyset ranges across workers/machines and stream sorted band rows to the database (the band-major insertion in `lsh_index_build` is exactly the pattern a partitioned load would use).
+- **Smaller fingerprints.** 128 permutations cost 520 bytes each. A 64-permutation configuration halves storage and band count (14 bands vs 25) at the cost of noisier Jaccard estimates; tune `num_permutations` per dataset.
+- **Streaming/replication.** For a read-heavy service, run the store on PostgreSQL with replication and point the CLI at a read replica. The writer maintains the index, and it is replicated with the table.
+- **Memory limits one machine before throughput does.** The single-machine numbers extend roughly linearly to ~1M snippets. Past that, the database file, import time, and reindex time grow with the data, so use the distributed or partitioned setup above.

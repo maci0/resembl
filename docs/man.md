@@ -32,10 +32,9 @@ The `compare` command also reports control-flow graph similarity.
     `resembl --tz Europe/Warsaw collection list`.  A global option, so it
     goes before the subcommand.  Timestamps are stored in UTC; only the
     display converts, and the default is the host's local zone.  A fixed
-    offset (`+02:00`) is rejected (exit 2): it names one instant of the year,
-    so dates on the other side of a daylight-saving transition would print
-    the wrong wall clock.  `json` and `csv` output keeps the stored UTC
-    string.
+    offset (`+02:00`) is rejected (exit 2), because dates on the other side
+    of a daylight-saving transition would print the wrong wall clock.  `json`
+    and `csv` output keeps the stored UTC string.
 
 **--output, -o** *auto|text|json*
 :   Output mode (default `auto`, which stays text).  `-o json list` prints
@@ -114,10 +113,9 @@ Global options go before the subcommand: `resembl --format json find ...`.
 
 **find-batch** *--file QUERIES* [--top-n N] [--threshold T]
 :   Find matches for many queries in one process; each line of *file* is
-    one query (`#` starts a comment), and the interpreter startup and LSH
-    index load are amortized across the whole batch.  Roughly N times
-    faster than N separate `find` calls.  JSON/CSV output is a list of
-    per-query payloads.
+    one query (`#` starts a comment).  The batch pays the interpreter startup
+    and the LSH index load once, so it is roughly N times faster than N
+    separate `find` calls.  JSON/CSV output is a list of per-query payloads.
 
 **compare** *CHECKSUM1* *CHECKSUM2*
 :   Compare two snippets side-by-side (similarity metrics and a code
@@ -258,8 +256,7 @@ Global options go before the subcommand: `resembl --format json find ...`.
     restorable.  `--max-age-days N` fails a backup whose manifest
     `created_at` is older than *N* days, so a directory whose newest
     copy silently ages past the RPO target does not pass on contents
-    alone.  Run this after a restore to prove the copy is good:
-    a backup never restored is a hypothesis, not a backup.
+    alone.  Run this after a restore to prove the copy is good.
 
 **restore** *PATH* [**--dest** *PATH*] [--force]
 :   Restore a verified backup over the live database: verifies the copy
