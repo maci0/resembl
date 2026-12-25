@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/maci0/resembl/main/docs/resembl_mascot.png" alt="resembl mascot" width="200" height="200" loading="lazy" decoding="async">
 </p>
 
-# resembl: Assembly Code Similarity Search
+# resembl: assembly code similarity search
 
 [![codecov](https://codecov.io/gh/maci0/resembl/branch/main/graph/badge.svg)](https://codecov.io/gh/maci0/resembl)
 [![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
@@ -10,14 +10,14 @@
 [![GitHub license](https://img.shields.io/github/license/maci0/resembl)](https://github.com/maci0/resembl/blob/main/LICENSE)
 [![GitHub last commit](https://img.shields.io/github/last-commit/maci0/resembl)](https://github.com/maci0/resembl/commits/main)
 
-`resembl` finds the assembly snippets in a database that look like a query snippet, even when the query is a small fragment of a larger function. It normalizes registers and immediates away, fingerprints each snippet with MinHash over weighted shingles, narrows the candidates with a database-backed LSH index, and ranks them with a hybrid score.
+`resembl` finds the assembly snippets in a database that look like a query snippet, even when the query is a small fragment of a larger function. It replaces registers and immediates with placeholder tokens, fingerprints each snippet with MinHash over weighted shingles, narrows the candidates with a locality-sensitive hashing (LSH) index stored in the database, and ranks them by a hybrid score of token and text similarity.
 
 Use it to:
 - name known functions in a binary dump,
 - find code that is structurally close to a sample despite register or constant changes,
 - keep a searchable library of assembly code patterns.
 
-## Setup and Usage
+## Setup and usage
 
 ### 1. Installation
 
@@ -53,7 +53,8 @@ and the backends, drivers and the DuckDB extra are in
 
 Run the CLI through uv or invoke `resembl` directly after activating the virtual environment.
 
-**Examples:**
+Examples:
+
 ```bash
 # Run commands through uv
 uv run --frozen resembl add my_memcpy "MOV EAX, EBX"
@@ -80,7 +81,7 @@ uv run --frozen resembl --help
 
 ### 4. Example with test_data
 
-This is an example of how to import the provided `test_data` and then search for a snippet within it.
+Import the `test_data` from this repository, then search it for a snippet.
 
 ```bash
 # import the data (--force: import asks for confirmation on a terminal;
@@ -124,47 +125,40 @@ uv run --frozen resembl find-batch --file queries.txt --top-n 5
 - [Flowcharts](./docs/flowcharts.md): the add, find, import and export workflows.
 - [Threat Model](./docs/THREAT_MODEL.md) and [Architecture Decision Records](./docs/adr/README.md).
 
-## Core Concepts
+## Core concepts
 
-### Checksum as Primary Key
+### Checksum as primary key
 
-Instead of a traditional integer ID, each snippet in the database is identified by a **SHA256 checksum**. This checksum is calculated from the snippet's code after it has been normalized (comments and extra whitespace are removed).
+The ID of a snippet is not an integer. It is the **SHA256 checksum** of the snippet's normalized code (comments and extra whitespace are removed). Because the ID comes from the content, the database cannot hold two entries with the exact same code, and an ID stays the same when the database is rebuilt.
 
-This approach provides several advantages:
-- **Content-Addressable:** The ID of a snippet is derived directly from its content.
-- **Deduplication:** It is impossible to have two entries with the exact same code.
-- **Stable IDs:** The identifier for a snippet remains the same, even if the database is rebuilt.
+### LSH index
 
-### LSH Index
+`resembl` keeps its LSH index in the database, in the `lsh_bucket` table. Every snippet has one row for each band bucket it falls in. A search reads only the buckets that the query falls in, so lookup time does not grow with the number of snippets outside those buckets.
 
-`resembl` maintains a **database-backed LSH index** (the `lsh_bucket` table). Every snippet contributes one row per band bucket it lands in, and a search only touches the buckets the query hits, so lookup time does not grow with the number of snippets outside those buckets. The index is:
+- The first `find` builds the index. A later `find` rebuilds it when the configured `lsh_threshold` or `num_permutations` changed.
+- `add`, `import`, `merge` and `rm` update only the rows of the affected snippets, so a search never requires a full rebuild.
+- A build inserts rows in batches, which bounds memory use on large databases.
 
-- **Built lazily** on the first `find` (and rebuilt automatically when the configured `lsh_threshold` or `num_permutations` change).
-- **Kept in sync incrementally**: `add`, `import`, `merge`, and `rm` update only the affected snippets' rows, so a search never requires a full rebuild.
-- **Streamed** during builds: rows are inserted in batches, bounding memory use on very large databases.
+resembl no longer loads the pickle cache files that older versions wrote, because unpickling a file can run arbitrary code and the cache directory is not a trust boundary. It ignores those files, removes them on the next write, and rebuilds the index from the database.
 
-Legacy pickle cache files (from older versions) are no longer loaded: unpickling a file is arbitrary code execution, and the cache directory is not a trust boundary. Stale cache files are ignored and removed on the next write; the index rebuilds from the database.
-
-## How It Works
+## How it works
 
 Search runs in two steps: an LSH lookup picks candidates, then a hybrid score (estimated Jaccard plus Levenshtein) ranks them.
 
-### 1. Fast Candidate Filtering with MinHash and LSH
+### 1. Fast candidate filtering with MinHash and LSH
 
-To avoid the slow process of comparing a query against every single entry in the database, we first perform a fast filtering step to find a small number of likely candidates.
+Comparing a query with every entry in the database is slow, so the first step finds a small number of likely candidates.
 
-- **Normalization:** The assembly code is first "normalized" by a lexer, which reduces it to a canonical token representation focused on structure rather than on specific registers or immediate values. This behavior can be disabled with the `--no-normalization` flag on the `find` command.
+- **Normalization.** A lexer reduces the code to a standard list of tokens that keeps its structure and drops the specific registers and immediate values. The `--no-normalization` flag of `find` turns this off.
 
-    - **Generalizes Registers:** All general-purpose registers (e.g., `EAX`, `RBX`, `RDI`) are replaced with the generic token `REG`.
-    - **Generalizes Immediate Values:** All numerical values (e.g., `0x10`, `42`) are replaced with the token `IMM`.
-    - **Generalizes Labels:** All labels (e.g., `loc_123:`, `?_0001:`) are replaced with the token `LABEL`.
-    - **Normalizes Memory Operands:** Memory size indicators like `dword ptr`, `byte`, etc., are replaced with `MEM_SIZE`.
-    - **Removes Comments:** All comments are stripped out.
-    - **Standardizes Formatting:** All tokens are converted to uppercase, and whitespace is normalized.
+    - All general-purpose registers (e.g., `EAX`, `RBX`, `RDI`) become `REG`.
+    - All numerical values (e.g., `0x10`, `42`) become `IMM`.
+    - All labels (e.g., `loc_123:`, `?_0001:`) become `LABEL`.
+    - Memory size indicators such as `dword ptr` and `byte` become `MEM_SIZE`.
+    - All comments are removed.
+    - All tokens are converted to uppercase, and whitespace is normalized.
 
-    **Example:**
-
-    **Before Normalization:**
+    Before normalization:
     ```asm
     ; ---- 10001000 ----
     ?_0001: ; Local function
@@ -174,75 +168,77 @@ To avoid the slow process of comparing a query against every single entry in the
             mov     edi, dword [esp+0CH]
     ```
 
-    **After Normalization:**
+    After normalization:
     ```
     LABEL PUSH REG MOV REG MEM_SIZE REG + IMM PUSH REG MOV REG MEM_SIZE REG + IMM
     ```
 
-- **MinHash:** Each normalized snippet is converted into a **MinHash**. A MinHash is a compact "fingerprint" of the code. Snippets with similar structures will produce similar MinHash fingerprints.
+- **MinHash.** Each normalized snippet is converted into a MinHash, a compact fingerprint of the code. Snippets with similar structures have similar fingerprints.
 
-- **Locality Sensitive Hashing (LSH):** We use a banded LSH index stored in the database (the `lsh_bucket` table) to group the MinHashes. This data structure acts like a "bucketing" system. Similar MinHashes are likely to be placed into the same buckets. When you search, we hash your query's MinHash and only retrieve candidates from the buckets it lands in. That narrows a large database to a handful of candidates without comparing the query to every entry.
+- **Locality-sensitive hashing (LSH).** The `lsh_bucket` table groups the MinHashes into buckets, and similar MinHashes are likely to share a bucket. A search hashes the query's MinHash and reads only the buckets it falls in. That narrows a large database to a handful of candidates without comparing the query to every entry.
 
-1.  **Divide the Signature:** The MinHash signature (a list of 128 hash values at the default permutation count) is divided into bands of equal size. The band count depends on the LSH threshold: at the default threshold of 0.5 and 128 permutations, `banding_params` chooses 25 bands of 5 hash values each.
+The buckets come from bands of the MinHash signature:
 
-2.  **Hash Each Band:** Each band is then hashed separately. If two snippets have a band that is identical (meaning all hash values within that band are the same), they will produce the same hash for that band and be considered candidates for a match.
+1.  **Divide the signature.** The signature (a list of 128 hash values at the default permutation count) is divided into bands of equal size. The band count depends on the LSH threshold: at the default threshold of 0.5 and 128 permutations, `banding_params` chooses 25 bands of 5 hash values each.
 
-3.  **Candidate Pairs:** Two snippets are considered a candidate pair if they are identical in at least one band.
+2.  **Hash each band.** Each band is hashed separately. Two snippets get the same hash for a band when all hash values in that band are the same.
 
-This technique is effective because it balances the trade-off between false positives and false negatives. By requiring an entire band to match, we reduce the chance of accidental collisions (false positives). At the same time, by allowing a match in *any* of the bands, we increase the chance of finding truly similar items, even if their MinHash signatures are not identical (avoiding false negatives).
+3.  **Collect the candidates.** Two snippets are a candidate pair if they are identical in at least one band.
 
-### 2. Accurate Ranking with Hybrid Scoring
+Requiring an entire band to match reduces accidental collisions (false positives). Accepting a match in *any* band makes it more likely that similar snippets are found when their signatures are not identical, which reduces false negatives.
 
-The LSH step gives us a small list of candidates, but it's not perfectly accurate. The second step is to precisely rank these candidates using a **hybrid scoring** system.
+### 2. Accurate ranking with hybrid scoring
 
-- **Jaccard Similarity:** Each candidate's MinHash is compared to the query's MinHash to estimate structural (set-level) similarity. When a query lands in a crowded band, the Jaccard pass is vectorized: all candidate fingerprints are loaded into one numpy array and compared in a single C-level (SIMD) pass, instead of a per-candidate Python loop.
-- **Levenshtein Similarity:** We use the `rapidfuzz` library to calculate the edit-distance-based similarity score between the original query and the full code of each candidate snippet. Because the hybrid score caps at `jaccard × 100 × w + 100 × (1 − w)`, candidates that provably cannot beat the current top-N skip the Levenshtein call entirely.
-- **Hybrid Score:** The two scores are combined into a single 0–100 composite score: `hybrid = (jaccard × 100 × w) + (levenshtein × (1 − w))`, where `w` is the `jaccard_weight` config setting (default 0.4).
-- **Ranking:** Candidates are sorted by hybrid score. The top results are presented to the user.
+The LSH step can also return snippets that are not similar to the query. The second step ranks the candidates by a hybrid score.
 
-### Algorithm Details
+- **Jaccard similarity.** Each candidate's MinHash is compared to the query's MinHash to estimate structural (set-level) similarity. When a query falls in a crowded band, all candidate fingerprints are loaded into one numpy array and compared in a single C-level (SIMD) pass, instead of a Python loop over the candidates.
+- **Levenshtein similarity.** The `rapidfuzz` library calculates a similarity score based on edit distance between the original query and the full code of each candidate snippet. The hybrid score cannot exceed `jaccard × 100 × w + 100 × (1 − w)`, so candidates that provably cannot beat the current top-N skip the Levenshtein call.
+- **Hybrid score.** The two scores are combined into one score from 0 to 100: `hybrid = (jaccard × 100 × w) + (levenshtein × (1 − w))`, where `w` is the `jaccard_weight` config setting (default 0.4).
+- **Ranking.** Candidates are sorted by hybrid score, and `find` prints the top results.
 
-#### How MinHash Works
+### Algorithm details
 
-The MinHash algorithm is a technique for quickly estimating how similar two sets are. In our case, the "sets" are the normalized assembly code snippets.
+#### How MinHash works
 
-1.  **Shingling:** The normalized code is first broken down into a set of overlapping "shingles" (or n-grams). For example, a 3-shingle of the tokens `['MOV', 'REG', 'IMM']` would be `('MOV', 'REG', 'IMM')`. This creates a set of all unique shingles in the snippet.
+MinHash quickly estimates how similar two sets are. Here each set holds the shingles (n-grams) of one normalized snippet.
 
-2.  **Weighted Insertion:** Each shingle is assigned a weight based on the instructions it contains:
+1.  **Shingling.** The normalized code is split into a set of unique, overlapping shingles. For example, the tokens `['MOV', 'REG', 'IMM']` give the 3-shingle `('MOV', 'REG', 'IMM')`.
+
+2.  **Weighted insertion.** Each shingle gets a weight based on the instructions it contains:
     - **3×** if the shingle contains a rare/distinctive instruction (e.g., `CPUID`, `RDTSC`, `SYSENTER`).
     - **1×** if the shingle is composed entirely of common instructions (e.g., `MOV`, `PUSH`, `ADD`).
     - **2×** otherwise.
-    A weight-`w` shingle is inserted as `w` distinct pseudo-elements, so its hash values are `w` times as likely to be the minimum, which boosts the influence of distinctive patterns. (Hashing the same bytes repeatedly would be a no-op: MinHash keeps the per-position minimum, which duplicates never change.)
+    A weight-`w` shingle is inserted as `w` distinct pseudo-elements, so its hash values are `w` times as likely to be the minimum, which gives distinctive patterns more influence. (Hashing the same bytes repeatedly would be a no-op: MinHash keeps the per-position minimum, which duplicates never change.)
 
-3.  **Hashing:** Each unique shingle (and each weighted pseudo-element) is then hashed to an integer. This converts the set of shingles into a set of numbers.
+3.  **Hashing.** Each unique shingle (and each weighted pseudo-element) is hashed to an integer.
 
-4.  **Min-Hashing:** A fixed number of different hash functions (in our case, 128, as defined by `num_permutations`) are applied to each number in the set of hashed shingles. For each hash function, we only keep the *minimum* hash value produced across all shingles.
+4.  **Min-hashing.** A fixed number of different hash functions (128 by default, set by `num_permutations`) is applied to each of these integers. For each hash function, only the *minimum* hash value across all shingles is kept.
 
-5.  **Signature:** The collection of these 128 minimum hash values becomes the "MinHash signature" for the snippet.
+5.  **Signature.** These 128 minimum hash values are the MinHash signature of the snippet.
 
-The key insight is that the similarity of two MinHash signatures is a good estimate of the Jaccard similarity of the original shingle sets. Comparing fingerprints instead of the full code is much faster.
+The similarity of two MinHash signatures is a good estimate of the Jaccard similarity of the original shingle sets, and comparing fingerprints is much faster than comparing the full code.
 
-#### The RapidFuzz Algorithm
+#### The RapidFuzz algorithm
 
-After the LSH index provides a list of potential candidates, `resembl` uses the `rapidfuzz` library to perform a more precise similarity calculation. `rapidfuzz` is a high-performance library that implements a variety of string similarity algorithms in C++.
+`rapidfuzz` is a C++ library of string similarity algorithms. `resembl` uses it to compare the query with the candidates that the LSH index returned.
 
-The primary algorithm used is a variation of the **Levenshtein distance**, which measures the number of edits (insertions, deletions, or substitutions) needed to change one string into another. `rapidfuzz` calculates a normalized similarity ratio based on this distance, which gives a score from 0 to 100, where 100 is a perfect match.
+The algorithm is a variation of the **Levenshtein distance**, which is the number of edits (insertions, deletions, or substitutions) needed to change one string into another. From that distance `rapidfuzz` calculates a normalized similarity ratio from 0 to 100, where 100 is a perfect match.
 
-### Control-Flow Graph (CFG) Similarity
+### Control-flow graph (CFG) similarity
 
-In addition to token-level comparison, `resembl compare` extracts the **control-flow graph** from each snippet. Lines are split into basic blocks at labels and branch instructions, and an adjacency list is built. The CFG similarity (0.0–1.0) is computed from three sub-metrics:
+`resembl compare` also extracts the **control-flow graph** of each snippet. It splits the lines into basic blocks at labels and branch instructions, then builds an adjacency list. The CFG similarity (0.0 to 1.0) is computed from three metrics:
 
-1. **Block-count ratio** – min/max of block counts.
-2. **Edge-count ratio** – min/max of edge counts.
-3. **Block-size histogram cosine similarity** – measures how similar the distribution of instructions per block is.
+1. The block-count ratio (min/max of the block counts).
+2. The edge-count ratio (min/max of the edge counts).
+3. The cosine similarity of the block-size histograms, which measures how similar the distribution of instructions per block is.
 
-This structural metric is displayed in `compare` output alongside Jaccard, Levenshtein, and Hybrid scores.
+`compare` prints the CFG similarity next to the Jaccard, Levenshtein and hybrid scores.
 
-### Lookup Flow
+### Lookup flow
 
 The [Find Matches Flow](./docs/flowcharts.md#find-matches-flow) chart shows the stages of `resembl find`, including the warm-server path and the lazy index build.
 
-## Project Structure
+## Project structure
 
 ```
 resembl/
@@ -288,9 +284,7 @@ resembl/
 
 ## Benchmarking
 
-A simple benchmarking script is included to measure the performance of the `import` and `find` commands.
-
-The script works in a new temporary directory, which it removes when done; nothing in the checkout is written or deleted:
+`benchmarks/benchmark.py` times the `import` and `find` commands. It works in a new temporary directory, which it removes when done, and writes or deletes nothing in the checkout:
 
 ```bash
 uv run --frozen python benchmarks/benchmark.py
@@ -299,11 +293,11 @@ uv run --frozen python benchmarks/benchmark.py
 # scale run: make benchmarks SCRIPT=benchmark_scale.py BENCH_ARGS="--num-files 5000"
 ```
 
-The script will:
-1.  Generate 1,000 new assembly files in its temporary directory.
-2.  Measure the time it takes to import all of these files.
-3.  Measure the time it takes to run a `find` query against the newly created database.
-4.  Clean up the generated files and the benchmark database.
+The script:
+1.  Generates 1,000 new assembly files in its temporary directory.
+2.  Measures the time it takes to import all of these files.
+3.  Measures the time it takes to run a `find` query against the new database.
+4.  Removes the generated files and the benchmark database.
 
 Both benchmark scripts open with one `resembl bench:` line naming the
 interpreter mode their figures were taken in (Python version, `optimize`,
@@ -317,9 +311,8 @@ across runs naming the same line.
 uv run --frozen python benchmarks/generate_data.py --num-files 500 --data-dir custom_data/
 ```
 
-For larger datasets, use `benchmarks/benchmark_scale.py`, which reports the metrics that matter at scale:
-bulk import throughput, cold and warm `find` latency, `reindex` time, database size, and the stored
-MinHash footprint:
+For larger datasets, use `benchmarks/benchmark_scale.py`. It reports bulk import throughput, cold and
+warm `find` latency, `reindex` time, database size, and the stored MinHash footprint:
 
 ```bash
 uv run --frozen python benchmarks/benchmark_scale.py --num-files 5000
@@ -328,7 +321,7 @@ uv run --frozen python benchmarks/benchmark_scale.py --num-files 5000
 `--data-dir` (default `scale_data`) and `--db` (default `scale_benchmark.db`) must name new paths: an existing one
 is refused rather than replaced, and the run removes both when it ends unless `--keep` is given.
 
-### Performance at Scale
+### Performance at scale
 
 Measured on a development workstation (shared, under load) with
 `benchmarks/benchmark_scale.py`, which parallelizes the import but runs the
@@ -341,12 +334,12 @@ reindex in a single process:
 | 100,000 | ~19 s       | ~0.47 s     | ~21 s (one-time)                  | ~6 s             |
 | 500,000 | ~2 min      | ~0.6 s      | ~1.8 min (one-time)               | ~53 s            |
 
-Properties behind these measurements:
+Notes on these measurements:
 
 - **Warm `find` stayed nearly flat on these benchmark datasets** (~0.6 s including interpreter
   startup; the query itself was ~1.4 ms in-process). Indexed LSH bucket lookups select candidates,
-  whose fingerprints are fetched and scored in chunks. Crowded buckets increase the candidate
-  count and query work; chunking does not make the query constant-time. The banding parameters
+  whose fingerprints are fetched and scored in chunks. A crowded bucket adds candidates and query
+  work, so the query is not constant-time. The banding parameters
   are computed once and cached (the numpy banding search would otherwise run per query).
 - **Bulk import is linear and parallel** (~4,000–5,500 files/s with `--jobs`, ~5,560/s at 20k) with
   bounded memory.  The per-snippet preparation (lexing + fingerprint) runs at ~80 µs/snippet: the
@@ -356,25 +349,25 @@ Properties behind these measurements:
   `VALUES` statements on DuckDB; see below).  The default worker count is adaptive (one worker per
   ~100 files, capped at the CPU count), so small directories never pay the per-worker spawn cost.
 - **Fingerprints are 520 bytes each** (packed uint32s, self-describing) and the index is kept in sync
-  incrementally: `add`/`rm` never trigger a full rebuild.  *Note:* the weighted-shingling fix
-  (rare-instruction shingles now really boost the signature) changed the fingerprint format; the
-  first `find` on a database created before that fix automatically reindexes once (the format
-  version is stamped in the database, so this happens exactly one time).
-- **The one-time index build is near-linear**: rows are inserted band-major sorted by bucket so the
+  incrementally: `add`/`rm` never trigger a full rebuild.  The weighted-shingling fix, which made
+  rare-instruction shingles count for more in the signature, changed the fingerprint format. The
+  first `find` on a database created before that fix reindexes it once (the format version is
+  stamped in the database, so this happens exactly one time).
+- **The one-time index build is near-linear.** Rows are inserted band-major sorted by bucket so the
   primary key grows by sequential append (random inserts into a deep b-tree decay ~4× by the tail
   of a 12.5M-row build), with periodic commits keeping the SQLite WAL bounded and a raised page
   cache for the build.  A 500k cold build takes ~1.8 min versus ~27 min before this optimization.
 - `reindex --jobs N` recomputes fingerprints in parallel (≈5× faster with 8 workers) and commits
   periodically on SQLite so the WAL stays bounded.
-- **Lazy heavy imports**: numpy and MinHash are imported lazily inside `resembl.scoring`,
+- **Heavy imports are lazy.** numpy and MinHash are imported lazily inside `resembl.scoring`,
   so `import resembl` never pays for them; the CLI's database stack still loads at startup,
   but fingerprint-free commands (`list`, `export`) skip fingerprint computation.
-- **Instant warm finds with `serve`**: start `resembl serve` once and `find` (or the stdlib-only
+- **`serve` removes the startup cost.** Start `resembl serve` once and `find` (or the stdlib-only
   `resembl-find` client) answers in a few milliseconds instead of the ~450 ms of interpreter and
   library startup a fresh process pays (measured 74 ms end to end at 5k snippets on a loaded machine,
   which includes the client's own startup).  `find` and `find-batch` fall back to the in-process
   path when no server answers.  The endpoints are in the [HTTP API](./docs/http_api.md).
-- **Stateless scoring replicas**: `resembl serve --stateless` opens no database and answers only
+- **Scoring replicas can be stateless.** `resembl serve --stateless` opens no database and answers only
   `/score`, `/band-keys`, `/scheme`, `/health` and `/metrics`, so any number of replicas can run
   behind a load balancer, gated by a bearer token from `RESEMBL_SERVE_TOKEN`
   ([stateless mode](./docs/http_api.md#stateless-mode)).  `/score` and `/band-keys` report the
@@ -382,34 +375,34 @@ Properties behind these measurements:
   changes with any of them, so a caller storing band keys can tell when they stop being comparable.
 
 The absolute numbers above are from a busy machine (average load ~40 during these runs, with other
-jobs competing for I/O); expect proportionally faster runs on an idle one.  The test data uses
-~2 KB assembly bodies per snippet.  The 20k import/reindex rows reflect the hot-path optimizations
+jobs competing for I/O), so expect faster runs on an idle one.  The test data uses
+~2 KB assembly bodies per snippet.  The 20k import/reindex rows include the hot-path optimizations
 (they were ~5.6 s / ~4 s before); larger datasets scale the same way but were not re-measured after
 the optimization.
 
-### Scaling: the pieces that keep it fast
+### How resembl scales
 
-- **Backends**: SQLite (default), PostgreSQL, MySQL/MariaDB, or DuckDB; see
+- **Backends.** SQLite (default), PostgreSQL, MySQL/MariaDB, or DuckDB; see
   [Using a Custom Database](docs/custom_database.md).  PostgreSQL and MySQL run integration tests
   in CI on every pull request to `main` and every push to it; DuckDB runs locally in the suite.
-- **DuckDB fast bulk inserts**: DuckDB's Python `executemany` path is pathologically slow
-  (~7k rows/s measured), so the index build and the snippet import swap in multi-row `VALUES`
-  statements there (values are rendered through a quote-doubling / `FROM_HEX` literal builder; the
-  injection boundary for user text).  Measured on this machine at 100k snippets: import 30 s
+- **Bulk inserts on DuckDB.** DuckDB's Python `executemany` path is slow (~7k rows/s measured), so
+  the index build and the snippet import use multi-row `VALUES` statements there. A literal builder
+  renders the values with quote doubling and `FROM_HEX`; it is the injection boundary for user
+  text.  Measured on this machine at 100k snippets: import 30 s
   (3.3k files/s, within ~20% of SQLite), reindex 11 s (on par), warm find ~1.2 s (interpreter-bound;
   ms when `serve`d).  The one-time LSH index build remains ~4× slower than SQLite at 100k
   (~64 s vs ~14 s; DuckDB's row-insert model is slower at 2.5M point inserts than its bulk
   paths), so cold-start latency favors SQLite; steady-state query and import throughput favor
   DuckDB's columnar engine.  `benchmark_scale.py --db-url duckdb:///x.db` measures any backend.
-- **Batch workflows**: `find-batch` processes a file of queries in one process (or one round trip
-  through the server), amortizing startup across the batch.
-- **Bounded memory**: import prepares files with a bounded in-flight window (flat memory at a
+- **Batches.** `find-batch` processes a file of queries in one process (or one round trip
+  through the server), so the batch pays the startup cost once.
+- **Bounded memory.** Import prepares files with a bounded in-flight window (flat memory at a
   million files), flushes in chunks with `executemany`, and expunges the session identity map; the
   index build streams with band-major sorted inserts.
-- **Self-healing**: a missing index or an older fingerprint format is repaired automatically by the
-  next `find` (a format version is stamped in the database); `verify` reports health and flags a
-  genuinely stale index.
-- **Cross-backend merge**: `merge` accepts any backend URL as its source.
+- **Automatic repair.** The next `find` repairs a missing index or an older fingerprint format (a
+  format version is stamped in the database). `verify` reports health and flags an index that is
+  really stale.
+- **Merge between backends.** `merge` accepts any backend URL as its source.
 
 ## Development
 
@@ -417,11 +410,12 @@ The [Contributor Guide](./CONTRIBUTING.md) covers the test suite (`uv run --froz
 
 ## Security
 
-resembl is a single-user local tool with no authentication: `resembl serve`
-answers anyone who reaches its port, so keep it on loopback; a non-loopback
-bind is refused unless `--allow-unauthenticated` is given, in which case it
-warns and proceeds. Report a
-vulnerability the way [SECURITY.md](./SECURITY.md) describes, and see it for
-the supported versions and the deployment assumptions the code relies on. The
-full surface, boundaries, and ranked
-risks are in [docs/THREAT_MODEL.md](./docs/THREAT_MODEL.md).
+resembl is a single-user local tool with no authentication. `resembl serve`
+answers anyone who reaches its port, so keep it on loopback. It refuses a
+non-loopback bind unless you pass `--allow-unauthenticated`; with that flag it
+warns and proceeds.
+
+[SECURITY.md](./SECURITY.md) says how to report a vulnerability, which versions
+are supported, and which deployment assumptions the code relies on.
+[docs/THREAT_MODEL.md](./docs/THREAT_MODEL.md) lists the entry points, trust
+boundaries and ranked risks.

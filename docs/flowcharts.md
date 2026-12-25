@@ -1,10 +1,10 @@
 # resembl Flowcharts
 
-This document contains Mermaid charts illustrating the core workflows of the `resembl` tool.
+Mermaid charts of the main `resembl` workflows.
 
 ## Add Snippet Flow
 
-This chart describes the process of adding a new snippet to the database.
+How `add` stores a new snippet.
 
 ```mermaid
 graph LR
@@ -39,7 +39,7 @@ graph LR
 
 ## Find Matches Flow
 
-This chart illustrates the process of finding similar snippets.
+How `find` looks up similar snippets.
 
 ```mermaid
 graph LR
@@ -82,20 +82,22 @@ graph LR
 
 The index lives in ordinary database tables (`lsh_bucket`) on any supported
 backend (SQLite, PostgreSQL, MySQL/MariaDB, DuckDB).  A lookup reads only the
-buckets the query's bands select, not every fingerprint, but it is not
-constant-time: crowded buckets raise the candidate count and the scoring work
-(README, "Properties behind these measurements").  An in-process `find`
-writes to the database twice over: the reindex above when the fingerprint
-stamps disagree with the configuration, and the index build when it is
-missing or was built at other parameters.  Candidate Jaccards are computed vectorized (one SIMD
-numpy pass per chunk of candidate fingerprints, fetched and scored a
-chunk at a time so peak memory tracks the chunk, not the band population),
-with an early exit that skips
-the Levenshtein call for candidates that cannot beat the current top-N.
+buckets that the query's bands select.  It is not constant-time: crowded
+buckets raise the candidate count and the scoring work (see
+[Performance at scale](../README.md#performance-at-scale) in the README).
+
+An in-process `find` can write to the database in two cases: the reindex above
+when the fingerprint stamps disagree with the configuration, and the index
+build when it is missing or was built at other parameters.
+
+Candidate Jaccards are computed in one SIMD numpy pass per chunk of candidate
+fingerprints.  Chunks are fetched and scored one at a time, so peak memory
+tracks the chunk, not the band population.  Candidates that cannot beat the
+current top-N skip the Levenshtein call.
 
 ## Import Snippets Flow
 
-This chart describes the bulk import process.
+How `import` loads files in bulk.
 
 ```mermaid
 graph LR
@@ -145,7 +147,7 @@ several times slower, measured ~7–13x depending on the table).
 
 ## Export Snippets Flow
 
-This chart describes the snippet export process.
+How `export` writes the snippets to a directory.
 
 ```mermaid
 graph LR
