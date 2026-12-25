@@ -588,8 +588,8 @@ def require_no_built_index(extra_env) -> None:
         raise RuntimeError(
             "benchmark 'cold' find refused: an LSH index is already built "
             f"(verify expected_buckets={expected!r}, num_buckets={buckets!r}); "
-            "the timed find would load it instead of rebuilding -- "
-            "name a fresh database for the cold figure"
+            "the timed find would load it instead of rebuilding. "
+            "Name a fresh database for the cold figure"
         )
     # Lazy import: ``resembl.models`` is heavy and this module stays
     # import-light for its own test suite; the verify subprocess has
@@ -620,7 +620,7 @@ def require_no_built_index(extra_env) -> None:
             f"expected {FINGERPRINT_VERSION}; warnings={warnings!r}, issues={issues!r}); "
             "the timed find would reindex every row before rebuilding the "
             "index, so the cold figure would time a migration under the "
-            "rebuild heading -- reindex or name a fresh database"
+            "rebuild heading. Reindex or name a fresh database"
         )
 
 
