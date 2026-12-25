@@ -2038,16 +2038,11 @@ def import_cmd(
         None,
         "--jobs",
         "-j",
-        help="Number of worker processes (default: adaptive — one worker "
+        help="Number of worker processes (default: adaptive, one worker "
         "per ~100 files, capped at the CPU count).",
     ),
 ) -> None:
-    """Bulk import snippets from a file or directory.
-
-    Takes a single .asm/.txt file as readily as a directory tree: pointing
-    the command at one file used to be answered with "Directory not found",
-    which names the wrong kind of object as the problem.
-    """
+    """Bulk import snippets from a file or directory."""
     file_paths: list[str]
     if os.path.isfile(path):
         file_paths = [path]
@@ -2485,10 +2480,10 @@ def verify() -> None:
     """Verify database health (index, fingerprints, pending work).
 
     Reports the snippet/bucket counts, the fingerprint format version, and
-    any pending work: a missing index or stale fingerprints are *warnings*
-    (healed automatically by the next ``find``); a bucket/snippet mismatch
-    is an *issue* (the index is stale — ``reindex --force`` should run).
-    Exits 1 only when issues are found.
+    any pending work. A missing index or stale fingerprints are *warnings*,
+    which the next ``find`` repairs. A bucket/snippet mismatch is an *issue*:
+    the index is stale, so run ``reindex --force``. Exits 1 only when issues
+    are found.
     """
     result = db_verify(state.session)
     if state.format in ("json", "csv"):
@@ -2705,10 +2700,9 @@ def find_batch(
 ) -> None:
     """Find matches for many queries in one process.
 
-    Processes every query line in *file* in a single invocation, amortizing
-    interpreter startup and the LSH index load across the whole batch — for
-    N queries this is roughly N times faster than N separate ``find`` calls.
-    The first query pays the one-time index build; the rest are warm.
+    Each line of *file* is one query. The batch pays the interpreter startup
+    and the LSH index load once, so N queries run roughly N times faster than
+    N separate ``find`` calls. The first query pays the one-time index build.
     """
     effective_top_n = top_n if top_n is not None else state.config.top_n
     effective_threshold = threshold if threshold is not None else state.config.lsh_threshold
@@ -3258,9 +3252,8 @@ def collection_show_cmd(
 ) -> None:
     """Show all snippets in a collection.
 
-    Streams ``(checksum, names)`` batches so a large collection never loads
-    its members' full rows (including the ``code`` column, which dominates
-    the table) into memory at once.  Output shape is unchanged.
+    Reads only the checksums and names, in batches, and never loads the code
+    of the snippets.
     """
     if state.quiet:
         return

@@ -383,7 +383,7 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
                 "expected_buckets": None,
                 "num_buckets": 0,
                 "fingerprint_version": FINGERPRINT_VERSION,
-                "warnings": ["no LSH index — the next `find` builds it"],
+                "warnings": ["no LSH index; the next `find` builds it"],
                 "issues": [],
             },
         ):
@@ -401,7 +401,7 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             "expected_buckets": None,
             "num_buckets": 0,
             "fingerprint_version": FINGERPRINT_VERSION,
-            "warnings": ["no LSH index — the next `find` builds it"],
+            "warnings": ["no LSH index; the next `find` builds it"],
             "issues": [],
         }
         for payload in (
@@ -435,7 +435,7 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             "expected_buckets": None,
             "num_buckets": 0,
             "fingerprint_version": FINGERPRINT_VERSION,
-            "warnings": ["no LSH index — the next `find` builds it"],
+            "warnings": ["no LSH index; the next `find` builds it"],
             "issues": [],
         }
         for payload in (
@@ -445,8 +445,8 @@ class TestBenchmarkVerdictGuards(unittest.TestCase):
             {
                 **base,
                 "warnings": [
-                    "fingerprints are from an older format — the next `find` reindexes once",
-                    "no LSH index — the next `find` builds it",
+                    "fingerprints are from an older format; the next `find` reindexes once",
+                    "no LSH index; the next `find` builds it",
                 ],
             },
             {**base, "warnings": None},

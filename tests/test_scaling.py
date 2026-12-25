@@ -3142,7 +3142,7 @@ class TestFingerprintVersion(BaseScalingTest):
         # Fresh DB: self-healing states are warnings, not issues. Pin
         # the exact warning: a ``> 0`` count passes if the missing-index
         # warning is replaced by any unrelated warning text.
-        self.assertEqual(report["warnings"], ["no LSH index — the next `find` builds it"])
+        self.assertEqual(report["warnings"], ["no LSH index; the next `find` builds it"])
         self.assertEqual(report["issues"], [])
         self.assertEqual(report["num_snippets"], 10)
         self.assertIsNone(report["expected_buckets"])
@@ -3203,7 +3203,7 @@ class TestFingerprintVersion(BaseScalingTest):
         # warning that merely contains "missing".
         self.assertEqual(
             report["warnings"],
-            ["lsh_bucket table is missing — the next `find` rebuilds the index"],
+            ["lsh_bucket table is missing; the next `find` rebuilds the index"],
         )
         # The missing table self-heals via the next `find`, so it must not
         # also surface as a stale-index issue (which exits `verify` non-zero).
@@ -3248,7 +3248,7 @@ class TestFingerprintVersion(BaseScalingTest):
             [
                 (
                     "stored LSH parameters (threshold 0.5, 0 permutations) "
-                    "have no usable banding — run `resembl reindex --force`"
+                    "have no usable banding; run `resembl reindex --force`"
                 )
             ],
         )

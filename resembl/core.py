@@ -3178,13 +3178,13 @@ def db_verify(session: Session) -> dict:
 
     stored_version = fingerprint_version_get(session)
     if stored_version != FINGERPRINT_VERSION:
-        warnings.append("fingerprints are from an older format — the next `find` reindexes once")
+        warnings.append("fingerprints are from an older format; the next `find` reindexes once")
 
     meta = lsh_meta_get(session)
     num_buckets = 0
     expected_buckets: int | None = None
     if meta is None:
-        warnings.append("no LSH index — the next `find` builds it")
+        warnings.append("no LSH index; the next `find` builds it")
     else:
         threshold, num_perm = meta
         b = _usable_band_count(threshold, num_perm)
@@ -3198,7 +3198,7 @@ def db_verify(session: Session) -> dict:
             # would mean anything, so report the row instead of the rows.
             issues.append(
                 f"stored LSH parameters (threshold {threshold}, {num_perm} permutations) "
-                f"have no usable banding — run `resembl reindex --force`"
+                f"have no usable banding; run `resembl reindex --force`"
             )
         else:
             expected_buckets = num_snippets * b
@@ -3220,13 +3220,13 @@ def db_verify(session: Session) -> dict:
                 # the bucket-count comparison below must not run either (a zero
                 # count against a nonzero expectation would raise exactly the
                 # stale-index issue this state never produces).
-                warnings.append("lsh_bucket table is missing — the next `find` rebuilds the index")
+                warnings.append("lsh_bucket table is missing; the next `find` rebuilds the index")
                 num_buckets = 0
                 table_missing = True
             if not table_missing and num_snippets > 0 and num_buckets != expected_buckets:
                 issues.append(
                     f"index may be stale ({num_buckets} bucket rows, expected "
-                    f"{expected_buckets}) — run `resembl reindex --force`"
+                    f"{expected_buckets}); run `resembl reindex --force`"
                 )
 
     return {
@@ -3653,7 +3653,7 @@ def _db_backup_impl(session: Session, backup_dir: str, *, keep: int = 7) -> dict
                 logger.warning(
                     "db_backup: backup directory %s is on the same filesystem "
                     "as the live database %s (st_dev=%s); instance/disk loss "
-                    "destroys both — point BACKUP_DIR at different storage "
+                    "destroys both; point BACKUP_DIR at different storage "
                     "(docs/restore.md)",
                     backup_dir,
                     live_path,
