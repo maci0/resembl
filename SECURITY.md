@@ -36,18 +36,14 @@ service's graceful drain on SIGINT/SIGTERM) are documented in `CHANGELOG.md`.
 
 ## Reporting a vulnerability
 
-The intended channel is GitHub's private vulnerability reporting: open the
+The channel is GitHub's private vulnerability reporting: open the
 repository's **Security** tab and choose **Report a vulnerability**. That
 opens a private advisory visible only to the reporter and the maintainers,
 which is the right channel for a working exploit or a proof-of-concept.
 
-That option is not currently available. Private vulnerability reporting is
-not enabled on this repository, so the Security tab does not offer it. Until
-it is enabled, the only channel that reaches a maintainer is the public issue
-tracker, which is the wrong channel for an unfixed vulnerability: an issue
-there is visible to everyone from the moment it is opened. A reporter who
-has a working exploit should therefore hold it until a maintainer contact
-address is published here, and not open the issue in the meantime.
+Private vulnerability reporting has been enabled on this repository since
+2026-12-26. Do not report an unfixed vulnerability in the public issue
+tracker: an issue there is visible to everyone from the moment it is opened.
 
 The repository is <https://github.com/maci0/resembl>.
 

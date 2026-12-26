@@ -289,7 +289,7 @@ Ranked by exploitability against the shipped defaults, then by impact.
 | R9 | The port-file name is a 12-hex-digit SHA-256 of the raw, unmasked database URL | B5, B7 | A truncated hash of a credentialed URL is written to disk under the cache dir | none (`server_port_path` in `resembl/paths.py`, upgraded from SHA-1 in `c1eb6cb`; stale SHA-1 files are ignored) |
 | R10 | `find-batch --file` reads the whole query file into a list before chunking it into requests | B2 | Memory exhaustion from an oversized input file | Chunking on the wire only (`resembl/cli.py:1571`, `resembl/cli.py:526`) |
 | R11 | A release tag is not statically analyzed or dependency-reviewed when it is cut; only the SBOM runs on the tag | B8 | A tagged release ships whatever the tag's tree contains, with no pre-release SAST or CVE gate on the tag itself | SAST on push and pull request to `main` plus a weekly cron, Python and Go (`.github/workflows/codeql.yml:4`), dependency review on pull requests to `main` only (`.github/workflows/dependency-review.yml:11`), SBOM on `main` and on `v*` (`.github/workflows/sbom.yml:9`); `service.yml` runs `gofmt`/`go vet`/`go test -race` on `service/` push/PR |
-| R12 | The vulnerability reporting channel the documentation names is not enabled on the repository | Outside the process | A reporter following `SECURITY.md` finds no private channel and is pushed toward a public issue | none; the one working route is a public issue, which the same document forbids for an unfixed vulnerability |
+| R12 | The vulnerability reporting channel the documentation names could be switched off on the repository | Outside the process | A reporter following `SECURITY.md` would find no private channel and be pushed toward a public issue | GitHub private vulnerability reporting, enabled 2026-12-26; it is a repository setting that no check watches |
 | R13 | The Go service's only shipped credential is a single shared bearer token, with no per-caller identity, no audit trail, and no rotation without a restart | B9 | Any holder can query the whole index; a leaked token cannot be revoked short of restart, and there is no trail of who used it | `TokenAuthority` (`service/token_authority.go:54`) with a constant-time digest compare; credential read once at startup (`service/token_authority.go:15`); `service/README.md` documents that rotation requires restart. The binary default is deny-all (`service/service.go:36`). A per-request correlation id (`26e95cf`, `service/service.go` `newRequestID`) is minted and forwarded to the engine as `X-Request-Id`, but it identifies a request, not a caller, all holders still share the one token |
 | R14 | `POST /find-pinned` is unauthenticated, so any local caller can trigger a bounded 1M-row / 64 MiB index hash while holding a SQLite writer fence | B1, B9 | A caller that reaches the endpoint can stall writers for the scan duration; the fence is held from identity through the query (`_handle_find_pinned` in `resembl/server.py:1529`) | Bounds in `resembl/pinned_snapshot.py:9` (`MAX_SNAPSHOT_ROWS=1_000_000`, `MAX_SNAPSHOT_BYTES=64MiB`); a stored non-finite `REAL` now raises `ValueError` from `_snapshot_value` in `resembl/pinned_snapshot.py` (clean refusal, not a `json.dumps` encoder message) and a `bool` serializes as its integer form; `service/README.md` requires the warm engine to stay isolated on loopback behind the Go service. No authentication on the Python route itself |
 | R15 | Go `/metrics` requires query authorization; Python `/metrics` is gated on non-loopback binds (`403`) and `/health` stays unauthenticated on both servers and discloses request counts, cache hit rate, latency, and uptime. The Python `GET /health` additionally reports database reachability and probe latency; the Go `GET /healthz` is liveness only | B1, B9 | Process internals (traffic volume, hit rate, latency) readable by any local caller; aids timing attacks against R1/R13 | None beyond the loopback default on Python (`resembl/cli.py:767`); Python `GET /metrics` (`_handle_metrics` in `resembl/server.py:1467`) exposes `resembl_server_up`, `resembl_server_uptime_seconds`, `resembl_server_requests_total` by path and status, `resembl_server_request_duration_seconds` latency, `resembl_server_result_cache_total` hit/miss, and `resembl_server_handler_rejected_total` (`2d7bc3f`), and `GET /health` (`_handle_health` in `resembl/server.py:1413`) returns database status plus `latency_ms`; Go `GET /metrics` (`service/service.go:212`) exposes `resembl_service_up`, `resembl_service_uptime_seconds`, `resembl_service_requests_total` by path and status, and `resembl_service_request_duration_seconds` histogram, and `GET /healthz` (`service/service.go:203`) is liveness only, no dependency I/O |
@@ -893,10 +893,10 @@ recomputed fingerprints are a control, and its error path now masks the
 source URL (`0afeba7`) and keeps driver text in the operator log
 (`c1eb6cb`), so the B6 failure-path leak is closed.
 
-R11 and R12 have no mitigation and no code that could carry one: R11 is a
-workflow-trigger gap and R12 is a repository setting. Both are recorded here
-so a maintainer reading the summary sees them next to the code risks, and
-neither is counted as mitigated by anything in the table above.
+R11 has no mitigation and no code that could carry one: it is a
+workflow-trigger gap. It is recorded here so a maintainer reading the summary
+sees it next to the code risks, and it is not counted as mitigated by anything
+in the table above. R12 is a repository setting, enabled 2026-12-26.
 
 ### Single points of failure
 
@@ -1017,12 +1017,9 @@ pivot from a Go service log line to the engine records that explain it
 when the caller supplied one, but does not add a default-level
 per-request record (R4).
 
-The reporting channel itself is not ready. `SECURITY.md` directs a reporter
-to GitHub's private vulnerability reporting, and the feature is not enabled
-on this repository, so the Security tab offers no such option; the only
-working route is the public issue tracker the same document forbids for an
-unfixed vulnerability. That is R12, and it is a repository setting rather
-than code.
+`SECURITY.md` directs a reporter to GitHub's private vulnerability reporting,
+which has been enabled on this repository since 2026-12-26. It is a repository
+setting rather than code, so no test notices if it is switched off (R12).
 
 No repository document describes the path from a reported vulnerability to a
 shipped fix. `SECURITY.md` states the reporting channel; the release

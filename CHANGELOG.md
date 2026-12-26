@@ -8,6 +8,9 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Vulnerabilities can be reported privately: GitHub's private vulnerability
+  reporting is enabled on the repository, and `SECURITY.md` and the threat model
+  say so.
 - The minimum uv is 0.14.0 (was 0.12.13), and CI installs 0.14.0.
 - The `verify` warnings and issues (also in its JSON output and in the return
   value of `db_verify`) use a semicolon where they had a dash, and so does the
