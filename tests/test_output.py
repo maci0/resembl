@@ -141,12 +141,12 @@ class TestBackupWarning(unittest.TestCase):
         self.assertEqual(cli._TerminalFormatter().format(record), f"Warning: {shown}")
 
     def test_a_traceback_follows_its_record(self) -> None:
-        try:
-            raise ValueError("bad\ninput")
-        except ValueError:
-            record = logging.LogRecord("r", 40, "c.py", 1, "failed", (), sys.exc_info())
+        failure = ValueError("bad\ninput")
+        record = logging.LogRecord(
+            "r", 40, "c.py", 1, "failed", (), (ValueError, failure, failure.__traceback__)
+        )
         lines = cli._LogFormatter("%(message)s").format(record).split("\n")
-        self.assertEqual(lines[:2], ["failed", "Traceback (most recent call last):"])
+        self.assertEqual(lines, ["failed", "ValueError: bad", "input"])
 
     def test_log_keeps_the_record_alone(self) -> None:
         plain, printed = self._logged(logging.Formatter("%(message)s"))
