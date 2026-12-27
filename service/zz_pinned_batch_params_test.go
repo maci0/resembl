@@ -13,6 +13,41 @@ import (
 	"time"
 )
 
+// lastToFirst makes the handlers of one wave reply from its last query to
+// its first: each waits until the reply after its own is written and
+// flushed. A sleep per query stated the same order, and a busy runner woke
+// the handlers in another one.
+type lastToFirst struct {
+	sent []chan struct{}
+}
+
+func newLastToFirst(queries int) lastToFirst {
+	o := lastToFirst{sent: make([]chan struct{}, queries)}
+	for i := range o.sent {
+		o.sent[i] = make(chan struct{})
+	}
+	return o
+}
+
+// reply runs send, which writes the reply to the query at idx, in its turn.
+// A query after the wave has no turn, and a caller that is gone ends the
+// wait.
+func (o lastToFirst) reply(w http.ResponseWriter, r *http.Request, idx int, send func()) {
+	if idx+1 < len(o.sent) {
+		select {
+		case <-o.sent[idx+1]:
+		case <-r.Context().Done():
+		}
+	}
+	send()
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	if idx < len(o.sent) {
+		close(o.sent[idx])
+	}
+}
+
 func TestPinnedBatchForwardsFindParameters(t *testing.T) {
 	pin := strings.Repeat("a", 64)
 	matchesReply := []byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"matches":[]}}`)
@@ -516,6 +551,7 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 	// of polling len(completionOrder) every millisecond under mu.
 	firstWaveDone := make(chan struct{})
 	firstWaveOnce := sync.Once{}
+	order := newLastToFirst(maxBatchFanOut)
 	type gate struct {
 		arrivals int
 		want     int
@@ -575,26 +611,19 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 		ch := g.ch
 		mu.Unlock()
 		<-ch
-		// Earlier queries sleep longest: reverse-order delivery even
-		// if a goroutine is scheduled late after the gate opens.
-		// Record completion only after the stagger, immediately
-		// before the reply is written: recording before the sleep
-		// measured post-gate scheduling noise, and the not-sorted
-		// verdict below passed however the replies were delivered.
-		// 1 ms per index keeps the strict stagger (adjacent replies
-		// stay 1 ms apart, past goroutine scheduling jitter) while
-		// halving this wave's idle wait -- the stagger total was
-		// n*2 ms of pure sleep.
-		time.Sleep(time.Duration(n-idx) * time.Millisecond)
-		mu.Lock()
-		completionOrder = append(completionOrder, idx)
-		if len(completionOrder) >= maxBatchFanOut {
-			firstWaveOnce.Do(func() { close(firstWaveDone) })
-		}
-		mu.Unlock()
-		quoted, _ := json.Marshal(body.Query)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+		// Completion is recorded in the reply's turn, immediately
+		// before the reply is written.
+		order.reply(w, r, idx, func() {
+			mu.Lock()
+			completionOrder = append(completionOrder, idx)
+			if len(completionOrder) >= maxBatchFanOut {
+				firstWaveOnce.Do(func() { close(firstWaveDone) })
+			}
+			mu.Unlock()
+			quoted, _ := json.Marshal(body.Query)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+		})
 	}
 	backend := httptest.NewServer(http.HandlerFunc(handler))
 	defer backend.Close()
@@ -670,20 +699,13 @@ func TestPinnedBatchWaveReversedCompletionKeepsQueryOrder(t *testing.T) {
 			t.Fatalf("query %q dispatched %d times, want exactly once", q, perQuery[q])
 		}
 	}
-	// The disorder must be real: the first wave's completions are not
-	// in query order (reverse gate + staggered replies), else this
-	// test never exercised out-of-order delivery.
-	firstWave := append([]int(nil), completionOrder[:maxBatchFanOut]...)
-	sorted := true
-	for i := 1; i < len(firstWave); i++ {
-		if firstWave[i] >= firstWave[i-1] {
-			// still non-decreasing so far
-		} else {
-			sorted = false
+	// The disorder must be real: the first wave completed from its last
+	// query to its first, else this test never exercised out-of-order
+	// delivery.
+	for i, idx := range completionOrder[:maxBatchFanOut] {
+		if idx != maxBatchFanOut-1-i {
+			t.Fatalf("first-wave completions %v are not last to first; reverse delivery never exercised", completionOrder[:maxBatchFanOut])
 		}
-	}
-	if sorted {
-		t.Fatalf("first-wave completions arrived in query order %v; reverse delivery never exercised", firstWave)
 	}
 }
 
@@ -1013,6 +1035,7 @@ func TestPinnedBatchReversedCompletionFatalPicksQueryOrderFirst(t *testing.T) {
 	var mu sync.Mutex
 	perQuery := make(map[string]int, n)
 	var completionOrder []int
+	order := newLastToFirst(n)
 	gateCh := make(chan struct{})
 	gateClosed := false
 	arrivals := 0
@@ -1044,22 +1067,21 @@ func TestPinnedBatchReversedCompletionFatalPicksQueryOrderFirst(t *testing.T) {
 		}
 		mu.Unlock()
 		<-gateCh
-		// Earlier queries reply last: the later fatal completes well
-		// before the first fatal, deterministically. 1 ms per index
-		// keeps a wide, jitter-proof gap (10 steps between the two
-		// fatals) at half the previous pure-sleep stagger.
-		time.Sleep(time.Duration(n-idx) * time.Millisecond)
-		mu.Lock()
-		completionOrder = append(completionOrder, idx)
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		if body.Query == firstFatal || body.Query == laterFatal {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"engine exploded on ` + body.Query + `"}`))
-			return
-		}
-		quoted, _ := json.Marshal(body.Query)
-		_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+		// Earlier queries reply last: the later fatal completes before
+		// the first fatal.
+		order.reply(w, r, idx, func() {
+			mu.Lock()
+			completionOrder = append(completionOrder, idx)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if body.Query == firstFatal || body.Query == laterFatal {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"engine exploded on ` + body.Query + `"}`))
+				return
+			}
+			quoted, _ := json.Marshal(body.Query)
+			_, _ = w.Write([]byte(`{"index_sha256":"` + pin + `","artifact_sha256":"` + pin + `","generation":"generation","result":{"echo":` + string(quoted) + `}}`))
+		})
 	}))
 	defer backend.Close()
 	engine, err := NewPinnedSQLiteEngine(backend.URL, pin, pin, "generation")
