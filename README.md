@@ -130,7 +130,7 @@ uv run --frozen resembl find-batch --file queries.txt --top-n 5
 
 ### Checksum as primary key
 
-The ID of a snippet is the **SHA256 checksum** of the snippet's normalized code (comments and extra whitespace are removed). Because the ID comes from the content, the database cannot hold two entries with the exact same code, and an ID stays the same when the database is rebuilt.
+The ID of a snippet is the **SHA-256 checksum** of the snippet's normalized code (comments and extra whitespace are removed). Because the ID comes from the content, the database cannot hold two entries with the exact same code, and an ID stays the same when the database is rebuilt.
 
 ### LSH index
 
@@ -394,7 +394,7 @@ the optimization.
 - **Bulk inserts on DuckDB.** DuckDB's Python `executemany` path is slow (~7k rows/s measured), so
   the index build and the snippet import use multi-row `VALUES` statements there. A literal builder
   renders the values with quote doubling and `FROM_HEX`; it is the injection boundary for user
-  text.  Measured on this machine at 100k snippets: import 30 s
+  text.  Measured on the same workstation at 100k snippets: import 30 s
   (3.3k files/s, within ~20% of SQLite), reindex 11 s (on par), warm find ~1.2 s (interpreter-bound;
   milliseconds through `serve`).  The one-time LSH index build takes ~4.6× as long as on SQLite at 100k
   (~64 s vs ~14 s; DuckDB's row-insert model is slower at 2.5M point inserts than its bulk
