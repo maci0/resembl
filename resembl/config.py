@@ -86,6 +86,12 @@ VALUE_BOUNDS: dict[str, Range] = {
 }
 
 
+def expected_type(key: str) -> str:
+    """Return the type of setting *key* as an error message names it."""
+    kinds = {int: "a whole number", float: "a number", bool: "true or false"}
+    return kinds.get(type(DEFAULTS[key]), "text")
+
+
 def validate_value(key: str, value: object) -> str | None:
     """Return why *value* is unusable as a setting for *key*, or None if fine.
 
@@ -106,7 +112,7 @@ def validate_value(key: str, value: object) -> str | None:
         return f"unknown configuration key: {key!r}"
     default = DEFAULTS[key]
     if isinstance(value, bool) or type(value) is not type(default):
-        return f"expected a {type(default).__name__}"
+        return f"expected {expected_type(key)}"
     if not isinstance(value, (int, float)):
         return None
     bounds = VALUE_BOUNDS.get(key)
@@ -114,7 +120,7 @@ def validate_value(key: str, value: object) -> str | None:
         return None
     # Integers are finite; converting them to float can overflow.
     if isinstance(value, float) and not math.isfinite(value):
-        return f"expected a finite {type(DEFAULTS[key]).__name__}"
+        return "expected a finite number"
     if value < bounds.low:
         return f"expected a value of at least {bounds.low:g}"
     if bounds.high_inclusive and value <= bounds.high:

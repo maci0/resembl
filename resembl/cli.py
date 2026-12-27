@@ -70,6 +70,7 @@ from .config import (
     ResemblConfig,
     _read_config_dict,
     config_path_get,
+    expected_type,
     load_config,
     remove_config_key,
     update_config,
@@ -3707,8 +3708,7 @@ def config_set_cmd(
         typed_value: int | float | str = type(default_value)(value)
     except (TypeError, ValueError, OverflowError) as exc:
         _error_print(
-            f"Invalid value for '{key}': expected {type(default_value).__name__}, "
-            f"got '{value}'."
+            f"Invalid value for '{key}': expected {expected_type(key)}, got '{value}'."
         )
         raise typer.Exit(code=USAGE_ERROR) from exc
     # "nan"/"inf" coerce to a float cleanly but would poison every downstream

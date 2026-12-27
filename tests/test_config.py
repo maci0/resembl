@@ -664,7 +664,7 @@ class TestConfigValueRanges(unittest.TestCase):
         self.assertEqual(validate_value("bogus_key", 1), "unknown configuration key: 'bogus_key'")
         for bad in (1.5, "5", True):
             with self.subTest(value=bad):
-                self.assertEqual(validate_value("top_n", bad), "expected a int")
+                self.assertEqual(validate_value("top_n", bad), "expected a whole number")
         self.assertIsNone(validate_value("top_n", 5))
         self.assertIsNone(validate_value("format", "json"))
         self.assertEqual(validate_value("format", "yaml"), "expected one of: table, json, csv")

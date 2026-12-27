@@ -697,10 +697,12 @@ class TestCLIConfig(BaseCLITest):
 
     def test_config_set_invalid_value(self):
         """`config set` should reject values that don't fit the key's type."""
-        result = self.run_command("config set top_n abc")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Invalid value", result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
+        for key, kind in (("top_n", "a whole number"), ("lsh_threshold", "a number")):
+            with self.subTest(key=key):
+                result = self.run_command(f"config set {key} abc")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"Invalid value for '{key}': expected {kind}", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
 
     def test_config_set_rejects_non_finite_float(self):
         """`config set` must reject nan/inf instead of persisting them.

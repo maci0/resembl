@@ -16,6 +16,8 @@ project follows [Semantic Versioning](https://semver.org/).
 - `find`, `find-batch`, `search` and `verify` in an empty database say "No
   snippets" and how to add one, as `list` does. The searches advised a lower
   threshold or a shorter pattern, and `verify` warned of old fingerprints.
+- `config set` says that a value must be a number or a whole number. It named the
+  Python type.
 - `make service-check` prints the output of a failing `go test`, saves it in
   `build/junit-go.json` and names the failed tests at the end. It stopped with
   "Error 1" and no reason.
