@@ -1445,6 +1445,15 @@ def _query_inline_statements(query_string: str) -> str:
     return query_string
 
 
+def _database_has_snippets() -> bool:
+    """Whether a lower threshold can find anything at all."""
+    from sqlmodel import select
+
+    from .models import Snippet as SnippetModel
+
+    return state.session.exec(select(SnippetModel.checksum).limit(1)).first() is not None
+
+
 def _render_find_payload(payload: dict) -> None:
     """Render a ``{lsh_candidates, matches}`` payload in the current format."""
     if state.format in ("json", "csv"):
@@ -1472,8 +1481,10 @@ def _render_find_payload(payload: dict) -> None:
         _echo(table)
         candidates = _counted(payload["lsh_candidates"], "candidate")
         _echo(f"[dim]{_counted(len(matches), 'match')} from {candidates}. Score: 0 to 100.[/dim]")
-    else:
+    elif _database_has_snippets():
         _echo("No similar snippet found. Try a lower --threshold.")
+    else:
+        _echo(f"No snippets. {_NO_SNIPPETS_HINT}")
 
 
 #: Seconds ``serve`` waits on SIGTERM or Ctrl-C for requests in flight to answer,
