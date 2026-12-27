@@ -187,8 +187,23 @@ class TestFindClient(unittest.TestCase):
         )
         self.assertEqual(err, "Error: No server running.\n")
 
+    def test_a_narrow_terminal_wraps_between_words(self) -> None:
+        out, err = self._printed(True, {"NO_COLOR": "1", "COLUMNS": "36"})
+        self.assertEqual(
+            out.splitlines()[:4],
+            [
+                "#   Score  Checksum      Names",
+                "─" * 36,
+                "1  100.00  aaaaaaaaaaaa  _memset,",
+                "                         memset",
+            ],
+        )
+        self.assertEqual(err, "Error: No server running.\n")
+        _, err = self._printed(True, {"NO_COLOR": "1", "COLUMNS": "20"})
+        self.assertEqual(err, "Error: No server\nrunning.\n")
+
     def test_lines_for_a_script(self) -> None:
-        out, err = self._printed(False, {"NO_COLOR": ""})
+        out, err = self._printed(False, {"NO_COLOR": "", "COLUMNS": "20"})
         self.assertEqual(
             out.splitlines(),
             ["1. aaaaaaaaaaaa…  _memset, memset  100.00", "2. bbbbbbbbbbbb…  _memcpy  72.08"],

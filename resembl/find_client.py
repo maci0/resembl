@@ -345,10 +345,27 @@ def _label_paint(label: str) -> str:
     return f"\x1b[38;{code}m{label}\x1b[0m"
 
 
+def _terminal_wrap(text: str, indent: int = 0) -> str:
+    """Return *text* for stderr, which on a terminal breaks between words.
+
+    The first line starts after *indent* columns.
+    """
+    if not sys.stderr.isatty():
+        return text
+    lines = textwrap.fill(
+        text,
+        shutil.get_terminal_size().columns,
+        initial_indent=" " * indent,
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+    return lines[indent:]
+
+
 def _message_print(label: str, message: str) -> None:
     """Print *message* to stderr as a sentence after its label."""
     text = terminal_text_clean(message)
-    sentence = f"{text[:1].upper()}{text[1:].rstrip('.')}."
+    sentence = _terminal_wrap(f"{text[:1].upper()}{text[1:].rstrip('.')}.", len(label) + 1)
     print(f"{_label_paint(label)} {sentence}", file=sys.stderr)
 
 
@@ -378,7 +395,7 @@ def _matches_print(matches: list[dict]) -> None:
     table = [("#", "Score", "Checksum", "Names"), *rows]
     wide = [max(len(row[column]) for row in table) for column in range(4)]
     column = sum(wide[:3]) + 6
-    columns = max(shutil.get_terminal_size().columns, column + 20)
+    columns = max(shutil.get_terminal_size().columns, column + 8)
     dim, plain = _dim_codes(sys.stdout)
     for number, (rank, score, checksum, names) in enumerate(table):
         lines = textwrap.wrap(names, columns - column) or [""]
@@ -649,7 +666,7 @@ def _main(argv: list[str] | None = None) -> int:
     _matches_print(payload["matches"])
     if not args.quiet:
         dim, plain = _dim_codes(sys.stderr) if payload["matches"] else ("", "")
-        summary = _summary(len(payload["matches"]), payload["lsh_candidates"])
+        summary = _terminal_wrap(_summary(len(payload["matches"]), payload["lsh_candidates"]))
         print(f"{dim}{summary}{plain}", file=sys.stderr)
     return 0
 

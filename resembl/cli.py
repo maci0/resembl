@@ -3707,9 +3707,7 @@ def config_set_cmd(
     try:
         typed_value: int | float | str = type(default_value)(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        _error_print(
-            f"Invalid value for '{key}': expected {expected_type(key)}, got '{value}'."
-        )
+        _error_print(f"Invalid value for '{key}': expected {expected_type(key)}, got '{value}'.")
         raise typer.Exit(code=USAGE_ERROR) from exc
     # "nan"/"inf" coerce to a float cleanly but would poison every downstream
     # calculation (a NaN jaccard_weight makes every similarity score NaN), and
