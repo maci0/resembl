@@ -1,12 +1,15 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/maci0/resembl/main/docs/resembl_mascot.png" alt="resembl mascot" width="200" height="200" loading="lazy" decoding="async">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/maci0/resembl/main/docs/resembl_mascot_dark.png">
+    <img src="https://raw.githubusercontent.com/maci0/resembl/main/docs/resembl_mascot.png" alt="resembl mascot" width="200">
+  </picture>
 </p>
 
 # resembl: assembly code similarity search
 
-[![codecov](https://codecov.io/gh/maci0/resembl/branch/main/graph/badge.svg)](https://codecov.io/gh/maci0/resembl)
+[![codecov](https://img.shields.io/codecov/c/github/maci0/resembl)](https://codecov.io/gh/maci0/resembl)
 [![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
-[![Linting: Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![Linting: ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![GitHub license](https://img.shields.io/github/license/maci0/resembl)](https://github.com/maci0/resembl/blob/main/LICENSE)
 [![GitHub last commit](https://img.shields.io/github/last-commit/maci0/resembl)](https://github.com/maci0/resembl/commits/main)
 
@@ -74,10 +77,7 @@ resembl reindex --force --jobs 8
 Global options go before the subcommand: `resembl --format json find ...`.
 The [manual page](./docs/man.md) lists every command, global option, exit
 status and environment variable; the [User Stories](./docs/user_stories.md)
-give each command's acceptance criteria. The same command list is in:
-```bash
-uv run --frozen resembl --help
-```
+give each command's acceptance criteria. `uv run --frozen resembl --help` prints the same command list.
 
 ### 4. Example with test_data
 
@@ -92,7 +92,8 @@ uv run --frozen resembl import --force tests/test_data
 ```bash
 # search for a snippet
 # (single-line --query strings use ';' as a statement separator)
-uv run --frozen resembl find --threshold 0.2 --query "push esi; mov esi, dword [esp+0CH]; push edi"
+uv run --frozen resembl find --threshold 0.2 \
+  --query "push esi; mov esi, dword [esp+0CH]; push edi"
 ```
 
 ```bash
@@ -129,7 +130,7 @@ uv run --frozen resembl find-batch --file queries.txt --top-n 5
 
 ### Checksum as primary key
 
-The ID of a snippet is not an integer. It is the **SHA256 checksum** of the snippet's normalized code (comments and extra whitespace are removed). Because the ID comes from the content, the database cannot hold two entries with the exact same code, and an ID stays the same when the database is rebuilt.
+The ID of a snippet is the **SHA256 checksum** of the snippet's normalized code (comments and extra whitespace are removed). Because the ID comes from the content, the database cannot hold two entries with the exact same code, and an ID stays the same when the database is rebuilt.
 
 ### LSH index
 
@@ -147,7 +148,7 @@ Search runs in two steps: an LSH lookup picks candidates, then a hybrid score (e
 
 ### 1. Fast candidate filtering with MinHash and LSH
 
-Comparing a query with every entry in the database is slow, so the first step finds a small number of likely candidates.
+The first step finds a small number of likely candidates without comparing the query with every entry.
 
 - **Normalization.** A lexer reduces the code to a standard list of tokens that keeps its structure and drops the specific registers and immediate values. The `--no-normalization` flag of `find` turns this off.
 
@@ -169,13 +170,13 @@ Comparing a query with every entry in the database is slow, so the first step fi
     ```
 
     After normalization:
-    ```
+    ```text
     LABEL PUSH REG MOV REG MEM_SIZE REG + IMM PUSH REG MOV REG MEM_SIZE REG + IMM
     ```
 
 - **MinHash.** Each normalized snippet is converted into a MinHash, a compact fingerprint of the code. Snippets with similar structures have similar fingerprints.
 
-- **Locality-sensitive hashing (LSH).** The `lsh_bucket` table groups the MinHashes into buckets, and similar MinHashes are likely to share a bucket. A search hashes the query's MinHash and reads only the buckets it falls in. That narrows a large database to a handful of candidates without comparing the query to every entry.
+- **Locality-sensitive hashing (LSH).** The `lsh_bucket` table groups the MinHashes into buckets, and similar MinHashes are likely to share a bucket. A search hashes the query's MinHash and reads only the buckets it falls in.
 
 The buckets come from bands of the MinHash signature:
 
@@ -240,7 +241,7 @@ The [Find Matches Flow](./docs/flowcharts.md#find-matches-flow) chart shows the 
 
 ## Project structure
 
-```
+```text
 resembl/
 ├── resembl/
 │   ├── __init__.py
@@ -288,9 +289,12 @@ resembl/
 
 ```bash
 uv run --frozen python benchmarks/benchmark.py
-# or, via the Makefile (same command, plus --extra dev so it self-heals
-# after a runtime-only sync): make benchmarks
-# scale run: make benchmarks SCRIPT=benchmark_scale.py BENCH_ARGS="--num-files 5000"
+
+# The same through the Makefile, with --extra dev so it self-heals after a runtime-only sync
+make benchmarks
+
+# A run at scale
+make benchmarks SCRIPT=benchmark_scale.py BENCH_ARGS="--num-files 5000"
 ```
 
 The script:
@@ -327,12 +331,14 @@ Measured on a development workstation (shared, under load) with
 `benchmarks/benchmark_scale.py`, which parallelizes the import but runs the
 reindex in a single process:
 
-| Dataset | Bulk import | Warm `find` | Cold `find` (index build + query) | `reindex` (single process) |
-|--------:|------------:|------------:|----------------------------------:|-----------------:|
-| 5,000   | ~2 s        | ~0.45 s     | ~1.0 s                            | ~2 s             |
-| 20,000  | ~3.6 s      | ~0.45 s     | ~3.0 s                            | ~2.9 s           |
-| 100,000 | ~19 s       | ~0.47 s     | ~21 s (one-time)                  | ~6 s             |
-| 500,000 | ~2 min      | ~0.6 s      | ~1.8 min (one-time)               | ~53 s            |
+| Dataset | Bulk import | Warm `find` | Cold `find` | `reindex` |
+| ---: | ---: | ---: | ---: | ---: |
+| 5,000 | ~2 s | ~0.45 s | ~1.0 s | ~2 s |
+| 20,000 | ~3.6 s | ~0.45 s | ~3.0 s | ~2.9 s |
+| 100,000 | ~19 s | ~0.47 s | ~21 s | ~6 s |
+| 500,000 | ~2 min | ~0.6 s | ~1.8 min | ~53 s |
+
+A cold `find` builds the index once and then runs the query.
 
 Notes on these measurements:
 
@@ -341,11 +347,11 @@ Notes on these measurements:
   whose fingerprints are fetched and scored in chunks. A crowded bucket adds candidates and query
   work, so the query is not constant-time. The banding parameters
   are computed once and cached (the numpy banding search would otherwise run per query).
-- **Bulk import is linear and parallel** (~4,000–5,500 files/s with `--jobs`, ~5,560/s at 20k) with
+- **Bulk import is linear and parallel** (~4,000 to 5,500 files/s with `--jobs`, ~5,560/s at 20k) with
   bounded memory.  The per-snippet preparation (lexing + fingerprint) runs at ~80 µs/snippet: the
   snippet is lexed once (the checksum string and the MinHash tokens are derived from the same token
   stream), the MinHash permutations are cloned from a cached template instead of regenerated
-  (~260 µs saved), and the write path is a parameterized ``executemany`` bulk insert (multi-row
+  (~260 µs saved), and the write path is a parameterized `executemany` bulk insert (multi-row
   `VALUES` statements on DuckDB; see below).  The default worker count is adaptive (one worker per
   ~100 files, capped at the CPU count), so small directories never pay the per-worker spawn cost.
 - **Fingerprints are 520 bytes each** (packed uint32s, self-describing) and the index is kept in sync
@@ -375,7 +381,7 @@ Notes on these measurements:
   changes with any of them, so a caller storing band keys can tell when they stop being comparable.
 
 The absolute numbers above are from a busy machine (average load ~40 during these runs, with other
-jobs competing for I/O), so expect faster runs on an idle one.  The test data uses
+jobs competing for I/O).  The test data uses
 ~2 KB assembly bodies per snippet.  The 20k import/reindex rows include the hot-path optimizations
 (they were ~5.6 s / ~4 s before); larger datasets scale the same way but were not re-measured after
 the optimization.

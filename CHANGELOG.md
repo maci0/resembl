@@ -8,6 +8,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The README's mascot has a version for GitHub's dark page, where its name could not be read, and no gray box. The badges share one style, the benchmark table fits a phone, and code blocks name their language.
 - Vulnerabilities can be reported privately: GitHub's private vulnerability
   reporting is enabled on the repository, and `SECURITY.md` and the threat model
   say so.
