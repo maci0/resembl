@@ -16,6 +16,9 @@ project follows [Semantic Versioning](https://semver.org/).
 - Only the job that writes the draft release has write access to the repository;
   the job that notes a skipped fork had it too. `uv run` in the workflows builds
   no package (`--no-build`).
+- SonarCloud knows which files are tests, fuzzers and benchmarks
+  (`.sonarcloud.properties`). It rated them as product code, and 93% of the
+  duplicated lines it counted were theirs.
 
 ### Fixed
 
