@@ -338,12 +338,12 @@ class TestOutputMode(BaseCLITest):
         result = _run("resembl.find_client", ["-o", "text"], env=env)
         self.assertEqual(result.returncode, 2, result.stderr)
         # Pin the failure envelope's first line, not a bare prefix: any
-        # stderr starting "error:" (a traceback header, a stray log)
+        # stderr starting "Error:" (a traceback header, a stray log)
         # passes a prefix gate while the text failure shape regresses.
-        self.assertTrue(result.stderr.startswith("error: "), result.stderr)
+        self.assertTrue(result.stderr.startswith("Error: "), result.stderr)
         self.assertEqual(
             result.stderr.splitlines()[0],
-            "error: no query provided (--query, --file, or stdin)",
+            "Error: No query provided (--query, --file, or stdin).",
         )
         with self.assertRaises(json.JSONDecodeError):
             json.loads(result.stderr.strip().splitlines()[-1])

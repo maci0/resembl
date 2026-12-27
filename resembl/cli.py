@@ -21,6 +21,7 @@ Key design choices
 from __future__ import annotations
 
 import atexit
+import contextlib
 import contextvars
 import csv
 import difflib
@@ -36,19 +37,22 @@ import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from datetime import UTC, tzinfo
-from typing import TYPE_CHECKING, Any, NoReturn, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
-from rich.console import Console
+from rich import box
+from rich.console import Console, ConsoleOptions, RenderResult
 from rich.markup import escape as _markup_escape
-from rich.panel import Panel
 from rich.progress import track
+from rich.segment import Segment
 from rich.table import Table
+from rich.text import Text
 from rich.theme import Theme
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
+from typer.core import TyperGroup
 
 from .clock import (
     CLOCK_ENV_VAR,
@@ -109,7 +113,7 @@ from .core import (
     snippet_version_list,
 )
 from .database import db_create, get_engine
-from .diagnostics import db_stats
+from .diagnostics import SEED_ENV_VAR, db_stats, sample_seed_get
 from .find_client import _find_payload_validate, _loopback_opener_get, _read_bounded_response
 from .lsh import banding_params, lsh_meta_get, lsh_meta_matches
 from .paths import (
@@ -132,7 +136,7 @@ from .paths import (
     terminal_text_clean,
 )
 from .scoring import MAX_NUM_PERM
-from .theme import ACCENT, RICH_STYLES, score_color
+from .theme import RICH_STYLES
 
 if TYPE_CHECKING:
     from .models import Snippet
@@ -235,13 +239,11 @@ def _install_exit_hook() -> None:
 
 
 def _install_click_error_hook() -> None:
-    """Usage errors in JSON mode are the stderr envelope, not a rich panel."""
+    """Print a usage error as an ``Error:`` line, or as the stderr envelope in JSON mode."""
     from typer._click.exceptions import ClickException
     from typer._click.exceptions import UsageError as ClickUsageError
-    from typer.rich_utils import rich_format_error
 
     original_show = ClickException.show
-    original_rich = rich_format_error
 
     def _show(self: ClickException, file: Any = None) -> None:
         if _output_choice.get() == "json":
@@ -255,7 +257,13 @@ def _install_click_error_hook() -> None:
             kind = "usage" if isinstance(self, ClickUsageError) else "failure"
             _write_error(kind, self.format_message(), "")
             return
-        original_rich(self)
+        if type(self).__name__ == "NoArgsIsHelpError":
+            return  # the help it carries is on stderr already
+        message = self.format_message()
+        _error_print(message if message.endswith((".", "?")) else f"{message}.")
+        context = getattr(self, "ctx", None)
+        if context is not None:
+            err_console.print(f"Run '{_display(context.command_path)} --help' for the usage.")
 
     ClickException.show = _show
     # Typer's main() calls rich_utils.rich_format_error directly when rich
@@ -289,25 +297,91 @@ def _accept_output(value: str) -> str:
     return value
 
 
+def _help_style_set() -> None:
+    """Give Typer's help pages the weights of resembl's own output.
+
+    Typer paints options cyan and green, metavars yellow and required marks
+    red. A color in resembl is a state, so help uses bold, plain and gray.
+    """
+    from typer import rich_utils
+
+    for name in (
+        "STYLE_OPTION",
+        "STYLE_SWITCH",
+        "STYLE_NEGATIVE_OPTION",
+        "STYLE_NEGATIVE_SWITCH",
+        "STYLE_COMMANDS_TABLE_FIRST_COLUMN",
+        "STYLE_REQUIRED_SHORT",
+    ):
+        setattr(rich_utils, name, "bold")
+    for name in ("STYLE_TYPES", "STYLE_OPTION_ENVVAR", "STYLE_REQUIRED_LONG"):
+        setattr(rich_utils, name, "dim")
+    # The answer "no" is no failure.
+    setattr(rich_utils, "STYLE_ABORTED", "none")  # noqa: B010
+    setattr(rich_utils, "STYLE_USAGE", "none")  # noqa: B010
+    setattr(rich_utils, "STYLE_HELPTEXT", "none")  # noqa: B010
+
+    kinds = {"<bool>": "", "<str>": "", "<list[str]>": "", "<int>": "<n>", "<float>": "<n>"}
+    paint = rich_utils.types_highlighter
+
+    def _kind(value: Text) -> Text:
+        """Name what an option takes: nothing for a flag, ``<n>`` for a number."""
+        value.plain = kinds.get(value.plain, value.plain)
+        return paint(value)
+
+    setattr(rich_utils, "types_highlighter", _kind)  # noqa: B010
+
+
+_help_style_set()
+
+#: The groups of the command list, in the order the help prints them.
+_COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
+    "Search": ("find", "find-batch", "search", "compare", "serve"),
+    "Snippets": ("add", "list", "show", "rm", "version", "name", "tag", "collection"),
+    "Import and export": ("import", "merge", "export", "export-yara"),
+    "Database": ("stats", "verify", "reindex", "clean", "backup", "verify-backup", "restore"),
+    "Settings": ("config", "schema"),
+}
+
+
+class _CommandGroups(TyperGroup):
+    """The root command, listing its commands under :data:`_COMMAND_GROUPS`."""
+
+    def list_commands(self, ctx: Any) -> list[str]:
+        """Return the grouped commands in their order, then any other."""
+        known = super().list_commands(ctx)
+        grouped = [name for names in _COMMAND_GROUPS.values() for name in names if name in known]
+        return grouped + [name for name in known if name not in grouped]
+
+    def get_command(self, ctx: Any, cmd_name: str) -> Any:
+        """Return the command with the title of its group."""
+        command = super().get_command(ctx, cmd_name)
+        for title, names in _COMMAND_GROUPS.items():
+            if command is not None and cmd_name in names:
+                setattr(command, "rich_help_panel", title)  # noqa: B010
+        return command
+
+
 _HELP_OPTIONS = {"help_option_names": ["-h", "--help"]}
 
 app = typer.Typer(
-    help="A CLI for finding similar assembly code snippets.",
+    cls=_CommandGroups,
+    help="Store assembly code snippets and find similar ones.",
     add_completion=False,
     rich_markup_mode="rich",
     context_settings=_HELP_OPTIONS,
 )
 config_app = typer.Typer(
-    help="Manage user configuration.", rich_markup_mode="rich", context_settings=_HELP_OPTIONS
+    help="Read and change the settings.", rich_markup_mode="rich", context_settings=_HELP_OPTIONS
 )
 name_app = typer.Typer(
-    help="Manage snippet names.", rich_markup_mode="rich", context_settings=_HELP_OPTIONS
+    help="Add and remove snippet names.", rich_markup_mode="rich", context_settings=_HELP_OPTIONS
 )
 tag_app = typer.Typer(
-    help="Manage snippet tags.", rich_markup_mode="rich", context_settings=_HELP_OPTIONS
+    help="Add and remove snippet tags.", rich_markup_mode="rich", context_settings=_HELP_OPTIONS
 )
 collection_app = typer.Typer(
-    help="Manage snippet collections.", rich_markup_mode="rich", context_settings=_HELP_OPTIONS
+    help="Group snippets in collections.", rich_markup_mode="rich", context_settings=_HELP_OPTIONS
 )
 app.add_typer(config_app, name="config")
 app.add_typer(name_app, name="name")
@@ -413,6 +487,38 @@ def _echo(message: object, **kwargs: Any) -> None:
         console.print(message, **kwargs)
 
 
+class _TerminalFormatter(logging.Formatter):
+    """A log record as the CLI's own messages look; the time and logger go to files."""
+
+    _LABELS: ClassVar[dict[int, tuple[str, str]]] = {
+        logging.WARNING: ("Warning:", "yellow"),
+        logging.ERROR: ("Error:", "red"),
+    }
+
+    def format(self, record: logging.LogRecord) -> str:
+        """Return ``Warning: message``, the label in its color on a color terminal."""
+        message = terminal_text_clean(record.getMessage())
+        label, style = self._LABELS.get(record.levelno, ("", ""))
+        if not label:
+            return message
+        with err_console.capture() as painted:
+            err_console.print(Text(label, style=style), end="")
+        return f"{painted.get()} {message}"
+
+
+def _log_has_reader(command: str | None, level: int) -> bool:
+    """Return whether log records go to a person: a terminal without -v that runs no server."""
+    return sys.stderr.isatty() and level > logging.DEBUG and command != "serve"
+
+
+def _log_is_plain() -> bool:
+    """Return whether log records print as the CLI's own messages (a terminal without -v)."""
+    return any(
+        isinstance(handler.formatter, _TerminalFormatter)
+        for handler in logging.getLogger().handlers
+    )
+
+
 def _error_print(message: str) -> None:
     """Print one ``Error:`` line to stderr (display-safe).
 
@@ -451,7 +557,7 @@ def _zone_get(name: str | None) -> tzinfo | None:
     ):
         raise ValueError(
             f"{name!r} is a fixed offset, not a zone name; pass an IANA zone such as "
-            "'Europe/Warsaw', whose offset follows daylight saving."
+            "'Europe/Warsaw', whose offset follows daylight saving"
         )
     try:
         return ZoneInfo(name)
@@ -845,19 +951,19 @@ def _time_elapsed_row(result: dict) -> tuple[str, str]:
     nothing.  A missing count keeps any genuine reading exact.
     """
     if not _usable_duration(result["time_elapsed"]):
-        return ("Time elapsed", "not measured (unusable reading)")
+        return ("Time elapsed", "")
     for _count_field in ("num_exported", "num_reindexed", "num_files"):
         if _count_field in result:
             _covered = result[_count_field]
             if not _usable_count(_covered) or _covered == 0:
-                return ("Time elapsed", "not measured (no items)")
+                return ("Time elapsed", "")
             break
     if clock_pinned():
-        return ("Time elapsed", "not measured (pinned: durations read 0.0)")
-    return ("Time elapsed", f"{result['time_elapsed']:.4f}s")
+        return ("Time elapsed", f"not measured ({CLOCK_ENV_VAR} is set)")
+    return ("Time elapsed", _duration(result["time_elapsed"]))
 
 
-def _avg_per_item_row(result: dict, label: str = "Avg per snippet") -> tuple[str, str]:
+def _avg_per_item_row(result: dict, label: str = "Average per snippet") -> tuple[str, str]:
     """Return the per-item average row, naming a pinned clock beside it.
 
     The average derives from the elapsed time, so under a pin it reads
@@ -879,16 +985,16 @@ def _avg_per_item_row(result: dict, label: str = "Avg per snippet") -> tuple[str
     """
     average = result["avg_time_per_snippet"]
     if average is None:
-        return (label, "not measured (no items)")
+        return (label, "")
     if not _usable_duration(average):
-        return (label, "not measured (unusable reading)")
+        return (label, "")
     if "time_elapsed" in result and not _usable_duration(result["time_elapsed"]):
-        return (label, "not measured (unusable reading)")
+        return (label, "")
     for _count_field in ("num_exported", "num_reindexed", "num_files"):
         if _count_field in result:
             _covered = result[_count_field]
             if not _usable_count(_covered) or _covered == 0:
-                return (label, "not measured (no items)")
+                return (label, "")
             break
     # A finite average above ~1.8e305 s overflows the seconds-to-
     # milliseconds conversion to ``inf`` (``"infms"``), and a NaN/negative
@@ -900,42 +1006,138 @@ def _avg_per_item_row(result: dict, label: str = "Avg per snippet") -> tuple[str
     try:
         millis = average * 1000
     except OverflowError, TypeError, ValueError:
-        return (label, "not measured (unusable reading)")
+        return (label, "")
     if not _usable_duration(millis):
-        return (label, "not measured (unusable reading)")
+        return (label, "")
     if clock_pinned():
-        return (label, "not measured (pinned: durations read 0.0)")
-    return (label, f"{millis:.4f}ms")
+        return (label, f"not measured ({CLOCK_ENV_VAR} is set)")
+    return (label, _duration(average))
 
 
-def _echo_kv_table(title: str, rows: list[tuple[str, str]]) -> None:
+class _PlainTable(Table):
+    """A table of plain columns, on a terminal with one rule under its head."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(
+            box=None,
+            show_edge=False,
+            pad_edge=False,
+            padding=(0, 2, 0, 0),
+            header_style="dim",
+            border_style="dim",
+            **kwargs,
+        )
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        """Yield the rendered lines without their trailing spaces."""
+        if self.show_header and console.is_terminal:
+            # The box has one blank between two columns, so the padding gives one.
+            self.box = box.SIMPLE_HEAD
+            self.padding = (0, 1, 0, 0)
+        rendered = cast("Iterable[Segment]", super().__rich_console__(console, options))
+        for line in Segment.split_lines(rendered):
+            while line and not line[-1].text.strip():
+                line.pop()
+            if line:
+                line[-1] = Segment(line[-1].text.rstrip(), line[-1].style)
+            yield from line
+            yield Segment.line()
+
+
+def _duration(seconds: float) -> str:
+    """Return *seconds* in one spelling: ``0.6 ms``, ``7 ms``, ``2.2 s``, ``2 min 5 s``."""
+    millis = seconds * 1000
+    if millis < 0.001:
+        return "under 0.001 ms"
+    if millis < 0.95:
+        return f"{millis:.1g} ms"
+    if millis < 999.5:
+        return f"{millis:.0f} ms"
+    if seconds < 59.95:
+        return f"{seconds:.1f} s"
+    minutes, rest = divmod(round(seconds), 60)
+    return f"{minutes:,} min {rest} s"
+
+
+def _counted(count: int, noun: str) -> str:
+    """Return *count* with its noun: ``1 snippet``, ``1,391 snippets``, ``2 matches``."""
+    if count == 1:
+        return f"1 {noun}"
+    return f"{count:,} {noun}{'es' if noun.endswith('ch') else 's'}"
+
+
+def _code_lines(code: str) -> list[str]:
+    """Return the lines of *code* to print.
+
+    Code given on one line (``push ebp; mov ebp, esp``) is stored with the
+    blank after each ``;``, which would set every line but the first apart.
+    """
+    first, *rest = code.splitlines() or [""]
+    if first[:1].strip() and all(line[:1] == " " and line[1:2].strip() for line in rest):
+        rest = [line[1:] for line in rest]
+    return [first, *rest]
+
+
+def _snippet_label(checksum: str, names: Sequence[str]) -> str:
+    """Return a snippet as a message names it: ``snippet 8337da238231 (_memset)``."""
+    name = f" ({_display(names[0])})" if names else ""
+    return f"snippet [bold]{checksum[:12]}[/bold]{name}"
+
+
+def _short_path(path: str) -> str:
+    """Return *path* below the current directory when it is there, else unchanged."""
+    try:
+        relative = os.path.relpath(path)
+    except ValueError:
+        return path  # another drive
+    return path if relative.startswith("..") else relative
+
+
+def _echo_values(checksum: str, plural: str, values: Sequence[str]) -> None:
+    """Print the names or tags a snippet has after a change."""
+    shown = ", ".join(_display(value) for value in values)
+    label = plural.removesuffix("s") if len(values) == 1 else plural
+    _echo(
+        f"Snippet [bold]{checksum[:12]}[/bold] now has "
+        + (f"the {label} {shown}" if values else f"no {plural}")
+    )
+
+
+def _echo_kv_table(rows: Iterable[tuple[str, str]]) -> None:
     """Render ``(key, value)`` rows as the shared two-column result table.
 
     The summary tables of the report commands (add/import/export/stats/...)
-    differ only in title and rows; routing them through here keeps the
-    geometry identical by construction.
+    differ only in their rows; routing them through here keeps the geometry
+    identical by construction.  A row without a value is left out.
     """
-    table = Table(title=title, show_header=False, title_style=f"bold {ACCENT}")
-    table.add_column("Key", style="dim")
-    table.add_column("Value")
+    table = _PlainTable(show_header=False)
+    table.add_column("Key", style="dim", no_wrap=True)
+    table.add_column("Value", overflow="fold")
     for key, value in rows:
-        table.add_row(key, value)
+        if value:
+            table.add_row(key, value)
     _echo(table)
 
 
-def _snippet_table(rows: Iterable[tuple[str, Sequence[str]]], title: str, start: int = 1) -> Table:
+def _snippet_table(
+    rows: Iterable[tuple[str, Sequence[str]]],
+    start: int = 1,
+    total: int = 0,
+    show_header: bool = True,
+) -> Table:
     """Render ``(checksum, names)`` rows as the shared three-column listing.
 
     The ``list`` and ``search`` tables (and each streamed ``list`` batch)
-    differ only in their row source and title; routing them through here
-    keeps the geometry identical by construction.
+    differ only in their row source; routing them through here keeps the
+    geometry identical by construction.  *start* numbers the first row, and
+    *total*, the last number of all batches, sets the width of that column.
     """
-    table = Table(title=title, title_style=f"bold {ACCENT}")
-    table.add_column("#", style="dim", justify="right")
-    table.add_column("Checksum", style="bold")
-    table.add_column("Names")
+    table = _PlainTable(show_header=show_header)
+    table.add_column("#", style="dim", justify="right", min_width=len(f"{total:,}"), no_wrap=True)
+    table.add_column("Checksum", no_wrap=True)
+    table.add_column("Names", overflow="fold")
     for i, (checksum, names) in enumerate(rows, start):
-        table.add_row(str(i), checksum[:12] + "…", ", ".join(_display(n) for n in names))
+        table.add_row(f"{i:,}", checksum[:12], ", ".join(_display(n) for n in names))
     return table
 
 
@@ -986,7 +1188,7 @@ def _build_progress_printer() -> Callable[[int, int], None]:
         nonlocal last_marker
         if total >= 100_000 and done - last_marker >= 100_000:
             last_marker = done
-            _echo(f"[dim]  indexed {done:,}/{total:,} snippets…[/dim]")
+            _echo(f"[dim]  indexed {done:,} of {total:,} snippets[/dim]")
 
     return _report
 
@@ -1221,36 +1423,30 @@ def _render_find_payload(payload: dict) -> None:
     if state.format in ("json", "csv"):
         _echo_format(payload)
         return
-    _echo(f"[dim]Found {payload['lsh_candidates']} candidates via LSH.[/dim]")
     matches = payload["matches"]
     if matches:
-        table = Table(title="Top Matches", title_style=f"bold {ACCENT}")
-        table.add_column("#", style="dim", justify="right")
-        table.add_column("Checksum", style="bold")
-        table.add_column("Names")
-        table.add_column("Score (Hybrid)", justify="right")
+        table = _PlainTable()
+        table.add_column("#", style="dim", justify="right", no_wrap=True)
+        table.add_column("Score", justify="right", no_wrap=True)
+        table.add_column("Checksum", no_wrap=True)
+        table.add_column("Names", overflow="fold")
         for i, match in enumerate(matches, 1):
             # ``+ 0.0`` folds a signed zero: ``-0.0`` would print as
             # ``-0.00`` beside genuine rows (the in-process producers
             # already fold it in ``score_hybrid``; a server payload that
             # passed validation with a spelled ``-0.0`` score has not).
             score = match["score"] + 0.0
-            # Tier the color on the printed hundredths, not the raw
-            # float: 79.998... formats as "80.00" at two decimals, and
-            # colouring that row yellow printed a strong-looking number
-            # in the weak tier.  ``round`` and the ``:.2f`` format are
-            # both correctly rounded from the same binary value, so
-            # the tier always agrees with the digits shown.
-            color = score_color(round(score, 2))
             table.add_row(
                 str(i),
-                match["checksum"][:12] + "…",
+                f"{score:.2f}",
+                match["checksum"][:12],
                 ", ".join(_display(n) for n in match["names"]),
-                f"[{color}]{score:.2f}[/{color}]",
             )
         _echo(table)
+        candidates = _counted(payload["lsh_candidates"], "candidate")
+        _echo(f"[dim]{_counted(len(matches), 'match')} from {candidates}. Score: 0 to 100.[/dim]")
     else:
-        _echo("[yellow]No matches found after ranking.[/yellow]")
+        _echo("No similar snippet found. Try a lower --threshold.")
 
 
 #: Seconds ``serve`` waits on SIGTERM or Ctrl-C for requests in flight to answer,
@@ -1261,41 +1457,38 @@ SERVE_DRAIN_SECONDS = 30
 @app.command()
 def serve(
     host: str = typer.Option(
-        "127.0.0.1", "--host", help="Interface to bind (default: loopback only)."
+        "127.0.0.1", "--host", metavar="<address>", help="Address to listen on."
     ),
-    port: int = typer.Option(0, "--port", help="Port to bind: 0 (auto-assign) or 1024-65535."),
-    verbose: bool = typer.Option(
-        False, "--verbose", "-v", help="Log every served request (DEBUG)."
+    port: int = typer.Option(
+        0, "--port", help="Port to listen on, from 1024 to 65535. 0 takes a free one."
     ),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Print a line for every request."),
     stateless: bool = typer.Option(
         False,
         "--stateless",
         help=(
-            "Open no database: serve only /score, /band-keys, /scheme, /health and "
-            "/metrics, for replicas that share no state. Find paths answer 501. "
-            "With RESEMBL_SERVE_TOKEN set, every path but /health needs "
-            "Authorization: Bearer <token>, and a non-loopback bind needs no "
-            "--allow-unauthenticated."
+            "Open no database and answer only /score, /band-keys, /scheme, /health and "
+            "/metrics. The find paths answer 501. With RESEMBL_SERVE_TOKEN set, every "
+            "path but /health needs the token, and --host takes any address."
         ),
     ),
     allow_unauthenticated: bool = typer.Option(
         False,
         "--allow-unauthenticated",
         help=(
-            "Allow binding a non-loopback interface without authentication. "
-            "The server has no auth: anyone who can reach the port can read "
-            "the corpus. Only use behind a network gate that provides auth."
+            "Accept a --host that other machines can reach. The server has no "
+            "authentication, so put a gateway that has it in front of the port."
         ),
     ),
 ) -> None:
-    """Serve find queries from a warm process (instant warm finds).
+    """Keep the search process running between queries.
 
-    Start this once per database; ``resembl find`` then talks to it over
-    localhost instead of paying ~450 ms of interpreter startup per query.
-    The port is written to the cache directory and removed on exit.
-    With ``--stateless`` no database is opened and no port file is written,
-    and ``RESEMBL_SERVE_TOKEN`` (environment only) makes it require a bearer
-    token.
+    A query then skips the startup time. Start it once per database;
+    'resembl find' sends its queries to it. The port is in the cache
+    directory until the process ends.
+
+    With --stateless no database is opened and no port file is written, and
+    RESEMBL_SERVE_TOKEN (environment only) makes it require a bearer token.
     """
     port_refusal = (
         f"--port must be 0 or between {SERVER_PORT_MIN} and {SERVER_PORT_MAX} (got {port})."
@@ -1374,11 +1567,11 @@ def serve(
             )
             raise typer.Exit(code=1)
         _echo(
-            "[yellow]Warning: binding a non-loopback interface exposes an "
-            "unauthenticated find service.[/yellow]"
+            "[yellow]Warning:[/yellow] the server has no authentication, "
+            "and other machines can reach it."
         )
     if not stateless:
-        _echo("[dim]Warming up index (first serve can take a moment)…[/dim]")
+        _echo("[dim]Loading the index[/dim]")
     try:
         httpd = serve_start(db_url, host=host, port=port, token=token)
     except (ValueError, IndexBuildError) as e:
@@ -1397,7 +1590,10 @@ def serve(
         # e.g. --port already in use by another process.
         _error_print(f"could not bind {host}:{port}: {e.strerror or e}")
         raise typer.Exit(code=1) from e
-    _echo(f"[dim]resembl server listening on {_display(host)}:{httpd.server_address[1]}[/dim]")
+    # The one place that names the port of --port 0: scripts read it after the last colon.
+    _echo(f"resembl server listening on {_display(host)}:{httpd.server_address[1]}")
+    if console.is_terminal:
+        _echo("[dim]Press Ctrl+C to stop.[/dim]")
 
     # Service managers (systemd, Docker stop, kill) send SIGTERM, whose
     # default disposition kills the process without running the atexit
@@ -1430,7 +1626,7 @@ def serve(
         if not httpd.drain(SERVE_DRAIN_SECONDS):
             err_console.print(
                 f"[yellow]Warning:[/yellow] requests still running after "
-                f"{SERVE_DRAIN_SECONDS}s were cut off at shutdown."
+                f"{SERVE_DRAIN_SECONDS} s were cut off at shutdown."
             )
     except KeyboardInterrupt:
         pass  # a second stop signal ends serving or the drain at once
@@ -1498,10 +1694,15 @@ def _backup_before_delete(backup_dir: str, no_backup: bool, *, label: str = "Pre
     if no_backup:
         return
     try:
-        db_backup_for_delete(state.session, backup_dir)
+        result = db_backup_for_delete(state.session, backup_dir)
     except (ValueError, OSError) as e:
         _error_print(f"{label} backup failed: {e!s}")
         raise typer.Exit(code=1) from e
+    if result.get("shared_volume") and not state.quiet and _log_is_plain():
+        err_console.print(
+            "[yellow]Warning:[/yellow] The backup is on the same disk as the database. "
+            "--backup-dir takes a directory on another disk."
+        )
 
 
 def _backup_dir_option(kind: str) -> str:
@@ -1509,7 +1710,8 @@ def _backup_dir_option(kind: str) -> str:
     return typer.Option(
         ".resembl-pre-delete-backups",
         "--backup-dir",
-        help=f"Directory for the verified pre-{kind} backup.",
+        metavar="<dir>",
+        help=f"Directory of the backup that is written before the {kind}.",
     )
 
 
@@ -1518,13 +1720,13 @@ def _no_backup_option() -> bool:
     return typer.Option(
         False,
         "--no-backup",
-        help="Skip the verified pre-delete backup (not recommended).",
+        help="Do not write a backup first.",
     )
 
 
 def _force_option() -> bool:
     """Return the ``--force`` option that skips confirmation prompts."""
-    return typer.Option(False, "--force", help="Skip confirmation prompts.")
+    return typer.Option(False, "--force", help="Do not ask for confirmation.")
 
 
 def _validate_find_params(
@@ -1595,7 +1797,7 @@ def _validate_find_params(
     if bands < 2:
         _fail(
             "--threshold is too high for "
-            f"{num_perm} permutations (it would leave fewer than 2 bands).  "
+            f"{num_perm} permutations (it would leave fewer than 2 bands). "
             "Lower the threshold or raise num_permutations.",
             code=USAGE_ERROR,
         )
@@ -1635,13 +1837,13 @@ def _resolve_checksum(prefix: str) -> str | None:
     ).all()
 
     if len(candidate_checksums) == 0:
-        _error_print(f"No snippet found matching '{prefix}'.")
+        _error_print(f"No snippet found matching '{prefix}'. Run 'resembl list' for the checksums.")
         return None
     if len(candidate_checksums) > 1:
         total = state.session.exec(
             select(func.count(col(SnippetModel.checksum))).where(like_expr)
         ).one()
-        _error_print(f"Ambiguous prefix '{prefix}' matches {total} snippets.")
+        _error_print(f"Prefix '{prefix}' matches {total:,} snippets. Type more of the checksum.")
         return None
     return candidate_checksums[0]
 
@@ -1672,37 +1874,32 @@ def _apply_snippet_field_mutation(
     if state.format in ("json", "csv"):
         _echo_format({"checksum": snippet.checksum, plural: values})
     else:
-        _echo(
-            f"[green]✓[/green] Snippet [bold]{snippet.checksum[:12]}…[/bold] "
-            f"now has {plural}: {', '.join(_display(v) for v in values)}"
-        )
+        _echo_values(snippet.checksum, plural, values)
 
 
 @app.callback(invoke_without_command=True)
 def app_callback(
     ctx: typer.Context,
-    quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress informational output."),
-    verbose: bool = typer.Option(False, "--verbose", "-v", help="Increase output verbosity."),
-    no_color: bool = typer.Option(False, "--no-color", help="Disable colored output."),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Print errors only."),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Print debug messages."),
+    no_color: bool = typer.Option(False, "--no-color", help="Print without color."),
     format_opt: str | None = typer.Option(
         None,
         "--format",
         metavar="{" + "|".join(FORMATS) + "}",
-        help="Output format: " + ", ".join(FORMATS) + ". Overrides config.",
+        help="Format of the results. Default: the 'format' setting.",
     ),
     version: bool = typer.Option(
         False,
         "--version",
         is_eager=True,
-        help="Show the resembl version and exit.",
+        help="Print the version and exit.",
     ),
     tz_name: str | None = typer.Option(
         None,
         "--tz",
-        metavar="ZONE",
-        help=(
-            "IANA zone for printed timestamps (e.g. Europe/Warsaw). Default: the host's local zone."
-        ),
+        metavar="<zone>",
+        help="Time zone of the printed dates, e.g. Europe/Warsaw. Default: the local zone.",
     ),
     output_format: str = typer.Option(
         "auto",
@@ -1710,7 +1907,8 @@ def app_callback(
         "-o",
         callback=_accept_output,
         is_eager=True,
-        help="Output mode before the subcommand: auto, text, or json. auto stays text.",
+        metavar="{auto|text|json}",
+        help="json prints results and errors as JSON. auto and text print text.",
     ),
 ) -> None:
     """Set up logging and shared state.
@@ -1742,18 +1940,9 @@ def app_callback(
                 kind="usage",
                 hint="Run 'resembl --help' for the command list.",
             )
-        # Typer's rich help prints straight to stdout and get_help()
-        # returns "", so render plain to get a string for stderr.
-        command = ctx.command
-        original_mode = getattr(command, "rich_markup_mode", None)
-        if original_mode is not None:
-            setattr(command, "rich_markup_mode", None)  # noqa: B010
-        try:
-            help_text = ctx.get_help()
-        finally:
-            if original_mode is not None:
-                setattr(command, "rich_markup_mode", original_mode)  # noqa: B010
-        err_console.print(help_text)
+        # Typer prints the help to stdout itself and returns no text.
+        with contextlib.redirect_stdout(sys.stderr):
+            ctx.get_help()
         raise typer.Exit(code=2)
 
     state.quiet = quiet
@@ -1805,8 +1994,6 @@ def app_callback(
     ):
         _error_print(f"{CLOCK_ENV_VAR}={clock_override!r} is not an ISO 8601 instant.")
         raise typer.Exit(code=2)
-    from .diagnostics import SEED_ENV_VAR
-
     seed_override = os.environ.get(SEED_ENV_VAR)
     if seed_override is not None and seed_override.strip():
         try:
@@ -1831,6 +2018,10 @@ def app_callback(
         datefmt="%Y-%m-%dT%H:%M:%S%z",
         force=True,
     )
+    if _log_has_reader(ctx.invoked_subcommand, log_level):
+        for handler in logging.getLogger().handlers:
+            handler.setFormatter(_TerminalFormatter())
+            handler.addFilter(lambda record: not getattr(record, "in_result", False))
 
     try:
         _read_config_dict()
@@ -1902,10 +2093,10 @@ def _db_open() -> None:
 @app.command("schema")
 def schema_cmd(
     command: list[str] | None = typer.Argument(
-        None, help="Command path to include. Other commands are omitted."
+        None, help="Command to print alone, e.g. 'name add'."
     ),
 ) -> None:
-    """Print the clispec 0.3 JSON document for this CLI."""
+    """Print the commands and their options as JSON (clispec 0.3)."""
     from .clispec import build_schema
 
     path = " ".join(command or [])
@@ -1917,16 +2108,16 @@ def schema_cmd(
 
 @app.command()
 def add(
-    name: str = typer.Argument(help="The name or alias for the snippet."),
-    code: str = typer.Argument(help="The assembly code of the snippet."),
+    name: str = typer.Argument(help="Name of the snippet."),
+    code: str = typer.Argument(help="Assembly code of the snippet."),
 ) -> None:
-    """Add a new snippet or an alias to existing code.
+    """Add a snippet, or another name for stored code.
 
     Examples:
       resembl add "memcpy" "mov ecx, ebx"
       resembl add "memcpy" "mov ecx, ebx; add eax, 1"
 
-    On one line ';' separates statements, as in ``find --query``.
+    On one line ';' separates statements, as in find --query.
     """
     snippet = snippet_add(
         state.session,
@@ -1939,25 +2130,24 @@ def add(
         if state.format in ("json", "csv"):
             _echo_format({"checksum": snippet.checksum, "names": snippet.name_list})
         else:
-            _echo(
-                f"[green]✓[/green] Snippet [bold]{snippet.checksum[:12]}…[/bold] "
-                f"now has names: {', '.join(_display(n) for n in snippet.name_list)}"
-            )
+            _echo_values(snippet.checksum, "names", snippet.name_list)
     else:
         if state.format in ("json", "csv"):
             _fail("Failed to add snippet.")
         else:
-            _error_print("Snippet could not be added (empty code?).")
+            _error_print("The snippet has no code. Nothing was added.")
         raise typer.Exit(code=1)
 
 
 @app.command("export")
 def export_cmd(
-    directory: str = typer.Argument(help="The directory to export snippets to."),
+    directory: str = typer.Argument(
+        help="Directory to write to. It is created when it does not exist."
+    ),
     force: bool = _force_option(),
 ) -> None:
-    """Export all snippets to a directory."""
-    _confirm(f"Are you sure you want to export all snippets to '{directory}'?", force)
+    """Write every snippet to a file in a directory."""
+    _confirm(f"Export all snippets to '{directory}'?", force)
 
     try:
         result = snippet_export(state.session, directory)
@@ -1969,7 +2159,7 @@ def export_cmd(
         _echo_format(result)
     else:
         rows = [
-            ("Snippets exported", str(result["num_exported"])),
+            ("Snippets exported", f"{result['num_exported']:,}"),
             _time_elapsed_row(result),
         ]
         if result["num_exported"] > 0:
@@ -1978,17 +2168,17 @@ def export_cmd(
             # A re-run over a directory an earlier export wrote drops the files
             # of snippets that have since been renamed or deleted; say so,
             # because the deletion is the only destructive part of the command.
-            rows.append(("Stale files removed", str(result["num_removed"])))
-        _echo_kv_table("Export Complete", rows)
+            rows.append(("Stale files removed", f"{result['num_removed']:,}"))
+        _echo_kv_table(rows)
 
 
 @app.command("export-yara")
 def export_yara_cmd(
-    output_file: str = typer.Argument(help="The output file to save YARA rules to."),
+    output_file: str = typer.Argument(help="File to write the rules to."),
     force: bool = _force_option(),
 ) -> None:
-    """Export snippets as YARA string patterns."""
-    _confirm(f"Are you sure you want to export YARA rules to '{output_file}'?", force)
+    """Write every snippet as a YARA rule."""
+    _confirm(f"Export YARA rules to '{output_file}'?", force)
 
     try:
         result = snippet_export_yara(state.session, output_file)
@@ -2001,12 +2191,12 @@ def export_yara_cmd(
         return
 
     rows = [
-        ("Rules exported", str(result["num_exported"])),
+        ("Rules exported", f"{result['num_exported']:,}"),
         _time_elapsed_row(result),
     ]
     if result["num_exported"] > 0:
-        rows.append(_avg_per_item_row(result, label="Avg per rule"))
-    _echo_kv_table("YARA Export Complete", rows)
+        rows.append(_avg_per_item_row(result, label="Average per rule"))
+    _echo_kv_table(rows)
 
 
 def _import_prepare_file(args: tuple[str, int, int]) -> tuple[str, str, str, bytes] | None:
@@ -2031,18 +2221,17 @@ def _import_prepare_file(args: tuple[str, int, int]) -> tuple[str, str, str, byt
 @app.command("import")
 def import_cmd(
     path: str = typer.Argument(
-        help="A .asm or .txt file, or a directory containing them (searched recursively)."
+        help="A .asm or .txt file, or a directory that is searched with its subdirectories."
     ),
     force: bool = _force_option(),
     jobs: int | None = typer.Option(
         None,
         "--jobs",
         "-j",
-        help="Number of worker processes (default: adaptive, one worker "
-        "per ~100 files, capped at the CPU count).",
+        help="Worker processes. Default: one for each 100 files, at most one for each CPU.",
     ),
 ) -> None:
-    """Bulk import snippets from a file or directory."""
+    """Import snippets from a file or a directory."""
     file_paths: list[str]
     if os.path.isfile(path):
         file_paths = [path]
@@ -2084,8 +2273,7 @@ def import_cmd(
         raise typer.Exit(code=1)
 
     if not force:
-        target = "snippet" if len(file_paths) == 1 else "all snippets"
-        _confirm(f"Are you sure you want to import {target} from '{path}'?", force)
+        _confirm(f"Import {_counted(len(file_paths), 'file')} from '{path}'?", force)
 
     start_time = monotonic_now()
     ngram_size = state.config.ngram_size
@@ -2202,7 +2390,7 @@ def import_cmd(
                     for future in track(
                         _completed_futures(),
                         total=len(file_paths),
-                        description="Preparing snippets...",
+                        description="Reading files",
                         console=err_console,
                     ):
                         handle_prepared(future.result())
@@ -2268,24 +2456,29 @@ def import_cmd(
     if state.format in ("json", "csv"):
         _echo_format(stats)
     else:
-        rows = [("Snippets imported", str(stats["num_imported"]))]
+        rows = [("Snippets imported", f"{stats['num_imported']:,}")]
         if stats["aliased"]:
-            rows.append(("Aliases updated", str(stats["aliased"])))
+            rows.append(("Aliases updated", f"{stats['aliased']:,}"))
         if rejects:
-            rows.append(("Files skipped", f"{rejects} (empty or unreadable)"))
+            rows.append(("Files skipped", f"{rejects:,} (empty or unreadable)"))
         rows.append(_time_elapsed_row(stats))
         if file_paths:
             rows.append(_avg_per_item_row(stats))
-        _echo_kv_table("Import Complete", rows)
+        _echo_kv_table(rows)
 
 
 @app.command("list")
 def list_cmd(
     range_str: str | None = typer.Option(
-        None, "--range", help="A range of snippets to list (e.g., 10-30)."
+        None,
+        "--range",
+        metavar="<start-end>",
+        help="Rows to list: 10-30 skips 10 rows and ends with row 30.",
     ),
 ) -> None:
-    """List all snippets.
+    """List the snippets.
+
+    The list is sorted by checksum.
 
     Examples:
       resembl list
@@ -2319,9 +2512,10 @@ def list_cmd(
     if state.format in ("json", "csv"):
         _echo_format([{"checksum": s.checksum, "names": s.name_list} for s in snippets])
     elif snippets:
-        _echo(_snippet_table(((s.checksum, s.name_list) for s in snippets), "Snippets"))
+        rows = [(s.checksum, s.name_list) for s in snippets]
+        _echo(_snippet_table(rows, start + 1, start + len(rows)))
     else:
-        _echo(f"[dim]No snippets in range {start}-{end}. {_NO_SNIPPETS_HINT}[/dim]")
+        _echo(f"No snippets in range {start}-{end}.")
 
 
 def _stream_list(session: Session) -> None:
@@ -2357,20 +2551,26 @@ def _stream_list(session: Session) -> None:
                     }
                 )
     else:
+        from sqlalchemy import func
+        from sqlmodel import col, select
+
+        from .models import Snippet as SnippetModel
+
         offset = 0
+        total = session.exec(select(func.count(col(SnippetModel.checksum)))).one()
         for batch in snippet_names_stream(session):
             rows = [(checksum, json.loads(raw)) for checksum, raw in batch]
-            _echo(_snippet_table(rows, "Snippets", offset + 1))
+            _echo(_snippet_table(rows, offset + 1, total, show_header=not offset))
             offset += len(batch)
         if not offset:
-            _echo(f"[dim]No snippets found. {_NO_SNIPPETS_HINT}[/dim]")
+            _echo(f"No snippets. {_NO_SNIPPETS_HINT}")
 
 
 @app.command()
 def show(
-    checksum: str = typer.Argument(help="The checksum (or prefix) of the snippet."),
+    checksum: str = typer.Argument(help="Checksum of the snippet, or its first characters."),
 ) -> None:
-    """Show detailed information for a specific snippet."""
+    """Show the code, names and tags of a snippet."""
     resolved = _resolve_checksum(checksum)
     if not resolved:
         raise typer.Exit(code=1)
@@ -2391,43 +2591,57 @@ def show(
     else:
         # Deferred import: rich.syntax pulls in pygments.lexers (~30 ms),
         # which only `show`/`compare` render; every other command skips it.
-        from rich.syntax import Syntax
-
-        syntax = Syntax(snippet.code, "nasm", theme="monokai", word_wrap=True)
-        _echo(
-            Panel(
-                syntax,
-                title=f"[bold]{', '.join(_display(n) for n in snippet.name_list)}[/bold]",
-                subtitle=snippet.checksum[:16] + "…",
-                border_style=ACCENT,
-            )
-        )
+        rows = [
+            ("Names", ", ".join(_display(n) for n in snippet.name_list)),
+            ("Checksum", snippet.checksum),
+        ]
+        if snippet.tag_list:
+            rows.append(("Tags", ", ".join(_display(t) for t in snippet.tag_list)))
+        if snippet.collection:
+            rows.append(("Collection", _display(snippet.collection)))
+        rows.append(("Length", _counted(len(snippet.code.splitlines()), "line")))
+        _echo_kv_table(rows)
+        _echo("")
+        _echo(Text(terminal_text_clean("\n".join(_code_lines(snippet.code)))))
 
 
 @app.command()
 def rm(
-    checksum: str = typer.Argument(help="The checksum of the snippet to remove."),
+    checksum: str = typer.Argument(help="Checksum of the snippet, or its first characters."),
     force: bool = _force_option(),
-    backup_dir: str = _backup_dir_option("delete"),
+    backup_dir: str = _backup_dir_option("deletion"),
     no_backup: bool = _no_backup_option(),
 ) -> None:
-    """Remove a snippet by its checksum (or prefix)."""
+    """Delete a snippet."""
     resolved = _resolve_checksum(checksum)
     if not resolved:
         raise typer.Exit(code=1)
-    _confirm(
-        f"Are you sure you want to delete the snippet with checksum '{resolved}'?",
-        force,
-    )
+    if not force:
+        snippet = snippet_get(state.session, resolved)
+        names = snippet.name_list if snippet else []
+        _confirm(f"Delete snippet {resolved[:12]}{f' ({names[0]})' if names else ''}?", force)
     _backup_before_delete(backup_dir, no_backup)
-    if not snippet_delete(state.session, resolved, quiet=state.quiet):
+    if not snippet_delete(state.session, resolved, quiet=True):
         _error_print(f"Snippet with checksum '{resolved}' not found.")
         raise typer.Exit(code=1)
+    if state.format == "table":
+        _echo(f"Deleted snippet [bold]{resolved[:12]}[/bold].")
+
+
+def _sentence(message: str) -> str:
+    """Return a finding of ``db_verify`` as a sentence, its commands in quotes."""
+    text = message.replace("`", "'")
+    return f"{text[:1].upper()}{text[1:]}."
+
+
+def _sample_note(sampled: int, total: int) -> str:
+    """Return how many of *total* snippets a figure rests on, nothing when it is all of them."""
+    return f" (sample of {_counted(sampled, 'snippet')})" if sampled < total else ""
 
 
 @app.command()
 def stats() -> None:
-    """Show database statistics."""
+    """Count the snippets and measure their size and similarity."""
     try:
         result = db_stats(state.session)
     except ValueError as e:
@@ -2441,49 +2655,39 @@ def stats() -> None:
     else:
         _similarity = result["avg_jaccard_similarity"]
         _avg_size = result["avg_snippet_size"]
+        total = result["num_snippets"]
+        # A figure that decides nothing (an empty corpus, fewer than 2
+        # snippets to compare, NaN/inf) leaves its row out, as the JSON
+        # path nulls it.
+        size = vocabulary = similarity = ""
+        if _avg_size is not None:
+            size = f"{_avg_size:,.0f} characters"
+            vocabulary = _counted(result["vocabulary_size"], "token")
+            vocabulary += _sample_note(result["vocabulary_sampled"], total)
+        if _similarity is not None and _usable_similarity(_similarity):
+            similarity = f"{_similarity:.2f}{_sample_note(result['similarity_sampled'], total)}"
         _echo_kv_table(
-            "Database Statistics",
             [
-                ("Number of snippets", str(result["num_snippets"])),
-                (
-                    "Avg snippet size",
-                    # ``None`` (empty corpus / no usable rows) decides
-                    # nothing: render it as not measured, never 0.00
-                    # chars beside a genuine figure, and never crash
-                    # formatting ``None`` with ``:.2f``.
-                    "not measured (no snippets)" if _avg_size is None else f"{_avg_size:.2f} chars",
-                ),
-                (
-                    "Vocabulary size",
-                    (
-                        f"{result['vocabulary_size']} tokens "
-                        f"(sampled from {result['vocabulary_sampled']} snippets)"
-                    ),
-                ),
-                (
-                    "Avg Jaccard similarity",
-                    (
-                        # A poisoned figure (NaN/inf/out of [0, 1]) must
-                        # not render as "nan"/"inf" beside genuine rows:
-                        # same no-verdict refusal as the JSON path.
-                        "not measured (fewer than 2 snippets)"
-                        if _similarity is None or not _usable_similarity(_similarity)
-                        else f"{_similarity:.2f} (from {result['similarity_sampled']} snippets)"
-                    ),
-                ),
+                ("Number of snippets", f"{total:,}"),
+                ("Average snippet size", size),
+                ("Vocabulary size", vocabulary),
+                ("Average Jaccard similarity", similarity),
             ],
         )
+        sampled = (result["vocabulary_sampled"], result["similarity_sampled"])
+        if any(0 < count < result["num_snippets"] for count in sampled):
+            _echo(
+                f"[dim]The sample is random. {SEED_ENV_VAR}={sample_seed_get()} repeats it.[/dim]"
+            )
 
 
 @app.command()
 def verify() -> None:
-    """Verify database health (index, fingerprints, pending work).
+    """Check the search index and the fingerprints.
 
-    Reports the snippet/bucket counts, the fingerprint format version, and
-    any pending work. A missing index or stale fingerprints are *warnings*,
-    which the next ``find`` repairs. A bucket/snippet mismatch is an *issue*:
-    the index is stale, so run ``reindex --force``. Exits 1 only when issues
-    are found.
+    A missing index or old fingerprints are warnings: the next find repairs
+    them. An index that does not match the snippets is an error: run
+    'resembl reindex --force'. Only an error exits with 1.
     """
     result = db_verify(state.session)
     if state.format in ("json", "csv"):
@@ -2494,28 +2698,26 @@ def verify() -> None:
         if result["issues"]:
             raise typer.Exit(code=1)
     else:
-        table = Table(title="Database Health", show_header=False, title_style=f"bold {ACCENT}")
-        table.add_column("Metric", style="dim")
-        table.add_column("Value", justify="right")
-        table.add_row("Snippets", str(result["num_snippets"]))
-        table.add_row(
-            "Bucket rows",
-            (
-                f"{result['num_buckets']} (expected {result['expected_buckets']})"
-                if result["expected_buckets"] is not None
-                else "—"
-            ),
+        buckets = version = ""
+        if result["expected_buckets"] is not None:
+            buckets = f"{result['num_buckets']:,} of {result['expected_buckets']:,} expected"
+        if result["fingerprint_version"] is not None:
+            version = str(result["fingerprint_version"])
+        _echo_kv_table(
+            [
+                ("Snippets", f"{result['num_snippets']:,}"),
+                ("Index rows", buckets),
+                ("Fingerprint version", version),
+            ]
         )
-        table.add_row("Fingerprint version", str(result["fingerprint_version"]))
-        _echo(table)
         for warning in result["warnings"]:
-            _echo(f"[yellow]• {_display(warning)}[/yellow]")
+            _echo(f"[yellow]Warning:[/yellow] {_display(_sentence(warning))}")
         for issue in result["issues"]:
-            _echo(f"[red]• {_display(issue)}[/red]")
+            _echo(f"[red]Issue:[/red] {_display(_sentence(issue))}")
         if result["issues"]:
             raise typer.Exit(code=1)
         if not result["warnings"]:
-            _echo("[green]All checks passed.[/green]")
+            _echo("All checks passed.")
 
 
 @app.command()
@@ -2525,12 +2727,12 @@ def reindex(
         None,
         "--jobs",
         "-j",
-        help="Worker processes for fingerprint recomputation (default: one per CPU).",
+        help="Worker processes. Default: one for each CPU.",
     ),
 ) -> None:
-    """Re-calculate all MinHashes in the database."""
+    """Compute the fingerprint of every snippet again."""
     _confirm(
-        "Are you sure you want to re-index the entire database? This may take a while.",
+        "Recompute the fingerprint of every snippet and drop the index?",
         force,
     )
 
@@ -2556,32 +2758,40 @@ def reindex(
         _echo_format(result)
     else:
         rows = [
-            ("Snippets re-indexed", str(result["num_reindexed"])),
+            ("Snippets reindexed", f"{result['num_reindexed']:,}"),
             _time_elapsed_row(result),
         ]
         if result["num_reindexed"] > 0:
             rows.append(_avg_per_item_row(result))
-        _echo_kv_table("Re-indexing Complete", rows)
+        _echo_kv_table(rows)
 
 
 @app.command()
 def find(
-    query: str | None = typer.Option(None, "--query", help="The query string to search for."),
+    query: str | None = typer.Option(
+        None, "--query", metavar="<code>", help="Assembly code to search for."
+    ),
     file: typer.FileText | None = typer.Option(
         None,
         "--file",
-        help="Path to a file containing the query. Use '-' for stdin.",
+        metavar="<path>",
+        help="File with the query, '-' for standard input.",
         encoding="utf-8",
     ),
-    top_n: int | None = typer.Option(None, "--top-n", help="Number of top matches to return."),
+    top_n: int | None = typer.Option(
+        None, "--top-n", help="Matches to print. Default: the 'top_n' setting."
+    ),
     threshold: float | None = typer.Option(
-        None, "--threshold", help="LSH threshold override (0.0-0.99)."
+        None,
+        "--threshold",
+        help="LSH similarity threshold, from 0.0 to below 0.99. "
+        "Default: the 'lsh_threshold' setting.",
     ),
     no_normalization: bool = typer.Option(
-        False, "--no-normalization", help="Disable token normalization for this query."
+        False, "--no-normalization", help="Compare registers and numbers as written."
     ),
 ) -> None:
-    """Find similar snippets.
+    """Find the snippets most similar to a query.
 
     The query comes from --query, from --file ('-' reads stdin), or from
     stdin itself when neither is given and stdin is not a terminal.
@@ -2662,7 +2872,7 @@ def find(
         meta = lsh_meta_get(state.session)
         num_perm = state.config.num_permutations
         if not lsh_meta_matches(meta, effective_threshold, num_perm):
-            _echo("[dim]Building LSH index (first search on this database)…[/dim]")
+            _echo("[dim]Building the index (first search in this database)[/dim]")
 
     try:
         num_candidates, matches = snippet_find_matches(
@@ -2688,21 +2898,23 @@ def find_batch(
     file: typer.FileText = typer.Option(
         ...,
         "--file",
-        help="File of queries, one per line ('#' = comment).",
+        metavar="<path>",
+        help="File with one query per line. A line that starts with '#' is skipped.",
         encoding="utf-8",
     ),
     top_n: int | None = typer.Option(
-        None, "--top-n", help="Number of top matches to return per query."
+        None, "--top-n", help="Matches to print for each query. Default: the 'top_n' setting."
     ),
     threshold: float | None = typer.Option(
-        None, "--threshold", help="LSH threshold override (0.0-0.99)."
+        None,
+        "--threshold",
+        help="LSH similarity threshold, from 0.0 to below 0.99. "
+        "Default: the 'lsh_threshold' setting.",
     ),
 ) -> None:
-    """Find matches for many queries in one process.
+    """Find the snippets most similar to each line of a file.
 
-    Each line of *file* is one query. The batch pays the interpreter startup
-    and the LSH index load once, so N queries run roughly N times faster than
-    N separate ``find`` calls. The first query pays the one-time index build.
+    The process starts and loads the index once for all queries.
     """
     effective_top_n = top_n if top_n is not None else state.config.top_n
     effective_threshold = threshold if threshold is not None else state.config.lsh_threshold
@@ -2768,7 +2980,11 @@ def find_batch(
         _echo_format(results)
     else:
         for i, result in enumerate(results, 1):
-            _echo(f"[bold]{i}. {_display(result['query'])}[/bold]")
+            if i > 1:
+                _echo("")
+            lines = (line.strip() for line in terminal_text_clean(result["query"]).splitlines())
+            query = "; ".join(line for line in lines if line)
+            _echo(Text(f"{i}. {query}", style="bold", no_wrap=True, overflow="ellipsis"))
             if "error" in result:
                 # A per-query server-side failure (isolated by /find-batch)
                 # must render as that query's error, not crash the whole
@@ -2776,17 +2992,16 @@ def find_batch(
                 _emit_kept_error(result["error"])
             else:
                 _render_find_payload(result)
-            _echo("")
 
 
 @app.command()
 def search(
-    pattern: str = typer.Argument(help="The name pattern to search for."),
-    limit: int = typer.Option(
-        50, "--limit", help="Maximum number of results to return (default: 50)."
-    ),
+    pattern: str = typer.Argument(help="Text that the name contains."),
+    limit: int = typer.Option(50, "--limit", help="Most results to print."),
 ) -> None:
-    """Search for snippets by matching their names.
+    """Find snippets by name.
+
+    Upper and lower case count as the same.
 
     Examples:
       resembl search memcpy
@@ -2798,23 +3013,25 @@ def search(
     if state.format in ("json", "csv"):
         _echo_format([{"checksum": s.checksum, "names": s.name_list} for s in snippets])
     else:
-        found = f"{len(snippets)}+" if len(snippets) >= limit else str(len(snippets))
-        _echo(f"[dim]Found {found} snippets matching '{_display(pattern)}'.[/dim]")
-        if snippets:
-            _echo(_snippet_table(((s.checksum, s.name_list) for s in snippets), "Search Results"))
-        elif not found.endswith("+"):
+        if not snippets:
             # Names are matched as a substring, so a miss is usually a pattern
-            # the user has to shorten.  Say what to try next rather than
-            # leaving a bare count as the end of the interaction.
-            _echo("[dim]Try a shorter pattern, or 'resembl list' to see every snippet.[/dim]")
+            # the user has to shorten.
+            _echo(
+                f"No name contains '{_display(pattern)}'. "
+                "Try a shorter pattern, or list every snippet with 'resembl list'."
+            )
+            return
+        _echo(_snippet_table((s.checksum, s.name_list) for s in snippets))
+        if len(snippets) >= limit:
+            _echo(f"[dim]First {_counted(limit, 'match')}. --limit prints more.[/dim]")
 
 
 @app.command()
 def compare(
-    checksum1: str = typer.Argument(help="The checksum of the first snippet."),
-    checksum2: str = typer.Argument(help="The checksum of the second snippet."),
+    checksum1: str = typer.Argument(help="Checksum of a snippet, or its first characters."),
+    checksum2: str = typer.Argument(help="Checksum of the other snippet."),
 ) -> None:
-    """Compare two snippets directly (supports checksum prefixes)."""
+    """Show the similarity and the differences of two snippets."""
     resolved1 = _resolve_checksum(checksum1)
     resolved2 = _resolve_checksum(checksum2)
     if not resolved1 or not resolved2:
@@ -2845,33 +3062,24 @@ def compare(
     s2 = comparison["snippet2"]
     comp = comparison["comparison"]
 
-    _echo(
-        Panel(
-            f"[bold]Snippet 1:[/bold] {_display(str(s1['names']))} "
-            f"[dim]({s1['checksum'][:12]}…)[/dim]\n"
-            f"[bold]Snippet 2:[/bold] {_display(str(s2['names']))} "
-            f"[dim]({s2['checksum'][:12]}…)[/dim]",
-            title="Snippet Comparison",
-            border_style=ACCENT,
-        )
-    )
-
-    table = Table(title="Similarity Metrics", title_style=f"bold {ACCENT}")
-    table.add_column("Metric", style="dim")
-    table.add_column("Value", justify="right")
-    table.add_row(
-        "Jaccard Similarity (Structure)",
-        f"{comp['jaccard_similarity']:.2f}",
-    )
-    table.add_row("Levenshtein Score (Code)", f"{comp['levenshtein_score']:.2f}")
-    table.add_row(
-        "[bold]Hybrid Score",
-        f"[bold {ACCENT}]{comp['hybrid_score']:.2f}[/bold {ACCENT}]",
-    )
-    table.add_row("CFG Similarity", f"{comp['cfg_similarity']:.2f}")
-    table.add_row("Shared Normalized Tokens", f"{comp['shared_normalized_tokens']}")
+    table = _PlainTable(show_header=False)
+    table.add_column("Key", style="dim", no_wrap=True)
+    table.add_column("Checksum", no_wrap=True)
+    table.add_column("Names", overflow="fold")
+    for number, side in enumerate((s1, s2), 1):
+        names = ", ".join(_display(name) for name in side["names"])
+        table.add_row(f"Snippet {number}", side["checksum"][:12], names)
     _echo(table)
-
+    _echo("")
+    _echo_kv_table(
+        [
+            ("Score (hybrid)", f"[bold]{comp['hybrid_score']:.2f}[/bold] of 100"),
+            ("Jaccard (structure)", f"{comp['jaccard_similarity']:.2f} of 1"),
+            ("Levenshtein (code)", f"{comp['levenshtein_score']:.2f} of 100"),
+            ("Control flow", f"{comp['cfg_similarity']:.2f} of 1"),
+            ("Shared tokens", f"{comp['shared_normalized_tokens']:,}"),
+        ]
+    )
     _echo("")
     snip1 = snippet_get(state.session, resolved1)
     snip2 = snippet_get(state.session, resolved2)
@@ -2880,36 +3088,30 @@ def compare(
         raise typer.Exit(code=1)
     diff = list(
         difflib.unified_diff(
-            snip1.code.splitlines(keepends=True),
-            snip2.code.splitlines(keepends=True),
+            _code_lines(snip1.code),
+            _code_lines(snip2.code),
             fromfile=s1["checksum"][:12],
             tofile=s2["checksum"][:12],
             n=3,
+            lineterm="",
         )
     )
     if diff:
-        diff_text = "".join(diff)
-        from rich.syntax import Syntax
-
-        syntax = Syntax(diff_text, "diff", theme="monokai", word_wrap=True)
-        _echo(Panel(syntax, title="[bold]Code Diff[/bold]", border_style=ACCENT))
+        _echo(Text(terminal_text_clean("\n".join(diff))))
     else:
-        _echo(
-            Panel(
-                "[italic]Code is identical.[/italic]",
-                title="[bold]Code Diff[/bold]",
-                border_style=ACCENT,
-            )
-        )
+        _echo("Both snippets have the same code.")
 
 
 @app.command()
 def clean(
     force: bool = _force_option(),
-    backup_dir: str = _backup_dir_option("delete"),
+    backup_dir: str = _backup_dir_option("deletion"),
     no_backup: bool = _no_backup_option(),
 ) -> None:
-    """Drop the LSH index and vacuum the database."""
+    """Delete the search index and compact the database.
+
+    The next find builds the index again.
+    """
     _confirm("Drop the LSH index and vacuum the database?", force)
     _backup_before_delete(backup_dir, no_backup)
     result = db_clean(state.session)
@@ -2918,29 +3120,29 @@ def clean(
     else:
         rows = []
         if result.get("vacuum_success"):
-            rows.append(("Database", "[green]Vacuumed successfully[/green]"))
-        rows.append(("LSH index", "[green]Dropped[/green]"))
+            rows.append(("Database", "vacuumed"))
+        rows.append(("Index", "dropped"))
         rows.append(_time_elapsed_row(result))
-        _echo_kv_table("Database Cleaned", rows)
+        _echo_kv_table(rows)
 
 
 @app.command()
 def backup(
     directory: str = typer.Argument(
-        help="Directory to write the backup into (created if missing)."
+        help="Directory to write to. It is created when it does not exist."
     ),
-    keep: int = typer.Option(7, "--keep", help="Newest backups to retain; older ones are removed."),
+    keep: int = typer.Option(7, "--keep", help="Backups to keep. Older ones are deleted."),
     force: bool = _force_option(),
     allow_shared_volume: bool = typer.Option(
         False,
         "--allow-shared-volume",
-        help="Exit 0 when the backup directory shares a volume with the live database.",
+        help="Accept a directory on the disk of the database.",
     ),
 ) -> None:
-    """Write a consistent, restorable copy of the database.
+    """Copy the database to a backup file.
 
-    Exits 1 when the backup directory is on the live database's volume (instance
-    loss takes both), with or without ``--force``, unless ``--allow-shared-volume``.
+    Exits with 1 when the backup is on the same disk as the database, because
+    one failure would take both. --allow-shared-volume accepts that.
     """
     _confirm(f"Write a backup of the database to '{directory}'?", force)
     try:
@@ -2952,15 +3154,15 @@ def backup(
         _echo_format(result)
     else:
         rows = [
-            ("Backup", _display(result["backup"])),
-            ("Snippets", str(result["num_snippets"])),
+            ("Backup", _display(_short_path(result["backup"]))),
+            ("Snippets", f"{result['num_snippets']:,}"),
         ]
         if result.get("verified") is False:
             rows.append(("Verified", "[red]no[/red]"))
-            rows.extend(("Issue", issue) for issue in result.get("verify_issues", []))
+            rows.extend(("Issue", _display(issue)) for issue in result.get("verify_issues", []))
         if result.get("num_removed"):
-            rows.append(("Old backups removed", str(result["num_removed"])))
-        _echo_kv_table("Backup Complete", rows)
+            rows.append(("Old backups removed", f"{result['num_removed']:,}"))
+        _echo_kv_table(rows)
     if result.get("manifest_written") is False or result.get("verified") is False:
         _error_print(
             "Backup file is complete but its manifest could not be "
@@ -2972,15 +3174,12 @@ def backup(
     if result.get("shared_volume"):
         if not allow_shared_volume:
             _error_print(
-                "Backup directory is on the same volume as the live "
-                "database; instance loss takes both. Point the backup at different "
-                "storage (docs/restore.md) or re-run with --allow-shared-volume to accept "
-                "the risk."
+                "The backup is written, but it is on the same disk as the database. "
+                "Use a directory on another disk, or --allow-shared-volume to accept that."
             )
         else:
             err_console.print(
-                "[yellow]Warning:[/yellow] Backup directory shares a volume with the "
-                "live database; instance loss takes both."
+                "[yellow]Warning:[/yellow] The backup is on the same disk as the database."
             )
         if not allow_shared_volume:
             raise typer.Exit(code=1)
@@ -2988,14 +3187,17 @@ def backup(
 
 @app.command("verify-backup")
 def verify_backup_cmd(
-    backup_path: str = typer.Argument(help="Path to a backup file to check."),
+    backup_path: str = typer.Argument(help="Backup file to check."),
     max_age_days: float | None = typer.Option(
         None,
         "--max-age-days",
-        help="Fail when the backup is older than this many days (RPO bound).",
+        help="Fail when the backup is older than this number of days.",
     ),
 ) -> None:
-    """Check a backup opens and holds its manifest's snippet count."""
+    """Check a backup against its manifest.
+
+    Fails when the file does not open or holds another number of snippets.
+    """
     if not os.path.isfile(backup_path):
         _error_print(f"File not found: {backup_path}")
         raise typer.Exit(code=1)
@@ -3003,25 +3205,28 @@ def verify_backup_cmd(
     if state.format in ("json", "csv"):
         _echo_format(result)
     else:
-        rows = [("Snippets", str(result["num_snippets"]))]
-        rows.append(("OK", "[green]yes[/green]" if result["ok"] else "[red]no[/red]"))
+        # An unreadable backup has no count: its 0 is no finding.
+        counted = result["ok"] or result["num_snippets"]
+        rows = [("Snippets", f"{result['num_snippets']:,}" if counted else "")]
+        rows.append(("Restorable", "yes" if result["ok"] else "[red]no[/red]"))
         rows.extend(("Issue", _display(issue)) for issue in result["issues"])
-        _echo_kv_table("Backup Verification", rows)
+        _echo_kv_table(rows)
     if not result["ok"]:
         raise typer.Exit(code=1)
 
 
 @app.command()
 def restore(
-    backup_path: str = typer.Argument(help="Path to a backup file to restore."),
+    backup_path: str = typer.Argument(help="Backup file to restore."),
     dest: str | None = typer.Option(
         None,
         "--dest",
-        help="Destination database path (default: the live SQLite file).",
+        metavar="<path>",
+        help="Database file to write. Default: the current database.",
     ),
     force: bool = _force_option(),
 ) -> None:
-    """Restore a verified backup over the live database."""
+    """Replace the database with a backup."""
     if not os.path.isfile(backup_path):
         _error_print(f"File not found: {backup_path}")
         raise typer.Exit(code=1)
@@ -3039,27 +3244,24 @@ def restore(
         _echo_format(result)
     else:
         rows = [
-            ("Restored", _display(result["restored"])),
-            ("Snippets", str(result["num_snippets"])),
-            ("Verified", "[green]yes[/green]" if result.get("verified") else "[red]no[/red]"),
+            ("Restored", _display(_short_path(result["restored"]))),
+            ("Snippets", f"{result['num_snippets']:,}"),
+            ("Verified", "yes" if result.get("verified") else "[red]no[/red]"),
         ]
         rows.extend(("Issue", _display(i)) for i in result.get("verify_issues", []))
-        _echo_kv_table("Restore Complete", rows)
+        _echo_kv_table(rows)
     if not result.get("verified"):
         raise typer.Exit(code=1)
 
 
 @app.command()
 def merge(
-    source: str = typer.Argument(
-        help="Path to the source database file, or a full DATABASE_URL "
-        "(e.g. duckdb:///file.db, postgresql+pg8000://...)."
-    ),
+    source: str = typer.Argument(help="Database file, or a URL such as postgresql+pg8000://..."),
     force: bool = _force_option(),
     backup_dir: str = _backup_dir_option("merge"),
     no_backup: bool = _no_backup_option(),
 ) -> None:
-    """Merge snippets from another resembl database into this one."""
+    """Add the snippets of another resembl database to this one."""
     source_path = source
     if "://" not in source:
         source_path = os.path.abspath(source)
@@ -3069,7 +3271,7 @@ def merge(
 
     if state.format not in ("json", "csv"):
         # A full source URL may embed credentials; mask them for display.
-        _echo(f"Merging from [bold]{_display(db_url_mask(source_path))}[/bold]...")
+        _echo(f"Merging from {_display(db_url_mask(source_path))}")
     _confirm(
         f"Merge snippets from '{db_url_mask(source_path)}' into the current database?",
         force,
@@ -3085,15 +3287,11 @@ def merge(
         _echo_format(result)
     else:
         _echo_kv_table(
-            "Merge Complete",
             [
-                ("Added", f"[green]{result['added']}[/green] new snippets"),
-                (
-                    "Updated",
-                    f"[yellow]{result['updated']}[/yellow] snippets (merged names/tags)",
-                ),
-                ("Skipped", f"[dim]{result['skipped']}[/dim] already present"),
-                ("Total in source", str(result["total_source"])),
+                ("Snippets in source", f"{result['total_source']:,}"),
+                ("Added", f"{result['added']:,}"),
+                ("Names or tags added", f"{result['updated']:,}"),
+                ("Already present", f"{result['skipped']:,}"),
                 _time_elapsed_row(result),
             ],
         )
@@ -3101,80 +3299,80 @@ def merge(
 
 @name_app.command("add")
 def name_add_cmd(
-    checksum: str = typer.Argument(help="The checksum of the snippet."),
-    name: str = typer.Argument(help="The new name for the snippet."),
+    checksum: str = typer.Argument(help="Checksum of the snippet, or its first characters."),
+    name: str = typer.Argument(help="Name to add."),
 ) -> None:
-    """Add a new name to a snippet (supports checksum prefixes)."""
+    """Add a name to a snippet."""
     resolved = _resolve_checksum(checksum)
     if not resolved:
         raise typer.Exit(code=1)
     _apply_snippet_field_mutation(
-        lambda: snippet_name_add(state.session, resolved, name, quiet=state.quiet),
+        lambda: snippet_name_add(state.session, resolved, name, quiet=True),
         get_values=operator.attrgetter("name_list"),
         plural="names",
-        failure_message="Failed to add name to snippet.",
+        failure_message="The name is empty. Nothing was added.",
     )
 
 
 @name_app.command("remove")
 def name_remove_cmd(
-    checksum: str = typer.Argument(help="The checksum of the snippet."),
-    name: str = typer.Argument(help="The name to remove."),
+    checksum: str = typer.Argument(help="Checksum of the snippet, or its first characters."),
+    name: str = typer.Argument(help="Name to remove."),
 ) -> None:
-    """Remove a name from a snippet (supports checksum prefixes)."""
+    """Remove a name from a snippet."""
     resolved = _resolve_checksum(checksum)
     if not resolved:
         raise typer.Exit(code=1)
     _apply_snippet_field_mutation(
-        lambda: snippet_name_remove(state.session, resolved, name, quiet=state.quiet),
+        lambda: snippet_name_remove(state.session, resolved, name, quiet=True),
         get_values=operator.attrgetter("name_list"),
         plural="names",
-        failure_message="Failed to remove name from snippet.",
+        failure_message=f"'{name}' is the only name of the snippet and cannot be removed.",
     )
 
 
 @tag_app.command("add")
 def tag_add_cmd(
-    checksum: str = typer.Argument(help="The checksum of the snippet."),
-    tag: str = typer.Argument(help="The tag to add."),
+    checksum: str = typer.Argument(help="Checksum of the snippet, or its first characters."),
+    tag: str = typer.Argument(help="Tag to add."),
 ) -> None:
-    """Add a tag to a snippet (supports checksum prefixes)."""
+    """Add a tag to a snippet."""
     resolved = _resolve_checksum(checksum)
     if not resolved:
         raise typer.Exit(code=1)
     _apply_snippet_field_mutation(
-        lambda: snippet_tag_add(state.session, resolved, tag, quiet=state.quiet),
+        lambda: snippet_tag_add(state.session, resolved, tag, quiet=True),
         get_values=operator.attrgetter("tag_list"),
         plural="tags",
-        failure_message="Failed to add tag to snippet.",
+        failure_message="The tag is empty. Nothing was added.",
     )
 
 
 @tag_app.command("remove")
 def tag_remove_cmd(
-    checksum: str = typer.Argument(help="The checksum of the snippet."),
-    tag: str = typer.Argument(help="The tag to remove."),
+    checksum: str = typer.Argument(help="Checksum of the snippet, or its first characters."),
+    tag: str = typer.Argument(help="Tag to remove."),
 ) -> None:
-    """Remove a tag from a snippet (supports checksum prefixes)."""
+    """Remove a tag from a snippet."""
     resolved = _resolve_checksum(checksum)
     if not resolved:
         raise typer.Exit(code=1)
     _apply_snippet_field_mutation(
-        lambda: snippet_tag_remove(state.session, resolved, tag, quiet=state.quiet),
+        lambda: snippet_tag_remove(state.session, resolved, tag, quiet=True),
         get_values=operator.attrgetter("tag_list"),
         plural="tags",
-        failure_message="Failed to remove tag from snippet.",
+        failure_message=f"Snippet with checksum '{resolved}' not found.",
     )
 
 
 @collection_app.command("create")
 def collection_create_cmd(
-    name: str = typer.Argument(help="Name for the new collection."),
+    name: str = typer.Argument(help="Name of the collection."),
     description: str = typer.Option(
-        "", "--description", "-d", help="Description of the collection."
+        "", "--description", "-d", metavar="<text>", help="Description of the collection."
     ),
 ) -> None:
-    """Create a new snippet collection."""
+    """Create a collection."""
     from .models import Collection
 
     # ``collection_create`` converges on a name that already exists, so probe
@@ -3184,7 +3382,6 @@ def collection_create_cmd(
     try:
         col = collection_create(state.session, name, description)
     except ValueError as e:
-        logger.error("Could not create collection %r: %s", name, e)
         _error_print(str(e))
         raise typer.Exit(code=1) from e
     except SQLAlchemyError as e:
@@ -3194,31 +3391,36 @@ def collection_create_cmd(
         _error_print(f"could not create collection '{name}'.")
         raise typer.Exit(code=1) from e
     if already_existed:
-        _echo(f"[green]✓[/green] Collection [bold]{_display(col.name)}[/bold] already exists.")
+        _echo(f"Collection [bold]{_display(col.name)}[/bold] already exists.")
     else:
-        _echo(f"[green]✓[/green] Created collection [bold]{_display(col.name)}[/bold]")
+        _echo(f"Created collection [bold]{_display(col.name)}[/bold].")
 
 
 @collection_app.command("delete")
 def collection_delete_cmd(
-    name: str = typer.Argument(help="Name of the collection to delete."),
+    name: str = typer.Argument(help="Name of the collection."),
     force: bool = _force_option(),
-    backup_dir: str = _backup_dir_option("delete"),
+    backup_dir: str = _backup_dir_option("deletion"),
     no_backup: bool = _no_backup_option(),
 ) -> None:
-    """Delete a collection (snippets are kept but unassigned)."""
-    _confirm(f"Delete collection '{name}'?", force)
-    _backup_before_delete(backup_dir, no_backup)
-    if collection_delete(state.session, name, quiet=state.quiet):
-        _echo(f"[green]✓[/green] Deleted collection [bold]{_display(name)}[/bold]")
+    """Delete a collection and keep its snippets."""
+    from .models import Collection
+
+    if Collection.get_by_name(state.session, name) is not None:
+        _confirm(f"Delete collection '{name}'?", force)
+        _backup_before_delete(backup_dir, no_backup)
+    if collection_delete(state.session, name, quiet=True):
+        _echo(f"Deleted collection [bold]{_display(name)}[/bold]. Its snippets are kept.")
     else:
-        _error_print(f"Collection '{name}' not found.")
+        _error_print(
+            f"Collection '{name}' not found. 'resembl collection list' prints the collections."
+        )
         raise typer.Exit(code=1)
 
 
 @collection_app.command("list")
 def collection_list_cmd() -> None:
-    """List all collections."""
+    """List the collections."""
     cols = collection_list(state.session)
     if state.format != "table":
         # An empty list is still a document: ``{"items", "total"}`` (json) or a
@@ -3228,33 +3430,36 @@ def collection_list_cmd() -> None:
         return
 
     if not cols:
-        _echo("[dim]No collections found.[/dim]")
+        _echo("No collections. Create one with 'resembl collection create NAME'.")
         return
 
-    table = Table(title="Collections", title_style=f"bold {ACCENT}")
-    table.add_column("Name", style="bold")
-    table.add_column("Description")
-    table.add_column("Snippets", justify="right")
-    table.add_column("Created", style="dim")
+    table = _PlainTable()
+    table.add_column("Name", style="bold", overflow="fold")
+    table.add_column("Snippets", justify="right", no_wrap=True)
+    table.add_column("Created", no_wrap=True)
+    table.add_column("Description", overflow="fold")
     for col in cols:
         table.add_row(
             _display(col["name"]),
-            _display(col["description"]),
-            str(col["snippet_count"]),
+            f"{col['snippet_count']:,}",
             _format_created_at(col["created_at"], "%Y-%m-%d", state.tz),
+            _display(col["description"]),
         )
     _echo(table)
 
 
 @collection_app.command("show")
 def collection_show_cmd(
-    name: str = typer.Argument(help="Name of the collection to show."),
+    name: str = typer.Argument(help="Name of the collection."),
 ) -> None:
-    """Show all snippets in a collection.
+    """List the snippets of a collection."""
+    from .models import Collection
 
-    Reads only the checksums and names, in batches, and never loads the code
-    of the snippets.
-    """
+    if state.format == "table" and Collection.get_by_name(state.session, name) is None:
+        _error_print(
+            f"Collection '{name}' not found. 'resembl collection list' prints the collections."
+        )
+        raise typer.Exit(code=1)
     if state.quiet:
         return
 
@@ -3265,7 +3470,7 @@ def collection_show_cmd(
             # Keep the structured forms a document even when empty.
             _echo_format([])
         else:
-            _echo(f"[dim]No snippets in collection '{_display(name)}'.[/dim]")
+            _echo(f"Collection '{_display(name)}' has no snippets.")
         return
 
     def rows() -> Iterator[tuple[str, str]]:
@@ -3296,61 +3501,65 @@ def collection_show_cmd(
     else:
         # The table is built from the streamed (checksum, names) rows; the
         # ORM objects and their ``code`` strings never enter memory.
-        table = Table(title=f"Collection: {_display(name)}", title_style=f"bold {ACCENT}")
-        table.add_column("Checksum", style="dim")
-        table.add_column("Names", style="bold")
-        for checksum, raw in rows():
-            table.add_row(checksum[:12] + "…", ", ".join(_display(n) for n in json.loads(raw)))
-        _echo(table)
+        _echo(_snippet_table((checksum, json.loads(raw)) for checksum, raw in rows()))
 
 
 @collection_app.command("add")
 def collection_add_cmd(
-    collection_name: str = typer.Argument(help="Name of the collection."),
-    checksum: str = typer.Argument(help="Checksum (or prefix) of the snippet to add."),
+    collection_name: str = typer.Argument(metavar="name", help="Name of the collection."),
+    checksum: str = typer.Argument(help="Checksum of the snippet, or its first characters."),
 ) -> None:
     """Add a snippet to a collection."""
+    from .models import Collection
+
     resolved = _resolve_checksum(checksum)
     if not resolved:
         raise typer.Exit(code=1)
-    snippet = collection_add_snippet(state.session, collection_name, resolved, quiet=state.quiet)
+    snippet = collection_add_snippet(state.session, collection_name, resolved, quiet=True)
     if snippet:
-        names = ", ".join(snippet.name_list)
         _echo(
-            f"[green]✓[/green] Added [bold]{_display(names)}[/bold] to collection "
-            f"[bold]{_display(collection_name)}[/bold]"
+            f"Added {_snippet_label(snippet.checksum, snippet.name_list)} to collection "
+            f"[bold]{_display(collection_name)}[/bold]."
         )
     else:
         if not state.quiet:
-            _error_print("Failed to add snippet to collection.")
+            _error_print(
+                f"Collection '{collection_name}' not found. Create it with "
+                f"'resembl collection create {collection_name}'."
+                if Collection.get_by_name(state.session, collection_name) is None
+                else f"Snippet with checksum '{resolved}' not found."
+            )
         raise typer.Exit(code=1)
 
 
 @collection_app.command("remove")
 def collection_remove_cmd(
-    checksum: str = typer.Argument(
-        help="Checksum (or prefix) of the snippet to remove from its collection."
-    ),
+    checksum: str = typer.Argument(help="Checksum of the snippet, or its first characters."),
 ) -> None:
     """Remove a snippet from its collection."""
     resolved = _resolve_checksum(checksum)
     if not resolved:
         raise typer.Exit(code=1)
-    snippet = collection_remove_snippet(state.session, resolved, quiet=state.quiet)
+    before = snippet_get(state.session, resolved)
+    collection = before.collection if before else None
+    snippet = collection_remove_snippet(state.session, resolved, quiet=True)
     if snippet:
-        names = ", ".join(snippet.name_list)
-        _echo(f"[green]✓[/green] Removed [bold]{_display(names)}[/bold] from its collection")
+        label = _snippet_label(snippet.checksum, snippet.name_list)
+        if collection:
+            _echo(f"Removed {label} from collection [bold]{_display(collection)}[/bold].")
+        else:
+            _echo(f"S{label[1:]} is in no collection.")
     else:
         if not state.quiet:
-            _error_print("Failed to remove snippet from collection.")
+            _error_print(f"Snippet with checksum '{resolved}' not found.")
         raise typer.Exit(code=1)
 
 
 @app.command("version")
 def version_cmd(
-    checksum: str = typer.Argument(help="Checksum (or prefix) of the snippet."),
+    checksum: str = typer.Argument(help="Checksum of the snippet, or its first characters."),
 ) -> None:
-    """Show version history for a snippet."""
+    """List the recorded versions of a snippet."""
     resolved = _resolve_checksum(checksum)
     if not resolved:
         raise typer.Exit(code=1)
@@ -3368,12 +3577,12 @@ def version_cmd(
         return
 
     if not versions:
-        _echo("[dim]No version history for this snippet.[/dim]")
+        _echo("No earlier version of this snippet is stored.")
         return
 
-    table = Table(title="Version History", title_style=f"bold {ACCENT}")
+    table = _PlainTable()
     table.add_column("ID", justify="right")
-    table.add_column("Created At")
+    table.add_column("Created", no_wrap=True)
     for v in versions:
         table.add_row(
             str(v["id"]), _format_created_at(v["created_at"], "%Y-%m-%d %H:%M:%S %z", state.tz)
@@ -3383,23 +3592,18 @@ def version_cmd(
 
 @config_app.command("path")
 def config_path_cmd() -> None:
-    """Show the path to the config file."""
+    """Print the path of the configuration file."""
     typer.echo(config_path_get())
 
 
 @config_app.command("list")
 def config_list_cmd() -> None:
-    """List current settings."""
+    """List the settings and their values."""
     full_config = load_config()
     if state.format in ("json", "csv"):
         _echo_format(dict(full_config.items()))
     else:
-        table = Table(title="Configuration", title_style=f"bold {ACCENT}")
-        table.add_column("Key", style="bold")
-        table.add_column("Value", justify="right")
-        for key, value in full_config.items():
-            table.add_row(key, str(value))
-        _echo(table)
+        _echo_kv_table((key, str(value)) for key, value in full_config.items())
 
 
 def _bad_config_key(key: str) -> NoReturn:
@@ -3412,9 +3616,9 @@ def _bad_config_key(key: str) -> NoReturn:
 
 @config_app.command("get")
 def config_get_cmd(
-    key: str = typer.Argument(help="The configuration key to get."),
+    key: str = typer.Argument(help="Name of the setting."),
 ) -> None:
-    """Get a configuration value."""
+    """Print one setting."""
     if key not in DEFAULTS:
         # Same rule as `config set`: an unknown key is a typo, not a value.
         # getattr's default would have answered "None" and exited 0.
@@ -3429,10 +3633,10 @@ def config_get_cmd(
 
 @config_app.command("set")
 def config_set_cmd(
-    key: str = typer.Argument(help="The configuration key to set."),
-    value: str = typer.Argument(help="The value to set."),
+    key: str = typer.Argument(help="Name of the setting."),
+    value: str = typer.Argument(help="New value."),
 ) -> None:
-    """Set a configuration value."""
+    """Change one setting."""
     if key not in DEFAULTS:
         _bad_config_key(key)
     default_value = DEFAULTS[key]
@@ -3458,23 +3662,28 @@ def config_set_cmd(
     except OSError as e:
         _error_print(f"cannot write the config file: {e!s}")
         raise typer.Exit(code=1) from e
-    _echo(f"[green]✓[/green] Set [bold]{_display(key)}[/bold] to {_display(str(new_config[key]))}")
+    _echo(f"Set [bold]{_display(key)}[/bold] to {_display(str(new_config[key]))}.")
     state.config.update(new_config)
 
 
 @config_app.command("unset")
 def config_unset_cmd(
-    key: str = typer.Argument(help="The configuration key to unset."),
+    key: str = typer.Argument(help="Name of the setting."),
 ) -> None:
-    """Unset a configuration value."""
+    """Return one setting to its default."""
     if key not in DEFAULTS:
         _bad_config_key(key)
+    stored = key in _read_config_dict()
     try:
         new_config = remove_config_key(key)
     except OSError as e:
         _error_print(f"cannot write the config file: {e!s}")
         raise typer.Exit(code=1) from e
-    _echo(f"[green]✓[/green] Unset [bold]{_display(key)}[/bold], returning to default.")
+    default = _display(str(DEFAULTS[key]))
+    if stored:
+        _echo(f"[bold]{_display(key)}[/bold] has its default again: {default}")
+    else:
+        _echo(f"[bold]{_display(key)}[/bold] was not set. Its default is {default}.")
     state.config.update(new_config)
 
 

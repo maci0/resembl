@@ -1,7 +1,7 @@
 {
   "repository": "relumea/ai.relumea.brand",
-  "commit": "36c575575f9186181664f73e320680af9c828246",
+  "commit": "b6a7fe645dbce238ac7ff0073f86ecbc2f15d290",
   "files": {
-    "resembl/status_colors.py": "9570aae50cd5eaabc906bee901858974d733c67d6900f1894951b00fbd3169cb"
+    "resembl/status_colors.py": "c5ef10f8c1c0f239c8caf28f68b733c543b9c3ad57c2a612bcb14a3cac77c799"
   }
 }

@@ -16,7 +16,7 @@ class TestCLITags(BaseCLITest):
 
         result = self.run_command(f"tag add {checksum} 'malware'")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("now has tags: malware", result.stdout)
+        self.assertIn("now has the tag malware", result.stdout)
         with Session(self.engine) as session:
             snippet = snippet_get(session, checksum)
             assert snippet is not None
@@ -24,7 +24,7 @@ class TestCLITags(BaseCLITest):
 
         result = self.run_command(f"tag remove {checksum} 'malware'")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("now has tags:", result.stdout)
+        self.assertIn("now has no tags", result.stdout)
         self.assertNotIn("malware", result.stdout)
         with Session(self.engine) as session:
             snippet = snippet_get(session, checksum)

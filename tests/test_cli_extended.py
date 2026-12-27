@@ -351,7 +351,7 @@ class TestCLIMerge(BaseCLITest):
         try:
             result = self.run_command(f"merge --force {source_path}")
             self.assertEqual(result.returncode, 0)
-            self.assertIn("Merge Complete", result.stdout)
+            self.assertRegex(result.stdout, r"Added +1\b")
         finally:
             os.unlink(source_path)
 
@@ -541,7 +541,7 @@ class TestCLIMerge(BaseCLITest):
         try:
             result = self.run_command(f"merge --force --backup-dir {backup_dir} {source_path}")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("Merge Complete", result.stdout)
+            self.assertRegex(result.stdout, r"Added +1\b")
             backups = [
                 n for n in os.listdir(backup_dir) if n.startswith("assembly-") and n.endswith(".db")
             ]
@@ -579,14 +579,14 @@ class TestCLIBackupSharedVolume(BaseCLITest):
         result = self.run_command(f"backup {directory} --force")
         self.assertEqual(result.returncode, 1, result.stdout)
         message = " ".join(result.stderr.split())
-        self.assertIn("same volume", message)
+        self.assertIn("on the same disk as the database", message)
         self.assertIn("--allow-shared-volume", message)
 
     def test_allow_shared_volume_accepts_it(self):
         directory = os.path.join(os.path.dirname(self.db_name), "backups")
         result = self.run_command(f"backup {directory} --force --allow-shared-volume")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("shares a volume", " ".join(result.stderr.split()))
+        self.assertIn("on the same disk as the database", " ".join(result.stderr.split()))
 
 
 class TestCLIVersion(BaseCLITest):
@@ -602,7 +602,7 @@ class TestCLIVersion(BaseCLITest):
         result = self.run_command(f"version {checksum}")
         self.assertEqual(result.returncode, 0, result.stderr)
         # The base fixture added no version rows, so the human form says so.
-        self.assertIn("No version history", result.stdout)
+        self.assertIn("No earlier version of this snippet is stored.", result.stdout)
 
     def test_version_without_history_is_empty_not_an_error(self):
         """No recorded version is a message in table mode, empty in the
@@ -614,7 +614,7 @@ class TestCLIVersion(BaseCLITest):
 
         table = self.run_command(f"version {checksum}")
         self.assertEqual(table.returncode, 0)
-        self.assertIn("No version history", table.stdout)
+        self.assertIn("No earlier version of this snippet is stored.", table.stdout)
 
         as_json = self.run_command(f"--format json version {checksum}")
         self.assertEqual(as_json.returncode, 0, as_json.stderr)
@@ -639,21 +639,22 @@ class TestCLISearch(BaseCLITest):
         self.assertNotIn("strcmp_impl", result.stdout)
 
     def test_search_limit(self):
-        """--limit bounds the results (and reports N+ when truncated)."""
+        """--limit bounds the results, and a cut list says so."""
         with Session(self.engine) as session:
             for i in range(5):
                 snippet_add(session, f"mem_{i}", f"REP MOVSB {i}")
         result = self.run_command("search mem --limit 2")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("Found 2+ snippets", result.stdout)
+        self.assertIn("First 2 matches. --limit prints more.", result.stdout)
         result = self.run_command("search mem --limit 10")
-        self.assertIn("Found 5 snippets", result.stdout)
+        self.assertIn("mem_4", result.stdout)
+        self.assertNotIn("--limit", result.stdout)
 
     def test_search_no_match_names_the_next_step(self):
         """A search that matches nothing says what to try, not just how many."""
         result = self.run_command("search zzz_no_such_name")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("Found 0 snippets", result.stdout)
+        self.assertIn("No name contains 'zzz_no_such_name'.", result.stdout)
         self.assertIn("shorter pattern", result.stdout)
         self.assertIn("resembl list", result.stdout)
 
@@ -679,7 +680,7 @@ class TestCLIEmptyResults(BaseCLITest):
         """`list` on an empty database used to print nothing at all."""
         result = self.run_command("list")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("No snippets found.", result.stdout)
+        self.assertIn("No snippets.", result.stdout)
         self.assertIn("resembl add", result.stdout)
 
     def test_list_empty_json_is_still_a_document(self):
@@ -881,11 +882,11 @@ class TestCLIFormatFlag(BaseCLITest):
         """Table-mode find announces the one-time LSH index build."""
         result = self.run_command("find --query 'MOV EAX, 1'")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("Building LSH index", result.stdout)
+        self.assertIn("Building the index", result.stdout)
         # Second find uses the built index — no announcement.
         result = self.run_command("find --query 'MOV EAX, 1'")
         self.assertEqual(result.returncode, 0)
-        self.assertNotIn("Building LSH index", result.stdout)
+        self.assertNotIn("Building the index", result.stdout)
 
 
 class TestCLIServeWarnings(BaseCLITest):
@@ -920,7 +921,7 @@ class TestCLIServeWarnings(BaseCLITest):
         result = self.run_serve("0.0.0.0")
         self.assertIn("non-loopback", result.stderr)
         self.assertIn("--allow-unauthenticated", result.stderr)
-        self.assertNotIn("unauthenticated find service", result.stdout)
+        self.assertNotIn("the server has no authentication", result.stdout)
 
     def test_non_loopback_bind_warns_with_flag(self):
         """With the flag, binding a routable interface warns it is unauthenticated."""
@@ -932,8 +933,8 @@ class TestCLIServeWarnings(BaseCLITest):
             taken.listen(1)
             result = self.run_command(f"serve --host 0.0.0.0 --port {port} --allow-unauthenticated")
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("non-loopback", result.stdout)
-        self.assertIn("unauthenticated", result.stdout)
+        self.assertIn("the server has no authentication", result.stdout)
+        self.assertIn("other machines can reach it", result.stdout)
 
     def test_token_is_refused_without_stateless(self):
         """RESEMBL_SERVE_TOKEN gates the stateless server only.
