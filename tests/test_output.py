@@ -128,6 +128,26 @@ class TestBackupWarning(unittest.TestCase):
                     stderr.isatty = lambda terminal=terminal: terminal  # type: ignore[method-assign]
                     self.assertEqual(cli._log_has_reader(command, level), plain)
 
+    def test_a_message_stays_one_line(self) -> None:
+        """Text of a damaged backup cannot add a line that reads as a record of its own."""
+        forged = (
+            "row 1 missing from index a\n2026-12-28T00:00:00+0000 ERROR resembl.core gone\x1b[2J"
+        )
+        record = logging.LogRecord("resembl.core", 30, "core.py", 1, "%s\té", (forged,), None)
+        shown = forged.replace("\n", r"\n").replace("\x1b", r"\x1b") + "\té"
+        self.assertEqual(
+            cli._LogFormatter("%(levelname)s %(message)s").format(record), f"WARNING {shown}"
+        )
+        self.assertEqual(cli._TerminalFormatter().format(record), f"Warning: {shown}")
+
+    def test_a_traceback_follows_its_record(self) -> None:
+        try:
+            raise ValueError("bad\ninput")
+        except ValueError:
+            record = logging.LogRecord("r", 40, "c.py", 1, "failed", (), sys.exc_info())
+        lines = cli._LogFormatter("%(message)s").format(record).split("\n")
+        self.assertEqual(lines[:2], ["failed", "Traceback (most recent call last):"])
+
     def test_log_keeps_the_record_alone(self) -> None:
         plain, printed = self._logged(logging.Formatter("%(message)s"))
         self.assertFalse(plain)

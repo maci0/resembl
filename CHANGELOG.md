@@ -14,6 +14,12 @@ project follows [Semantic Versioning](https://semver.org/).
   language. It says when a search rebuilds the index. It said that a search
   never does.
 
+### Fixed
+
+- A log message is one line. A name, a path or what SQLite says about a damaged
+  backup could contain a line break and so add a line that reads as a record of
+  its own. Control characters are written as escapes (`\n`, `\x1b`).
+
 ## [9.0.0] - 2026-12-27
 
 ### Changed

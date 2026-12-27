@@ -487,6 +487,27 @@ def _echo(message: object, **kwargs: Any) -> None:
         console.print(message, **kwargs)
 
 
+#: What would end a log line or act on a terminal, as its escape: control characters but the
+#: tab, and the Unicode line and paragraph separators.
+_LOG_ESCAPES = {
+    code: repr(chr(code))[1:-1]
+    for code in (*range(9), *range(10, 32), *range(127, 160), 0x2028, 0x2029)
+}
+
+
+class _LogFormatter(logging.Formatter):
+    """A log record as one line; a message cannot start a second one that reads as its own record.
+
+    Messages carry text of others: names, paths, what SQLite says about a damaged backup.
+    A traceback still follows on its own lines.
+    """
+
+    def formatMessage(self, record: logging.LogRecord) -> str:  # noqa: N802
+        """Return the line with every control character of the message written as an escape."""
+        record.message = record.message.translate(_LOG_ESCAPES)
+        return super().formatMessage(record)
+
+
 class _TerminalFormatter(logging.Formatter):
     """A log record as the CLI's own messages look; the time and logger go to files."""
 
@@ -497,7 +518,7 @@ class _TerminalFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         """Return ``Warning: message``, the label in its color on a color terminal."""
-        message = terminal_text_clean(record.getMessage())
+        message = record.getMessage().translate(_LOG_ESCAPES)
         label, style = self._LABELS.get(record.levelno, ("", ""))
         if not label:
             return message
@@ -2021,10 +2042,14 @@ def app_callback(
     logging.basicConfig(
         level=log_level,
         stream=sys.stderr,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-        datefmt="%Y-%m-%dT%H:%M:%S%z",
         force=True,
     )
+    for handler in logging.getLogger().handlers:
+        handler.setFormatter(
+            _LogFormatter(
+                "%(asctime)s %(levelname)s %(name)s %(message)s", datefmt="%Y-%m-%dT%H:%M:%S%z"
+            )
+        )
     if _log_has_reader(ctx.invoked_subcommand, log_level):
         for handler in logging.getLogger().handlers:
             handler.setFormatter(_TerminalFormatter())
