@@ -2491,6 +2491,44 @@ func main() {
                         self.assertEqual(vetted, cross[:3])
                         self.assertNotIn(" build ", log_text)
 
+    @unittest.skipIf(os.name == "nt", "the fake go is a POSIX shell script")
+    def test_service_check_prints_why_go_test_failed(self) -> None:
+        """A failing ``go test`` is printed, named and saved before service-check exits.
+
+        ``sh -e`` ended the recipe at the assignment that captures the run, so
+        the log showed only ``Error 1`` under the ``go vet`` line.
+        """
+        make = _which("make")
+        if make is None:
+            self.skipTest("make is required")
+        said = '{"Action":"output","Test":"TestDrain","Output":"child did not start"}'
+        failed = '{"Action":"fail","Test":"TestDrain"}'
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            (bin_dir / "go").write_text(
+                "#!/bin/sh\n"
+                f"[ \"$1\" = test ] && printf '%s\\n' '{said}' '{failed}' && exit 1\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "gofmt").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            for tool in ("go", "gofmt"):
+                (bin_dir / tool).chmod(0o755)
+            result = subprocess.run(
+                [make, "--no-print-directory", "service-check"],
+                cwd=_ROOT,
+                env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(said, result.stdout)
+        self.assertTrue(result.stdout.rstrip().endswith(f"Failed:\n{failed}"), result.stdout)
+        saved = (_ROOT / "build" / "junit-go.json").read_text(encoding="utf-8")
+        self.assertEqual(saved.splitlines(), [said, failed])
+
     @unittest.skipIf(os.name == "nt", "the extracted recipe line runs under sh")
     def test_dist_verify_checks_declared_contents(self) -> None:
         """dist-verify's contents check refuses a stray, a missing, or a service/ file.

@@ -677,11 +677,17 @@ service-check:  ## Run gofmt, go vet, go test -race and both binary builds in se
 	@# is captured, saved, then replayed, so the verdict stays go test's
 	@# own on every shell (no pipefail, no PIPESTATUS) and a failure
 	@# still prints its full output before the target exits nonzero.
-	@mkdir -p build; \
-	out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go test -race -count=1 -v -json ./... 2>&1); status=$$?; \
+	@# `|| status=$$?` belongs to the assignment: under `sh -e` a failing
+	@# `out=$$(...)` alone ends the recipe there, with nothing printed.
+	@mkdir -p build; status=0; \
+	out=$$(cd service && GOFLAGS=-mod=readonly GOTOOLCHAIN=local $(GO_ISA) go test -race -count=1 -v -json ./... 2>&1) || status=$$?; \
 	printf '%s\n' "$$out" > build/junit-go.json; \
 	printf '%s\n' "$$out"; \
-	if [ "$$status" -ne 0 ]; then exit "$$status"; fi
+	if [ "$$status" -ne 0 ]; then \
+		echo "service-check: go test failed; the events above and in build/junit-go.json say why. Failed:"; \
+		grep '"Action":"fail"' build/junit-go.json || echo "no test: the packages did not build"; \
+		exit "$$status"; \
+	fi
 	@# Cross-compile every GOOS this tree names: `go vet ./...` above only
 	@# compiles the host GOOS, so a windows/js/wasip1-only file
 	@# (shutdown_windows.go, shutdown_other.go) could stop compiling and no

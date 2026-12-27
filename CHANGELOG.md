@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `make service-check` prints the output of a failing `go test`, saves it in
+  `build/junit-go.json` and names the failed tests at the end. It stopped with
+  "Error 1" and no reason.
+- Two tests of the Go service hold the order of the replies they compare. They
+  used sleeps of a millisecond, which a busy CI runner reordered.
+
 ## [9.0.1] - 2026-12-28
 
 ### Changed
