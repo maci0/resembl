@@ -1099,7 +1099,7 @@ def _echo_values(checksum: str, plural: str, values: Sequence[str]) -> None:
     label = plural.removesuffix("s") if len(values) == 1 else plural
     _echo(
         f"Snippet [bold]{checksum[:12]}[/bold] now has "
-        + (f"the {label} {shown}" if values else f"no {plural}")
+        + (f"the {label} {shown}." if values else f"no {plural}.")
     )
 
 
@@ -1851,9 +1851,11 @@ def _resolve_checksum(prefix: str) -> str | None:
 def _apply_snippet_field_mutation(
     mutate: Callable[[], Snippet | None],
     *,
+    checksum: str,
     get_values: Callable[[Snippet], list[str]],
     plural: str,
     failure_message: str,
+    unchanged: str,
 ) -> None:
     """Apply one name/tag mutation and render its outcome.
 
@@ -1862,7 +1864,10 @@ def _apply_snippet_field_mutation(
     here keeps their JSON/CSV payload, quiet suppression, and exit codes
     identical by construction.  A failure exits 1 regardless of ``--quiet``
     or ``--format``: quiet suppresses output, never the failure signal.
+    *unchanged* follows the checksum in the text for a mutation without effect.
     """
+    stored = snippet_get(state.session, checksum)
+    before = get_values(stored) if stored else None
     snippet = mutate()
     if snippet is None:
         if state.format in ("json", "csv"):
@@ -1873,6 +1878,8 @@ def _apply_snippet_field_mutation(
     values = get_values(snippet)
     if state.format in ("json", "csv"):
         _echo_format({"checksum": snippet.checksum, plural: values})
+    elif values == before:
+        _echo(f"Snippet [bold]{snippet.checksum[:12]}[/bold] {unchanged}")
     else:
         _echo_values(snippet.checksum, plural, values)
 
@@ -3308,9 +3315,11 @@ def name_add_cmd(
         raise typer.Exit(code=1)
     _apply_snippet_field_mutation(
         lambda: snippet_name_add(state.session, resolved, name, quiet=True),
+        checksum=resolved,
         get_values=operator.attrgetter("name_list"),
         plural="names",
         failure_message="The name is empty. Nothing was added.",
+        unchanged=f"already has the name {_display(name.strip())}.",
     )
 
 
@@ -3325,9 +3334,11 @@ def name_remove_cmd(
         raise typer.Exit(code=1)
     _apply_snippet_field_mutation(
         lambda: snippet_name_remove(state.session, resolved, name, quiet=True),
+        checksum=resolved,
         get_values=operator.attrgetter("name_list"),
         plural="names",
         failure_message=f"'{name}' is the only name of the snippet and cannot be removed.",
+        unchanged=f"has no name {_display(name.strip())}.",
     )
 
 
@@ -3342,9 +3353,11 @@ def tag_add_cmd(
         raise typer.Exit(code=1)
     _apply_snippet_field_mutation(
         lambda: snippet_tag_add(state.session, resolved, tag, quiet=True),
+        checksum=resolved,
         get_values=operator.attrgetter("tag_list"),
         plural="tags",
         failure_message="The tag is empty. Nothing was added.",
+        unchanged=f"already has the tag {_display(tag.strip())}.",
     )
 
 
@@ -3359,9 +3372,11 @@ def tag_remove_cmd(
         raise typer.Exit(code=1)
     _apply_snippet_field_mutation(
         lambda: snippet_tag_remove(state.session, resolved, tag, quiet=True),
+        checksum=resolved,
         get_values=operator.attrgetter("tag_list"),
         plural="tags",
         failure_message=f"Snippet with checksum '{resolved}' not found.",
+        unchanged=f"has no tag {_display(tag.strip())}.",
     )
 
 

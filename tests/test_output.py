@@ -246,13 +246,25 @@ class TestMessages(BaseCLITest):
     def test_one_name_is_no_list(self) -> None:
         checksum = self._checksum()
         for command, text in {
-            f"name add {checksum} second": "now has the names test_snippet, second",
-            f"name remove {checksum} second": "now has the name test_snippet",
-            f"tag add {checksum} crt": "now has the tag crt",
-            f"tag remove {checksum} crt": "now has no tags",
+            f"name add {checksum} second": "now has the names test_snippet, second.",
+            f"name remove {checksum} second": "now has the name test_snippet.",
+            f"tag add {checksum} crt": "now has the tag crt.",
+            f"tag remove {checksum} crt": "now has no tags.",
         }.items():
             with self.subTest(command=command):
                 self.assertTrue(self._text(command).endswith(text), self._text(command))
+
+    def test_a_change_without_effect_says_so(self) -> None:
+        checksum = self._checksum()
+        self._text(f"tag add {checksum} crt")
+        for command, text in {
+            f"name add {checksum} test_snippet": "already has the name test_snippet.",
+            f"name remove {checksum} nope": "has no name nope.",
+            f"tag add {checksum} crt": "already has the tag crt.",
+            f"tag remove {checksum} nope": "has no tag nope.",
+        }.items():
+            with self.subTest(command=command):
+                self.assertEqual(self._text(command), f"Snippet {checksum[:12]} {text}")
 
     def test_batch_prints_each_query_on_one_line(self) -> None:
         with Session(self.engine) as session:

@@ -43,8 +43,8 @@ project follows [Semantic Versioning](https://semver.org/).
 - `list --range 10-30` numbers its rows 11 to 30, as the full list does. The
   help says that the first number is the count of skipped rows.
 - `rm` asks with the short checksum and the names of the snippet.
-- `collection remove` and `config unset` say when there was nothing to remove or
-  unset.
+- `collection remove`, `config unset`, `name` and `tag` say when there was nothing
+  to change: `Snippet 8337da238231 already has the name memset.`
 - `resembl` without a command prints the same help as `resembl --help`.
 - On a terminal, `resembl-find` prints the columns of `find`. Its redirected
   lines are unchanged. Its error and warning labels look like those of `resembl`.
