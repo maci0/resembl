@@ -206,7 +206,7 @@ MinHash quickly estimates how similar two sets are. Here each set holds the shin
 1.  **Shingling.** The normalized code is split into a set of unique, overlapping shingles. For example, the tokens `['MOV', 'REG', 'IMM']` give the 3-shingle `('MOV', 'REG', 'IMM')`.
 
 2.  **Weighted insertion.** Each shingle gets a weight based on the instructions it contains:
-    - **3×** if the shingle contains a rare/distinctive instruction (e.g., `CPUID`, `RDTSC`, `SYSENTER`).
+    - **3×** if the shingle contains a rare or distinctive instruction (e.g., `CPUID`, `RDTSC`, `SYSENTER`).
     - **1×** if the shingle is composed entirely of common instructions (e.g., `MOV`, `PUSH`, `ADD`).
     - **2×** otherwise.
     A weight-`w` shingle is inserted as `w` distinct pseudo-elements, so its hash values are `w` times as likely to be the minimum, which gives distinctive patterns more influence. (Hashing the same bytes repeatedly would be a no-op: MinHash keeps the per-position minimum, which duplicates never change.)
@@ -348,22 +348,22 @@ Notes on these measurements:
   work, so the query is not constant-time. The banding parameters
   are computed once and cached (the numpy banding search would otherwise run per query).
 - **Bulk import is linear and parallel** (~4,000 to 5,500 files/s with `--jobs`, ~5,560/s at 20k) with
-  bounded memory.  The per-snippet preparation (lexing + fingerprint) runs at ~80 µs/snippet: the
+  bounded memory.  The per-snippet preparation (lexing and fingerprint) runs at ~80 µs per snippet: the
   snippet is lexed once (the checksum string and the MinHash tokens are derived from the same token
   stream), the MinHash permutations are cloned from a cached template instead of regenerated
   (~260 µs saved), and the write path is a parameterized `executemany` bulk insert (multi-row
   `VALUES` statements on DuckDB; see below).  The default worker count is adaptive (one worker per
   ~100 files, capped at the CPU count), so small directories never pay the per-worker spawn cost.
 - **Fingerprints are 520 bytes each** (packed uint32s, self-describing) and the index is kept in sync
-  incrementally: `add`/`rm` update only the affected rows.  The weighted-shingling fix, which made
+  incrementally: `add` and `rm` update only the affected rows.  The weighted-shingling fix, which made
   rare-instruction shingles count for more in the signature, changed the fingerprint format. The
   first `find` on a database created before that fix reindexes it once (the format version is
   stamped in the database, so this happens exactly one time).
 - **The one-time index build is near-linear.** Rows are inserted band-major sorted by bucket so the
-  primary key grows by sequential append (random inserts into a deep b-tree decay ~4× by the tail
+  primary key grows by sequential append (random inserts into a deep B-tree decay ~4× by the tail
   of a 12.5M-row build), with periodic commits keeping the SQLite WAL bounded and a raised page
   cache for the build.  A 500k cold build takes ~1.8 min versus ~27 min before this optimization.
-- `reindex --jobs N` recomputes fingerprints in parallel (≈5× faster with 8 workers) and commits
+- `reindex --jobs N` recomputes fingerprints in parallel (~5× faster with 8 workers) and commits
   periodically on SQLite so the WAL stays bounded.
 - **Heavy imports are lazy.** numpy and MinHash are imported lazily inside `resembl.scoring`,
   so `import resembl` never pays for them; the CLI's database stack still loads at startup,
@@ -382,8 +382,8 @@ Notes on these measurements:
 
 The absolute numbers above are from a busy machine (average load ~40 during these runs, with other
 jobs competing for I/O).  The test data uses
-~2 KB assembly bodies per snippet.  The 20k import/reindex rows include the hot-path optimizations
-(they were ~5.6 s / ~4 s before); larger datasets scale the same way but were not re-measured after
+~2 KB assembly bodies per snippet.  The 20k import and reindex rows include the hot-path optimizations
+(they were ~5.6 s and ~4 s before); larger datasets scale the same way but were not re-measured after
 the optimization.
 
 ### How resembl scales
