@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [9.0.1] - 2026-12-28
+
 ### Changed
 
 - The README's mascot has a version for GitHub's dark page, where its name
@@ -22,11 +24,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- A finished command leaves its rows in the SQLite database file. Since 9.0.0 a
-  command in a terminal ended without closing the database, so new rows stayed
-  in the `-wal` file beside it and a copy of the database file alone lacked
-  them. No row was lost: SQLite reads the `-wal` file when it opens the
-  database.
+- A finished command leaves its rows in the SQLite database file. In 9.0.0 a
+  command in a terminal ended without closing the database: a copy of the `.db`
+  file alone, taken after it, can lack the newest rows. They are in the
+  `<db>-wal` file beside it and nothing is lost; resembl and SQLite read both.
+  Before you copy the file of a 9.0.0 database, run a command of 9.0.1 that
+  reads it, such as `resembl stats`, or
+  `sqlite3 <db> 'PRAGMA wal_checkpoint(TRUNCATE)'`, while no `resembl serve`
+  uses it. `resembl backup` copies every row, in 9.0.0 too.
 - A log message is one line. A name, a path or what SQLite says about a damaged
   backup could contain a line break and so add a line that reads as a record of
   its own. Control characters are written as escapes (`\n`, `\x1b`).
@@ -2490,7 +2495,8 @@ entry covers the changes a 0.x consumer needs to know about, not the full
 Initial release: content-addressed snippet store, database-backed LSH index,
 and the `resembl find` matching pipeline.
 
-[Unreleased]: https://github.com/maci0/resembl/compare/v9.0.0...HEAD
+[Unreleased]: https://github.com/maci0/resembl/compare/v9.0.1...HEAD
+[9.0.1]: https://github.com/maci0/resembl/compare/v9.0.0...v9.0.1
 [9.0.0]: https://github.com/maci0/resembl/compare/v8.1.0...v9.0.0
 [8.1.0]: https://github.com/maci0/resembl/compare/v8.0.1...v8.1.0
 [8.0.1]: https://github.com/maci0/resembl/compare/v8.0.0...v8.0.1
