@@ -615,8 +615,7 @@ def _db_cache_id(engine: Engine) -> str:
     """Return the result-cache key component identifying *engine*'s database.
 
     A masked URL collapses distinct databases that differ only in the
-    password (``postgresql+pg8000://user:secret1@host/db`` vs
-    ``...:secret2@host/db``) onto one key, so a payload computed for one
+    password onto one key, so a payload computed for one
     tenant's corpus could be served to another whenever their version
     counters matched.  Hash the unmasked URL instead: credentials never
     appear verbatim in the key, yet different passwords keep distinct keys.

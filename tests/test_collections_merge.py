@@ -637,8 +637,8 @@ class TestTimestampNow(unittest.TestCase):
     def test_env_override_pins_the_stamp(self):
         """A pinned clock makes two runs write identical created_at values."""
         with patch.dict(os.environ, {CLOCK_ENV_VAR: "2024-06-01T10:00:00+00:00"}):
-            self.assertEqual(timestamp_now(), "2024-06-01T10:00:00+00:00")
-            self.assertEqual(timestamp_now(), timestamp_now())
+            stamps = [timestamp_now() for _ in range(2)]
+            self.assertEqual(stamps, ["2024-06-01T10:00:00+00:00"] * 2)
 
     def test_env_override_is_re_expressed_in_utc(self):
         """A foreign offset is converted, so string ordering stays valid."""

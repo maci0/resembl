@@ -310,9 +310,9 @@ func Handle(ctx context.Context, h http.Handler, event events.APIGatewayV2HTTPRe
 	// join.
 	var url string
 	if event.RawQueryString != "" {
-		url = "http://lambda.invalid" + event.RawPath + "?" + event.RawQueryString
+		url = "https://lambda.invalid" + event.RawPath + "?" + event.RawQueryString
 	} else {
-		url = "http://lambda.invalid" + event.RawPath
+		url = "https://lambda.invalid" + event.RawPath
 	}
 	// No ParseRequestURI pre-check: NewRequestWithContext below parses
 	// url with the same URL parser and refuses (400) on every URL it
