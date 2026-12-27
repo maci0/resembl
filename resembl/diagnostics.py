@@ -353,9 +353,8 @@ def db_stats(session: Session) -> dict:
     # constant-time at scale (tokenizing every code took ~1 min at 500k).
     # For small databases the sample is the whole corpus (exact).
     # Only the ``code`` column is fetched; the rest of the row is discarded.
-    sample_codes = [
-        row[0] for row in _random_snippet_rows(session, _VOCABULARY_SAMPLE_SIZE, (Snippet.code,))
-    ]
+    # A select of one column yields its values, not rows of one.
+    sample_codes = _random_snippet_rows(session, _VOCABULARY_SAMPLE_SIZE, (Snippet.code,))
     all_tokens: set[str] = set()
     for code in sample_codes:
         all_tokens.update(code_tokenize(code))

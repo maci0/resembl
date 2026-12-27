@@ -23,6 +23,12 @@ project follows [Semantic Versioning](https://semver.org/).
   Indel similarity of `rapidfuzz.fuzz.ratio`. The name `levenshtein` in the API
   and the output is unchanged.
 
+### Fixed
+
+- `stats` counts the vocabulary over the whole code of the sampled snippets. It
+  read only the first character of each snippet, so `vocabulary_size` was far too
+  small, also in the JSON output and in `db_stats`.
+
 ## [8.1.0] - 2026-12-17
 
 ### Changed
