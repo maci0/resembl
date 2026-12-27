@@ -136,8 +136,8 @@ The ID of a snippet is the **SHA256 checksum** of the snippet's normalized code 
 
 `resembl` keeps its LSH index in the database, in the `lsh_bucket` table. Every snippet has one row for each band bucket it falls in. A search reads only the buckets that the query falls in, so lookup time does not grow with the number of snippets outside those buckets.
 
-- The first `find` builds the index. A later `find` rebuilds it when the configured `lsh_threshold` or `num_permutations` changed.
-- `add`, `import`, `merge` and `rm` update only the rows of the affected snippets, so a search never requires a full rebuild.
+- `add`, `import`, `merge` and `rm` update only the rows of the affected snippets.
+- The next `find` rebuilds an index that is missing, outdated or built with another `lsh_threshold` or `num_permutations`.
 - A build inserts rows in batches, which bounds memory use on large databases.
 
 resembl no longer loads the pickle cache files that older versions wrote, because unpickling a file can run arbitrary code and the cache directory is not a trust boundary. It ignores those files, removes them on the next write, and rebuilds the index from the database.
@@ -355,7 +355,7 @@ Notes on these measurements:
   `VALUES` statements on DuckDB; see below).  The default worker count is adaptive (one worker per
   ~100 files, capped at the CPU count), so small directories never pay the per-worker spawn cost.
 - **Fingerprints are 520 bytes each** (packed uint32s, self-describing) and the index is kept in sync
-  incrementally: `add`/`rm` never trigger a full rebuild.  The weighted-shingling fix, which made
+  incrementally: `add`/`rm` update only the affected rows.  The weighted-shingling fix, which made
   rare-instruction shingles count for more in the signature, changed the fingerprint format. The
   first `find` on a database created before that fix reindexes it once (the format version is
   stamped in the database, so this happens exactly one time).
@@ -405,9 +405,9 @@ the optimization.
 - **Bounded memory.** Import prepares files with a bounded in-flight window (flat memory at a
   million files), flushes in chunks with `executemany`, and expunges the session identity map; the
   index build streams with band-major sorted inserts.
-- **Automatic repair.** The next `find` repairs a missing index or an older fingerprint format (a
-  format version is stamped in the database). `verify` reports health and flags an index that is
-  really stale.
+- **Automatic repair.** The next `find` rebuilds an index that is missing, outdated or configured
+  differently, and fingerprints of an older format (a format version is stamped in the database).
+  `verify` reports health and flags an index that is stale.
 - **Merge between backends.** `merge` accepts any backend URL as its source.
 
 ## Development
