@@ -51,10 +51,10 @@ The repository is <https://github.com/maci0/resembl>.
 
 | Version | Supported |
 | ------- | --------- |
-| 8.x (current release line) | yes |
-| 7.x and earlier | no |
+| 9.x (current release line) | yes |
+| 8.x and earlier | no |
 
-The current release is 8.1.0. Older lines receive no fixes; upgrade to the
+The current release is 9.0.0. Older lines receive no fixes; upgrade to the
 current line before reporting an issue against them.
 
 ## Threat model
