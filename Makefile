@@ -381,7 +381,7 @@ types:  ## Run ty over resembl/, tests/, fuzzers/ and benchmarks/
 # reaches the commit and still needs the check, while an ignored scratch
 # file a contributor never commits no longer fails a gate that claims to
 # reproduce the commit gate.
-HYGIENE_FILES = $(shell $(GIT_SHELL_PREFIX) git ls-files --cached --others --exclude-standard '*.py' '*.md' '*.yml' '*.yaml' '*.toml' '*.cfg' '*.txt' '*.asm' '*.json' '*.go' '*.typed' '*.in' '*.lock' '*.sh' '*.mod' '*.sum' '*.example' '*Dockerfile*' '*dockerignore*' '*.version' 'LICENSE' 'NOTICE' 'brand-source.json' Makefile .pre-commit-config.yaml .gitattributes .gitignore .python-version 2>/dev/null)
+HYGIENE_FILES = $(shell $(GIT_SHELL_PREFIX) git ls-files --cached --others --exclude-standard '*.py' '*.md' '*.yml' '*.yaml' '*.toml' '*.cfg' '*.txt' '*.asm' '*.json' '*.go' '*.typed' '*.in' '*.lock' '*.sh' '*.mod' '*.sum' '*.example' '*Dockerfile*' '*dockerignore*' '*.version' 'LICENSE' 'NOTICE' 'brand-source.json' Makefile .pre-commit-config.yaml .gitattributes .gitignore .python-version .sonarcloud.properties 2>/dev/null)
 
 # The pre-commit config runs trailing-whitespace and end-of-file-fixer over
 # every commit; no CI workflow runs them.  That leaves the commit gate and
