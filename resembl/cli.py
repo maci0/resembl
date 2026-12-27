@@ -1446,7 +1446,7 @@ def _query_inline_statements(query_string: str) -> str:
 
 
 def _database_has_snippets() -> bool:
-    """Whether a lower threshold can find anything at all."""
+    """Whether another query or pattern can find anything at all."""
     from sqlmodel import select
 
     from .models import Snippet as SnippetModel
@@ -2746,6 +2746,9 @@ def verify() -> None:
         # render reports, not a clean 0 carrying a non-empty ``issues`` list.
         if result["issues"]:
             raise typer.Exit(code=1)
+    elif not result["num_snippets"] and not result["issues"]:
+        # The warnings are about an index and fingerprints of snippets.
+        _echo(f"No snippets. {_NO_SNIPPETS_HINT}")
     else:
         buckets = version = ""
         if result["expected_buckets"] is not None:
@@ -3062,6 +3065,9 @@ def search(
     if state.format in ("json", "csv"):
         _echo_format([{"checksum": s.checksum, "names": s.name_list} for s in snippets])
     else:
+        if not snippets and not _database_has_snippets():
+            _echo(f"No snippets. {_NO_SNIPPETS_HINT}")
+            return
         if not snippets:
             # Names are matched as a substring, so a miss is usually a pattern
             # the user has to shorten.

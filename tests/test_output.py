@@ -227,11 +227,14 @@ class TestMessages(BaseCLITest):
                 self.assertIn(text, self._text(command))
         self.assertNotIn("resembl add", self._text("list --range 900-999"))
 
-    def test_find_in_an_empty_database_names_the_next_step(self) -> None:
+    def test_an_empty_database_names_the_next_step(self) -> None:
         self._text(f"rm {self._checksum()} --force")
-        text = self._text("find --query 'xor eax, eax; ret'")
-        self.assertIn("No snippets. Add one with 'resembl add <name> <code>'.", text)
-        self.assertNotIn("--threshold", text)
+        for command in ("find --query 'xor eax, eax; ret'", "search abs", "verify"):
+            with self.subTest(command=command):
+                text = self._text(command)
+                self.assertIn("No snippets. Add one with 'resembl add <name> <code>'.", text)
+                for advice in ("--threshold", "pattern", "Warning"):
+                    self.assertNotIn(advice, text)
 
     def test_missing_collection_is_an_error(self) -> None:
         text = (
