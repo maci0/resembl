@@ -1,4 +1,4 @@
-# API Reference
+# API reference
 
 Public API for using `resembl` as a Python library.
 
@@ -44,7 +44,7 @@ replaced rather than raised. A file the local code page cannot read is
 therefore never decoded into mojibake and stored that way, and a snippet
 name the local code page cannot print never costs the user a report.
 
-## Core Functions
+## Core functions
 
 ### `normalize_unicode(text: str) → str`
 Return *text* in Normalization Form C. The identity on ASCII, so it is safe to
@@ -69,7 +69,7 @@ Return the SHA256 hex digest of the normalized snippet.
 ### `string_normalize(code_snippet: str) → str`
 Normalize an assembly snippet to a canonical string (strips comments; a whitespace run becomes one space, or one newline when it held a newline).
 
-## Snippet Operations
+## Snippet operations
 
 ### `snippet_add(session, name: str, code: str, ngram_size: int = 3, num_perm: int = 128) → Snippet | None`
 Add a snippet or alias. Stores the MinHash fingerprint in a compact packed format and keeps the database-backed LSH index in sync. Returns `None` for empty (blank) code.
@@ -204,7 +204,7 @@ Remove a tag from a snippet. Idempotent: removing a missing tag is a no-op that 
 ### `snippet_export_yara(session, output_file: str) → dict`
 Export snippets as YARA string-matching rules to *output_file* (one rule per snippet, `nocase ascii wide`, checksum in metadata). Returns `num_exported` and `time_elapsed`. The file is written to a same-directory temp and published with one atomic rename, so a failure never leaves a truncated rule file at *output_file*.
 
-## Collection Operations
+## Collection operations
 
 ### `collection_create(session, name: str, description: str = "") → Collection`
 Create a snippet collection, or return the existing one of that name with its
@@ -343,7 +343,7 @@ Report database health: fingerprint format version, LSH metadata, bucket/snippet
 ### `db_reindex(session, ngram_size: int = 3, batch_size: int = 500, jobs: int = 1, num_perm: int = 128, progress=None) → dict`
 Recompute every snippet's MinHash. With `jobs > 1` *and* more than `batch_size` snippets, the CPU-bound tokenization runs in a process pool; below that the pool's spawn cost exceeds the work and it stays sequential. Clears any built index up front (a crash mid-reindex never leaves a stale index) and commits periodically on SQLite so the WAL stays bounded. `progress(done, total)` is called with snippets processed so far.
 
-## LSH Index & Fingerprints
+## LSH index & fingerprints
 
 The similarity index is database-backed rather than an in-memory datasketch
 structure: band buckets live in the `lsh_bucket` table with parameters in

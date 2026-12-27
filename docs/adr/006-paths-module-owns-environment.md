@@ -1,4 +1,4 @@
-# ADR 006: One Module Owns Every Environment-Derived Path
+# ADR 006: One module owns every environment-derived path
 
 ## Status
 

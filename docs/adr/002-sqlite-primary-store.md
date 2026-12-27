@@ -1,4 +1,4 @@
-# ADR 002: SQLite as Default Storage Backend
+# ADR 002: SQLite as default storage backend
 
 ## Status
 

@@ -1,4 +1,4 @@
-# resembl(1): Assembly Code Similarity Search
+# resembl(1): assembly code similarity search
 
 ## SYNOPSIS
 
@@ -71,7 +71,7 @@ Global options go before the subcommand: `resembl --format json find ...`.
 :   Print the clispec 0.3 JSON document for this CLI, limited to *COMMAND*
     when given.  Does not open a database.
 
-### Snippet Management
+### Snippet management
 
 **add** *NAME* *CODE*
 :   Add a new snippet to the database.  A single-line *CODE* uses `;` as a
@@ -123,7 +123,7 @@ Global options go before the subcommand: `resembl --format json find ...`.
     diff).  Accepts checksum prefixes.  The hybrid score uses the configured
     `jaccard_weight`, as `find` does.
 
-### Bulk Operations
+### Bulk operations
 
 **import** *PATH* [--jobs N] [--force]
 :   Import `.asm` / `.txt` files from a single file or a directory
@@ -277,7 +277,7 @@ Global options go before the subcommand: `resembl --format json find ...`.
     requires `--force`.  A new snippet's names are stored as `add` stores
     them (NFC, surrounding whitespace removed).
 
-### Naming & Tags
+### Naming & tags
 
 Names are stored and matched in one normalization form (NFC), so a name
 reached from macOS (which spells it decomposed) and the same name typed on
@@ -319,7 +319,7 @@ Linux or Windows are one name.
 **collection remove** *CHECKSUM*
 :   Remove a snippet from its collection.  Accepts checksum prefixes.
 
-### Version History
+### Version history
 
 **version** *CHECKSUM*
 :   Show the version history for a snippet.  Accepts checksum prefixes.

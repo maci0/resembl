@@ -12,7 +12,7 @@ Last reviewed: 2026-12-11.
 
 ## Personas
 
-### Persona 1: Alex, the Reverse Engineer
+### Persona 1: Alex, the reverse engineer
 
 *   Role: A reverse engineer at a cybersecurity firm, focused on understanding how malware works.
 *   Motivation: Alex needs to quickly identify known functions and code patterns in a large volume of disassembled code. The goal is faster analysis, with more time for what is new in a malware sample.
@@ -21,7 +21,7 @@ Last reviewed: 2026-12-11.
     *   The ability to build and maintain a personal database of known functions.
     *   The ability to easily share findings with the team.
 
-### Persona 2: Ben, the Security Researcher
+### Persona 2: Ben, the security researcher
 
 *   Role: A security researcher at a large tech company, responsible for finding and fixing vulnerabilities in the company's software.
 *   Motivation: Ben needs to identify code reuse and to track the propagation of vulnerable code across the company's codebase. The goal is to ensure that all instances of a vulnerability are found and patched.
@@ -30,7 +30,7 @@ Last reviewed: 2026-12-11.
     *   The ability to script and automate the process of comparing large numbers of snippets.
     *   The ability to integrate the tool into a larger vulnerability management workflow.
 
-### Persona 3: Chris, the Database Maintainer
+### Persona 3: Chris, the database maintainer
 
 *   Role: A senior engineer on a team that uses `resembl` as a shared resource.
 *   Motivation: Chris is responsible for the health and quality of the team's shared snippet database. The goal is to ensure that the database is well-organized, up-to-date, and free of errors.
@@ -41,7 +41,7 @@ Last reviewed: 2026-12-11.
 
 ---
 
-## User Stories
+## User stories
 
 ### Title: Find a similar code snippet
 

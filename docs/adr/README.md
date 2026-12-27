@@ -1,4 +1,4 @@
-# Architecture Decision Records
+# Architecture decision records
 
 Numbered, immutable records of architecturally significant decisions. Once
 accepted, an ADR is only amended to correct provable factual drift; changed

@@ -1,4 +1,4 @@
-# ADR 003: SHA256 Checksum as Primary Key
+# ADR 003: SHA256 checksum as primary key
 
 ## Status
 

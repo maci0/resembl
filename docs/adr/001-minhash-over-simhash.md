@@ -1,4 +1,4 @@
-# ADR 001: MinHash + LSH Over SimHash
+# ADR 001: MinHash + LSH over SimHash
 
 ## Status
 

@@ -1,8 +1,8 @@
-# Using a Custom Database with resembl
+# Using a custom database with resembl
 
 Pass a SQLModel `Session` to the core functions to use your application's database instead of the default `sqlite:///assembly.db`.
 
-## Supported Databases
+## Supported databases
 
 Set `RESEMBL_DATABASE_URL` (or the unprefixed `DATABASE_URL` it falls back
 to, or pass a URL to `create_db_engine`) to point the CLI at a different
@@ -39,7 +39,7 @@ Importing `resembl.models`, including a single name from it, registers all six t
 
 `SQLModel.metadata.create_all(your_engine)` creates tables for all registered models, including your application's models, in that engine's database.
 
-## Step-by-Step Example
+## Step-by-step example
 
 Create an in-memory SQLite database and add a snippet:
 
@@ -99,7 +99,7 @@ with Session(my_custom_engine) as session:
 
 ```
 
-## Scaling to Millions of Snippets and Beyond
+## Scaling to millions of snippets and beyond
 
 A search uses indexed LSH bucket lookups with cached banding parameters, then fetches and scores the candidates in chunks. Query work grows with the candidate count, and a crowded bucket can admit many snippets, so query time is not constant. In the recorded benchmark datasets, warm `find` latency stayed under a second from 5k to 500k snippets (the query itself was ~1.4 ms in-process; the rest was interpreter startup). Per-snippet import preparation (lexing + fingerprint) measured ~80 µs/snippet, with MinHash permutations cloned from a cached template instead of regenerated. The recorded timings per dataset and backend are in the [README's Performance at scale](../README.md#performance-at-scale) section.
 

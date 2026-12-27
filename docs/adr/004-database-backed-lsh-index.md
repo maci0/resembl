@@ -1,4 +1,4 @@
-# ADR 004: Database-Backed LSH Index
+# ADR 004: Database-backed LSH index
 
 ## Status
 

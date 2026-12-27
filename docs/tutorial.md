@@ -8,7 +8,7 @@ from a firmware dump, and generate detection rules.
 A checkout installed and its `.venv` activated, as the
 [README](../README.md#1-installation) describes.
 
-## Step 1: Build Your Reference Library
+## Step 1: Build your reference library
 
 Start by importing known functions from your collection of analyzed samples:
 
@@ -30,7 +30,7 @@ resembl import ./known_functions/ --jobs 4
 resembl import ./known_functions/strlen.asm
 ```
 
-## Step 2: Organize with Collections
+## Step 2: Organize with collections
 
 Group related snippets for easier management:
 
@@ -47,7 +47,7 @@ resembl collection add crypto def456
 resembl collection show crypto
 ```
 
-## Step 3: Tag Important Snippets
+## Step 3: Tag important snippets
 
 Use tags for attributes that apply across collections:
 
@@ -56,7 +56,7 @@ resembl tag add abc123 "vulnerable"
 resembl tag add abc123 "CVE-2024-1234"
 ```
 
-## Step 4: Analyze a New Firmware Dump
+## Step 4: Analyze a new firmware dump
 
 When you get a new binary, extract the disassembly and search:
 
@@ -75,7 +75,7 @@ resembl compare abc123 xyz789
 The `find` command uses MinHash + LSH for fast filtering, then ranks
 candidates by a hybrid score combining Jaccard and Levenshtein similarity.
 
-## Step 5: Generate YARA Rules
+## Step 5: Generate YARA rules
 
 Export detection rules for your whole library:
 
@@ -88,7 +88,7 @@ This writes one YARA rule per snippet, each matching the snippet's code as
 a case-insensitive string (`nocase ascii wide`) with the checksum in its
 metadata.
 
-## Step 6: Export and Share
+## Step 6: Export and share
 
 Export your library for team use:
 
@@ -102,7 +102,7 @@ database: files an earlier run wrote for snippets you have since renamed or
 deleted are removed, so the directory can be handed to someone else (or
 re-imported) without carrying retired snippets along.
 
-## Working with Different Architectures
+## Working with different architectures
 
 resembl normalizes registers from multiple architectures:
 
@@ -119,7 +119,7 @@ Register normalization alone does not bridge that difference: `add eax, ebx`
 and `add r0, r1` tokenize identically, yet `compare` scores them 72.7, not
 near 100, because the hybrid score also compares the raw strings.
 
-## Using as a Python Library
+## Using as a Python library
 
 ```python
 from resembl import code_tokenize, snippet_find_matches
@@ -138,7 +138,7 @@ with Session(get_engine()) as session:
         print(f"{snippet.name_list[0]}: {score:.2f}")
 ```
 
-## Team Setup with PostgreSQL
+## Team setup with PostgreSQL
 
 For shared databases, set the `RESEMBL_DATABASE_URL` environment variable:
 

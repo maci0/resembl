@@ -1,4 +1,4 @@
-# ADR 005: Vendored MinHash, No datasketch Runtime Dependency
+# ADR 005: Vendored MinHash, no datasketch runtime dependency
 
 ## Status
 

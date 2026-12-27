@@ -1,8 +1,8 @@
-# resembl Flowcharts
+# resembl flowcharts
 
 Mermaid charts of the main `resembl` workflows.
 
-## Add Snippet Flow
+## Add snippet flow
 
 How `add` stores a new snippet.
 
@@ -37,7 +37,7 @@ graph LR
     A --> B --> C --> D
 ```
 
-## Find Matches Flow
+## Find matches flow
 
 How `find` looks up similar snippets.
 
@@ -95,7 +95,7 @@ fingerprints.  Chunks are fetched and scored one at a time, so peak memory
 tracks the chunk, not the band population.  Candidates that cannot beat the
 current top-N skip the Levenshtein call.
 
-## Import Snippets Flow
+## Import snippets flow
 
 How `import` loads files in bulk.
 
@@ -145,7 +145,7 @@ chunked writes use parameterized `executemany` on SQLite/PostgreSQL/MySQL
 and multi-row `VALUES` statements on DuckDB (whose `executemany` path is
 several times slower, measured ~7–13x depending on the table).
 
-## Export Snippets Flow
+## Export snippets flow
 
 How `export` writes the snippets to a directory.
 

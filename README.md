@@ -50,7 +50,7 @@ keys, ranges and file location are in the manual's
 (`sqlite:///assembly.db`), or PostgreSQL, MySQL/MariaDB or DuckDB. Every
 environment variable is listed under [ENVIRONMENT](./docs/man.md#environment),
 and the backends, drivers and the DuckDB extra are in
-[Using a Custom Database](./docs/custom_database.md).
+[Using a custom database](./docs/custom_database.md).
 
 ### 3. Usage
 
@@ -76,7 +76,7 @@ resembl reindex --force --jobs 8
 
 Global options go before the subcommand: `resembl --format json find ...`.
 The [manual page](./docs/man.md) lists every command, global option, exit
-status and environment variable; the [User Stories](./docs/user_stories.md)
+status and environment variable; the [user stories](./docs/user_stories.md)
 give each command's acceptance criteria. `uv run --frozen resembl --help` prints the same command list.
 
 ### 4. Example with test_data
@@ -118,13 +118,13 @@ uv run --frozen resembl find-batch --file queries.txt --top-n 5
 
 - [Manual page](./docs/man.md): commands, global options, exit status, configuration and environment variables.
 - [Tutorial](./docs/tutorial.md): a reference library, collections, tags, YARA export and library use, end to end.
-- [User Stories](./docs/user_stories.md): each command's acceptance criteria.
+- [User stories](./docs/user_stories.md): each command's acceptance criteria.
 - [HTTP API](./docs/http_api.md): the `resembl serve` endpoints.
 - [Go query service](./service/README.md): an experimental HTTP front for one pinned SQLite index (`resembl serve` stays the supported server).
-- [API Reference](./docs/api_reference.md): the Python library.
-- [Using a Custom Database](./docs/custom_database.md): backends, drivers, and embedding resembl in your own database.
+- [API reference](./docs/api_reference.md): the Python library.
+- [Using a custom database](./docs/custom_database.md): backends, drivers, and embedding resembl in your own database.
 - [Flowcharts](./docs/flowcharts.md): the add, find, import and export workflows.
-- [Threat Model](./docs/THREAT_MODEL.md) and [Architecture Decision Records](./docs/adr/README.md).
+- [Threat model](./docs/THREAT_MODEL.md) and [architecture decision records](./docs/adr/README.md).
 
 ## Core concepts
 
@@ -237,7 +237,7 @@ The score that resembl calls Levenshtein is `rapidfuzz.fuzz.ratio`, the normaliz
 
 ### Lookup flow
 
-The [Find Matches Flow](./docs/flowcharts.md#find-matches-flow) chart shows the stages of `resembl find`, including the warm-server path and the lazy index build.
+The [find matches flow](./docs/flowcharts.md#find-matches-flow) chart shows the stages of `resembl find`, including the warm-server path and the lazy index build.
 
 ## Project structure
 
@@ -285,7 +285,7 @@ resembl/
 
 ## Benchmarking
 
-`benchmarks/benchmark.py` times the `import` and `find` commands. It works in a new temporary directory, which it removes when done, and writes or deletes nothing in the checkout:
+`benchmarks/benchmark.py` generates 1,000 assembly files in a new temporary directory, times their import and one `find` query, and removes the directory. It writes and deletes nothing in the checkout:
 
 ```bash
 uv run --frozen python benchmarks/benchmark.py
@@ -296,12 +296,6 @@ make benchmarks
 # A run at scale
 make benchmarks SCRIPT=benchmark_scale.py BENCH_ARGS="--num-files 5000"
 ```
-
-The script:
-1.  Generates 1,000 new assembly files in its temporary directory.
-2.  Measures the time it takes to import all of these files.
-3.  Measures the time it takes to run a `find` query against the new database.
-4.  Removes the generated files and the benchmark database.
 
 Both benchmark scripts open with one `resembl bench:` line naming the
 interpreter mode their figures were taken in (Python version, `optimize`,
@@ -342,69 +336,49 @@ A cold `find` builds the index once and then runs the query.
 
 Notes on these measurements:
 
-- **Warm `find` stayed nearly flat on these benchmark datasets** (~0.6 s including interpreter
-  startup; the query itself was ~1.4 ms in-process). Indexed LSH bucket lookups select candidates,
-  whose fingerprints are fetched and scored in chunks. A crowded bucket adds candidates and query
-  work, so the query is not constant-time. The banding parameters
-  are computed once and cached (the numpy banding search would otherwise run per query).
-- **Bulk import is linear and parallel** (~4,000 to 5,500 files/s with `--jobs`, ~5,560/s at 20k) with
-  bounded memory.  The per-snippet preparation (lexing and fingerprint) runs at ~80 µs per snippet: the
-  snippet is lexed once (the checksum string and the MinHash tokens are derived from the same token
-  stream), the MinHash permutations are cloned from a cached template instead of regenerated
-  (~260 µs saved), and the write path is a parameterized `executemany` bulk insert (multi-row
-  `VALUES` statements on DuckDB; see below).  The default worker count is adaptive (one worker per
-  ~100 files, capped at the CPU count), so small directories never pay the per-worker spawn cost.
-- **Fingerprints are 520 bytes each** (packed uint32s, self-describing) and the index is kept in sync
-  incrementally: `add` and `rm` update only the affected rows.  The weighted-shingling fix, which made
-  rare-instruction shingles count for more in the signature, changed the fingerprint format. The
-  first `find` on a database created before that fix reindexes it once (the format version is
-  stamped in the database, so this happens exactly one time).
-- **The one-time index build is near-linear.** Rows are inserted band-major sorted by bucket so the
-  primary key grows by sequential append (random inserts into a deep B-tree decay ~4× by the tail
-  of a 12.5M-row build), with periodic commits keeping the SQLite WAL bounded and a raised page
-  cache for the build.  A 500k cold build takes ~1.8 min versus ~27 min before this optimization.
-- `reindex --jobs N` recomputes fingerprints in parallel (~5× faster with 8 workers) and commits
-  periodically on SQLite so the WAL stays bounded.
-- **Heavy imports are lazy.** numpy and MinHash are imported lazily inside `resembl.scoring`,
-  so `import resembl` never pays for them; the CLI's database stack still loads at startup,
-  but fingerprint-free commands (`list`, `export`) skip fingerprint computation.
-- **`serve` removes the startup cost.** Start `resembl serve` once and `find` (or the stdlib-only
-  `resembl-find` client) answers in a few milliseconds instead of the ~450 ms of interpreter and
-  library startup a fresh process pays (measured 74 ms end to end at 5k snippets on a loaded machine,
-  which includes the client's own startup).  `find` and `find-batch` fall back to the in-process
-  path when no server answers.  The endpoints are in the [HTTP API](./docs/http_api.md).
-- **Scoring replicas can be stateless.** `resembl serve --stateless` opens no database and answers only
-  `/score`, `/band-keys`, `/scheme`, `/health` and `/metrics`, so any number of replicas can run
-  behind a load balancer, gated by a bearer token from `RESEMBL_SERVE_TOKEN`
+- **Conditions.** The machine was busy (average load ~40, with other jobs competing for I/O), and a
+  snippet is ~2 KB of assembly.  The 100,000 and 500,000 rows were measured on an earlier version
+  whose import and reindex were slower.
+- **Warm `find`.** The ~0.6 s at 500,000 snippets include interpreter startup; the query itself took
+  ~1.4 ms in-process.  Indexed bucket lookups select the candidates, so a crowded bucket adds work
+  and the query is not constant-time.
+- **Bulk import.** `import --jobs` handles ~4,000 to 5,500 files/s (~5,560/s at 20,000 files) in bounded
+  memory, and preparing one snippet takes ~80 µs.  The default is one worker per ~100 files, capped
+  at the CPU count.
+- **Fingerprints.** Each takes 520 bytes, and `add` and `rm` update only the index rows they affect.
+  The first `find` on a database with an older fingerprint format recomputes the fingerprints.
+- **Index build.** The build for 500,000 snippets takes ~1.8 min and is near-linear, because rows go in
+  sorted by bucket.  Random inserts slow down ~4× by the end of a build of 12.5 million rows.
+- **Reindex.** `reindex --jobs N` recomputes fingerprints in parallel, ~5× faster with 8 workers.  It
+  commits periodically on SQLite, so the write-ahead log stays bounded.
+- **Lazy imports.** numpy and MinHash load on first use, so `import resembl` does not pay for them, and
+  `list` and `export` compute no fingerprints.  The CLI's database stack loads at every start.
+- **`serve`.** With `resembl serve` running, `find` (or the stdlib-only `resembl-find` client) answers
+  in a few milliseconds instead of ~450 ms of startup: 74 ms end to end at 5,000 snippets on a loaded
+  machine, the client's own startup included.  Without a server, `find` and `find-batch` run
+  in-process ([HTTP API](./docs/http_api.md)).
+- **Stateless replicas.** `resembl serve --stateless` opens no database and answers only `/score`,
+  `/band-keys`, `/scheme`, `/health` and `/metrics`, so any number of replicas can run behind a load
+  balancer with a bearer token from `RESEMBL_SERVE_TOKEN`
   ([stateless mode](./docs/http_api.md#stateless-mode)).  `/score` and `/band-keys` report the
-  fingerprint scheme (seed, permutations, shingling, normalization, band layout) as an `id` that
-  changes with any of them, so a caller storing band keys can tell when they stop being comparable.
-
-The absolute numbers above are from a busy machine (average load ~40 during these runs, with other
-jobs competing for I/O).  The test data uses
-~2 KB assembly bodies per snippet.  The 20k import and reindex rows include the hot-path optimizations
-(they were ~5.6 s and ~4 s before); larger datasets scale the same way but were not re-measured after
-the optimization.
+  fingerprint scheme as an `id`, so a caller storing band keys can tell when they stop being
+  comparable.
 
 ### How resembl scales
 
 - **Backends.** SQLite (default), PostgreSQL, MySQL/MariaDB, or DuckDB; see
-  [Using a Custom Database](docs/custom_database.md).  PostgreSQL and MySQL run integration tests
+  [Using a custom database](docs/custom_database.md).  PostgreSQL and MySQL run integration tests
   in CI on every pull request to `main` and every push to it; DuckDB runs locally in the suite.
-- **Bulk inserts on DuckDB.** DuckDB's Python `executemany` path is slow (~7k rows/s measured), so
-  the index build and the snippet import use multi-row `VALUES` statements there. A literal builder
-  renders the values with quote doubling and `FROM_HEX`; it is the injection boundary for user
-  text.  Measured on the same workstation at 100k snippets: import 30 s
-  (3.3k files/s, within ~20% of SQLite), reindex 11 s (on par), warm find ~1.2 s (interpreter-bound;
-  milliseconds through `serve`).  The one-time LSH index build takes ~4.6× as long as on SQLite at 100k
-  (~64 s vs ~14 s; DuckDB's row-insert model is slower at 2.5M point inserts than its bulk
-  paths), so cold-start latency favors SQLite; steady-state query and import throughput favor
-  DuckDB's columnar engine.  `benchmark_scale.py --db-url duckdb:///x.db` measures any backend.
+- **Bulk inserts on DuckDB.** The index build and the snippet import use multi-row `VALUES` statements
+  there, because DuckDB's Python `executemany` writes only ~7,000 rows/s.  A literal builder quotes the
+  values and is the injection boundary for user text.
+- **DuckDB at 100,000 snippets.** On the same workstation, import takes 30 s (3,300 files/s, within ~20%
+  of SQLite), reindex 11 s, warm `find` ~1.2 s and the one-time index build ~64 s (~14 s on SQLite).
+  `benchmark_scale.py --db-url duckdb:///x.db` measures any backend.
 - **Batches.** `find-batch` processes a file of queries in one process (or one round trip
   through the server), so the batch pays the startup cost once.
-- **Bounded memory.** Import prepares files with a bounded in-flight window (flat memory at a
-  million files), flushes in chunks with `executemany`, and expunges the session identity map; the
-  index build streams with band-major sorted inserts.
+- **Bounded memory.** Import prepares a limited number of files at a time and writes them in chunks, so
+  its memory stays flat at a million files.  The index build streams its rows.
 - **Automatic repair.** The next `find` rebuilds an index that is missing, outdated or configured
   differently, and fingerprints of an older format (a format version is stamped in the database).
   `verify` reports health and flags an index that is stale.
@@ -412,7 +386,7 @@ the optimization.
 
 ## Development
 
-The [Contributor Guide](./CONTRIBUTING.md) covers the test suite (`uv run --frozen --extra dev pytest`), `make check`, coverage, the PostgreSQL and MySQL integration tests, fuzzing and the release steps.
+The [contributor guide](./CONTRIBUTING.md) covers the test suite (`uv run --frozen --extra dev pytest`), `make check`, coverage, the PostgreSQL and MySQL integration tests, fuzzing and the release steps.
 
 ## Security
 

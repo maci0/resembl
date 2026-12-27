@@ -6,6 +6,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The README states the measurements and their conditions without the history of
+  the code. Headings and link names in the documentation are in sentence case.
+
 ### Fixed
 
 - `find`, `find-batch`, `search` and `verify` in an empty database say "No
