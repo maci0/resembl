@@ -5,6 +5,9 @@ import re
 from typing import ClassVar
 from unittest.mock import patch
 
+from rich.color import Color
+
+from resembl.theme import TERMINAL
 from tests.test_cli import BaseCLITest
 
 # Matches any ANSI escape sequence (CSI sequences and OSC sequences).
@@ -14,7 +17,9 @@ ANSI_ESCAPE_RE = re.compile(r"\x1b\[[\d;]*[a-zA-Z]|\x1b\][\d;]*\x07")
 #: per test call (the module-level ``re.compile``s above are the pattern).
 _CHECKSUM_RE = re.compile(r'"([0-9a-f]{64})"')
 _COUNT_RE = re.compile(r"\b1\b")
-_COLOR_SGR_RE = re.compile(r"\x1b\[[\d;]*3[0-9]")
+_EXACT_RGB = ";".join(str(part) for part in Color.parse(TERMINAL["exact"]).get_truecolor())
+#: The green of the palette, or one of the terminal's own two.
+_GREEN_SGR_RE = re.compile(rf"\x1b\[(?:[\d;]*;)?(?:32|92|38;2;{_EXACT_RGB})m")
 
 
 class TestNoColorOutput(BaseCLITest):
@@ -70,10 +75,9 @@ class TestNoColorOutput(BaseCLITest):
         """stats command with --no-color should produce plain text."""
         result = self._run_no_color("--no-color stats")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("Database Statistics", result.stdout)
         # Count on its own row, not a bare "1" anywhere in the table.
         count_row = next(
-            (line for line in result.stdout.splitlines() if "Number of snippets" in line),
+            (line for line in result.stdout.splitlines() if line.startswith("Number of snippets")),
             None,
         )
         self.assertIsNotNone(count_row, result.stdout)
@@ -84,7 +88,7 @@ class TestNoColorOutput(BaseCLITest):
         """add command with --no-color should produce plain text."""
         result = self._run_no_color("--no-color add test_snippet 'MOV EAX, 1'")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("now has names: test_snippet", result.stdout)
+        self.assertIn("now has the name test_snippet", result.stdout)
         self._assert_no_ansi_both(result.stdout, result.stderr)
 
     def test_no_color_list(self) -> None:
@@ -108,59 +112,40 @@ class TestNoColorOutput(BaseCLITest):
         self._assert_no_ansi_both(result.stdout, result.stderr)
 
 
-class TestCompareAccent(BaseCLITest):
-    """The compare story: only the hybrid score wears the accent.
+class TestColorMeaning(BaseCLITest):
+    """Green says that two pieces of code are byte-identical, and a search proves no such thing."""
 
-    A value that carried a color sequence is one Rich styled; the other
-    four metric rows render their numbers bare, so the accented number is
-    the one that stands out in the table.
-    """
-
-    #: A foreground SGR: any ``ESC [ <params> m`` that sets a color,
-    #: compiled once at module level above.
-    COLOR_SGR_RE = _COLOR_SGR_RE
-
-    def test_only_hybrid_score_is_accented(self) -> None:
+    def test_no_result_is_green(self) -> None:
+        # NO_COLOR and a dumb TERM are the CI defaults; drop them so Rich
+        # emits color, and name a terminal that shows the exact hex.
+        terminal = {"FORCE_COLOR": "1", "TERM": "xterm-256color", "COLORTERM": "truecolor"}
         self.run_command("add other_snippet 'MOV EBX, 2; RET'")
         listing = self.run_command("--format json list")
         checksums = _CHECKSUM_RE.findall(listing.stdout)
         self.assertEqual(len(checksums), 2)
-
-        # NO_COLOR and a dumb TERM are the CI defaults; drop them so Rich
-        # emits the color the accent is, and name the terminal that has it.
-        with patch.dict(os.environ, {"FORCE_COLOR": "1", "TERM": "xterm-256color"}):
+        source = os.path.join(os.path.dirname(self.db_name), "fourth.asm")
+        with open(source, "w", encoding="utf-8") as f:
+            f.write("push ebp\nret\n")
+        with patch.dict(os.environ, terminal):
             os.environ.pop("NO_COLOR", None)
-            result = self.run_process(f"compare {checksums[0]} {checksums[1]}")
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-        # One splitlines() for all five rows: _metric_row re-split the
-        # whole table per metric (five allocations + five linear scans of
-        # the same lines). Pass the shared lines in; same row selection.
-        lines = result.stdout.splitlines()
-        rows = {name: self._metric_row(lines, label) for name, label in _METRIC_NAMES.items()}
-        for name in ("jaccard", "levenshtein", "cfg", "shared tokens"):
-            self.assertEqual(
-                self.COLOR_SGR_RE.findall(rows[name]),
-                [],
-                f"{name} must be uncolored",
-            )
-        self.assertTrue(
-            self.COLOR_SGR_RE.search(rows["hybrid"]),
-            "the hybrid score must carry the accent",
-        )
-
-    def _metric_row(self, lines: list[str], metric: str) -> str:
-        """Return the rendered line of the *metric* row, failing if absent."""
-        row = next((line for line in lines if metric in line), None)
-        self.assertIsNotNone(row, f"the compare table has no {metric} row")
-        return row or ""
-
-
-#: The five metric rows of the compare table, in render order.
-_METRIC_NAMES = {
-    "jaccard": "Jaccard Similarity",
-    "levenshtein": "Levenshtein Score",
-    "hybrid": "Hybrid Score",
-    "cfg": "CFG Similarity",
-    "shared tokens": "Shared Normalized Tokens",
-}
+            printed = {
+                command: self.run_process(command)
+                for command in (
+                    "add third 'RET'",
+                    "find --query 'MOV EAX, 1'",
+                    f"compare {checksums[0]} {checksums[1]}",
+                    f"compare {checksums[0]} {checksums[0]}",
+                    f"show {checksums[0]}",
+                    "stats",
+                    "verify",
+                    "reindex --force",
+                    f"import --force {source}",
+                    "config unset top_n",
+                )
+            }
+        for command, result in printed.items():
+            with self.subTest(command=command):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = result.stdout + result.stderr
+                self.assertIn("\x1b[", output)
+                self.assertNotRegex(output, _GREEN_SGR_RE)

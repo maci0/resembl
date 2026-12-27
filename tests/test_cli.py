@@ -46,9 +46,9 @@ _CLI_COMMAND = get_command(cli.app)
 #: Compiled once: assertRegex compiles per call; hoist every pattern this file asserts.
 _ONE_RE = re.compile(r"\b1\b")
 _RESEMBL_VERSION_RE = re.compile(r"^resembl \S+")
-_LSH_THRESHOLD_RE = re.compile(r"lsh_threshold\s*│\s*0\.6\s*│")
-_TOP_N_5_RE = re.compile(r"top_n\s*│\s*5\s*│")
-_TOP_N_20_RE = re.compile(r"top_n\s*│\s*20\s*│")
+_LSH_THRESHOLD_RE = re.compile(r"^lsh_threshold +0\.6$", re.MULTILINE)
+_TOP_N_5_RE = re.compile(r"^top_n +5$", re.MULTILINE)
+_TOP_N_20_RE = re.compile(r"^top_n +20$", re.MULTILINE)
 
 
 def _template_db_bytes() -> bytes:
@@ -185,9 +185,8 @@ class TestCLICommands(BaseCLITest):
         """
         result = self.run_command("stats")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("Database Statistics", result.stdout)
         count_row = next(
-            (line for line in result.stdout.splitlines() if "Number of snippets" in line),
+            (line for line in result.stdout.splitlines() if line.startswith("Number of snippets")),
             None,
         )
         self.assertIsNotNone(count_row, result.stdout)
@@ -197,7 +196,7 @@ class TestCLICommands(BaseCLITest):
         """Test the find command."""
         result = self.run_command("find --query 'MOV EAX, 1'")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("Top Matches", result.stdout)
+        self.assertIn("1 match from 1 candidate.", result.stdout)
         self.assertIn("test_snippet", result.stdout)
 
     def test_find_rejects_unbuildable_threshold(self):
@@ -227,7 +226,7 @@ class TestCLICommands(BaseCLITest):
         """Test the find command with stdin."""
         result = self.run_command("find --file -", input_data="MOV EAX, 1")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("Top Matches", result.stdout)
+        self.assertIn("1 match from 1 candidate.", result.stdout)
         self.assertIn("test_snippet", result.stdout)
 
     def test_find_invalid_threshold(self):
@@ -334,7 +333,7 @@ class TestCLICommands(BaseCLITest):
         """Test the add command."""
         result = self.run_command("add new_snippet 'MOV EBX, 2'")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("now has names", result.stdout)
+        self.assertIn("now has the name new_snippet", result.stdout)
 
         with Session(self.engine) as session:
             snippet = Snippet.get_by_name(session, "new_snippet")
@@ -355,7 +354,7 @@ class TestCLICommands(BaseCLITest):
             session.commit()
         result = self.run_command("reindex --force")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("Re-indexing Complete", result.stdout)
+        self.assertRegex(result.stdout, r"Snippets reindexed +1\b")
         with Session(self.engine) as session:
             self.assertEqual(fingerprint_perm_get(session), 128)
             blob = require_value(Snippet.get_by_name(session, "test_snippet")).minhash
@@ -452,7 +451,7 @@ class TestCLICommands(BaseCLITest):
         with tempfile.TemporaryDirectory() as export_dir:
             result = self.run_command(f"export --force {export_dir}")
             self.assertEqual(result.returncode, 0)
-            self.assertIn("Export Complete", result.stdout)
+            self.assertRegex(result.stdout, r"Snippets exported +1\b")
 
             exported_file = os.path.join(export_dir, "test_snippet.asm")
             self.assertTrue(os.path.exists(exported_file))
@@ -582,14 +581,19 @@ class TestCLICommands(BaseCLITest):
                         {
                             "error": {
                                 "kind": "failure",
-                                "message": "No snippet found matching 'deadbeef'.",
+                                "message": (
+                                    "No snippet found matching 'deadbeef'. "
+                                    "Run 'resembl list' for the checksums."
+                                ),
                                 "hint": "",
                             }
                         },
                     )
                 else:
                     self.assertEqual(
-                        result.stderr, "Error: No snippet found matching 'deadbeef'.\n"
+                        " ".join(result.stderr.split()),
+                        "Error: No snippet found matching 'deadbeef'. "
+                        "Run 'resembl list' for the checksums.",
                     )
 
 
@@ -789,7 +793,7 @@ class TestCLIOptions(BaseCLITest):
             self.assertEqual(quiet.stdout, "")
             normal = self.run_command("stats")
             self.assertEqual(normal.returncode, 0, normal.stderr)
-            self.assertIn("Database Statistics", normal.stdout)
+            self.assertIn("Number of snippets", normal.stdout)
 
     def test_quiet_option(self):
         """Test that --quiet suppresses informational output."""
@@ -833,7 +837,7 @@ class TestCLIOptions(BaseCLITest):
         """A redirected stdin is the query when --query/--file are absent."""
         result = self.run_command("find", input_data="MOV EAX, 1")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("Top Matches", result.stdout)
+        self.assertIn("1 match from 1 candidate.", result.stdout)
         self.assertIn("test_snippet", result.stdout)
 
     def test_find_without_a_query_is_a_usage_error(self):
@@ -1725,7 +1729,7 @@ class TestDisplaySanitization(unittest.TestCase):
         from rich.console import Console
 
         evil = "x " + chr(91) + "bold red" + chr(93) + "INJECTED" + chr(91) + "/" + chr(93)
-        table = cli._snippet_table([("a" * 64, [evil])], "Snippets")
+        table = cli._snippet_table([("a" * 64, [evil])], 1)
         sink = StringIO()
         Console(file=sink, force_terminal=True, width=80, highlight=False).print(table)
         out = sink.getvalue()

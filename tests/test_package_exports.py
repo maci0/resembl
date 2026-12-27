@@ -81,12 +81,13 @@ class TestExportSurface(unittest.TestCase):
         self.assertEqual(len(resembl.__all__), len(set(resembl.__all__)))
 
     def test_status_colors_reexports_theme_palettes(self):
-        """The compatibility shim exposes the same objects as theme."""
+        """``theme`` passes the palettes on as they are."""
         from resembl import status_colors, theme
 
         self.assertIs(status_colors.LIGHT, theme.LIGHT)
         self.assertIs(status_colors.TERMINAL, theme.TERMINAL)
-        self.assertIs(status_colors.RICH_STYLES, theme.RICH_STYLES)
+        # The CLI adds styles of its own and changes no shared one.
+        self.assertLessEqual(status_colors.RICH_STYLES.items(), theme.RICH_STYLES.items())
 
 
 class TestFindClientDefaults(unittest.TestCase):

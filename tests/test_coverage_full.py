@@ -1126,6 +1126,12 @@ class TestDBStats(BaseDBTest):
         self.assertIs(type(stats["avg_jaccard_similarity"]), float)
         self.assertEqual(stats["avg_jaccard_similarity"], 0.0)
 
+    def test_stats_count_every_token_of_a_snippet(self):
+        """The vocabulary comes from the whole code, not from its first character."""
+        snippet_add(self.session, "sum", "mov ecx, ebx\nadd eax, 2\nret")
+        # MOV, ADD, RET, one class for the registers and one for the immediate.
+        self.assertEqual(db_stats(self.session)["vocabulary_size"], 5)
+
 
 class TestSnippetDeleteEdge(BaseDBTest):
     """Edge cases for snippet_delete."""

@@ -2443,34 +2443,17 @@ def test_fetch_bounds_refuse_non_integers_and_clamp_huge_ints() -> None:
         ], "genuine batch_size=1 must stay exact"
 
 
-def test_score_color_refuses_non_numbers_and_find_threshold_exits() -> None:
-    """``score_color`` refuses non-numbers; the find threshold exits cleanly.
+def test_find_threshold_refuses_non_numbers() -> None:
+    """A non-numeric find threshold exits as a usage error.
 
-    Pre-fix a string score raised ``TypeError`` from the tier
-    comparisons (and ``True`` read as score 1), and a non-numeric
-    threshold value raised ``TypeError`` from the chained comparison
-    instead of the clean usage exit every sibling field takes.
-    Numeric out-of-range scores keep their documented clamp to the
-    nearest tier (``nan``/``-inf`` near miss, ``inf`` strong), which
-    the theme suite pins; genuine tiers and a genuine threshold
-    beside the refusals prove the guards stayed narrow.
+    Pre-fix it raised ``TypeError`` from the chained comparison instead of
+    the clean usage exit every sibling field takes. A genuine threshold
+    beside the refusals proves the guard stayed narrow.
     """
     import typer
 
     from resembl.cli import _validate_find_params
-    from resembl.theme import score_color
 
-    for bad_score in (True, "80", None, [80.0]):
-        try:
-            score_color(bad_score)  # ty: ignore[invalid-argument-type]
-        except ValueError:
-            continue
-        raise AssertionError(f"score={bad_score!r} must be refused with ValueError")
-    assert score_color(float("nan")) == "red", "nan must clamp to the near-miss tier"
-    assert score_color(float("inf")) == "green", "inf must clamp to the strong tier"
-    assert score_color(80.0) == "green", "strong tier must stay exact"
-    assert score_color(50.0) == "yellow", "weak tier must stay exact"
-    assert score_color(0.0) == "red", "near-miss tier must stay exact"
     for bad_threshold in ("0.5", None, [0.5], True):
         try:
             _validate_find_params(bad_threshold, 128, 3, 5)  # ty: ignore[invalid-argument-type]
@@ -3930,7 +3913,7 @@ _CHECKS = (
     test_add_batch_refuses_unusable_batch_size_and_inserts_genuine_rows,
     test_snippet_list_clamps_window_bounds_to_sql_int_range,
     test_fetch_bounds_refuse_non_integers_and_clamp_huge_ints,
-    test_score_color_refuses_non_numbers_and_find_threshold_exits,
+    test_find_threshold_refuses_non_numbers,
     test_verdictless_figures_null_every_poisoned_shape,
     test_pinned_uptime_omitted_from_health_and_metrics,
     test_unusable_uptime_and_pinned_text_rows_decide_nothing,

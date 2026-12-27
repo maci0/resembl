@@ -833,8 +833,8 @@ class TestServerMode(_ServeTestCase):
                 result = _main(["--query", "ret", "--json"])
         self.assertEqual(result, 0)
         self.assertIn("matches", json.loads(stdout.getvalue()))
-        self.assertIn("ignoring config value ngram_size", stderr.getvalue())
-        self.assertIn("ignoring config value num_permutations", stderr.getvalue())
+        self.assertIn("Ignoring config value ngram_size", stderr.getvalue())
+        self.assertIn("Ignoring config value num_permutations", stderr.getvalue())
         self.assertEqual(_cfg_number({"top_n": large}, "top_n", int), large)
 
     def test_thin_client_no_server_running(self):
@@ -1060,7 +1060,7 @@ class TestServerMode(_ServeTestCase):
             ):
                 rc = _main(["--query", "mov eax, 5", "--threshold", "5"])
         self.assertEqual(rc, 1)
-        self.assertIn("threshold 5.0 is not in", stderr.getvalue())
+        self.assertIn("Threshold 5.0 is not in", stderr.getvalue())
         self.assertNotIn("unreachable", stderr.getvalue())
 
     def test_clients_refuse_non_object_responses(self):
@@ -1273,7 +1273,7 @@ class TestServerMode(_ServeTestCase):
                     rc = _main(["--query", "ret"])
                 self.assertEqual(rc, 1 if "error" in payload else 0)
                 rendered = stdout.getvalue() + stderr.getvalue()
-                self.assertIn("x[2Jy", rendered)
+                self.assertIn("[2Jy", rendered)
                 for control in ("\x1b", "\r", "\x07", "\x9b"):
                     self.assertNotIn(control, rendered)
                 stdout, stderr = io.StringIO(), io.StringIO()
@@ -1331,7 +1331,7 @@ class TestServerMode(_ServeTestCase):
                     if json_mode:
                         self.assertEqual(json.loads(stderr.getvalue())["error"]["kind"], "failure")
                     else:
-                        self.assertTrue(stderr.getvalue().startswith("error: "))
+                        self.assertTrue(stderr.getvalue().startswith("Error: "))
 
     def test_thin_client_table_output(self):
         """Without --json, the client prints a ranked table and exits 0."""
@@ -1376,8 +1376,8 @@ class TestServerMode(_ServeTestCase):
                 rc = _main(["--query", "mov eax, 5"])
         out = stdout.getvalue()
         self.assertEqual(rc, 0)
-        self.assertIn("Found 2 candidates via LSH.", stderr.getvalue())
-        self.assertNotIn("Found 2 candidates via LSH.", out)
+        self.assertIn("2 matches from 2 candidates.", stderr.getvalue())
+        self.assertNotIn("candidates", out)
         self.assertIn("fn_a", out)
         self.assertIn("97.50", out)
         self.assertIn("fn_b, alias", out)

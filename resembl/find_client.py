@@ -18,12 +18,15 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import shutil
 import sys
+import textwrap
 import threading
 import tomllib
 import urllib.error
 import urllib.request
-from typing import NoReturn, Protocol
+from typing import NoReturn, Protocol, TextIO
 
 from .paths import (
     ascii_fold_lower,
@@ -36,6 +39,7 @@ from .paths import (
     server_port_path,
     terminal_text_clean,
 )
+from .status_colors import TERMINAL
 
 #: Hard ceiling on a find response the client will hold in memory.  The
 #: server's own result payloads are bounded by its body cap (8 MiB for the
@@ -194,7 +198,7 @@ def _load_config() -> dict:
         # silently stop applying and the query would return a different result
         # set than `resembl find` on the same database.  Report it the way
         # ``resembl.config.load_config`` does and keep going.
-        print(f"error: cannot read {path}: {exc}", file=sys.stderr)
+        _message_print("Error:", f"cannot read {path}: {exc}")
         return {}
 
 
@@ -219,30 +223,18 @@ def _cfg_number[Num: (int, float)](cfg: dict, key: str, cast: type[Num]) -> Num:
     if isinstance(value, bool) or (
         isinstance(value, str) and ascii_fold_lower(value.strip()) in ("true", "false")
     ):
-        print(
-            f"error: ignoring config value {key} = {value!r} (not a number)",
-            file=sys.stderr,
-        )
+        _message_print("Warning:", f"ignoring config value {key} = {value!r} (not a number)")
         return cast(default)
     try:
         number = cast(value)
     except TypeError, ValueError, OverflowError:
-        print(
-            f"error: ignoring config value {key} = {value!r} (not a number)",
-            file=sys.stderr,
-        )
+        _message_print("Warning:", f"ignoring config value {key} = {value!r} (not a number)")
         return cast(default)
     if cast is int and isinstance(value, float) and not float(value).is_integer():
-        print(
-            f"error: ignoring config value {key} = {value!r} (not an integer)",
-            file=sys.stderr,
-        )
+        _message_print("Warning:", f"ignoring config value {key} = {value!r} (not an integer)")
         return cast(default)
     if not _within_bounds(key, number):
-        print(
-            f"error: ignoring config value {key} = {value!r} (out of range)",
-            file=sys.stderr,
-        )
+        _message_print("Warning:", f"ignoring config value {key} = {value!r} (out of range)")
         return cast(default)
     return number
 
@@ -320,6 +312,86 @@ def _output_scan(argv: list[str]) -> tuple[str, bool]:
     return output, "--json" in argv
 
 
+#: The labels of a message and their colors in the shared palette.
+_LABEL_ROLES = {"Error:": "fail", "Warning:": "warn"}
+
+
+def _escapes_shown(stream: TextIO) -> bool:
+    """Return whether *stream* is a terminal that interprets color and dim codes."""
+    return (
+        stream.isatty()
+        and os.name != "nt"
+        and not os.environ.get("NO_COLOR")
+        and os.environ.get("TERM") != "dumb"
+    )
+
+
+def _dim_codes(stream: TextIO) -> tuple[str, str]:
+    """Return the codes around gray text on *stream*, empty where codes do not show."""
+    return ("\x1b[2m", "\x1b[0m") if _escapes_shown(stream) else ("", "")
+
+
+def _label_paint(label: str) -> str:
+    """Return *label* in its color, as ``resembl`` prints it, or plain where codes do not show."""
+    if not _escapes_shown(sys.stderr):
+        return label
+    rgb = bytes.fromhex(TERMINAL[_LABEL_ROLES[label]][1:])
+    if os.environ.get("COLORTERM") in {"truecolor", "24bit"}:
+        code = "2;" + ";".join(str(part) for part in rgb)
+    else:
+        # The nearest color of the 6x6x6 cube that 256-color terminals have.
+        red, green, blue = (max(0, round((part - 55) / 40)) for part in rgb)
+        code = f"5;{16 + 36 * red + 6 * green + blue}"
+    return f"\x1b[38;{code}m{label}\x1b[0m"
+
+
+def _message_print(label: str, message: str) -> None:
+    """Print *message* to stderr as a sentence after its label."""
+    text = terminal_text_clean(message)
+    sentence = f"{text[:1].upper()}{text[1:].rstrip('.')}."
+    print(f"{_label_paint(label)} {sentence}", file=sys.stderr)
+
+
+def _matches_print(matches: list[dict]) -> None:
+    """Print the ranked matches.
+
+    A terminal gets the columns of ``resembl find``. Redirected output keeps
+    one ``rank. checksum…  names  score`` line for each match.
+    """
+    rows = [
+        (
+            str(rank),
+            # ``+ 0.0`` folds a signed zero to ``0.00``: a server spelling a
+            # zero score ``-0.0`` must not print a minus sign (``-0.00``).
+            f"{match['score'] + 0.0:.2f}",
+            terminal_text_clean(match["checksum"])[:12],
+            ", ".join(terminal_text_clean(name) for name in match["names"]),
+        )
+        for rank, match in enumerate(matches, 1)
+    ]
+    if not sys.stdout.isatty():
+        for rank, score, checksum, names in rows:
+            print(f"{rank}. {checksum}…  {names}  {score}")
+        return
+    if not rows:
+        return
+    table = [("#", "Score", "Checksum", "Names"), *rows]
+    wide = [max(len(row[column]) for row in table) for column in range(4)]
+    column = sum(wide[:3]) + 6
+    columns = max(shutil.get_terminal_size().columns, column + 20)
+    dim, plain = _dim_codes(sys.stdout)
+    for number, (rank, score, checksum, names) in enumerate(table):
+        lines = textwrap.wrap(names, columns - column) or [""]
+        head = f"{score:>{wide[1]}}  {checksum:<{wide[2]}}  {lines[0]}"
+        if number == 0:
+            print(f"{dim}{rank:>{wide[0]}}  {head}")
+            print("─" * min(column + wide[3], columns) + plain)
+            continue
+        print(f"{dim}{rank:>{wide[0]}}{plain}  {head}")
+        for line in lines[1:]:
+            print(" " * column + line)
+
+
 def _fail(
     message: str,
     code: int,
@@ -334,7 +406,7 @@ def _fail(
         payload = {"error": {"kind": resolved, "message": message, "hint": hint}}
         sys.stderr.write(json.dumps(payload, separators=(",", ":")) + "\n")
     else:
-        print(f"error: {terminal_text_clean(message)}", file=sys.stderr)
+        _message_print("Error:", message)
     return code
 
 
@@ -347,7 +419,7 @@ def _print_schema(words: list[str], *, json_on: bool) -> int:
             "usage: resembl-find schema [command]\n"
             "\nPrint the clispec 0.3 JSON document for resembl-find.\n"
             "With a command path (e.g. 'query'), only that command is included.\n"
-            "\noptions:\n  -h, --help  show this help message and exit",
+            "\noptions:\n  -h, --help  Show this message and exit.",
         )
         return 0
     path = " ".join(words)
@@ -356,6 +428,16 @@ def _print_schema(words: list[str], *, json_on: bool) -> int:
         return _fail(f"no command matches {path!r}", 2, json_on=json_on, kind="usage")
     sys.stdout.write(json.dumps(document, separators=(",", ":")) + "\n")
     return 0
+
+
+def _summary(matches: int, candidates: int) -> str:
+    """Return the closing line of a result, as ``resembl find`` words it."""
+    if not matches:
+        return "No similar snippet found. Try a lower --threshold."
+    return (
+        f"{matches:,} {'match' if matches == 1 else 'matches'} from {candidates:,} "
+        f"{'candidate' if candidates == 1 else 'candidates'}. Score: 0 to 100."
+    )
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -383,43 +465,67 @@ def _main(argv: list[str] | None = None) -> int:
 
     class _Parser(argparse.ArgumentParser):
         def error(self, message: str) -> NoReturn:
-            if _pre_json_on:
-                _fail(message, 2, json_on=True, kind="usage")
-                raise SystemExit(2)
-            super().error(message)
+            _fail(message, 2, json_on=_pre_json_on, kind="usage")
+            if not _pre_json_on:
+                print("Run 'resembl-find --help' for the usage.", file=sys.stderr)
             raise SystemExit(2)
 
     parser = _Parser(
         prog="resembl-find",
+        add_help=False,
+        color=False,  # argparse paints short options green
         description=(
-            "Query a running resembl server. `resembl-find schema` prints the clispec 0.3 document."
+            "Send one query to a running 'resembl serve' and print the most similar snippets. "
+            "'resembl-find schema' prints the commands and their options as JSON (clispec 0.3)."
         ),
     )
-    parser.add_argument("--query", help="Query string (single-line ';' = separator).")
-    parser.add_argument("--file", help="Path to a file containing the query ('-' for stdin).")
-    parser.add_argument("--top-n", type=int, default=None, help="How many matches to return.")
-    parser.add_argument("--threshold", type=float, default=None, help="LSH threshold override.")
+    parser.add_argument(
+        "--query",
+        metavar="CODE",
+        help="Assembly code to search for; on one line ';' separates statements.",
+    )
+    parser.add_argument(
+        "--file", metavar="PATH", help="File with the query, '-' for standard input."
+    )
+    parser.add_argument(
+        "--top-n",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Matches to print. Default: the 'top_n' setting.",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=None,
+        metavar="N",
+        help="LSH similarity threshold, from 0.0 to below 0.99. "
+        "Default: the 'lsh_threshold' setting.",
+    )
     parser.add_argument(
         "--no-normalization",
         action="store_true",
-        help="Do not fold registers and immediates.",
+        help="Compare registers and numbers as written.",
     )
     parser.add_argument(
         "--output",
         "-o",
         choices=("auto", "text", "json"),
         default="auto",
-        help="Output mode: auto, text, or json. auto stays text. --json is json.",
+        help="json prints results and errors as JSON. auto and text print text.",
     )
-    parser.add_argument("--json", action="store_true", help="Print JSON instead of a table.")
-    parser.add_argument("--version", action="store_true", help="Show the resembl version and exit.")
-    parser.add_argument("--quiet", "-q", action="store_true", help="Suppress informational output.")
+    parser.add_argument("--json", action="store_true", help="The same as --output json.")
+    parser.add_argument("--version", action="store_true", help="Print the version and exit.")
+    parser.add_argument(
+        "--quiet", "-q", action="store_true", help="Print the matches and errors only."
+    )
     parser.add_argument(
         "--verbose",
         "-v",
         action="store_true",
-        help="Increase output verbosity (logs the request URL to stderr).",
+        help="Also print the database that the query goes to.",
     )
+    parser.add_argument("--help", "-h", action="help", help="Show this message and exit.")
     args = parser.parse_args(args_list)
     if args.version:
         from importlib.metadata import PackageNotFoundError, version
@@ -476,13 +582,13 @@ def _main(argv: list[str] | None = None) -> int:
             port = server_port_parse(f.read())
     except OSError:
         return _fail(
-            f"no server running for {db_url_mask(db_url)} (start `resembl serve`)",
+            f"no server running for {db_url_mask(db_url)} (start 'resembl serve')",
             1,
             json_on=json_on,
         )
     if port is None:
         return _fail(
-            f"no server running for {db_url_mask(db_url)} (start `resembl serve`)",
+            f"no server running for {db_url_mask(db_url)} (start 'resembl serve')",
             1,
             json_on=json_on,
         )
@@ -540,16 +646,11 @@ def _main(argv: list[str] | None = None) -> int:
         print(json.dumps(payload, separators=(",", ":")))
         return 0
 
+    _matches_print(payload["matches"])
     if not args.quiet:
-        print(f"Found {payload['lsh_candidates']} candidates via LSH.", file=sys.stderr)
-    for i, match in enumerate(payload["matches"], 1):
-        names = ", ".join(terminal_text_clean(name) for name in match["names"])
-        # ``+ 0.0`` folds a signed zero to ``0.00``: a server spelling a
-        # zero score ``-0.0`` must not print the fastest-looking verdict
-        # with a minus sign (``-0.00``).
-        score_text = f"{match['score'] + 0.0:.2f}"
-        checksum_text = terminal_text_clean(match["checksum"])[:12]
-        print(f"{i}. {checksum_text}…  {names}  {score_text}")
+        dim, plain = _dim_codes(sys.stderr) if payload["matches"] else ("", "")
+        summary = _summary(len(payload["matches"]), payload["lsh_candidates"])
+        print(f"{dim}{summary}{plain}", file=sys.stderr)
     return 0
 
 

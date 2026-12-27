@@ -13,6 +13,11 @@ project follows [Semantic Versioning](https://semver.org/).
   table keeps a number and its unit together, and code blocks name their
   language. It says when a search rebuilds the index. It said that a search
   never does.
+
+## [9.0.0] - 2026-12-27
+
+### Changed
+
 - Vulnerabilities can be reported privately: GitHub's private vulnerability
   reporting is enabled on the repository, and `SECURITY.md` and the threat model
   say so.
@@ -27,6 +32,51 @@ project follows [Semantic Versioning](https://semver.org/).
 - The README describes the text score as what the code computes, the normalized
   Indel similarity of `rapidfuzz.fuzz.ratio`. The name `levenshtein` in the API
   and the output is unchanged.
+- **Breaking:** `resembl.theme` no longer has `ACCENT`, `SCORE_STRONG`,
+  `SCORE_WEAK` and `score_color`. The CLI prints scores without a color, because
+  a score is no proof that two snippets are identical.
+- Green stays reserved for byte-identical code, so no result, title, frame,
+  progress bar or help page is green. An error label is red, and a warning label
+  has the warning color of the shared palette, which reads on a black and on a
+  white background.
+- Text output is plain columns with a bold or gray label and no boxes. A table
+  on a terminal has one line under its head. Redirected output has no lines and
+  no box characters.
+- `compare` prints the names joined with commas, the scores with their scale and
+  a plain diff. `show` prints the code without a background. Both print code that
+  was typed on one line without the blank after each `;`.
+- Durations print as `0.6 ms`, `7 ms`, `2.2 s` or `2 min 5 s`. A figure that
+  could not be measured is left out.
+- `find` and `resembl-find` end in one line: `3 matches from 5 candidates.`, or
+  `No similar snippet found. Try a lower --threshold.` `find-batch` prints each
+  query on one line.
+- `list --range 10-30` numbers its rows 11 to 30, as the full list does. The
+  help says that the first number is the count of skipped rows.
+- `rm` asks with the short checksum and the names of the snippet.
+- `collection remove`, `config unset`, `name` and `tag` say when there was nothing
+  to change: `Snippet 8337da238231 already has the name memset.`
+- `resembl` without a command prints the same help as `resembl --help`.
+- On a terminal, `resembl-find` prints the columns of `find`. Its redirected
+  lines are unchanged. Its error and warning labels look like those of `resembl`.
+- On a terminal, log records print as plain messages without a timestamp and a
+  logger name. The warning about a backup on the disk of the database is one
+  sentence that names `--backup-dir`. With `-v`, in `serve` and in redirected
+  output, the log format is unchanged.
+- Usage errors name the command whose `--help` explains the options. The help
+  pages group the commands by task and state each default.
+
+### Fixed
+
+- `stats` counts the vocabulary over the whole code of the sampled snippets. It
+  read only the first character of each snippet, so `vocabulary_size` was far too
+  small, also in the JSON output and in `db_stats`.
+- `collection show` with an unknown name prints an error and exits with 1, as the
+  manual says for a missing collection. It exited with 0. JSON and CSV output keep
+  the empty document and exit code 0.
+- `collection delete` checks that the collection exists before it asks and before
+  it writes a backup.
+- `find-batch` prints brackets in a query without a backslash.
+- The error for a fixed `--tz` offset ends in one period.
 
 ## [8.1.0] - 2026-12-17
 
@@ -2423,7 +2473,8 @@ entry covers the changes a 0.x consumer needs to know about, not the full
 Initial release: content-addressed snippet store, database-backed LSH index,
 and the `resembl find` matching pipeline.
 
-[Unreleased]: https://github.com/maci0/resembl/compare/v8.1.0...HEAD
+[Unreleased]: https://github.com/maci0/resembl/compare/v9.0.0...HEAD
+[9.0.0]: https://github.com/maci0/resembl/compare/v8.1.0...v9.0.0
 [8.1.0]: https://github.com/maci0/resembl/compare/v8.0.1...v8.1.0
 [8.0.1]: https://github.com/maci0/resembl/compare/v8.0.0...v8.0.1
 [8.0.0]: https://github.com/maci0/resembl/compare/v7.0.1...v8.0.0

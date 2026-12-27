@@ -15,13 +15,13 @@ The `compare` command also reports control-flow graph similarity.
 ## GLOBAL OPTIONS
 
 **--quiet, -q**
-:   Suppress informational output.
+:   Print errors only.
 
 **--verbose, -v**
-:   Increase output verbosity.
+:   Print debug messages.
 
 **--no-color**
-:   Disable colored output.
+:   Print without color.
 
 **--format** *table|json|csv*
 :   Output format (overrides config).  Any other value is rejected (exit 2);
@@ -88,16 +88,17 @@ Global options go before the subcommand: `resembl --format json find ...`.
 **list** [--range START-END]
 :   List all stored snippets.  An unbounded listing streams in bounded
     memory (only checksum and names are read, in batches), so it is safe
-    on databases of any size; use `--range` to page a specific window.
+    on databases of any size. `--range 10-30` skips 10 rows and ends with row 30;
+    the rows keep their numbers of the full list.
     An empty result says so and names the command that fills it.
 
 **search** *PATTERN* [--limit N]
 :   Search for snippets by matching their names (a substring of any name,
     case-insensitive).  A broad pattern over a
     large database could otherwise return hundreds of thousands of rows,
-    so results are bounded (default 50; a count of `N+` means the limit was
-    reached, so there may be more matches than the number shows).  A
-    pattern that matches nothing suggests what to try next.
+    so results are bounded (default 50).  A list that reaches the limit ends
+    in a line that says so.  A pattern that matches nothing suggests what to
+    try next.
 
 **find** [--query *QUERY*] [--file *FILE*] [--top-n *N*] [--threshold *T*]
 [--no-normalization]
@@ -309,7 +310,8 @@ Linux or Windows are one name.
 :   List all collections.
 
 **collection show** *NAME*
-:   Show snippets in a collection.
+:   Show snippets in a collection.  An unknown name exits 1; JSON and CSV output
+    give an empty document and exit 0.
 
 **collection add** *COLLECTION* *CHECKSUM*
 :   Add a snippet to a collection.  Accepts checksum prefixes.

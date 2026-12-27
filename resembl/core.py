@@ -3658,6 +3658,8 @@ def _db_backup_impl(session: Session, backup_dir: str, *, keep: int = 7) -> dict
                     backup_dir,
                     live_path,
                     os.stat(backup_dir).st_dev,
+                    # The result carries ``shared_volume``; a terminal prints that.
+                    extra={"in_result": True},
                 )
         except OSError as e:
             logger.warning("db_backup: could not check backup filesystem: %s", e)

@@ -57,6 +57,11 @@ _SAMPLE_SEED: int | None = None
 _SAMPLE_LOCK = threading.RLock()
 
 
+def sample_seed_get() -> int | None:
+    """Return the seed behind this process's samples, ``None`` before the first one."""
+    return _SAMPLE_SEED
+
+
 def sample_rng() -> random.Random:
     """Return the process-wide generator every sampled value is drawn from.
 
@@ -82,9 +87,11 @@ def sample_rng() -> random.Random:
                 _SAMPLE_SEED = secrets.randbits(64)
                 _SAMPLE_RNG = random.Random(_SAMPLE_SEED)
                 logger.info(
-                    "Sampling from an OS-drawn seed; replay this run with %s=%d",
+                    "The sample is random. %s=%d repeats it.",
                     SEED_ENV_VAR,
                     _SAMPLE_SEED,
+                    # ``stats`` prints the seed itself when it matters.
+                    extra={"in_result": True},
                 )
             return _SAMPLE_RNG
 
@@ -353,9 +360,8 @@ def db_stats(session: Session) -> dict:
     # constant-time at scale (tokenizing every code took ~1 min at 500k).
     # For small databases the sample is the whole corpus (exact).
     # Only the ``code`` column is fetched; the rest of the row is discarded.
-    sample_codes = [
-        row[0] for row in _random_snippet_rows(session, _VOCABULARY_SAMPLE_SIZE, (Snippet.code,))
-    ]
+    # A select of one column yields its values, not rows of one.
+    sample_codes = _random_snippet_rows(session, _VOCABULARY_SAMPLE_SIZE, (Snippet.code,))
     all_tokens: set[str] = set()
     for code in sample_codes:
         all_tokens.update(code_tokenize(code))

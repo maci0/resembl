@@ -190,8 +190,8 @@ Last reviewed: 2026-12-11.
 **Acceptance Criteria:**
 - `resembl compare <checksum1> <checksum2>` displays a side-by-side comparison.
 - The comparison includes Jaccard similarity, Levenshtein score, hybrid score, CFG similarity, and shared token count.
-- The hybrid score is printed in the brand accent color; the metrics it is
-  computed from are left uncolored.
+- Scores are printed uncolored, because a score is no proof that two snippets
+  are identical.
 - The user can disable colored output with the `--no-color` flag.
 - The output can be formatted as JSON with the global option before the
   subcommand: `resembl --format json compare <checksum1> <checksum2>`.
@@ -307,14 +307,14 @@ Last reviewed: 2026-12-11.
 
 **Status:** scaffold only.  No code path writes a `SnippetVersion` row (the
 `version` command is its sole reader), so the command reports
-"No version history for this snippet." for every snippet until one does; see
+"No earlier version of this snippet is stored." for every snippet until one does; see
 [ADR 003](adr/003-checksum-as-pk.md).  The criteria below are what the
 command does with the rows it would read.
 
 **Acceptance Criteria:**
 - `resembl version <checksum>` lists recorded versions (id and timestamp); checksum prefixes are accepted.
 - When no history exists, the tool says so instead of erroring: table output
-  prints "No version history for this snippet.", `--format json` prints an
+  prints "No earlier version of this snippet is stored.", `--format json` prints an
   empty list and `--format csv` prints no rows, both with exit code 0.
 - The output can be formatted as JSON or CSV via the global `--format` option.
 
@@ -440,6 +440,6 @@ host's `TZ` moved under me.
 - `resembl find --query "MOV EAX, EBX"` returns that snippet among the results.
 - Each result includes a similarity score.
 
-Color has two roles (`resembl/theme.py`): table titles and panel borders
-are the brand green, and errors, warnings and the `find` score tiers use the
-shared Relumea role palette. No-color modes and machine output stay plain.
+Color marks errors in red and warnings in the warning color of the shared
+palette, and labels print in gray (`resembl/theme.py`). Green stays reserved for byte-identical
+code, which no search proves. No-color modes and machine output stay plain.
