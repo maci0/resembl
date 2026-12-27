@@ -1194,7 +1194,7 @@ class CiImagePinTests(unittest.TestCase):
         """
         text = _cached_text(_ROOT / ".github" / "workflows" / "sbom.yml")
         self.assertNotIn("python3 -c", text, "sbom.yml uses bare python3")
-        self.assertIn("uv run --frozen --extra dev python", text, "sbom.yml validation step")
+        self.assertIn("uv run --frozen --no-build --extra dev python", text, "sbom.yml validation")
         self.assertNotIn("uv run --frozen python", text, "sbom.yml validation omits --extra dev")
 
     def test_no_if_condition_reads_secrets(self) -> None:
@@ -1739,6 +1739,28 @@ class CiImagePinTests(unittest.TestCase):
                     _PERMISSIONS_RE,
                     f"{workflow.name}: no top-level permissions: block",
                 )
+
+    def test_write_permissions_belong_to_the_job_that_writes(self) -> None:
+        """A workflow of several jobs grants no write scope to all of them."""
+        for workflow in _WORKFLOWS:
+            head, _, jobs = _cached_text(workflow).partition("\njobs:")
+            if len(re.findall(r"(?m)^  [\w-]+:$", jobs)) < 2:
+                continue
+            with self.subTest(workflow=workflow.name):
+                self.assertNotRegex(head, r"(?m)^  [a-z-]+: write\b")
+
+    def test_run_steps_build_no_package(self) -> None:
+        """`uv run` in a workflow uses the synced environment and never runs a setup script."""
+        runs = [
+            (workflow.name, line.strip())
+            for workflow in _WORKFLOWS
+            for line in _cached_text(workflow).splitlines()
+            if re.search(r"^\s*(?:run: )?uv run ", line)
+        ]
+        self.assertGreaterEqual(len(runs), 7)
+        for name, line in runs:
+            with self.subTest(workflow=name, line=line[:60]):
+                self.assertIn(" --no-build ", line)
 
     def test_service_smoke_step_is_pipefail_safe(self) -> None:
         """The service image smoke step must not pipe `-h` into grep.

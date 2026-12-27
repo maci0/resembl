@@ -21,11 +21,9 @@ concurrency:
   group: release-drafter
   cancel-in-progress: false
 
-# The drafter edits the draft release on main and comments the changelog
-# preview on the PR, so it needs exactly these two write scopes.
+# The job that drafts takes the write scopes it needs itself.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 # Every `run:` step gets `set -euo pipefail`, so a failed command in a
 # pipeline fails the step instead of passing silently (see service.yml).
@@ -53,7 +51,7 @@ jobs:
 
   update_release_draft:
     # The drafter writes the draft release and posts the changelog preview as
-    # a comment, and both need the write scopes above.  A pull request from a
+    # a comment, and both need the write scopes below.  A pull request from a
     # fork runs with a read-only GITHUB_TOKEN whatever this workflow declares,
     # so the run could only fail on the write; the job skips it instead, and a
     # same-repository pull request is drafted and commented on as before.
@@ -64,6 +62,9 @@ jobs:
     # under a green run. Bump deliberately, like a digest pin.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - uses: release-drafter/release-drafter@219950ee989b0cc9e6515de35a006bb6686309b7 # v8.0.0
         with:

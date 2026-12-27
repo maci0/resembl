@@ -13,6 +13,9 @@ project follows [Semantic Versioning](https://semver.org/).
   table keeps a number and its unit together, and code blocks name their
   language. It says when a search rebuilds the index. It said that a search
   never does.
+- Only the job that writes the draft release has write access to the repository;
+  the job that notes a skipped fork had it too. `uv run` in the workflows builds
+  no package (`--no-build`).
 
 ### Fixed
 
