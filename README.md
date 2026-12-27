@@ -333,10 +333,10 @@ reindex in a single process:
 
 | Dataset | Bulk import | Warm `find` | Cold `find` | `reindex` |
 | ---: | ---: | ---: | ---: | ---: |
-| 5,000 | ~2 s | ~0.45 s | ~1.0 s | ~2 s |
-| 20,000 | ~3.6 s | ~0.45 s | ~3.0 s | ~2.9 s |
-| 100,000 | ~19 s | ~0.47 s | ~21 s | ~6 s |
-| 500,000 | ~2 min | ~0.6 s | ~1.8 min | ~53 s |
+| 5,000 | ~2 s | ~0.45 s | ~1.0 s | ~2 s |
+| 20,000 | ~3.6 s | ~0.45 s | ~3.0 s | ~2.9 s |
+| 100,000 | ~19 s | ~0.47 s | ~21 s | ~6 s |
+| 500,000 | ~2 min | ~0.6 s | ~1.8 min | ~53 s |
 
 A cold `find` builds the index once and then runs the query.
 
