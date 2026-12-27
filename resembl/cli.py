@@ -112,7 +112,7 @@ from .core import (
     snippet_tag_remove,
     snippet_version_list,
 )
-from .database import db_create, get_engine
+from .database import db_create, dispose_engine, get_engine
 from .diagnostics import SEED_ENV_VAR, db_stats, sample_seed_get
 from .find_client import _find_payload_validate, _loopback_opener_get, _read_bounded_response
 from .lsh import banding_params, lsh_meta_get, lsh_meta_matches
@@ -462,7 +462,13 @@ def _bind_active_session(session: Session) -> None:
         _active_session = session
 
 
-atexit.register(_close_active_session)
+def _release_database() -> None:
+    """Close the active session and the database's connections when the process ends."""
+    _close_active_session()
+    dispose_engine()
+
+
+atexit.register(_release_database)
 
 #: Next step shown whenever a listing comes back empty.  An empty result
 #: printed nothing at all, or a bare "No snippets found.", which reads as a

@@ -166,6 +166,18 @@ def get_engine() -> Engine:
     return _engine
 
 
+def dispose_engine() -> None:
+    """Close the pooled connections of the module-level engine, if one was built.
+
+    The last SQLite connection to close writes the write-ahead log into the
+    database file and removes the log.  A process that ends without closing it
+    leaves the rows in ``<db>-wal``, so a copy of the database file alone
+    lacks them.
+    """
+    if _engine is not None:
+        _engine.dispose()
+
+
 #: Serializes schema creation within this process.  ``db_create`` and
 #: ``table_ensure`` both funnel through :func:`ensure_schema`; without it,
 #: threads racing a cold database each probe "no such table" and then

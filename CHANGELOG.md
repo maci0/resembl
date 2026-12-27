@@ -22,6 +22,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A finished command leaves its rows in the SQLite database file. Since 9.0.0 a
+  command in a terminal ended without closing the database, so new rows stayed
+  in the `-wal` file beside it and a copy of the database file alone lacked
+  them. No row was lost: SQLite reads the `-wal` file when it opens the
+  database.
 - A log message is one line. A name, a path or what SQLite says about a damaged
   backup could contain a line break and so add a line that reads as a record of
   its own. Control characters are written as escapes (`\n`, `\x1b`).

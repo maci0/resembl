@@ -4,10 +4,12 @@
 # pylint: disable=consider-using-with  # a test keeps a temp file, a temp
 # directory or a child process open for the whole test body on purpose
 
+import contextlib
 import json
 import os
 import re
 import shlex
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ import unittest
 import zoneinfo
 from contextvars import Context
 from datetime import datetime
+from pathlib import Path
 from typing import cast
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -1677,7 +1680,7 @@ class TestSessionLifecycle(unittest.TestCase):
         """Callbacks never register; the one import-time hook closes the session.
 
         ``register.assert_not_called()`` alone passed if the import-time
-        ``atexit.register(_close_active_session)`` line were deleted:
+        ``atexit.register(_release_database)`` line were deleted:
         nothing would close the active session at exit, which is the
         whole point of the single stable callable.  Drive that callable
         itself and pin both halves.
@@ -1695,6 +1698,33 @@ class TestSessionLifecycle(unittest.TestCase):
         # is rebound by the next callback, not cleared here.
         self.assertIsNone(cli._active_session)
         cli._close_active_session()  # second call is a no-op, never raises
+
+    def test_a_finished_command_leaves_its_rows_in_the_database_file(self):
+        """No ``-wal`` file stays behind: a copy of the database file alone has the rows."""
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "one.asm"
+            source.write_text("push ebp\nmov eax, 1\npop ebp\nret\n", encoding="utf-8")
+            database = Path(folder) / "code.db"
+            subprocess.run(
+                [sys.executable, "-m", "resembl", "--quiet", "import", "--force", str(source)],
+                env={
+                    **os.environ,
+                    "DATABASE_URL": f"sqlite:///{database}",
+                    "RESEMBL_DATABASE_URL": f"sqlite:///{database}",
+                    "RESEMBL_CONFIG_DIR": folder,
+                    "RESEMBL_CACHE_DIR": folder,
+                    "PYTHONPATH": REPO_ROOT,
+                },
+                check=True,
+                capture_output=True,
+                timeout=60,
+            )
+            self.assertEqual([p.name for p in Path(folder).glob("code.db-*")], [])
+            copy = Path(folder) / "copy.db"
+            copy.write_bytes(database.read_bytes())
+            with contextlib.closing(sqlite3.connect(copy)) as connection:
+                rows = connection.execute("SELECT count(*) FROM snippet").fetchone()
+            self.assertEqual(rows, (1,))
 
 
 class TestDisplaySanitization(unittest.TestCase):
