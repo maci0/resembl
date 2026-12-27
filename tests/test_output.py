@@ -1,5 +1,7 @@
 """Tests for what the CLI prints for a reader: tables, durations and messages."""
 
+# pylint: disable=protected-access  # tests exercise the private print helpers
+
 import io
 import json
 import logging
