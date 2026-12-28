@@ -144,7 +144,7 @@ resembl no longer loads the pickle cache files that older versions wrote, becaus
 
 ## How it works
 
-Search runs in two steps: an LSH lookup picks candidates, then a hybrid score (estimated Jaccard plus Levenshtein) ranks them.
+Search runs in two steps: an LSH lookup picks candidates, then a hybrid score (estimated Jaccard plus Indel similarity) ranks them.
 
 ### 1. Fast candidate filtering with MinHash and LSH
 
@@ -193,8 +193,8 @@ Requiring an entire band to match reduces accidental collisions (false positives
 The LSH step can also return snippets that are not similar to the query. The second step ranks the candidates by a hybrid score.
 
 - **Jaccard similarity.** Each candidate's MinHash is compared to the query's MinHash to estimate structural (set-level) similarity. When a query falls in a crowded band, all candidate fingerprints are loaded into one numpy array and compared in a single C-level (SIMD) pass, instead of a Python loop over the candidates.
-- **Levenshtein similarity.** `rapidfuzz.fuzz.ratio` calculates a similarity score based on edit distance between the original query and the full code of each candidate snippet. The hybrid score cannot exceed `jaccard × 100 × w + 100 × (1 − w)`, so candidates that provably cannot beat the current top-N skip the Levenshtein call.
-- **Hybrid score.** The two scores are combined into one score from 0 to 100: `hybrid = (jaccard × 100 × w) + (levenshtein × (1 − w))`, where `w` is the `jaccard_weight` config setting (default 0.4).
+- **Indel similarity.** `rapidfuzz.fuzz.ratio` calculates a similarity score from the insertions and deletions between the original query and the full code of each candidate snippet. The hybrid score cannot exceed `jaccard × 100 × w + 100 × (1 − w)`, so candidates that provably cannot beat the current top-N skip this step.
+- **Hybrid score.** The two scores are combined into one score from 0 to 100: `hybrid = (jaccard × 100 × w) + (indel × (1 − w))`, where `w` is the `jaccard_weight` config setting (default 0.4).
 - **Ranking.** Candidates are sorted by hybrid score, and `find` prints the top results.
 
 ### Algorithm details
@@ -223,7 +223,7 @@ The similarity of two MinHash signatures is a good estimate of the Jaccard simil
 
 `rapidfuzz` is a C++ library of string similarity algorithms. `resembl` uses it to compare the query with the candidates that the LSH index returned.
 
-The score that resembl calls Levenshtein is `rapidfuzz.fuzz.ratio`, the normalized **Indel similarity**. The Indel distance is the number of insertions and deletions needed to change one string into another. Unlike the Levenshtein distance, it has no substitution: replacing a character counts as one deletion and one insertion. `rapidfuzz` normalizes the distance to a similarity from 0 to 100, where 100 is a perfect match.
+The score is `rapidfuzz.fuzz.ratio`, the normalized **Indel similarity**. JSON calls it `levenshtein_score`. The Indel distance is the number of insertions and deletions needed to change one string into another. Unlike the Levenshtein distance, it has no substitution: replacing a character counts as one deletion and one insertion. `rapidfuzz` normalizes the distance to a similarity from 0 to 100, where 100 is a perfect match.
 
 ### Control-flow graph (CFG) similarity
 
@@ -233,7 +233,7 @@ The score that resembl calls Levenshtein is `rapidfuzz.fuzz.ratio`, the normaliz
 2. The edge-count ratio (min/max of the edge counts).
 3. The cosine similarity of the block-size histograms, which measures how similar the distribution of instructions per block is.
 
-`compare` prints the CFG similarity next to the Jaccard, Levenshtein and hybrid scores.
+`compare` prints the hybrid score with its two parts and their weights, and the CFG similarity as "Control flow". It has no part in the hybrid score.
 
 ### Lookup flow
 

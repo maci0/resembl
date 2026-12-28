@@ -579,14 +579,14 @@ class TestCLIBackupSharedVolume(BaseCLITest):
         result = self.run_command(f"backup {directory} --force")
         self.assertEqual(result.returncode, 1, result.stdout)
         message = " ".join(result.stderr.split())
-        self.assertIn("on the same disk as the database", message)
+        self.assertIn("on the volume of the database", message)
         self.assertIn("--allow-shared-volume", message)
 
     def test_allow_shared_volume_accepts_it(self):
         directory = os.path.join(os.path.dirname(self.db_name), "backups")
         result = self.run_command(f"backup {directory} --force --allow-shared-volume")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("on the same disk as the database", " ".join(result.stderr.split()))
+        self.assertIn("on the volume of the database", " ".join(result.stderr.split()))
 
 
 class TestCLIVersion(BaseCLITest):
@@ -882,11 +882,11 @@ class TestCLIFormatFlag(BaseCLITest):
         """Table-mode find announces the one-time LSH index build."""
         result = self.run_command("find --query 'MOV EAX, 1'")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("Building the index", result.stdout)
+        self.assertIn("Building the search index", result.stdout)
         # Second find uses the built index — no announcement.
         result = self.run_command("find --query 'MOV EAX, 1'")
         self.assertEqual(result.returncode, 0)
-        self.assertNotIn("Building the index", result.stdout)
+        self.assertNotIn("Building the search index", result.stdout)
 
 
 class TestCLIServeWarnings(BaseCLITest):

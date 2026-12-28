@@ -6,13 +6,40 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [9.0.2] - 2026-12-29
+
 ### Changed
 
 - The README states the measurements and their conditions without the history of
   the code. Headings and link names in the documentation are in sentence case.
+- `find` and `resembl-find` end with what they ranked: "Showing the top 12 of 24
+  candidates by hybrid score (0 to 100)." They said "12 matches from 24
+  candidates", but the search ranks the candidates and tests none of them.
+- `compare` shows how the hybrid score is made: "Estimated Jaccard" and "Indel
+  similarity" with their weights. Control flow and shared tokens stand apart,
+  because they are no part of the score. The label "Levenshtein" was wrong. The
+  JSON keys are the same.
+- The questions of `export`, `export-yara`, `backup`, `restore` and `collection
+  delete` name the files and say what is replaced, deleted or kept. `restore`
+  names the database that it replaces, and `backup` says that it deletes all but
+  the newest `--keep` backups.
+- `add`, `name add`, `name remove`, `tag add` and `tag remove` say what changed:
+  "Added name 'setmem' to 8337da238231." They printed every name or tag of the
+  snippet. `add` tells a new snippet from a new name of a stored one.
+- `import` counts "Files processed", "Snippets added" and "Names added" apart, and
+  prints an average for two or more files. Its progress bar goes away at the end.
 
 ### Fixed
 
+- `verify-backup` prints one error line with the file, SQLite's reason and the
+  next step when a backup fails, with `--quiet` too. `--quiet` hid the reason of
+  the exit status.
+- `find` with `--threshold 0` and no result no longer advises a lower threshold.
+  The error for a wrong `--threshold` states both limits: "at least 0 and less
+  than 0.99".
+- `find` in an empty database does not say that it builds the search index.
+- The help and the schema of `--format` and `--output` say which one takes
+  precedence and what `auto` and `text` print.
 - `find`, `find-batch`, `search` and `verify` in an empty database say "No
   snippets" and how to add one, as `list` does. The searches advised a lower
   threshold or a shorter pattern, and `verify` warned of old fingerprints.
@@ -2523,7 +2550,8 @@ entry covers the changes a 0.x consumer needs to know about, not the full
 Initial release: content-addressed snippet store, database-backed LSH index,
 and the `resembl find` matching pipeline.
 
-[Unreleased]: https://github.com/maci0/resembl/compare/v9.0.1...HEAD
+[Unreleased]: https://github.com/maci0/resembl/compare/v9.0.2...HEAD
+[9.0.2]: https://github.com/maci0/resembl/compare/v9.0.1...v9.0.2
 [9.0.1]: https://github.com/maci0/resembl/compare/v9.0.0...v9.0.1
 [9.0.0]: https://github.com/maci0/resembl/compare/v8.1.0...v9.0.0
 [8.1.0]: https://github.com/maci0/resembl/compare/v8.0.1...v8.1.0

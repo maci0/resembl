@@ -80,6 +80,7 @@ from .config import (
 )
 from .core import (
     IndexBuildError,
+    _db_restore_destination,
     adaptive_worker_count,
     available_cpu_count,
     collection_add_snippet,
@@ -117,7 +118,12 @@ from .core import (
 )
 from .database import db_create, dispose_engine, get_engine
 from .diagnostics import SEED_ENV_VAR, db_stats, sample_seed_get
-from .find_client import _find_payload_validate, _loopback_opener_get, _read_bounded_response
+from .find_client import (
+    _find_payload_validate,
+    _loopback_opener_get,
+    _read_bounded_response,
+    find_summary,
+)
 from .lsh import banding_params, lsh_meta_get, lsh_meta_matches
 from .paths import (
     _ASCII_LOWER_TABLE,
@@ -138,7 +144,7 @@ from .paths import (
     server_port_path,
     terminal_text_clean,
 )
-from .scoring import MAX_NUM_PERM
+from .scoring import MAX_NUM_PERM, string_checksum
 from .theme import RICH_STYLES
 
 if TYPE_CHECKING:
@@ -1143,16 +1149,6 @@ def _short_path(path: str) -> str:
     return path if relative.startswith("..") else relative
 
 
-def _echo_values(checksum: str, plural: str, values: Sequence[str]) -> None:
-    """Print the names or tags a snippet has after a change."""
-    shown = ", ".join(_display(value) for value in values)
-    label = plural.removesuffix("s") if len(values) == 1 else plural
-    _echo(
-        f"Snippet [bold]{checksum[:12]}[/bold] now has "
-        + (f"the {label} {shown}." if values else f"no {plural}.")
-    )
-
-
 def _echo_kv_table(rows: Iterable[tuple[str, str]]) -> None:
     """Render ``(key, value)`` rows as the shared two-column result table.
 
@@ -1477,7 +1473,7 @@ def _database_has_snippets() -> bool:
     return state.session.exec(select(SnippetModel.checksum).limit(1)).first() is not None
 
 
-def _render_find_payload(payload: dict) -> None:
+def _render_find_payload(payload: dict, threshold: float) -> None:
     """Render a ``{lsh_candidates, matches}`` payload in the current format."""
     if state.format in ("json", "csv"):
         _echo_format(payload)
@@ -1502,10 +1498,9 @@ def _render_find_payload(payload: dict) -> None:
                 ", ".join(_display(n) for n in match["names"]),
             )
         _echo(table)
-        candidates = _counted(payload["lsh_candidates"], "candidate")
-        _echo(f"[dim]{_counted(len(matches), 'match')} from {candidates}. Score: 0 to 100.[/dim]")
-    elif _database_has_snippets():
-        _echo("No similar snippet found. Try a lower --threshold.")
+    if matches or _database_has_snippets():
+        summary = find_summary(len(matches), payload["lsh_candidates"], threshold)
+        _echo(f"[dim]{summary}[/dim]" if matches else summary)
     else:
         _echo(f"No snippets. {_NO_SNIPPETS_HINT}")
 
@@ -1767,8 +1762,8 @@ def _backup_before_delete(backup_dir: str, no_backup: bool, *, label: str = "Pre
         raise typer.Exit(code=1) from e
     if result.get("shared_volume") and not state.quiet and _log_is_plain():
         err_console.print(
-            "[yellow]Warning:[/yellow] The backup is on the same disk as the database. "
-            "--backup-dir takes a directory on another disk."
+            "[yellow]Warning:[/yellow] Backup is on the database volume. "
+            "Set --backup-dir to another disk."
         )
 
 
@@ -1825,7 +1820,7 @@ def _validate_find_params(
         or not isinstance(threshold, (int, float))
         or not 0.0 <= threshold < 0.99
     ):
-        _fail("--threshold must be between 0.0 and 0.99 (exclusive).", code=USAGE_ERROR)
+        _fail("--threshold must be at least 0 and less than 0.99.", code=USAGE_ERROR)
     # Integer fields must be integers, not merely in-range numbers: a
     # fractional count passes every range comparison (``2 <= 128.9``)
     # and only fails later inside the banding search, which misreports
@@ -1948,7 +1943,16 @@ def _apply_snippet_field_mutation(
     elif values == before:
         _echo(f"Snippet [bold]{snippet.checksum[:12]}[/bold] {unchanged}")
     else:
-        _echo_values(snippet.checksum, plural, values)
+        before = before or []
+        gained = [value for value in values if value not in before]
+        lost = [value for value in before if value not in values]
+        noun = plural.removesuffix("s")
+        for verb, changed, relation in (("Added", gained, "to"), ("Removed", lost, "from")):
+            for value in changed:
+                _echo(
+                    f"{verb} {noun} '{_display(value)}' {relation} "
+                    f"[bold]{snippet.checksum[:12]}[/bold]."
+                )
 
 
 @app.callback(invoke_without_command=True)
@@ -1961,7 +1965,7 @@ def app_callback(
         None,
         "--format",
         metavar="{" + "|".join(FORMATS) + "}",
-        help="Format of the results. Default: the 'format' setting.",
+        help="Result format. Overrides --output and the 'format' setting.",
     ),
     version: bool = typer.Option(
         False,
@@ -1982,7 +1986,8 @@ def app_callback(
         callback=_accept_output,
         is_eager=True,
         metavar="{auto|text|json}",
-        help="json prints results and errors as JSON. auto and text print text.",
+        help="auto uses the 'format' setting. text prints a table and plain errors. "
+        "json prints results and errors as JSON.",
     ),
 ) -> None:
     """Set up logging and shared state.
@@ -2197,10 +2202,13 @@ def add(
 
     On one line ';' separates statements, as in find --query.
     """
+    code = _query_inline_statements(code)
+    stored = snippet_get(state.session, string_checksum(code))
+    before = stored.name_list if stored else []
     snippet = snippet_add(
         state.session,
         name,
-        _query_inline_statements(code),
+        code,
         ngram_size=state.config.ngram_size,
         num_perm=state.config.num_permutations,
     )
@@ -2208,7 +2216,17 @@ def add(
         if state.format in ("json", "csv"):
             _echo_format({"checksum": snippet.checksum, "names": snippet.name_list})
         else:
-            _echo_values(snippet.checksum, "names", snippet.name_list)
+            added = [value for value in snippet.name_list if value not in before]
+            label = _snippet_label(snippet.checksum, before)
+            if not stored:
+                _echo(f"Added {_snippet_label(snippet.checksum, snippet.name_list)}.")
+            elif added:
+                _echo(f"Added name '{_display(added[0])}' to {label}.")
+            else:
+                _echo(
+                    f"Snippet [bold]{snippet.checksum[:12]}[/bold] already has this code "
+                    f"and the name '{_display(name.strip())}'."
+                )
     else:
         if state.format in ("json", "csv"):
             _fail("Failed to add snippet.")
@@ -2225,7 +2243,14 @@ def export_cmd(
     force: bool = _force_option(),
 ) -> None:
     """Write every snippet to a file in a directory."""
-    _confirm(f"Export all snippets to '{directory}'?", force)
+    _confirm(
+        (
+            f"Update '{directory}', replace files of the same name and remove obsolete exports?"
+            if os.path.isdir(directory) and os.listdir(directory)
+            else f"Export all snippets to '{directory}'?"
+        ),
+        force,
+    )
 
     try:
         result = snippet_export(state.session, directory)
@@ -2240,7 +2265,7 @@ def export_cmd(
             ("Snippets exported", f"{result['num_exported']:,}"),
             _time_elapsed_row(result),
         ]
-        if result["num_exported"] > 0:
+        if result["num_exported"] > 1:
             rows.append(_avg_per_item_row(result))
         if result.get("num_removed"):
             # A re-run over a directory an earlier export wrote drops the files
@@ -2256,7 +2281,14 @@ def export_yara_cmd(
     force: bool = _force_option(),
 ) -> None:
     """Write every snippet as a YARA rule."""
-    _confirm(f"Export YARA rules to '{output_file}'?", force)
+    _confirm(
+        (
+            f"Replace '{output_file}' with the YARA rules of this database?"
+            if os.path.exists(output_file)
+            else f"Write the YARA rules to '{output_file}'?"
+        ),
+        force,
+    )
 
     try:
         result = snippet_export_yara(state.session, output_file)
@@ -2272,7 +2304,7 @@ def export_yara_cmd(
         ("Rules exported", f"{result['num_exported']:,}"),
         _time_elapsed_row(result),
     ]
-    if result["num_exported"] > 0:
+    if result["num_exported"] > 1:
         rows.append(_avg_per_item_row(result, label="Average per rule"))
     _echo_kv_table(rows)
 
@@ -2470,6 +2502,7 @@ def import_cmd(
                         total=len(file_paths),
                         description="Reading files",
                         console=err_console,
+                        transient=True,
                     ):
                         handle_prepared(future.result())
         except Exception as exc:
@@ -2534,14 +2567,17 @@ def import_cmd(
     if state.format in ("json", "csv"):
         _echo_format(stats)
     else:
-        rows = [("Snippets imported", f"{stats['num_imported']:,}")]
+        rows = [
+            ("Files processed", f"{len(file_paths):,}"),
+            ("Snippets added", f"{stats['num_imported']:,}"),
+        ]
         if stats["aliased"]:
-            rows.append(("Aliases updated", f"{stats['aliased']:,}"))
+            rows.append(("Names added", f"{stats['aliased']:,}"))
         if rejects:
             rows.append(("Files skipped", f"{rejects:,} (empty or unreadable)"))
         rows.append(_time_elapsed_row(stats))
-        if file_paths:
-            rows.append(_avg_per_item_row(stats))
+        if len(file_paths) > 1:
+            rows.append(_avg_per_item_row(stats, label="Average per file"))
         _echo_kv_table(rows)
 
 
@@ -2860,7 +2896,7 @@ def find(
         encoding="utf-8",
     ),
     top_n: int | None = typer.Option(
-        None, "--top-n", help="Matches to print. Default: the 'top_n' setting."
+        None, "--top-n", help="Candidates to print. Default: the 'top_n' setting."
     ),
     threshold: float | None = typer.Option(
         None,
@@ -2939,7 +2975,7 @@ def find(
         ngram_size,
     )
     if server_payload is not None:
-        _render_find_payload(server_payload)
+        _render_find_payload(server_payload, effective_threshold)
         return
 
     # The LSH index is built lazily (and rebuilt when threshold/permutation
@@ -2952,8 +2988,8 @@ def find(
     if state.format == "table" and not state.quiet:
         meta = lsh_meta_get(state.session)
         num_perm = state.config.num_permutations
-        if not lsh_meta_matches(meta, effective_threshold, num_perm):
-            _echo("[dim]Building the index (first search in this database)[/dim]")
+        if not lsh_meta_matches(meta, effective_threshold, num_perm) and _database_has_snippets():
+            _echo("[dim]Building the search index[/dim]")
 
     try:
         num_candidates, matches = snippet_find_matches(
@@ -2971,7 +3007,7 @@ def find(
         _error_print(str(e))
         raise typer.Exit(code=1) from e
 
-    _render_find_payload(snippet_matches_payload(num_candidates, matches))
+    _render_find_payload(snippet_matches_payload(num_candidates, matches), effective_threshold)
 
 
 @app.command()
@@ -2984,7 +3020,7 @@ def find_batch(
         encoding="utf-8",
     ),
     top_n: int | None = typer.Option(
-        None, "--top-n", help="Matches to print for each query. Default: the 'top_n' setting."
+        None, "--top-n", help="Candidates to print for each query. Default: the 'top_n' setting."
     ),
     threshold: float | None = typer.Option(
         None,
@@ -3072,7 +3108,7 @@ def find_batch(
                 # batch on the missing payload keys.
                 _emit_kept_error(result["error"])
             else:
-                _render_find_payload(result)
+                _render_find_payload(result, effective_threshold)
 
 
 @app.command()
@@ -3145,6 +3181,7 @@ def compare(
     s1 = comparison["snippet1"]
     s2 = comparison["snippet2"]
     comp = comparison["comparison"]
+    weight = state.config.jaccard_weight
 
     table = _PlainTable(show_header=False)
     table.add_column("Key", style="dim", no_wrap=True)
@@ -3157,11 +3194,15 @@ def compare(
     _echo("")
     _echo_kv_table(
         [
-            ("Score (hybrid)", f"[bold]{comp['hybrid_score']:.2f}[/bold] of 100"),
-            ("Jaccard (structure)", f"{comp['jaccard_similarity']:.2f} of 1"),
-            ("Levenshtein (code)", f"{comp['levenshtein_score']:.2f} of 100"),
+            ("Hybrid score", f"[bold]{comp['hybrid_score']:.2f}[/bold] of 100"),
+            ("  Estimated Jaccard", f"{comp['jaccard_similarity']:.2f} of 1, weight {weight:g}"),
+            (
+                "  Indel similarity",
+                f"{comp['levenshtein_score']:.2f} of 100, weight {1 - weight:g}",
+            ),
+            ("", " "),
             ("Control flow", f"{comp['cfg_similarity']:.2f} of 1"),
-            ("Shared tokens", f"{comp['shared_normalized_tokens']:,}"),
+            ("Shared normalized tokens", f"{comp['shared_normalized_tokens']:,}"),
         ]
     )
     _echo("")
@@ -3220,15 +3261,18 @@ def backup(
     allow_shared_volume: bool = typer.Option(
         False,
         "--allow-shared-volume",
-        help="Accept a directory on the disk of the database.",
+        help="Accept a directory on the volume of the database.",
     ),
 ) -> None:
     """Copy the database to a backup file.
 
-    Exits with 1 when the backup is on the same disk as the database, because
-    one failure would take both. --allow-shared-volume accepts that.
+    Exits with 1 when the backup is on the volume of the database, because one
+    failure would take both. --allow-shared-volume accepts that.
     """
-    _confirm(f"Write a backup of the database to '{directory}'?", force)
+    _confirm(
+        f"Write a backup to '{directory}' and delete all but the newest {keep} backups there?",
+        force,
+    )
     try:
         result = db_backup(state.session, directory, keep=keep)
     except (ValueError, OSError) as e:
@@ -3258,15 +3302,24 @@ def backup(
     if result.get("shared_volume"):
         if not allow_shared_volume:
             _error_print(
-                "The backup is written, but it is on the same disk as the database. "
+                "The backup is written, but it is on the volume of the database. "
                 "Use a directory on another disk, or --allow-shared-volume to accept that."
             )
         else:
             err_console.print(
-                "[yellow]Warning:[/yellow] The backup is on the same disk as the database."
+                "[yellow]Warning:[/yellow] The backup is on the volume of the database."
             )
         if not allow_shared_volume:
             raise typer.Exit(code=1)
+
+
+def _backup_advice(issues: Sequence[str]) -> str:
+    """Return the next step after a backup failed its check with *issues*."""
+    if any(issue.startswith("cannot open backup") for issue in issues):
+        return "Check that you may read the file."
+    if all("the limit is" in issue for issue in issues):
+        return "Write a new one with 'resembl backup'."
+    return "Do not restore it. Check another backup."
 
 
 @app.command("verify-backup")
@@ -3288,13 +3341,14 @@ def verify_backup_cmd(
     result = db_verify_backup(None, backup_path, max_age_days=max_age_days)
     if state.format in ("json", "csv"):
         _echo_format(result)
-    else:
-        # An unreadable backup has no count: its 0 is no finding.
-        counted = result["ok"] or result["num_snippets"]
-        rows = [("Snippets", f"{result['num_snippets']:,}" if counted else "")]
-        rows.append(("Restorable", "yes" if result["ok"] else "[red]no[/red]"))
+    elif result["ok"]:
+        rows = [("Snippets", f"{result['num_snippets']:,}"), ("Restorable", "yes")]
         rows.extend(("Issue", _display(issue)) for issue in result["issues"])
         _echo_kv_table(rows)
+    else:
+        # On stderr, so --quiet keeps the reason of the exit status.
+        issues = "; ".join(result["issues"])
+        _error_print(f"{_short_path(backup_path)}: {issues}. {_backup_advice(result['issues'])}")
     if not result["ok"]:
         raise typer.Exit(code=1)
 
@@ -3314,9 +3368,22 @@ def restore(
     if not os.path.isfile(backup_path):
         _error_print(f"File not found: {backup_path}")
         raise typer.Exit(code=1)
-    _confirm(f"Restore backup '{backup_path}' over the live database?", force)
     try:
-        result = db_restore(state.session, backup_path, dest)
+        target = _db_restore_destination(backup_path, dest)
+    except ValueError as e:
+        _error_print(f"Restore failed: {e!s}")
+        raise typer.Exit(code=1) from e
+    shown = _short_path(target)
+    _confirm(
+        (
+            f"Replace '{shown}' with '{backup_path}'?"
+            if os.path.exists(target)
+            else f"Restore '{backup_path}' to the new file '{shown}'?"
+        ),
+        force,
+    )
+    try:
+        result = db_restore(state.session, backup_path, target)
     except (ValueError, OSError) as e:
         _error_print(f"Restore failed: {e!s}")
         raise typer.Exit(code=1) from e
@@ -3396,7 +3463,7 @@ def name_add_cmd(
         get_values=operator.attrgetter("name_list"),
         plural="names",
         failure_message="The name is empty. Nothing was added.",
-        unchanged=f"already has the name {_display(name.strip())}.",
+        unchanged=f"already has the name '{_display(name.strip())}'.",
     )
 
 
@@ -3415,7 +3482,7 @@ def name_remove_cmd(
         get_values=operator.attrgetter("name_list"),
         plural="names",
         failure_message=f"'{name}' is the only name of the snippet and cannot be removed.",
-        unchanged=f"has no name {_display(name.strip())}.",
+        unchanged=f"has no name '{_display(name.strip())}'.",
     )
 
 
@@ -3434,7 +3501,7 @@ def tag_add_cmd(
         get_values=operator.attrgetter("tag_list"),
         plural="tags",
         failure_message="The tag is empty. Nothing was added.",
-        unchanged=f"already has the tag {_display(tag.strip())}.",
+        unchanged=f"already has the tag '{_display(tag.strip())}'.",
     )
 
 
@@ -3453,7 +3520,7 @@ def tag_remove_cmd(
         get_values=operator.attrgetter("tag_list"),
         plural="tags",
         failure_message=f"Snippet with checksum '{resolved}' not found.",
-        unchanged=f"has no tag {_display(tag.strip())}.",
+        unchanged=f"has no tag '{_display(tag.strip())}'.",
     )
 
 
@@ -3483,9 +3550,9 @@ def collection_create_cmd(
         _error_print(f"could not create collection '{name}'.")
         raise typer.Exit(code=1) from e
     if already_existed:
-        _echo(f"Collection [bold]{_display(col.name)}[/bold] already exists.")
+        _echo(f"Collection '[bold]{_display(col.name)}[/bold]' already exists.")
     else:
-        _echo(f"Created collection [bold]{_display(col.name)}[/bold].")
+        _echo(f"Created collection '[bold]{_display(col.name)}[/bold]'.")
 
 
 @collection_app.command("delete")
@@ -3499,10 +3566,10 @@ def collection_delete_cmd(
     from .models import Collection
 
     if Collection.get_by_name(state.session, name) is not None:
-        _confirm(f"Delete collection '{name}'?", force)
+        _confirm(f"Delete collection '{name}' and keep its snippets?", force)
         _backup_before_delete(backup_dir, no_backup)
     if collection_delete(state.session, name, quiet=True):
-        _echo(f"Deleted collection [bold]{_display(name)}[/bold]. Its snippets are kept.")
+        _echo(f"Deleted collection '[bold]{_display(name)}[/bold]'.")
     else:
         _error_print(
             f"Collection '{name}' not found. 'resembl collection list' prints the collections."
@@ -3638,7 +3705,7 @@ def collection_remove_cmd(
     if snippet:
         label = _snippet_label(snippet.checksum, snippet.name_list)
         if collection:
-            _echo(f"Removed {label} from collection [bold]{_display(collection)}[/bold].")
+            _echo(f"Removed {label} from collection '[bold]{_display(collection)}[/bold]'.")
         else:
             _echo(f"S{label[1:]} is in no collection.")
     else:

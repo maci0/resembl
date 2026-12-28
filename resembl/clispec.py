@@ -71,7 +71,7 @@ _COMMANDS: tuple[dict[str, Any], ...] = (
     ),
     _command(
         "add",
-        "Store one snippet, or add an alias when that code is already stored.",
+        "Store one snippet, or add a name when that code is already stored.",
         "idempotent",
     ),
     _command(
@@ -160,7 +160,7 @@ _COMMANDS: tuple[dict[str, Any], ...] = (
     ),
     _command(
         "restore",
-        "Restore a verified backup over the live database.",
+        "Replace the database, or the file of --dest, with a verified backup.",
         "non_idempotent",
         confirmation="--force",
     ),
@@ -272,15 +272,15 @@ _RESEMBL_ARGS: list[dict[str, Any]] = [
         "enum": ["auto", "text", "json"],
         "default": "auto",
         "description": (
-            "Format before the subcommand. auto stays text."
-            " --format still selects table, json, or csv for the data document."
+            "Format before the subcommand. auto uses the 'format' setting. text prints a"
+            " table and plain errors. json prints results and errors as JSON."
         ),
     },
     {
         "name": "--format",
         "type": "string",
         "enum": ["table", "json", "csv"],
-        "description": "Data format. Overrides the config file. Independent of -o.",
+        "description": "Result format. Overrides --output and the 'format' setting.",
     },
     {
         "name": "--quiet",
@@ -352,7 +352,7 @@ _FIND_ARGS: list[dict[str, Any]] = [
         "type": "path",
         "description": "File containing the query. '-' reads stdin.",
     },
-    {"name": "--top-n", "type": "integer", "description": "How many matches to return."},
+    {"name": "--top-n", "type": "integer", "description": "How many candidates to return."},
     {"name": "--threshold", "type": "number", "description": "LSH threshold override."},
     {
         "name": "--no-normalization",

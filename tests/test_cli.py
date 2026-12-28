@@ -200,7 +200,7 @@ class TestCLICommands(BaseCLITest):
         """Test the find command."""
         result = self.run_command("find --query 'MOV EAX, 1'")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("1 match from 1 candidate.", result.stdout)
+        self.assertIn("1 candidate ranked by hybrid score (0 to 100).", result.stdout)
         self.assertIn("test_snippet", result.stdout)
 
     def test_find_rejects_unbuildable_threshold(self):
@@ -230,7 +230,7 @@ class TestCLICommands(BaseCLITest):
         """Test the find command with stdin."""
         result = self.run_command("find --file -", input_data="MOV EAX, 1")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("1 match from 1 candidate.", result.stdout)
+        self.assertIn("1 candidate ranked by hybrid score (0 to 100).", result.stdout)
         self.assertIn("test_snippet", result.stdout)
 
     def test_find_invalid_threshold(self):
@@ -337,7 +337,7 @@ class TestCLICommands(BaseCLITest):
         """Test the add command."""
         result = self.run_command("add new_snippet 'MOV EBX, 2'")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("now has the name new_snippet", result.stdout)
+        self.assertIn("(new_snippet).\n", result.stdout)
 
         with Session(self.engine) as session:
             snippet = Snippet.get_by_name(session, "new_snippet")
@@ -843,7 +843,7 @@ class TestCLIOptions(BaseCLITest):
         """A redirected stdin is the query when --query/--file are absent."""
         result = self.run_command("find", input_data="MOV EAX, 1")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("1 match from 1 candidate.", result.stdout)
+        self.assertIn("1 candidate ranked by hybrid score (0 to 100).", result.stdout)
         self.assertIn("test_snippet", result.stdout)
 
     def test_find_without_a_query_is_a_usage_error(self):

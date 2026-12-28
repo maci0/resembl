@@ -3295,6 +3295,30 @@ def db_backup_for_delete(
     return result
 
 
+def _db_restore_destination(backup_path: str, dest_path: str | None = None) -> str:
+    """Return the absolute path of the file :func:`db_restore` writes.
+
+    *dest_path* defaults to the SQLite file named by :func:`db_url_get`.
+    Raises ``ValueError`` for a non-SQLite or in-memory URL, a directory, and
+    the backup itself.
+    """
+    if dest_path is None:
+        url = db_url_get()
+        if not url.startswith("sqlite:///") or url == "sqlite:///:memory:":
+            raise ValueError(
+                f"db_restore supports SQLite file URLs only (got {db_url_mask(url)!r}); "
+                "use the backend's own restore tooling"
+            )
+        dest_path = url[len("sqlite:///") :]
+    dest_abs = os.path.abspath(dest_path)
+    if os.path.realpath(dest_abs) == os.path.realpath(os.path.abspath(backup_path)):
+        raise ValueError("restore destination is the backup itself; refusing to overwrite it")
+    # A destination that is a directory cannot be restored over.
+    if os.path.isdir(dest_abs):
+        raise ValueError(f"restore destination is a directory: {dest_abs}")
+    return dest_abs
+
+
 def db_restore(session: Session, backup_path: str, dest_path: str | None = None) -> dict:
     """Restore *backup_path* to the live database path and prove it.
 
@@ -3323,21 +3347,8 @@ def db_restore(session: Session, backup_path: str, dest_path: str | None = None)
         raise ValueError(
             f"backup did not verify: {backup_path!r} {'; '.join(check['issues'])}".strip()
         )
-    if dest_path is None:
-        url = db_url_get()
-        if not url.startswith("sqlite:///") or url == "sqlite:///:memory:":
-            raise ValueError(
-                f"db_restore supports SQLite file URLs only (got {db_url_mask(url)!r}); "
-                "use the backend's own restore tooling"
-            )
-        dest_path = url[len("sqlite:///") :]
-    dest_abs = os.path.abspath(dest_path)
+    dest_abs = _db_restore_destination(backup_path, dest_path)
     backup_abs = os.path.abspath(backup_path)
-    if os.path.realpath(dest_abs) == os.path.realpath(backup_abs):
-        raise ValueError("restore destination is the backup itself; refusing to overwrite it")
-    # A destination that is a directory cannot be restored over.
-    if os.path.isdir(dest_abs):
-        raise ValueError(f"restore destination is a directory: {dest_abs}")
     # Close the live session/engine so the file is not held open while
     # its directory entry is replaced.
     with contextlib.suppress(Exception):
@@ -4011,8 +4022,9 @@ def db_verify_backup(
             "?mode=ro",
             uri=True,
         )
-    except sqlite3.Error:
-        return {"ok": False, "num_snippets": 0, "issues": [*issues, "cannot open backup"]}
+    except sqlite3.Error as exc:
+        issues.append(f"cannot open backup: {exc}")
+        return {"ok": False, "num_snippets": 0, "issues": issues}
     try:
         tables = {
             row[0]
@@ -4066,8 +4078,9 @@ def db_verify_backup(
                 break
         if integrity_rows != ["ok"]:
             issues.append(f"integrity_check failed: {'; '.join(integrity_rows)}")
-    except sqlite3.Error:
-        return {"ok": False, "num_snippets": 0, "issues": [*issues, "cannot read backup"]}
+    except sqlite3.Error as exc:
+        issues.append(f"cannot read backup: {exc}")
+        return {"ok": False, "num_snippets": 0, "issues": issues}
     finally:
         connection.close()
 

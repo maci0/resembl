@@ -9,7 +9,8 @@
 **resembl** is a command-line tool for finding similar assembly code snippets
 within a database.  It uses MinHash and Locality-Sensitive Hashing (LSH) for
 fast candidate filtering, weighted shingling to prioritize rare instruction
-patterns, and hybrid scoring (Jaccard + Levenshtein) for accurate ranking.
+patterns, and a hybrid score (estimated Jaccard and Indel similarity) for the
+ranking.
 The `compare` command also reports control-flow graph similarity.
 
 ## GLOBAL OPTIONS
@@ -37,8 +38,9 @@ The `compare` command also reports control-flow graph similarity.
     and `csv` output keeps the stored UTC string.
 
 **--output, -o** *auto|text|json*
-:   Output mode (default `auto`, which stays text).  `-o json list` prints
-    `{"items", "total"}`; `-o text` stays a table.  With `-o json`, the last
+:   Output mode.  `auto` (the default) uses the `format` setting.  `text`
+    prints a table and plain errors.  `json` prints results and errors as
+    JSON: `-o json list` prints `{"items", "total"}`, and the last
     stderr line of a failure is `{"error": {"kind", "message", "hint"}}`.
 
 **--version**
@@ -119,9 +121,12 @@ Global options go before the subcommand: `resembl --format json find ...`.
     separate `find` calls.  JSON/CSV output is a list of per-query payloads.
 
 **compare** *CHECKSUM1* *CHECKSUM2*
-:   Compare two snippets side-by-side (similarity metrics and a code
-    diff).  Accepts checksum prefixes.  The hybrid score uses the configured
-    `jaccard_weight`, as `find` does.
+:   Compare two snippets side by side.  Accepts checksum prefixes.  Prints
+    the hybrid score with its two parts and their weights (the configured
+    `jaccard_weight`, as in `find`), then the control-flow similarity, the
+    number of shared normalized tokens and a code diff.  The parts are the
+    Jaccard similarity estimated from the MinHash fingerprints and the
+    normalized Indel similarity of the code, `levenshtein_score` in JSON.
 
 ### Bulk operations
 
@@ -226,8 +231,8 @@ Global options go before the subcommand: `resembl --format json find ...`.
 
 **backup** *DIR* [**--keep** *N*] [**--force**] [**--allow-shared-volume**]
 :   Write a consistent, restorable copy of the default SQLite database
-    into *DIR*, pruned to the newest *N* backups (default 7).  Also copies
-    the live `config.toml` verbatim to `<backup-stem>.config.toml` beside the
+    into *DIR*.  Deletes all but the newest *N* backups there (default 7).
+    Also copies the live `config.toml` verbatim to `<backup-stem>.config.toml` beside the
     backup (mode `0600`, SHA-256 recorded in the manifest as `config_sha256`,
     `null` when no config file existed) and `verify-backup` cross-checks it.
     Also copies the `RESEMBL_RUNTIME_MANIFEST` file (when set) verbatim to
@@ -253,15 +258,17 @@ Global options go before the subcommand: `resembl --format json find ...`.
 
 **verify-backup** *PATH* [**--max-age-days** *N*]
 :   Check that a backup file opens, holds every table, and matches its
-    manifest's snippet count.  Exits 1 when the backup is not
-    restorable.  `--max-age-days N` fails a backup whose manifest
+    manifest's snippet count.  When the backup is not restorable it exits 1
+    and prints the file, the reason and the next step on stderr, with
+    `--quiet` too.  `--max-age-days N` fails a backup whose manifest
     `created_at` is older than *N* days, so a directory whose newest
     copy silently ages past the RPO target does not pass on contents
     alone.  Run this after a restore to prove the copy is good.
 
 **restore** *PATH* [**--dest** *PATH*] [--force]
-:   Restore a verified backup over the live database: verifies the copy
-    first, then atomically copies it over the live SQLite file, removes
+:   Replace the live database, or the file of `--dest`, with a verified
+    backup.  The question names both files.  Verifies the copy
+    first, then atomically copies it over the SQLite file, removes
     stale `-wal`/`-shm` sidecars, and proves the restored database with
     `verify`.  Exits 1 when the backup fails verification instead of
     overwriting the live store with a corrupt copy.  `make backup-restore-drill`
@@ -284,11 +291,11 @@ reached from macOS (which spells it decomposed) and the same name typed on
 Linux or Windows are one name.
 
 **name add** *CHECKSUM* *NAME*
-:   Add an alias to a snippet.  Accepts checksum prefixes.  A name the
+:   Add a name to a snippet.  Accepts checksum prefixes.  A name the
     snippet already carries is a no-op, so a re-run exits 0.
 
 **name remove** *CHECKSUM* *NAME*
-:   Remove an alias from a snippet.  Accepts checksum prefixes.
+:   Remove a name from a snippet.  Accepts checksum prefixes.
 
 **tag add** *CHECKSUM* *TAG*
 :   Add a tag to a snippet.  Accepts checksum prefixes.  A tag the snippet

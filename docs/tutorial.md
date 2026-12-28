@@ -73,7 +73,7 @@ resembl compare abc123 xyz789
 ```
 
 The `find` command uses MinHash + LSH for fast filtering, then ranks
-candidates by a hybrid score combining Jaccard and Levenshtein similarity.
+candidates by a hybrid score combining the estimated Jaccard and the Indel similarity.
 
 ## Step 5: Generate YARA rules
 
