@@ -4103,9 +4103,9 @@ def db_verify_backup(
             if isinstance(data.get("num_snippets"), bool):
                 # ``True`` is an ``int`` equal to 1: a manifest recording a
                 # boolean count must not cross-check as a 1-snippet backup.
+                recorded = "True" if data["num_snippets"] else "False"
                 issues.append(
-                    f"snippet count mismatch: manifest records {data['num_snippets']!r}, "
-                    "not an integer count"
+                    f"snippet count mismatch: manifest records {recorded}, not an integer count"
                 )
             else:
                 manifest_snippets = data["num_snippets"]
