@@ -57,7 +57,7 @@ Last reviewed: 2026-12-11.
 - With neither `--query` nor `--file`, `find` reads the query from stdin when stdin is not a terminal, so `resembl find < snippet.asm` works.
 - The output can be formatted as JSON with the global option before the
   subcommand: `resembl --format json find --query "..."`.
-- Results are ranked by a hybrid score combining Jaccard and Levenshtein similarity.
+- Results are ranked by a hybrid score combining the estimated Jaccard and the Indel similarity.
 - A search reads the database-backed banded index of [ADR 004](adr/004-database-backed-lsh-index.md) instead of comparing against every snippet; the index is built on the first `find` and kept in step by `add`, `import`, `merge` and `rm`.
 
 ---
@@ -189,7 +189,7 @@ Last reviewed: 2026-12-11.
 
 **Acceptance Criteria:**
 - `resembl compare <checksum1> <checksum2>` displays a side-by-side comparison.
-- The comparison includes Jaccard similarity, Levenshtein score, hybrid score, CFG similarity, and shared token count.
+- The comparison includes estimated Jaccard similarity, Indel similarity, hybrid score, CFG similarity, and shared token count.
 - Scores are printed uncolored, because a score is no proof that two snippets
   are identical.
 - The user can disable colored output with the `--no-color` flag.

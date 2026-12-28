@@ -71,7 +71,7 @@ _COMMANDS: tuple[dict[str, Any], ...] = (
     ),
     _command(
         "add",
-        "Store one snippet, or add an alias when that code is already stored.",
+        "Store one snippet, or add a name when that code is already stored.",
         "idempotent",
     ),
     _command(
@@ -160,7 +160,7 @@ _COMMANDS: tuple[dict[str, Any], ...] = (
     ),
     _command(
         "restore",
-        "Restore a verified backup over the live database.",
+        "Replace the database, or the file of --dest, with a verified backup.",
         "non_idempotent",
         confirmation="--force",
     ),
@@ -352,7 +352,7 @@ _FIND_ARGS: list[dict[str, Any]] = [
         "type": "path",
         "description": "File containing the query. '-' reads stdin.",
     },
-    {"name": "--top-n", "type": "integer", "description": "How many matches to return."},
+    {"name": "--top-n", "type": "integer", "description": "How many candidates to return."},
     {"name": "--threshold", "type": "number", "description": "LSH threshold override."},
     {
         "name": "--no-normalization",

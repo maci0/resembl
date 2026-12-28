@@ -7,7 +7,9 @@ import json
 import logging
 import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from typing import ClassVar
 from unittest.mock import patch
 
@@ -112,8 +114,7 @@ class TestBackupWarning(unittest.TestCase):
         self.assertTrue(plain)
         self.assertEqual(
             printed,
-            "Warning: The backup is on the same disk as the database. "
-            "--backup-dir takes a directory on another disk.\n",
+            "Warning: Backup is on the database volume. Set --backup-dir to another disk.\n",
         )
 
     def test_log_format_changes_for_a_reader_only(self) -> None:
@@ -322,25 +323,146 @@ class TestMessages(BaseCLITest):
             confirm.call_args.args[0], f"Delete snippet {checksum[:12]} (test_snippet)?"
         )
 
-    def test_one_name_is_no_list(self) -> None:
+    def _question(self, command: str) -> str:
+        """Return what *command* asks before it does anything."""
+        with patch.object(cli, "_confirm", side_effect=typer.Abort) as confirm:
+            self._text(command, code=1)
+        return str(confirm.call_args.args[0])
+
+    def test_questions_name_what_is_replaced_or_deleted(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            out, rules, bk = (os.path.join(folder, name) for name in ("out", "r.yar", "bk"))
+            self.assertEqual(self._question(f"export {out}"), f"Export all snippets to '{out}'?")
+            self.assertEqual(
+                self._question(f"export-yara {rules}"), f"Write the YARA rules to '{rules}'?"
+            )
+            self.assertEqual(
+                self._question(f"backup {bk} --keep 3"),
+                f"Write a backup to '{bk}' and delete all but the newest 3 backups there?",
+            )
+            self._text(f"export {out} --force")
+            self._text(f"export-yara {rules} --force")
+            self.assertEqual(
+                self._question(f"export {out}"),
+                f"Update '{out}', replace files of the same name and remove obsolete exports?",
+            )
+            self.assertEqual(
+                self._question(f"export-yara {rules}"),
+                f"Replace '{rules}' with the YARA rules of this database?",
+            )
+            self._text(f"backup {bk} --force --allow-shared-volume")
+            (copy,) = Path(bk).glob("*.db")
+            new = os.path.join(folder, "new.db")
+            self.assertEqual(
+                self._question(f"restore {copy} --dest {new}"),
+                f"Restore '{copy}' to the new file '{new}'?",
+            )
+            Path(new).touch()
+            self.assertEqual(
+                self._question(f"restore {copy} --dest {new}"), f"Replace '{new}' with '{copy}'?"
+            )
+        self._text("collection create crt")
+        self.assertEqual(
+            self._question("collection delete crt"),
+            "Delete collection 'crt' and keep its snippets?",
+        )
+
+    def test_a_failed_backup_check_names_the_file_and_the_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            damaged = os.path.join(folder, "a.db")
+            Path(damaged).write_bytes(b"no database here" * 64)
+            for command in ("verify-backup", "--quiet verify-backup"):
+                with self.subTest(command=command):
+                    result = self.run_command(f"{command} {damaged}")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    text = " ".join(result.stderr.split())
+                    self.assertIn(f"{damaged}: cannot read backup: file is not a database", text)
+                    self.assertIn("Do not restore it. Check another backup.", text)
+
+    def test_the_advice_fits_the_failure(self) -> None:
+        for issues, advice in (
+            (["cannot open backup: unable to open"], "Check that you may read the file."),
+            (["backup is 9.0 days old, the limit is 7"], "Write a new one with 'resembl backup'."),
+            (["backup is 9.0 days old, the limit is 7", "no table"], "Do not restore it."),
+        ):
+            with self.subTest(issues=issues):
+                self.assertTrue(cli._backup_advice(issues).startswith(advice))
+
+    def test_the_result_line_says_what_was_ranked(self) -> None:
+        for found, text in {
+            (12, 24, 0.5): "Showing the top 12 of 24 candidates by hybrid score (0 to 100).",
+            (3, 3, 0.5): "3 candidates ranked by hybrid score (0 to 100).",
+            (0, 0, 0.5): "No similar snippet found. Try a lower --threshold.",
+            (0, 0, 0.0): "No similar snippet found. Check the query.",
+        }.items():
+            with self.subTest(found=found):
+                self.assertEqual(find_client.find_summary(*found), text)
+
+    def test_a_change_names_the_name_or_tag(self) -> None:
         checksum = self._checksum()
+        short = checksum[:12]
         for command, text in {
-            f"name add {checksum} second": "now has the names test_snippet, second.",
-            f"name remove {checksum} second": "now has the name test_snippet.",
-            f"tag add {checksum} crt": "now has the tag crt.",
-            f"tag remove {checksum} crt": "now has no tags.",
+            f"name add {checksum} second": f"Added name 'second' to {short}.",
+            f"name remove {checksum} second": f"Removed name 'second' from {short}.",
+            f"tag add {checksum} crt": f"Added tag 'crt' to {short}.",
+            f"tag remove {checksum} crt": f"Removed tag 'crt' from {short}.",
         }.items():
             with self.subTest(command=command):
-                self.assertTrue(self._text(command).endswith(text), self._text(command))
+                self.assertEqual(self._text(command), text)
+
+    def test_add_tells_a_new_snippet_from_a_new_name(self) -> None:
+        checksum = json.loads(self.run_command("--format json add one 'nop; ret'").stdout)[
+            "checksum"
+        ][:12]
+        self._text(f"rm {checksum} --force")
+        for name, text in (
+            ("one", f"Added snippet {checksum} (one)."),
+            ("two", f"Added name 'two' to snippet {checksum} (one)."),
+            ("two", f"Snippet {checksum} already has this code and the name 'two'."),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self._text(f"add {name} 'nop; ret'"), text)
+
+    def test_import_counts_files_apart_from_snippets(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+            (source / "a.asm").write_text("nop\nnop\nret\n")
+            text = self._text(f"import {folder} --force")
+            self.assertIn("Files processed 1 Snippets added 1", text)
+            self.assertNotIn("Average", text, "one file has no average")
+            (source / "b.asm").write_text("nop\nnop\nret\n")
+            text = self._text(f"import {folder} --force")
+        self.assertIn("Files processed 2 Snippets added 0 Names added 1", text)
+        self.assertIn("Average per file", text)
+
+    def test_the_threshold_error_states_both_limits(self) -> None:
+        self.assertIn(
+            "--threshold must be at least 0 and less than 0.99.",
+            self._text("find --query ret --threshold 0.99", code=2),
+        )
+
+    def test_compare_names_what_it_measures(self) -> None:
+        with Session(self.engine) as session:
+            snippet_add(session, "store", "push ebp\nmov edi, [ebp+8]\nret")
+        first, second = (
+            item["checksum"]
+            for item in json.loads(self.run_command("--format json list").stdout)["items"]
+        )
+        text = self._text(f"compare {first} {second}")
+        for part in ("Hybrid score", "of 1, weight 0.4", "of 100, weight 0.6"):
+            self.assertIn(part, text)
+        self.assertRegex(text, r"Estimated Jaccard .* Indel similarity .* Control flow")
+        self.assertNotIn("Levenshtein", text)
 
     def test_a_change_without_effect_says_so(self) -> None:
         checksum = self._checksum()
         self._text(f"tag add {checksum} crt")
         for command, text in {
-            f"name add {checksum} test_snippet": "already has the name test_snippet.",
-            f"name remove {checksum} nope": "has no name nope.",
-            f"tag add {checksum} crt": "already has the tag crt.",
-            f"tag remove {checksum} nope": "has no tag nope.",
+            f"name add {checksum} test_snippet": "already has the name 'test_snippet'.",
+            f"name remove {checksum} nope": "has no name 'nope'.",
+            f"tag add {checksum} crt": "already has the tag 'crt'.",
+            f"tag remove {checksum} nope": "has no tag 'nope'.",
         }.items():
             with self.subTest(command=command):
                 self.assertEqual(self._text(command), f"Snippet {checksum[:12]} {text}")

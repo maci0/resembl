@@ -1376,7 +1376,7 @@ class TestServerMode(_ServeTestCase):
                 rc = _main(["--query", "mov eax, 5"])
         out = stdout.getvalue()
         self.assertEqual(rc, 0)
-        self.assertIn("2 matches from 2 candidates.", stderr.getvalue())
+        self.assertIn("2 candidates ranked by hybrid score (0 to 100).", stderr.getvalue())
         self.assertNotIn("candidates", out)
         self.assertIn("fn_a", out)
         self.assertIn("97.50", out)

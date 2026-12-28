@@ -447,14 +447,21 @@ def _print_schema(words: list[str], *, json_on: bool) -> int:
     return 0
 
 
-def _summary(matches: int, candidates: int) -> str:
-    """Return the closing line of a result, as ``resembl find`` words it."""
+def find_summary(matches: int, candidates: int, threshold: float) -> str:
+    """Return the closing line of a result, for ``resembl find`` too.
+
+    Every candidate gets a score and ``--top-n`` cuts the list, so the rows
+    printed are the best of the candidates and not the ones that passed a test.
+    """
     if not matches:
-        return "No similar snippet found. Try a lower --threshold."
-    return (
-        f"{matches:,} {'match' if matches == 1 else 'matches'} from {candidates:,} "
-        f"{'candidate' if candidates == 1 else 'candidates'}. Score: 0 to 100."
-    )
+        advice = "Try a lower --threshold." if threshold > 0 else "Check the query."
+        return f"No similar snippet found. {advice}"
+    if matches < candidates:
+        return (
+            f"Showing the top {matches:,} of {candidates:,} candidates by hybrid score (0 to 100)."
+        )
+    noun = "candidate" if candidates == 1 else "candidates"
+    return f"{candidates:,} {noun} ranked by hybrid score (0 to 100)."
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -509,7 +516,7 @@ def _main(argv: list[str] | None = None) -> int:
         type=int,
         default=None,
         metavar="N",
-        help="Matches to print. Default: the 'top_n' setting.",
+        help="Candidates to print. Default: the 'top_n' setting.",
     )
     parser.add_argument(
         "--threshold",
@@ -529,12 +536,12 @@ def _main(argv: list[str] | None = None) -> int:
         "-o",
         choices=("auto", "text", "json"),
         default="auto",
-        help="json prints results and errors as JSON. auto and text print text.",
+        help="json prints results and errors as JSON. auto and text print a table.",
     )
     parser.add_argument("--json", action="store_true", help="The same as --output json.")
     parser.add_argument("--version", action="store_true", help="Print the version and exit.")
     parser.add_argument(
-        "--quiet", "-q", action="store_true", help="Print the matches and errors only."
+        "--quiet", "-q", action="store_true", help="Print the candidates and errors only."
     )
     parser.add_argument(
         "--verbose",
@@ -666,7 +673,9 @@ def _main(argv: list[str] | None = None) -> int:
     _matches_print(payload["matches"])
     if not args.quiet:
         dim, plain = _dim_codes(sys.stderr) if payload["matches"] else ("", "")
-        summary = _terminal_wrap(_summary(len(payload["matches"]), payload["lsh_candidates"]))
+        summary = _terminal_wrap(
+            find_summary(len(payload["matches"]), payload["lsh_candidates"], effective_threshold)
+        )
         print(f"{dim}{summary}{plain}", file=sys.stderr)
     return 0
 

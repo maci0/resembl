@@ -88,7 +88,7 @@ class TestNoColorOutput(BaseCLITest):
         """add command with --no-color should produce plain text."""
         result = self._run_no_color("--no-color add test_snippet 'MOV EAX, 1'")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("now has the name test_snippet", result.stdout)
+        self.assertIn("already has this code and the name 'test_snippet'.", result.stdout)
         self._assert_no_ansi_both(result.stdout, result.stderr)
 
     def test_no_color_list(self) -> None:
