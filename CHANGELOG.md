@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [9.0.2] - 2026-12-29
+
 ### Changed
 
 - The README states the measurements and their conditions without the history of
@@ -2548,7 +2550,8 @@ entry covers the changes a 0.x consumer needs to know about, not the full
 Initial release: content-addressed snippet store, database-backed LSH index,
 and the `resembl find` matching pipeline.
 
-[Unreleased]: https://github.com/maci0/resembl/compare/v9.0.1...HEAD
+[Unreleased]: https://github.com/maci0/resembl/compare/v9.0.2...HEAD
+[9.0.2]: https://github.com/maci0/resembl/compare/v9.0.1...v9.0.2
 [9.0.1]: https://github.com/maci0/resembl/compare/v9.0.0...v9.0.1
 [9.0.0]: https://github.com/maci0/resembl/compare/v8.1.0...v9.0.0
 [8.1.0]: https://github.com/maci0/resembl/compare/v8.0.1...v8.1.0
