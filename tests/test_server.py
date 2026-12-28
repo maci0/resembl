@@ -3549,6 +3549,30 @@ class TestStatelessServe(unittest.TestCase):
         self.assertEqual(status, 501)
         self.assertIn("--stateless", reply["error"])
 
+    def test_a_refusal_waits_for_the_body_before_it_closes(self):
+        """Closing before the body arrives resets the connection and can lose the answer."""
+        import http.client
+        import socket
+
+        port = self._start_server()
+        body = json.dumps({"query": "ret"}).encode()
+        with socket.create_connection(("127.0.0.1", port), timeout=30) as connection:
+            connection.sendall(
+                f"POST /find HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                "Content-Type: application/json\r\nConnection: close\r\n"
+                f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+            )
+            with http.client.HTTPResponse(connection) as response:
+                response.begin()
+                self.assertEqual(response.status, 501)
+                self.assertIn("--stateless", json.loads(response.read())["error"])
+            connection.settimeout(0.3)
+            with self.assertRaises(TimeoutError, msg="closed before the body arrived"):
+                connection.recv(1)
+            connection.settimeout(30)
+            connection.sendall(body)
+            self.assertEqual(connection.recv(1), b"")
+
     def test_serves_the_configured_fingerprint_settings(self):
         port = self._start_server(ResemblConfig(num_permutations=64, ngram_size=4))
         _, payload = self._get_status(port, "/scheme")

@@ -27,6 +27,10 @@ project follows [Semantic Versioning](https://semver.org/).
   "Error 1" and no reason.
 - Two tests of the Go service hold the order of the replies they compare. They
   used sleeps of a millisecond, which a busy CI runner reordered.
+- `resembl serve` reads the body of a request that it refuses before it closes
+  the connection. It closed at once when the client had asked for
+  `Connection: close`, so a client on Windows could see a reset in place of the
+  answer.
 
 ## [9.0.1] - 2026-12-28
 

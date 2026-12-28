@@ -1772,6 +1772,7 @@ class _FindHandler(BaseHTTPRequestHandler):
                 send_body=self.command != "HEAD",
             )
             return False
+        self._body_pending = True
         return True
 
     def handle_one_request(self) -> None:
@@ -1793,7 +1794,7 @@ class _FindHandler(BaseHTTPRequestHandler):
         # _request_start is set in parse_request, after the request line is
         # read; resetting it here would charge the keep-alive idle wait.
         self._request_start = None
-        self._body_read = False
+        self._body_pending = False
         self._in_flight = False
         try:
             super().handle_one_request()
@@ -1801,8 +1802,11 @@ class _FindHandler(BaseHTTPRequestHandler):
             # content-type and verb refusals) leave body bytes on the
             # stream; the next request would parse them as a request
             # line.  Drain them here, keeping the connection reusable, or
-            # close it when the declared length cannot be trusted.
-            if not self._body_read and not self.close_connection and not self._drain_body():
+            # close it when the declared length cannot be trusted.  A
+            # connection the client asked to close is drained too: closing
+            # a socket before its body arrives resets it, and the client
+            # can lose the answer.
+            if self._body_pending and not self._drain_body():
                 self.close_connection = True
         finally:
             if self._in_flight:
@@ -1864,9 +1868,10 @@ class _FindHandler(BaseHTTPRequestHandler):
     server_version = "Resembl"
     sys_version = ""
 
-    # Set by :meth:`handle_one_request` before dispatch; read after it to
-    # decide whether the request body still needs draining.
-    _body_read: bool = False
+    # True from accepted framing in :meth:`parse_request` until
+    # :meth:`_read_body` reads the body; :meth:`handle_one_request` drains
+    # what is left.
+    _body_pending: bool = False
     _body_too_large: bool = False
     # Whether this request is counted on the server's in-flight count.
     _in_flight: bool = False
@@ -1988,7 +1993,7 @@ class _FindHandler(BaseHTTPRequestHandler):
             # status distinguishes "too large" from "malformed".
             self._body_too_large = True
             return None
-        self._body_read = True
+        self._body_pending = False
         try:
             raw = self.rfile.read(length)
             if len(raw) != length:
