@@ -36,8 +36,8 @@ project follows [Semantic Versioning](https://semver.org/).
   The error for a wrong `--threshold` states both limits: "at least 0 and less
   than 0.99".
 - `find` in an empty database does not say that it builds the search index.
-- The help of `--format` and `--output` says which one takes precedence, and the
-  help of `--output` says what `auto` and `text` print.
+- The help and the schema of `--format` and `--output` say which one takes
+  precedence and what `auto` and `text` print.
 - `find`, `find-batch`, `search` and `verify` in an empty database say "No
   snippets" and how to add one, as `list` does. The searches advised a lower
   threshold or a shorter pattern, and `verify` warned of old fingerprints.

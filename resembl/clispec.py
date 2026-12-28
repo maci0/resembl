@@ -272,15 +272,15 @@ _RESEMBL_ARGS: list[dict[str, Any]] = [
         "enum": ["auto", "text", "json"],
         "default": "auto",
         "description": (
-            "Format before the subcommand. auto stays text."
-            " --format still selects table, json, or csv for the data document."
+            "Format before the subcommand. auto uses the 'format' setting. text prints a"
+            " table and plain errors. json prints results and errors as JSON."
         ),
     },
     {
         "name": "--format",
         "type": "string",
         "enum": ["table", "json", "csv"],
-        "description": "Data format. Overrides the config file. Independent of -o.",
+        "description": "Result format. Overrides --output and the 'format' setting.",
     },
     {
         "name": "--quiet",
