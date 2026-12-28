@@ -434,6 +434,10 @@ func TestVersionFlagNamesWideInstructionSetLevel(t *testing.T) {
 				text := string(out)
 				var fail error
 				switch {
+				case err != nil && strings.HasPrefix(name, "wide level ") && strings.Contains(text, "can only be run on"):
+					// The Go runtime refuses to start on a CPU without the
+					// level, and hosted runners differ in their CPUs.
+					t.Logf("%s %s not probed: %s", name, arg, strings.TrimSpace(text))
 				case err != nil:
 					fail = fmt.Errorf("%s: %v\n%s", arg, err, out)
 				case !strings.Contains(text, mode):

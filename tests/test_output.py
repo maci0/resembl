@@ -280,7 +280,9 @@ class TestMessages(BaseCLITest):
             page = ANSI_ESCAPE_RE.sub("", self.run_command("collection add --help").stdout)
         lines = [line.strip() for line in page.splitlines()]
         start = lines.index("Usage: root collection add")
-        self.assertEqual(lines[start + 1 : start + 3], ["[OPTIONS] {name} {checksum}", ""])
+        # Rich uses one column less on Windows, so the last word can take another line there.
+        usage = " ".join(lines[start + 1 : lines.index("", start)])
+        self.assertEqual(usage, "[OPTIONS] {name} {checksum}")
 
     def test_a_long_question_breaks_between_words(self) -> None:
         with (
