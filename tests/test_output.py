@@ -18,6 +18,7 @@ from sqlmodel import Session
 from resembl import cli, find_client
 from resembl.core import snippet_add
 from tests.test_cli import BaseCLITest
+from tests.test_no_color import ANSI_ESCAPE_RE
 
 _CODE = ["push ebp", "mov ebp, esp", "ret"]
 
@@ -264,13 +265,15 @@ class TestMessages(BaseCLITest):
         self.assertEqual(self._text("", code=2), self._text("--help"))
 
     def test_narrow_help_cuts_no_option_name(self) -> None:
+        # GitHub's runners make Typer print colors into a pipe too.
         with patch.dict(os.environ, {"COLUMNS": "40"}):
-            narrow = self.run_command("find --help").stdout
+            narrow = ANSI_ESCAPE_RE.sub("", self.run_command("find --help").stdout)
         self.assertNotIn("…", narrow)
-        self.assertIn("│ --no-normalization                   │", narrow)
-        self.assertIn("│ --threshold <n>                      │", narrow)
+        self.assertRegex(narrow, r"│ --no-normalization +│")
+        self.assertRegex(narrow, r"│ --threshold <n> +│")
         with patch.dict(os.environ, {"COLUMNS": "80"}):
-            self.assertRegex(self.run_command("find --help").stdout, r"--threshold +<n> +LSH")
+            wide = ANSI_ESCAPE_RE.sub("", self.run_command("find --help").stdout)
+        self.assertRegex(wide, r"--threshold +<n> +LSH")
 
     def test_a_long_question_breaks_between_words(self) -> None:
         with (
