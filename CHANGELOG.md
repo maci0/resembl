@@ -16,8 +16,10 @@ project follows [Semantic Versioning](https://semver.org/).
 - `find`, `find-batch`, `search` and `verify` in an empty database say "No
   snippets" and how to add one, as `list` does. The searches advised a lower
   threshold or a shorter pattern, and `verify` warned of old fingerprints.
-- On a narrow terminal `resembl-find` keeps its table inside
-  the width, and its messages break between words.
+- On a narrow terminal `resembl-find` keeps its table inside the width, and its
+  messages and the questions of `resembl` break between words. Below 72 columns
+  the help prints the text of an option under its name. It cut long names, such
+  as `--no-normalization`.
 - `config set` says that a value must be a number or a whole number. It named the
   Python type.
 - `make service-check` prints the output of a failing `go test`, saves it in

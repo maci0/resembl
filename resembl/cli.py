@@ -33,6 +33,7 @@ import operator
 import os
 import signal
 import sys
+import textwrap
 import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
@@ -44,6 +45,7 @@ import typer
 from rich import box
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.markup import escape as _markup_escape
+from rich.padding import Padding
 from rich.progress import track
 from rich.segment import Segment
 from rich.table import Table
@@ -298,6 +300,19 @@ def _accept_output(value: str) -> str:
     return value
 
 
+class _HelpTable(Table):
+    """The tables of a help page, which cut no option name in a narrow terminal."""
+
+    def add_row(self, *renderables: Any, **kwargs: Any) -> None:
+        """Below 72 columns, put the text of an option under its names."""
+        *names, text = renderables
+        if len(names) < 5 or console.width >= 72:
+            super().add_row(*renderables, **kwargs)
+            return
+        super().add_row(Text(" ").join(Text.assemble(name) for name in names if str(name)))
+        super().add_row(Padding(text, (0, 0, 0, 2)))
+
+
 def _help_style_set() -> None:
     """Give Typer's help pages the weights of resembl's own output.
 
@@ -331,6 +346,7 @@ def _help_style_set() -> None:
         return paint(value)
 
     setattr(rich_utils, "types_highlighter", _kind)  # noqa: B010
+    setattr(rich_utils, "Table", _HelpTable)  # noqa: B010
 
 
 _help_style_set()
@@ -1721,7 +1737,13 @@ def _confirm(prompt: str, force: bool) -> None:
             kind="confirmation_required",
             hint="Pass --force to proceed without a prompt.",
         )
-    typer.confirm(terminal_text_clean(prompt), abort=True)
+    question = textwrap.fill(
+        f"{terminal_text_clean(prompt)} [y/N]:",
+        console.width - 2,
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+    typer.confirm(question, abort=True, show_default=False, prompt_suffix=" ")
 
 
 def _backup_before_delete(backup_dir: str, no_backup: bool, *, label: str = "Pre-delete") -> None:

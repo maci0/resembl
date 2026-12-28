@@ -263,6 +263,27 @@ class TestMessages(BaseCLITest):
     def test_no_command_prints_the_help_of_the_option(self) -> None:
         self.assertEqual(self._text("", code=2), self._text("--help"))
 
+    def test_narrow_help_cuts_no_option_name(self) -> None:
+        with patch.dict(os.environ, {"COLUMNS": "40"}):
+            narrow = self.run_command("find --help").stdout
+        self.assertNotIn("…", narrow)
+        self.assertIn("│ --no-normalization                   │", narrow)
+        self.assertIn("│ --threshold <n>                      │", narrow)
+        with patch.dict(os.environ, {"COLUMNS": "80"}):
+            self.assertRegex(self.run_command("find --help").stdout, r"--threshold +<n> +LSH")
+
+    def test_a_long_question_breaks_between_words(self) -> None:
+        with (
+            patch.dict(os.environ, {"COLUMNS": "40"}),
+            patch.object(cli.sys.stdin, "isatty", return_value=True, create=True),
+            patch.object(cli.typer, "confirm") as confirm,
+        ):
+            cli._confirm("Recompute the fingerprint of every snippet and drop the index?", False)
+        self.assertEqual(
+            confirm.call_args.args[0],
+            "Recompute the fingerprint of every\nsnippet and drop the index? [y/N]:",
+        )
+
     def test_collection_remove_without_a_collection(self) -> None:
         checksum = self._checksum()
         self.assertEqual(
