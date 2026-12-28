@@ -870,7 +870,7 @@ class TestDbVerifyBackup(FileDBTest):
         with mock.patch.dict(os.environ, {"RESEMBL_NOW": "2024-06-10T12:00:00+00:00"}):
             stale = db_verify_backup(self.session, old_path, max_age_days=7)
         self.assertFalse(stale["ok"], stale)
-        self.assertIn("exceeds max_age_days", " ".join(stale["issues"]))
+        self.assertIn("backup is 9.0 days old, the limit is 7 days", stale["issues"])
         # Exactly at the bound passes, one second past it fails: the
         # 9-day probe above cannot tell ``>`` from ``>=``, so a ``>=``
         # regression would fail a backup aged precisely max_age_days
@@ -907,7 +907,7 @@ class TestDbVerifyBackup(FileDBTest):
         # must report the invalid bound and fail ok. ``-inf`` (every
         # age exceeds it, but for the wrong reason), ``True`` (a bool
         # is an int subclass: unguarded it reads as a usable 1-day
-        # bound and reports "exceeds", never "invalid"), a huge int
+        # bound and reports the age, never the bound), a huge int
         # (``math.isfinite(10**400)`` overflows the float conversion),
         # and a non-numeric bound (``age > "7"`` raises) pin the
         # remaining validation lanes the NaN/Inf/-1 probes cannot see.
@@ -917,7 +917,7 @@ class TestDbVerifyBackup(FileDBTest):
                     # ty: ignore[invalid-argument-type]: non-numeric probe ("7" above)
                     invalid = db_verify_backup(self.session, old_path, max_age_days=bad)
                 self.assertFalse(invalid["ok"], invalid)
-                self.assertIn("invalid max_age_days", " ".join(invalid["issues"]))
+                self.assertIn("is not a number of days, zero or more", " ".join(invalid["issues"]))
 
     def test_legacy_manifest_without_created_at_skips_age_check(self):
         """A legacy manifest with no created_at is not failed on age."""
