@@ -7,6 +7,7 @@ paths unique to MySQL: ``INSERT IGNORE`` bucket upserts, ``ON DUPLICATE
 KEY UPDATE`` metadata upserts, and the indexable-hex bucket schema.
 """
 
+import itertools
 import os
 import unittest
 from typing import ClassVar
@@ -177,6 +178,9 @@ class TestMySQLIntegration(unittest.TestCase):
         submitted_args: list[tuple] = []
         pool_thread_idents: set[int] = set()
         submitted_lock = threading.Lock()
+        # The first two batches meet here, so one thread cannot run both.
+        both_threads = threading.Barrier(2, timeout=30)
+        started = itertools.count()
 
         class _CountingExecutor(_ThreadPoolExecutor):
             # pylint: disable=arguments-differ
@@ -187,6 +191,9 @@ class TestMySQLIntegration(unittest.TestCase):
                 def _run(*run_args, **run_kwargs):
                     with submitted_lock:
                         pool_thread_idents.add(threading.get_ident())
+                        first_two = next(started) < 2
+                    if first_two:
+                        both_threads.wait()
                     return fn(*run_args, **run_kwargs)
 
                 return super().submit(_run, *args, **kwargs)

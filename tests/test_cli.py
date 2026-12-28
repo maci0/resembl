@@ -5,6 +5,7 @@
 # directory or a child process open for the whole test body on purpose
 
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -1017,6 +1018,9 @@ class TestCLIImport(BaseCLITest):
             submitted_args: list[tuple] = []
             pool_thread_idents: set[int] = set()
             submitted_lock = threading.Lock()
+            # The first two jobs meet here, so one thread cannot run both.
+            both_threads = threading.Barrier(2, timeout=30)
+            started = itertools.count()
 
             class _CountingExecutor(_ThreadPoolExecutor):
                 # pylint: disable=arguments-differ
@@ -1035,6 +1039,9 @@ class TestCLIImport(BaseCLITest):
                 def _run(arg=arg, fn=fn):
                     with submitted_lock:
                         pool_thread_idents.add(threading.get_ident())
+                        first_two = next(started) < 2
+                    if first_two:
+                        both_threads.wait()
                     return fn(arg)
 
                 return _run
@@ -1229,6 +1236,9 @@ class TestCLIImport(BaseCLITest):
             submitted_args: list[tuple] = []
             pool_thread_idents: set[int] = set()
             submitted_lock = threading.Lock()
+            # The first two jobs meet here, so one thread cannot run both.
+            both_threads = threading.Barrier(2, timeout=30)
+            started = itertools.count()
 
             class _CountingExecutor(_ThreadPoolExecutor):
                 # pylint: disable=arguments-differ
@@ -1247,6 +1257,9 @@ class TestCLIImport(BaseCLITest):
                 def _run(arg=arg, fn=fn):
                     with submitted_lock:
                         pool_thread_idents.add(threading.get_ident())
+                        first_two = next(started) < 2
+                    if first_two:
+                        both_threads.wait()
                     return fn(arg)
 
                 return _run
