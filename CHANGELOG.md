@@ -22,6 +22,8 @@ project follows [Semantic Versioning](https://semver.org/).
   as `--no-normalization`. A usage line breaks between words at 40 columns.
 - `config set` says that a value must be a number or a whole number. It named the
   Python type.
+- `verify-backup --max-age-days` prints the age and the limit in days. It printed
+  the name of the parameter, "exceeds max_age_days=7".
 - `make service-check` prints the output of a failing `go test`, saves it in
   `build/junit-go.json` and names the failed tests at the end. It stopped with
   "Error 1" and no reason.

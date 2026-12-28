@@ -3960,6 +3960,7 @@ def db_verify_backup(
     from urllib.parse import quote
 
     issues: list[str] = []
+    _bound_usable = False
     if max_age_days is not None:
         try:
             _bound_usable = (
@@ -3973,7 +3974,7 @@ def db_verify_backup(
             # a bound that large is out of range, not usable.
             _bound_usable = False
         if not _bound_usable:
-            issues.append(f"invalid max_age_days={max_age_days!r}: expected a finite number >= 0")
+            issues.append(f"the age limit {max_age_days!r} is not a number of days, zero or more")
     if not os.path.isfile(backup_path):
         return {
             "ok": False,
@@ -4153,11 +4154,7 @@ def db_verify_backup(
     # (``timestamp_now``, honoring ``RESEMBL_NOW``) so the check replays
     # deterministically and never reads filesystem mtime.  A legacy
     # manifest without ``created_at`` is skipped rather than failed.
-    if (
-        max_age_days is not None
-        and not any(i.startswith("invalid max_age_days") for i in issues)
-        and manifest_created is not None
-    ):
+    if max_age_days is not None and _bound_usable and manifest_created is not None:
         try:
             _created = datetime.fromisoformat(manifest_created)
         except ValueError:
@@ -4180,7 +4177,7 @@ def db_verify_backup(
                 )
             elif _age_days > max_age_days:
                 issues.append(
-                    f"backup is {_age_days:.1f} days old, exceeds max_age_days={max_age_days}"
+                    f"backup is {_age_days:.1f} days old, the limit is {max_age_days:g} days"
                 )
     # Config sidecar cross-check: when the manifest records a config hash,
     # the sidecar must exist and hash to it.  A missing or mismatched
@@ -4238,8 +4235,8 @@ def db_verify_backup(
         or "missing tables" in i
         or "integrity_check" in i
         or "wal sidecar" in i
-        or "exceeds max_age_days" in i
-        or "invalid max_age_days" in i
+        or "days old, the limit is" in i
+        or "the age limit" in i
         or "dated in the future" in i
     ]
     return {"ok": not hard_failures, "num_snippets": num_snippets, "issues": issues}
