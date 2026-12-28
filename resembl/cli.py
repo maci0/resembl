@@ -364,6 +364,12 @@ _COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
 class _CommandGroups(TyperGroup):
     """The root command, listing its commands under :data:`_COMMAND_GROUPS`."""
 
+    def make_context(self, *args: Any, **extra: Any) -> Any:
+        """Break the usage line of a terminal that is narrower than Click's 50 columns."""
+        if console.width < 52:
+            extra.setdefault("terminal_width", console.width - 2)
+        return super().make_context(*args, **extra)
+
     def list_commands(self, ctx: Any) -> list[str]:
         """Return the grouped commands in their order, then any other."""
         known = super().list_commands(ctx)

@@ -275,6 +275,13 @@ class TestMessages(BaseCLITest):
             wide = ANSI_ESCAPE_RE.sub("", self.run_command("find --help").stdout)
         self.assertRegex(wide, r"--threshold +<n> +LSH")
 
+    def test_narrow_usage_breaks_between_words(self) -> None:
+        with patch.dict(os.environ, {"COLUMNS": "40"}):
+            page = ANSI_ESCAPE_RE.sub("", self.run_command("collection add --help").stdout)
+        lines = [line.strip() for line in page.splitlines()]
+        start = lines.index("Usage: root collection add")
+        self.assertEqual(lines[start + 1 : start + 3], ["[OPTIONS] {name} {checksum}", ""])
+
     def test_a_long_question_breaks_between_words(self) -> None:
         with (
             patch.dict(os.environ, {"COLUMNS": "40"}),

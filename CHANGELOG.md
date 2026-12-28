@@ -19,7 +19,7 @@ project follows [Semantic Versioning](https://semver.org/).
 - On a narrow terminal `resembl-find` keeps its table inside the width, and its
   messages and the questions of `resembl` break between words. Below 72 columns
   the help prints the text of an option under its name. It cut long names, such
-  as `--no-normalization`.
+  as `--no-normalization`. A usage line breaks between words at 40 columns.
 - `config set` says that a value must be a number or a whole number. It named the
   Python type.
 - `make service-check` prints the output of a failing `go test`, saves it in
