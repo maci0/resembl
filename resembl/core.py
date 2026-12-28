@@ -4154,11 +4154,7 @@ def db_verify_backup(
     # (``timestamp_now``, honoring ``RESEMBL_NOW``) so the check replays
     # deterministically and never reads filesystem mtime.  A legacy
     # manifest without ``created_at`` is skipped rather than failed.
-    if (
-        max_age_days is not None
-        and _bound_usable
-        and manifest_created is not None
-    ):
+    if max_age_days is not None and _bound_usable and manifest_created is not None:
         try:
             _created = datetime.fromisoformat(manifest_created)
         except ValueError:
